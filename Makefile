@@ -1,10 +1,11 @@
 # Build, check, install and package Agent Review.
 #
+#   make dev ARGS=path/to/project      run, and rebuild and restart on every saved change (needs watchexec)
+#   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
 #   make check                         format, lint, test, validate data files and release notes
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
 #   sudo make install                  install system-wide into /usr/local
 #   make rpm / make deb                build a Fedora / Ubuntu package
-#   make whiteboard                    rebuild data/whiteboard from whiteboard/ (needs Node)
 
 APP_ID   := io.github.ralphnajm.AgentReview
 BIN      := agent-review
@@ -15,7 +16,7 @@ CARGO    ?= cargo
 BINDIR   := $(DESTDIR)$(PREFIX)/bin
 DATADIR  := $(DESTDIR)$(PREFIX)/share
 
-.PHONY: all build release run test fmt fmt-check lint validate check-version check whiteboard whiteboard-check install uninstall rpm deb clean
+.PHONY: all build release run dev hot test fmt fmt-check lint validate check-version check install uninstall rpm deb clean
 
 all: release
 
@@ -27,6 +28,17 @@ release:
 
 run:
 	$(CARGO) run -- $(ARGS)
+
+# Rebuild and restart the app whenever a source file is saved.
+dev:
+	@command -v watchexec > /dev/null || { echo "make dev needs watchexec: cargo install --locked watchexec-cli"; exit 1; }
+	watchexec --restart --watch src --watch Cargo.toml --exts rs,toml -- $(CARGO) run -- $(ARGS)
+
+# Patch saved changes into the running app without restarting it (Dioxus' subsecond, which GPUI
+# supports). Changes to a struct's fields, or to main, still need a restart.
+hot:
+	@command -v dx > /dev/null || { echo "make hot needs the Dioxus CLI: cargo install --locked dioxus-cli"; exit 1; }
+	dx serve --hot-patch --features hot-reload --args "$(ARGS)"
 
 test:
 	$(CARGO) test --locked
@@ -49,15 +61,6 @@ check-version:
 	scripts/check-version.sh
 
 check: fmt-check lint test validate check-version
-
-# The whiteboard's page is built from whiteboard/ and committed in data/whiteboard, so that building
-# the app doesn't need Node. Rebuild it after changing whiteboard/; CI checks that it matches.
-whiteboard:
-	cd whiteboard && npm ci --no-audit --no-fund && npm run build
-
-whiteboard-check: whiteboard
-	@git diff --quiet -- data/whiteboard && test -z "$$(git ls-files --others --exclude-standard data/whiteboard)" \
-		|| { echo "data/whiteboard is out of date: run make whiteboard and commit it"; git status --short data/whiteboard; exit 1; }
 
 install: release
 	install -Dm755 target/release/$(BIN) $(BINDIR)/$(BIN)

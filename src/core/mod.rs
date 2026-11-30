@@ -1,28 +1,41 @@
-//! UI-independent logic: git access, diff parsing, review state, feedback
-//! generation, and the review queue the app shares with the MCP server.
+//! UI-independent logic: the coding agents on the machine and the sessions
+//! with them, plus git access, diff parsing and review state for reviewing
+//! their work.
 
+pub mod agent;
+pub mod chat;
+
+// Git access, diffs and review state for the review views, which are being
+// rebuilt on GPUI; nothing uses them until then.
+#[allow(dead_code)]
 pub mod align;
+#[allow(dead_code)]
 pub mod changes;
+#[allow(dead_code)]
 pub mod diff;
-pub mod feedback;
+#[allow(dead_code)]
 pub mod git;
+#[allow(dead_code)]
 pub mod hash;
-pub mod mcp;
-pub mod queue;
+#[allow(dead_code)]
 pub mod review;
-pub mod skill;
+#[allow(dead_code)]
 pub mod split;
+#[allow(dead_code)]
 pub mod store;
+#[allow(dead_code)]
 pub mod update;
-pub mod wait;
+#[allow(dead_code)]
 pub mod watcher;
 
 /// Current time as Unix milliseconds.
+#[allow(dead_code)]
 pub fn now_millis() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
 /// Current time as Unix seconds.
+#[allow(dead_code)]
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -1,5 +1,5 @@
 //! Watches a repository and reports when its changes may need refreshing,
-//! and watches the review queue for the agent's progress and requests.
+//! and watches a directory's files.
 //!
 //! Only directories git cares about are watched (one inotify watch each), so
 //! large ignored trees such as `node_modules` or `target` cost nothing.

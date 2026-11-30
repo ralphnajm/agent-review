@@ -1,12 +1,12 @@
 # Agent Review
 
-Native GTK 4 / libadwaita app (Rust) for reviewing the versions coding agents ask the user to review: a commit and the product running from it. See README.md.
+Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CLIs installed on the machine: it detects them, runs them and lets the user chat with them and review their work. See README.md.
 
 ## Commands
 
 - `make check`: fmt check, clippy `-D warnings` (pedantic), tests, desktop/AppStream validation. Run before finishing any change.
-- `cargo run -- <repo path>`: run against a repository.
-- `make whiteboard`: rebuild the whiteboard's page (Excalidraw, in `whiteboard/`) into `data/whiteboard`, which the app embeds. It's committed built so the app builds without Node: after changing `whiteboard/`, run it and commit the result. CI fails when they differ.
+- `cargo run -- <project path>`: run in a project.
+- `make dev ARGS=<project path>`: rebuild and restart on every saved change (needs `watchexec`). `make hot ARGS=…` hot-patches changes into the running app instead (needs `dx`, the Dioxus CLI).
 - If the build dependencies live in a toolbox, run commands through `toolbox run -c <toolbox> …`.
 
 ## Changelog and releases
@@ -20,14 +20,12 @@ Describe every user-facing change in `CHANGELOG.md` under `## [Unreleased]` (`Ad
 
 A version with a pre-release suffix (`1.0.0-alpha.1`) is published as a GitHub pre-release, which the install script skips and Check for Updates only offers on its Pre-releases channel; give its AppStream `<release>` `type="development"`.
 
-The agent skill in `skills/agent-review/SKILL.md` (installed with `npx skills add ralphnajm/agent-review`) describes the review workflow for agents: keep it in step with the MCP tools and their instructions in `src/core/mcp.rs`. The app builds it in (`src/core/skill.rs`) to install it from the main menu and update it where installed.
-
 ## Conventions
 
-- Keep `src/core/` free of GTK so it stays unit-testable; UI code goes in `src/ui/`.
-- Feedback reaches the agent only through the MCP server (`agent-review --mcp`, `src/core/mcp.rs`), which the agent pulls from, after `agent-review --wait` (`src/core/wait.rs`) tells it a review was posted if it runs that in the background: no terminal launching or agent-specific integration. Keep user-facing text agent-neutral.
-- The app and the MCP server share the review queue on disk (`src/core/queue.rs`). Keep one writer per file: the app writes posted reviews and approvals, the server writes progress (replies included) and review requests; `--wait` only reads.
+- Keep `src/core/` free of GPUI so it stays unit-testable; UI code goes in `src/ui/`.
+- Agents are driven through their structured stdin/stdout protocol (Claude Code: `claude -p` with stream-json), never by scraping a terminal. Each agent is a `Protocol` in `src/core/agent/` translating to the agent-neutral `Event`s the UI shows; the UI never sees agent-specific JSON. Keep user-facing text agent-neutral except where it names the agent.
+- Use the user's installed agent CLIs with their own login and settings; don't bundle an agent or call model APIs directly.
 - Git is accessed through the `git` CLI with `--no-optional-locks` so refreshes never touch the index (which would retrigger the watcher).
 - Review state is stored under XDG data dirs, never in the reviewed repository.
-- Target GTK 4.14 / libadwaita 1.5 / GtkSourceView 5.12 / WebKitGTK 2.44 (Ubuntu 24.04); don't enable newer feature flags.
-- The UI follows a compact, flat style: one top bar with review state and actions on the right, file panel on the left, comments inline in the diff.
+- Target Linux, macOS and Windows: no platform-specific code outside `cfg` blocks with a fallback. `gpui` and `gpui_platform` are pinned to the exact `gpui-pre` version `gpui-component` needs; upgrade them together.
+- The UI follows a compact, flat style: one top bar (the window's title bar) with state and actions on the right; build on gpui-component's widgets and theme colors rather than hard-coded colors.

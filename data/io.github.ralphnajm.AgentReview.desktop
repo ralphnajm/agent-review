@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=Agent Review
-GenericName=Code Review
-Comment=Review the changes coding agents make and hand your feedback back to them
-Exec=agent-review %F
+GenericName=Coding Agents
+Comment=Work with the coding agents on your machine and review their work
+Exec=agent-review %f
 Icon=io.github.ralphnajm.AgentReview
 Terminal=false
-Categories=Development;RevisionControl;GTK;
-Keywords=git;diff;review;agent;ai;code;changes;
+Categories=Development;
+Keywords=agent;ai;claude;chat;code;review;git;
 StartupNotify=true
 DBusActivatable=false

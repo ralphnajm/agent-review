@@ -44,8 +44,6 @@ pub struct Settings {
     pub show_sidebar: bool,
     pub sidebar_width: i32,
     pub window: WindowGeometry,
-    /// Skills folders, other than the usual ones, the user installed the agent skill in.
-    pub skill_folders: Vec<PathBuf>,
     /// The releases Check for Updates offers; `None` until the user picks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<Channel>,
@@ -60,7 +58,6 @@ impl Default for Settings {
             show_sidebar: true,
             sidebar_width: 320,
             window: WindowGeometry::default(),
-            skill_folders: Vec::new(),
             channel: None,
         }
     }
@@ -125,12 +122,6 @@ fn reviews_dir(path: &Path) -> PathBuf {
     data_dir().join("reviews").join("commits").join(key)
 }
 
-/// Where the reviews posted for the repository at `root` are queued.
-pub fn queue_dir(root: &Path) -> PathBuf {
-    let key = hash::hex(root.as_os_str().as_encoded_bytes());
-    data_dir().join("queue").join(key)
-}
-
 /// Where the product view keeps cookies and other website data, so logins
 /// to the products under review last.
 pub fn web_data_dir() -> PathBuf {
@@ -159,7 +150,7 @@ fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
     std::env::var_os(variable)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(fallback))
+        .unwrap_or_else(|| std::env::var_os("HOME").map_or_default(PathBuf::from).join(fallback))
 }
 
 pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {

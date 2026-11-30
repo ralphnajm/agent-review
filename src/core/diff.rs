@@ -163,7 +163,7 @@ impl FileDiff {
     /// else only those in the diff.
     pub fn sides<'a, S: AsRef<str>>(&'a self, new_side: Option<&'a [S]>) -> [Vec<(u32, &'a str)>; 2] {
         let (mut old, mut new) = (Vec::new(), Vec::new());
-        let gaps = new_side.map(|lines| self.gaps(u32::try_from(lines.len()).ok())).unwrap_or_default();
+        let gaps = new_side.map_or_default(|lines| self.gaps(u32::try_from(lines.len()).ok()));
         // The unchanged lines left out before hunk `before`, read from the new side.
         let unchanged = |old: &mut Vec<(u32, &'a str)>, before: usize| {
             let (Some(gap), Some(lines)) = (gaps.iter().find(|g| g.before == before), new_side) else { return };

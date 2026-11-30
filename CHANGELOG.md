@@ -5,6 +5,27 @@ All notable changes to Agent Review are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each version's section becomes the
 notes of its GitHub release.
 
+## [Unreleased]
+
+Agent Review changes direction: instead of a review tool beside your coding agent, it becomes the app you work with
+your agents in. It runs on GPUI, the UI framework of the Zed editor, instead of GTK, to look the same on Linux, macOS
+and Windows.
+
+### Added
+
+- Agent Review finds the coding agents installed on your machine (Claude Code for now) and opens on a chat: your first
+  message starts the agent in the project's folder, with your own login and settings.
+- The agent's replies stream in as it writes them, and each tool it uses shows in the conversation. When it asks to run
+  a tool your settings don't already allow, **Allow** or **Deny** it in place.
+
+### Removed
+
+- The review views (the code changes, the running product and the whiteboard), which are being rebuilt for the new
+  app, and Posted Reviews.
+- The MCP server (`agent-review --mcp`), `agent-review --wait` and the agent skill: Agent Review now runs the agent
+  itself.
+- Check for Updates, until the new app has a menu.
+
 ## [1.0.0-alpha.9] - 2026-11-17
 
 A pre-release: Check for Updates offers it on the **Pre-releases** channel.
