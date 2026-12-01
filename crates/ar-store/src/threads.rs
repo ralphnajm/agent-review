@@ -231,9 +231,27 @@ pub struct ThreadStore {
 }
 
 /// The current versions of the index, of thread logs and of their queues.
+/// A message being written and not sent yet: its text (with its `@path`
+/// chips as written), the files attached, and its images as files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Draft {
+    pub version: u64,
+    pub text: String,
+    pub attachments: Vec<PathBuf>,
+    pub images: Vec<PathBuf>,
+}
+
+impl Draft {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.attachments.is_empty() && self.images.is_empty()
+    }
+}
+
 const INDEX_VERSION: u64 = 1;
 const LOG_VERSION: u64 = 1;
 const QUEUE_VERSION: u64 = 1;
+const DRAFT_VERSION: u64 = 1;
 
 /// A thread's waiting messages on disk.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -371,6 +389,32 @@ impl ThreadStore {
         }
         let json = serde_json::to_vec(&QueueFile { version: QUEUE_VERSION, items }).map_err(std::io::Error::other)?;
         durable::write_atomic(&path, &json)
+    }
+
+    /// The message being written in the thread `id`, or in a new thread of
+    /// the project when `id` is `None`; none when there's no file or it can't be read.
+    pub fn draft(&self, project: &Path, id: Option<&str>) -> Option<Draft> {
+        let draft = durable::read_versioned::<Draft>(&self.draft_file(project, id), &[]).or_default();
+        (!draft.is_empty()).then_some(draft)
+    }
+
+    /// Saves the message being written; an empty one removes the file.
+    pub fn save_draft(&self, project: &Path, id: Option<&str>, draft: &Draft) -> std::io::Result<()> {
+        let path = self.draft_file(project, id);
+        if draft.is_empty() {
+            return match std::fs::remove_file(&path) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            };
+        }
+        let json =
+            serde_json::to_vec(&Draft { version: DRAFT_VERSION, ..draft.clone() }).map_err(std::io::Error::other)?;
+        durable::write_atomic(&path, &json)
+    }
+
+    fn draft_file(&self, project: &Path, id: Option<&str>) -> PathBuf {
+        let name = id.map_or_else(|| "new".to_owned(), safe_id);
+        self.project_dir(project).join(format!("{name}.draft.json"))
     }
 
     fn queue_file(&self, project: &Path, id: &str) -> PathBuf {
@@ -662,5 +706,22 @@ mod tests {
                 .flatten()
                 .any(|e| e.file_name().to_string_lossy().contains("unreadable"))
         );
+    }
+
+    #[test]
+    fn drafts_are_kept_per_thread_and_removed_when_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path().to_path_buf());
+        let project = Path::new("/work/demo");
+        let draft =
+            Draft { text: "look at @src/main.rs".into(), images: vec!["/tmp/a.png".into()], ..Draft::default() };
+        store.save_draft(project, Some("t1"), &draft).unwrap();
+        store.save_draft(project, None, &Draft { text: "new".into(), ..Draft::default() }).unwrap();
+        let read = store.draft(project, Some("t1")).unwrap();
+        assert_eq!((read.text.as_str(), read.images.len()), ("look at @src/main.rs", 1));
+        assert_eq!(store.draft(project, None).map(|draft| draft.text), Some("new".into()));
+        store.save_draft(project, Some("t1"), &Draft::default()).unwrap();
+        assert!(store.draft(project, Some("t1")).is_none());
+        assert!(store.draft(project, Some("t2")).is_none());
     }
 }

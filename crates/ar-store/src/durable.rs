@@ -107,6 +107,79 @@ pub fn append_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
     file.sync_data()
 }
 
+/// Writes a file's latest contents in the background, once changes settle:
+/// each [`Debounced::save`] replaces what's waiting, and the file is written
+/// `debounce` after the last one. What's waiting is written before the
+/// writer stops, and [`Debounced::flush`] writes it at once.
+#[derive(Debug)]
+pub struct Debounced {
+    sender: std::sync::mpsc::Sender<Write>,
+}
+
+#[derive(Debug)]
+enum Write {
+    Save(Vec<u8>),
+    Flush(std::sync::mpsc::Sender<std::io::Result<()>>),
+}
+
+impl Debounced {
+    pub fn start(path: PathBuf, debounce: std::time::Duration) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel::<Write>();
+        let name = path.file_name().map_or_else(|| "writer".to_owned(), |name| name.to_string_lossy().into_owned());
+        let write = move |bytes: &[u8]| {
+            let written = write_atomic(&path, bytes);
+            if let Err(err) = &written {
+                tracing::error!("Couldn't save {}: {err}", path.display());
+            }
+            written
+        };
+        let spawned = std::thread::Builder::new().name(name).spawn(move || {
+            let mut waiting: Option<Vec<u8>> = None;
+            loop {
+                let next = if waiting.is_some() {
+                    receiver.recv_timeout(debounce)
+                } else {
+                    receiver.recv().map_err(Into::into)
+                };
+                match next {
+                    Ok(Write::Save(bytes)) => waiting = Some(bytes),
+                    Ok(Write::Flush(done)) => {
+                        let written = waiting.take().map_or(Ok(()), |bytes| write(&bytes));
+                        let _ = done.send(written);
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(bytes) = waiting.take() {
+                            let _ = write(&bytes);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        if let Some(bytes) = waiting.take() {
+                            let _ = write(&bytes);
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+        if let Err(err) = spawned {
+            tracing::error!("Couldn't start a writer: {err}");
+        }
+        Self { sender }
+    }
+
+    /// Saves `bytes` once changes settle.
+    pub fn save(&self, bytes: Vec<u8>) {
+        let _ = self.sender.send(Write::Save(bytes));
+    }
+
+    /// Writes what's waiting now.
+    pub fn flush(&self) -> std::io::Result<()> {
+        let (done, wait) = std::sync::mpsc::channel();
+        self.sender.send(Write::Flush(done)).map_err(std::io::Error::other)?;
+        wait.recv().map_err(std::io::Error::other)?
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
@@ -161,5 +234,20 @@ mod tests {
         write_atomic(&path, b"4\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "4\n");
         assert!(!dir.path().join("nested/log.jsonl.tmp").exists());
+    }
+
+    #[test]
+    fn debounced_writes_the_last_save_once_settled_and_on_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let writer = Debounced::start(path.clone(), std::time::Duration::from_millis(30));
+        writer.save(b"1".to_vec());
+        writer.save(b"2".to_vec());
+        assert!(!path.exists());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(std::fs::read(&path).unwrap(), b"2");
+        writer.save(b"3".to_vec());
+        writer.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"3");
     }
 }

@@ -262,7 +262,7 @@ pub enum ToolKind {
 }
 
 /// A model the agent can switch to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
     /// What the agent calls it when switching.
     pub id: String,
