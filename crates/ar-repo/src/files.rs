@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 
 use crate::changes::{ChangeKind, ChangedFile};
 use crate::diff::{FileDiff, MAX_TEXT_BYTES};
-use crate::git::{self, EMPTY_TREE, Repo};
+use crate::git::{self, Commit, EMPTY_TREE, Repo};
 
 /// Where a thread works.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +73,8 @@ pub struct Changes {
     pub base: String,
     pub files: Vec<FileChange>,
     diffs: HashMap<String, FileDiff>,
+    /// The commits made since the base branch, newest first; none when on it.
+    pub commits: Vec<Commit>,
 }
 
 impl Changes {
@@ -84,6 +86,9 @@ impl Changes {
         self.files.iter().find(|file| file.path == path).map(|file| file.kind)
     }
 }
+
+/// The most commits since the base branch the changes list.
+const MAX_COMMITS: usize = 100;
 
 /// What changed in `info`'s repository: since the merge-base with the base
 /// branch when on another branch, else since `HEAD`. Empty outside a repository.
@@ -101,6 +106,7 @@ pub fn changes(info: &WorkspaceInfo) -> Result<Changes> {
         (_, None) => (EMPTY_TREE.to_owned(), "HEAD".to_owned()),
     };
     let snapshot = repo.snapshot_since(&base)?;
+    let commits = if label == "HEAD" { Vec::new() } else { repo.commits_since(&base, MAX_COMMITS).unwrap_or_default() };
     let files = snapshot
         .files
         .iter()
@@ -114,7 +120,7 @@ pub fn changes(info: &WorkspaceInfo) -> Result<Changes> {
             }
         })
         .collect();
-    Ok(Changes { base: label, files, diffs: snapshot.diffs })
+    Ok(Changes { base: label, files, diffs: snapshot.diffs, commits })
 }
 
 /// An entry of a folder.

@@ -2,6 +2,7 @@
 
 mod assets;
 mod automations;
+mod avatar;
 mod board;
 mod bot_panel;
 mod bots;

@@ -751,7 +751,7 @@ impl ThreadRunner {
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
         let sent = session.send(&message.text, &attachments);
         let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
-        self.transcript.push_user(message.text, labels, message.images);
+        self.transcript.push_user(message.text, labels, message.images, message.origin);
         let mut changed = self.transcript.items.len() - 1;
         match sent {
             Ok(()) => cx.emit(ThreadEvent::Running),

@@ -2,6 +2,8 @@
 //! blockers, threads, outcome and activity, with the one action that moves
 //! it on (Start, Done or Approve).
 
+use std::path::Path;
+
 use gpui::{
     AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
@@ -317,7 +319,7 @@ impl WorkspaceView {
                     .ghost()
                     .small()
                     .selected(current)
-                    .when_some(assignee_mark(&assignee), |this, _| this)
+                    .when_some(assignee_mark(&assignee, task.project.as_deref(), cx), |this, _| this)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !current {
                             this.task_op(Op::Assign { id, assignee: assignee.clone() }, cx);
@@ -433,7 +435,9 @@ impl WorkspaceView {
                     .into_any_element()
             })
             .collect();
-        let activity: Vec<AnyElement> = history.iter().rev().map(|entry| render_entry(entry, cx)).collect();
+        let project = task.project.clone();
+        let activity: Vec<AnyElement> =
+            history.iter().rev().map(|entry| render_entry(entry, project.as_deref(), cx)).collect();
 
         let field = |label: &'static str, value: AnyElement| {
             h_flex()
@@ -605,11 +609,12 @@ pub fn describe(change: &Change) -> String {
     }
 }
 
-fn render_entry(entry: &Entry, cx: &App) -> AnyElement {
+fn render_entry(entry: &Entry, project: Option<&Path>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let line = h_flex()
         .gap_1p5()
         .text_color(theme.muted_foreground)
+        .child(crate::ui::avatar::actor_mark(&entry.actor, project, IconSize::Md, cx))
         .child(div().text_color(theme.foreground).child(SharedString::from(actor_label(&entry.actor))))
         .child(SharedString::from(describe(&entry.change)))
         .child(div().flex_1())

@@ -218,10 +218,12 @@ fn priority_icon(priority: Priority, cx: &App) -> Option<(IconName, gpui::Hsla)>
 }
 
 /// Who a task is for, as a mark: the agent's logo, a bot, or the user.
-pub fn assignee_mark(assignee: &Assignee) -> Option<AnyElement> {
+pub fn assignee_mark(assignee: &Assignee, project: Option<&Path>, cx: &App) -> Option<AnyElement> {
     match assignee {
         Assignee::Unassigned => None,
-        Assignee::Operator => Some(icon(IconName::User, IconSize::Sm).into_any_element()),
+        Assignee::Operator => {
+            Some(crate::ui::avatar::avatar(crate::ui::avatar::operator(project, cx).as_ref(), IconSize::Md, cx))
+        }
         Assignee::Bot { .. } => Some(icon(IconName::Bot, IconSize::Sm).into_any_element()),
         Assignee::Agent { kind, .. } => Some(agent_icon(*kind).size(IconSize::Sm.px()).into_any_element()),
     }
@@ -604,7 +606,7 @@ impl WorkspaceView {
                             })),
                     ),
             )
-            .children(assignee_mark(&task.assignee))
+            .children(assignee_mark(&task.assignee, task.project.as_deref(), cx))
             .context_menu(self.task_context_menu(id, cx))
             .into_any_element()
     }
@@ -1128,7 +1130,7 @@ impl WorkspaceView {
                         )
                     })
                     .children(
-                        assignee_mark(&task.assignee)
+                        assignee_mark(&task.assignee, task.project.as_deref(), cx)
                             .map(|mark| div().flex_none().text_color(theme.muted_foreground).child(mark)),
                     ),
             )
@@ -1253,7 +1255,7 @@ impl WorkspaceView {
                     .flex_none()
                     .gap_1p5()
                     .text_color(theme.muted_foreground)
-                    .children(assignee_mark(&task.assignee))
+                    .children(assignee_mark(&task.assignee, task.project.as_deref(), cx))
                     .child(div().truncate().child(SharedString::from(assignee_label(&task.assignee)))),
             )
             .child(

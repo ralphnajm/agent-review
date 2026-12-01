@@ -36,10 +36,11 @@ pub struct Queued {
 }
 
 /// Who a message is from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     /// The user typed it.
+    #[default]
     User,
     /// The user's answer to the agent's request for a review.
     Review,
@@ -49,6 +50,13 @@ pub enum Origin {
     Worker,
     /// Agent Hub itself, such as asking a bot to save its memory.
     App,
+}
+
+impl Origin {
+    /// Whether the user wrote it: typed it, or answered a review.
+    pub fn is_user(self) -> bool {
+        matches!(self, Self::User | Self::Review)
+    }
 }
 
 /// What the caller does for the delivery, in order.

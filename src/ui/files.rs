@@ -260,13 +260,17 @@ pub struct FilesPanel {
     answer_input: Option<Entity<TextareaState>>,
     subscription: Subscription,
     subscriptions: Vec<Subscription>,
+    /// The commits since the base branch's authors, by commit, as they resolve,
+    /// and the commits they were looked up for.
+    authors: HashMap<String, ar_profiles::Profile>,
+    authors_of: Vec<String>,
 }
 
 impl FilesPanel {
     pub fn new(folder: Entity<Folder>, project: PathBuf, reviews: Entity<Reviews>, cx: &mut Context<Self>) -> Self {
         let subscription = Self::follow(&folder, cx);
         let observing = cx.observe(&reviews, |_, _, cx| cx.notify());
-        Self {
+        let mut this = Self {
             folder,
             project,
             reviews,
@@ -280,13 +284,18 @@ impl FilesPanel {
             answer_input: None,
             subscription,
             subscriptions: vec![observing],
-        }
+            authors: HashMap::new(),
+            authors_of: Vec::new(),
+        };
+        this.look_up_authors(cx);
+        this
     }
 
     fn follow(folder: &Entity<Folder>, cx: &mut Context<Self>) -> Subscription {
         cx.observe(folder, |this, _, cx| {
             // Files changed: read the folders and the open file again.
             this.listings.clear();
+            this.look_up_authors(cx);
             if let Some(open) = &this.open {
                 let (path, line, place) = (open.path.clone(), open.line, open.place);
                 let requested = open.requested.clone();
@@ -527,10 +536,88 @@ impl FilesPanel {
         }
     }
 
+    /// Finds who made the commits since the base branch: their GitHub
+    /// pictures and names, in the background, initials until then.
+    fn look_up_authors(&mut self, cx: &mut Context<Self>) {
+        let commits = self.folder.read(cx).changes.commits.clone();
+        let shas: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+        if shas == self.authors_of {
+            return;
+        }
+        self.authors_of.clone_from(&shas);
+        let Some(profiles) = crate::ui::avatar::profiles(cx) else { return };
+        let authors: Vec<ar_profiles::CommitAuthor> = commits
+            .iter()
+            .map(|commit| ar_profiles::CommitAuthor {
+                sha: commit.id.clone(),
+                name: commit.author.clone(),
+                email: commit.email.clone(),
+            })
+            .collect();
+        let lookup = profiles.resolve_authors(&self.project, &authors);
+        self.authors = shas.iter().cloned().zip(lookup.initial).collect();
+        let updates = lookup.updates;
+        cx.spawn(async move |this, cx| {
+            while let Ok(resolved) = updates.recv().await {
+                let shas = shas.clone();
+                let current = this.update(cx, |this, cx| {
+                    if this.authors_of != shas {
+                        return false;
+                    }
+                    this.authors = shas.into_iter().zip(resolved).collect();
+                    cx.notify();
+                    true
+                });
+                if !current.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The commits since the base branch, each with its author's face.
+    fn render_commits(&self, cx: &App) -> Option<gpui::AnyElement> {
+        let theme = cx.theme();
+        let commits = &self.folder.read(cx).changes.commits;
+        if commits.is_empty() {
+            return None;
+        }
+        let rows = commits.iter().map(|commit| {
+            let author = self.authors.get(&commit.id);
+            let name = author.map_or_else(|| commit.author.clone(), |profile| profile.name.clone());
+            h_flex()
+                .px_2()
+                .h_8()
+                .gap_2()
+                .child(crate::ui::avatar::avatar(author, IconSize::Md, cx))
+                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(commit.subject.clone())))
+                .child(
+                    div()
+                        .flex_none()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(format!("{name} · {}", commit.short_id()))),
+                )
+        });
+        Some(
+            v_flex()
+                .gap_0p5()
+                .child(
+                    div()
+                        .px_2()
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(format!("Commits ({})", commits.len()))),
+                )
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
     fn render_changes(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let changes = self.folder.read(cx).changes.clone();
-        if changes.files.is_empty() {
+        if changes.files.is_empty() && changes.commits.is_empty() {
             let branch = self.folder.read(cx).info.branch.clone();
             let hint = "Files the agent edits in this workspace show up here.";
             return empty_state(IconName::GitCompareArrows, "No changes", hint, branch, cx).into_any_element();
@@ -569,7 +656,15 @@ impl FilesPanel {
             .size_full()
             .gap_1()
             .child(div().px_2().text_color(theme.muted_foreground).child(SharedString::from(base)))
-            .child(v_flex().id("changes").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .child(
+                v_flex()
+                    .id("changes")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows)
+                    .children(self.render_commits(cx).map(|commits| div().pt_3().child(commits))),
+            )
             .into_any_element()
     }
 

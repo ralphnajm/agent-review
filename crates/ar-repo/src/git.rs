@@ -20,13 +20,14 @@ const DIFF_ARGS: [&str; 7] =
     ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /// The fields `git show` prints for a commit, in the order [`parse_commit`] reads them.
-const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%at%x1f%s%x1f%b";
+const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
 
 /// A commit, with its full message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
     pub id: String,
     pub author: String,
+    pub email: String,
     /// Unix seconds.
     pub time: i64,
     pub subject: String,
@@ -233,6 +234,14 @@ impl Repo {
         Ok(output.split(|b| *b == 0).filter_map(parse_commit).collect())
     }
 
+    /// The commits on `HEAD` since `base`, newest first, at most `limit`.
+    pub fn commits_since(&self, base: &str, limit: usize) -> Result<Vec<Commit>> {
+        let limit = format!("--max-count={limit}");
+        let range = format!("{base}..HEAD");
+        let output = self.run(&["log", "-z", &limit, COMMIT_FORMAT, &range])?;
+        Ok(output.split(|b| *b == 0).filter_map(parse_commit).collect())
+    }
+
     /// The changes from commit `base` to commit `id`.
     pub fn range_snapshot(&self, base: &str, id: &str) -> Result<Snapshot> {
         check_id(base)?;
@@ -397,13 +406,14 @@ fn parse_diffs(output: &[u8]) -> HashMap<String, FileDiff> {
 /// Parses a commit `git show` or `git log` printed in [`COMMIT_FORMAT`].
 fn parse_commit(output: &[u8]) -> Option<Commit> {
     let record = String::from_utf8_lossy(output);
-    let mut fields = record.trim_start_matches('\n').splitn(5, '\x1f');
+    let mut fields = record.trim_start_matches('\n').splitn(6, '\x1f');
     let id = fields.next().filter(|id| !id.is_empty())?.trim().to_owned();
     let author = fields.next()?.to_owned();
+    let email = fields.next()?.to_owned();
     let time = fields.next()?.parse().unwrap_or(0);
     let subject = fields.next()?.to_owned();
     let body = fields.next().unwrap_or_default().trim().to_owned();
-    Some(Commit { id, author, time, subject, body })
+    Some(Commit { id, author, email, time, subject, body })
 }
 
 #[cfg(test)]

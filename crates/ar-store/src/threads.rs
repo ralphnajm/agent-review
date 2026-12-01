@@ -619,7 +619,13 @@ mod tests {
 
     fn items() -> Vec<Item> {
         vec![
-            Item::User { text: "hi".into(), attachments: vec!["a.png".into()], images: vec![], rewind: None },
+            Item::User {
+                text: "hi".into(),
+                attachments: vec!["a.png".into()],
+                images: vec![],
+                rewind: None,
+                origin: ar_agents::delivery::Origin::User,
+            },
             Item::Agent { text: "Hello".into() },
             Item::Tool(Box::new(Tool {
                 id: "x".into(),
@@ -700,7 +706,13 @@ mod tests {
         assert_eq!(store.list(project), std::slice::from_ref(&old));
         assert_eq!(
             store.items(project, "t0"),
-            [Item::User { text: "hi".into(), attachments: vec![], images: vec![], rewind: None }]
+            [Item::User {
+                text: "hi".into(),
+                attachments: vec![],
+                images: vec![],
+                rewind: None,
+                origin: ar_agents::delivery::Origin::User
+            }]
         );
         assert!(!folder.join("t0.json").exists() && folder.join("t0.jsonl").exists());
 

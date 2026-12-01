@@ -392,7 +392,8 @@ impl WorkspaceView {
                     .child(div().flex_1().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when(working, |this| this.child(icon(IconName::Loader, IconSize::Sm).text_color(theme.primary)))
                     .children(
-                        assignee_mark(&task.assignee).map(|mark| div().text_color(theme.muted_foreground).child(mark)),
+                        assignee_mark(&task.assignee, task.project.as_deref(), cx)
+                            .map(|mark| div().text_color(theme.muted_foreground).child(mark)),
                     )
                     .into_any_element()
             })

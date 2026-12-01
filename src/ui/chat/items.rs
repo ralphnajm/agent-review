@@ -168,11 +168,32 @@ pub(super) fn render_item(
     let after = if crate::ui::settings::prefs(cx).compact() { 20. } else { 38. };
     let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().pt_1p5().pb(px(after)).text(Text::Base, cx);
     match item {
-        Item::User { text, attachments, images, .. } => row
+        Item::User { text, attachments, images, origin, .. } => row
             .child(
                 v_flex()
                     .items_end()
                     .gap_1p5()
+                    // Who it's from: the operator's name and face, or the app's, sending for them.
+                    .child({
+                        let header = h_flex().gap_2().text(Text::Sm, cx).text_color(theme.muted_foreground);
+                        if origin.is_user() {
+                            let operator = crate::ui::avatar::operator(Some(cwd), cx);
+                            let name =
+                                operator.as_ref().map_or_else(|| "You".to_owned(), |profile| profile.name.clone());
+                            header.child(SharedString::from(name)).child(crate::ui::avatar::avatar(
+                                operator.as_ref(),
+                                IconSize::Lg,
+                                cx,
+                            ))
+                        } else {
+                            header.child("Agent Hub").child(crate::ui::avatar::actor_mark(
+                                &ar_tasks::Actor::App,
+                                Some(cwd),
+                                IconSize::Lg,
+                                cx,
+                            ))
+                        }
+                    })
                     .when(!attachments.is_empty(), |this| {
                         this.child(h_flex().flex_wrap().justify_end().gap_1p5().children(attachments.iter().map(
                             |label| {

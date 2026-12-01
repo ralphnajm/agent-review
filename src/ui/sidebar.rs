@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    img, prelude::FluentBuilder as _,
+    App, AppContext as _, Context, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -19,7 +19,6 @@ use crate::ui::sizes::{
     IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SIDEBAR_MAIN_MIN_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
     SIDEBAR_RESIZE_GRIP, SizeExt as _, Text,
 };
-use ar_profiles::{Avatar, Profile};
 use ar_store::ui_state::{SidebarGroup, SidebarState};
 
 pub(super) const DONE_PAGE_SIZE: usize = 32;
@@ -62,57 +61,6 @@ pub(super) fn matches_query(query: &str, fields: &[&str]) -> bool {
 
 pub(super) fn chevron(open: bool) -> IconName {
     if open { IconName::ChevronDown } else { IconName::ChevronRight }
-}
-
-/// The operator's avatar: their picture, or their initials on a color of the theme's.
-fn profile_avatar(profile: Option<&Profile>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let size = IconSize::Xl.px();
-    let (text, color_index) = match profile.map(|profile| &profile.avatar) {
-        Some(Avatar::Image(path)) => {
-            return img(path.clone()).size(size).rounded_full().flex_none().into_any_element();
-        }
-        Some(Avatar::Initials { text, color_index }) => (text.clone(), usize::from(*color_index)),
-        None => (String::new(), 0),
-    };
-    let palette = [
-        theme.chart_1,
-        theme.chart_2,
-        theme.chart_3,
-        theme.chart_4,
-        theme.chart_5,
-        theme.blue,
-        theme.cyan,
-        theme.green,
-        theme.magenta,
-        theme.red,
-        theme.yellow,
-        theme.primary,
-    ];
-    let (background, foreground) = if text.is_empty() {
-        (theme.sidebar_accent, theme.sidebar_accent_foreground)
-    } else {
-        (palette[color_index % palette.len()], theme.background)
-    };
-    div()
-        .size(size)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(background)
-        .text_color(foreground)
-        .text(Text::Xs, cx)
-        .font_weight(FontWeight::SEMIBOLD)
-        .map(|avatar| {
-            if text.is_empty() {
-                avatar.child(icon(IconName::CircleUser, IconSize::Md))
-            } else {
-                avatar.child(SharedString::from(text))
-            }
-        })
-        .into_any_element()
 }
 
 fn count_badge(count: usize, cx: &App) -> impl IntoElement {
@@ -257,7 +205,11 @@ impl WorkspaceView {
                     .p_0()
                     .accessibility_label(profile_name.clone())
                     .tooltip(profile_name)
-                    .child(profile_avatar(self.operator.as_ref().map(|(_, profile)| profile), cx))
+                    .child(crate::ui::avatar::avatar(
+                        self.operator.as_ref().map(|(_, profile)| profile),
+                        IconSize::Xl,
+                        cx,
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| this.open_app_settings(window, cx))),
             )
             .child(

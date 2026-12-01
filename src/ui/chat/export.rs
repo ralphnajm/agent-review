@@ -91,6 +91,7 @@ mod tests {
                 attachments: vec!["shot.png".into()],
                 images: vec![],
                 rewind: None,
+                origin: ar_agents::delivery::Origin::User,
             },
             Item::Agent { text: "Done.".into() },
             Item::Notice { text: "Stopped".into() },

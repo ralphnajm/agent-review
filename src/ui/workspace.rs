@@ -208,6 +208,9 @@ impl WorkspaceView {
             automation_form: None,
         };
         this.tasks_changed(cx);
+        // Who's who, for the faces the views show.
+        cx.default_global::<crate::ui::avatar::People>().profiles = Some(this.profiles.clone());
+        look_up_operators(&this.profiles, this.workspace.projects(), cx);
         this.ask_models(cx);
         this.listen(cx);
         this.resume_waiting(cx);
@@ -728,11 +731,13 @@ impl WorkspaceView {
         }
         let lookup = self.profiles.operator(project);
         let project = project.to_path_buf();
+        remember_operator(&project, &lookup.initial, cx);
         self.operator = Some((project.clone(), lookup.initial));
         let updates = lookup.updates;
         cx.spawn(async move |this, cx| {
             while let Ok(profile) = updates.recv().await {
                 let current = this.update(cx, |this, cx| {
+                    remember_operator(&project, &profile, cx);
                     let Some((of, shown)) = &mut this.operator else { return false };
                     if *of != project {
                         return false;
@@ -961,6 +966,29 @@ fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent
         .filter(|agent| agents::supported(agent.kind) && settings.agents.contains(&agent.kind))
         .cloned()
         .collect()
+}
+
+/// Keeps who the operator is in `project`, for every view that shows them.
+fn remember_operator(project: &Path, profile: &Profile, cx: &mut App) {
+    cx.default_global::<crate::ui::avatar::People>().operators.insert(project.to_path_buf(), profile.clone());
+    cx.refresh_windows();
+}
+
+/// Looks up who the operator is in each of `projects`, for the views that show them.
+fn look_up_operators(profiles: &Profiles, projects: &[PathBuf], cx: &mut Context<WorkspaceView>) {
+    for project in projects {
+        let lookup = profiles.operator(project);
+        remember_operator(project, &lookup.initial, cx);
+        let (updates, project) = (lookup.updates, project.clone());
+        cx.spawn(async move |this, cx| {
+            while let Ok(profile) = updates.recv().await {
+                if this.update(cx, |_, cx| remember_operator(&project, &profile, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
 }
 
 /// The shortcuts dialog.
