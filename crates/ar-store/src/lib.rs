@@ -1,8 +1,9 @@
 //! What the app keeps on disk, under the XDG base directories and never in
-//! the user's repositories: settings, each project's threads and the tool
-//! calls it always allows.
+//! the user's repositories: settings, each project's threads, the tool
+//! calls it always allows and the file versions the operator reviewed.
 
 pub mod durable;
 pub mod policy;
+pub mod reviewed;
 pub mod settings;
 pub mod threads;

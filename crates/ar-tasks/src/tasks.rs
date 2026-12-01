@@ -241,6 +241,23 @@ impl Tasks {
         self.tasks.values().find(|task| task.is_open() && task.threads.executing.as_ref() == Some(thread))
     }
 
+    /// The review that follows up on review `id`, if one does.
+    pub fn follow_up_of(&self, id: TaskId) -> Option<&Task> {
+        self.tasks.values().find(|task| matches!(&task.kind, TaskKind::Review(r) if r.previous == Some(id)))
+    }
+
+    /// The thread whose agent asked for review `id`, which gets the answer:
+    /// the thread attached to it, or else the one working on the task it reviews.
+    pub fn requester(&self, id: TaskId) -> Option<ThreadRef> {
+        let task = self.get(id)?;
+        if let Actor::Agent { thread } = &task.created_by {
+            return Some(thread.clone());
+        }
+        task.threads.attached.first().cloned().or_else(|| {
+            task.parent.and_then(|parent| self.get(parent)).and_then(|parent| parent.threads.executing.clone())
+        })
+    }
+
     /// The tasks `thread` is attached to for context.
     pub fn attached_to<'a>(&'a self, thread: &'a ThreadRef) -> impl Iterator<Item = &'a Task> {
         self.tasks.values().filter(move |task| task.threads.attached.contains(thread))
@@ -325,7 +342,7 @@ impl Run<'_> {
         }
     }
 
-    fn create(&mut self, new: NewTask) -> Result<(), Refused> {
+    fn create(&mut self, mut new: NewTask) -> Result<(), Refused> {
         let title = non_empty(&new.title, "A task needs a title")?;
         if let Some(parent) = new.parent {
             self.task(parent)?;
@@ -333,6 +350,7 @@ impl Run<'_> {
         for by in &new.blocked_by {
             self.task(*by)?;
         }
+        let previous = self.follow_up(&mut new)?;
         let id = TaskId(self.tasks.next);
         self.tasks.next += 1;
         let review = new.review.clone().unwrap_or_else(|| default_review(&self.actor, &new));
@@ -362,7 +380,45 @@ impl Run<'_> {
         self.applied.created = Some(id);
         self.record(id, Change::Created);
         self.block_if_waiting(id);
+        if !matches!(self.tasks.tasks[&id].kind, TaskKind::Review(_)) {
+            return Ok(());
+        }
+        // An unanswered review it follows up on is replaced by it.
+        if let Some(previous) = previous.filter(|previous| self.tasks.get(*previous).is_some_and(Task::is_open)) {
+            self.move_to(previous, Status::Cancelled, Some(Cause::FollowedUp { by: id }));
+        }
+        // The work it reviews waits for the answer.
+        if let Some(parent) = new.parent
+            && self.tasks.get(parent).is_some_and(|task| task.status == Status::InProgress)
+        {
+            self.move_to(parent, Status::InReview, Some(Cause::ReviewRequested { review: id }));
+        }
         Ok(())
+    }
+
+    /// Checks the review `new` follows up on, if any, and carries over its
+    /// open comments: those it was answered with when it asked for changes,
+    /// or those it carried itself when it wasn't answered. Returns it.
+    fn follow_up(&self, new: &mut NewTask) -> Result<Option<TaskId>, Refused> {
+        let TaskKind::Review(request) = &mut new.kind else { return Ok(None) };
+        let Some(previous) = request.previous else { return Ok(None) };
+        let task = self.task(previous)?;
+        let TaskKind::Review(before) = &task.kind else {
+            return Err(Refused::Invalid(format!("{previous} isn't a review")));
+        };
+        let open = match &before.answer {
+            Some(ReviewAnswer { verdict: Verdict::ChangesRequested, line_comments, .. }) => line_comments.clone(),
+            Some(_) => Vec::new(),
+            None => before.carried.clone(),
+        };
+        request.carried = open
+            .into_iter()
+            .map(|mut comment| {
+                comment.from.get_or_insert(previous);
+                comment
+            })
+            .collect();
+        Ok(Some(previous))
     }
 
     fn edit(&mut self, id: TaskId, edit: Edit) -> Result<(), Refused> {

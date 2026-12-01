@@ -16,8 +16,11 @@ use serde_json::{Value, json};
 
 use ar_agents::AgentKind;
 use ar_tasks::history::{Change as Changed, Entry};
+use ar_tasks::model::{ReviewItem, ReviewRequest};
 use ar_tasks::query::{AssigneeFilter, Filter};
-use ar_tasks::{Actor, Assignee, Edit, NewTask, Op, Priority, Review, Status, Task, TaskId, Tasks, ThreadRef};
+use ar_tasks::{
+    Actor, Assignee, Edit, NewTask, Op, Priority, Review, Status, Task, TaskId, TaskKind, Tasks, ThreadRef,
+};
 
 /// Who the tool server serves, for which tools it lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,9 +56,17 @@ impl ToolRole {
     }
 }
 
-const AGENT_TOOLS: [&str; 7] =
-    ["task_get", "task_list", "task_create", "task_update", "task_comment", "task_complete", "task_attach"];
-const BOT_TOOLS: [&str; 9] = [
+const AGENT_TOOLS: [&str; 8] = [
+    "task_get",
+    "task_list",
+    "task_create",
+    "task_update",
+    "task_comment",
+    "task_complete",
+    "task_attach",
+    "request_review",
+];
+const BOT_TOOLS: [&str; 10] = [
     "task_get",
     "task_list",
     "task_create",
@@ -65,6 +76,7 @@ const BOT_TOOLS: [&str; 9] = [
     "task_attach",
     "task_assign",
     "task_start",
+    "request_review",
 ];
 
 /// A task tool's call, read; `None` ids mean the caller's own task.
@@ -81,6 +93,8 @@ pub enum Call {
         id: Option<TaskId>,
         changes: Vec<Change>,
     },
+    /// Ask the operator to review work: a new review task.
+    Review(NewTask),
     /// Start work on the task in a new thread, or in `thread`.
     Start {
         id: TaskId,
@@ -226,8 +240,51 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             let outcome = args.text("outcome").context("outcome is missing")?.to_owned();
             Call::Change { id, changes: vec![Change::Complete(outcome)] }
         }
+        "request_review" => {
+            let request = ReviewRequest {
+                summary: args.text("summary").context("summary is missing")?.to_owned(),
+                items: review_items(arguments.get("items"))?,
+                previous: args.task("previous_review_id")?,
+                ..ReviewRequest::default()
+            };
+            Call::Review(NewTask {
+                title: args.text("title").context("title is missing")?.to_owned(),
+                kind: TaskKind::Review(request),
+                assignee: Assignee::Operator,
+                ready: true,
+                ..NewTask::default()
+            })
+        }
         other => bail!("Unknown tool {other}"),
     })
+}
+
+/// The items of a `request_review` call.
+fn review_items(items: Option<&Value>) -> Result<Vec<ReviewItem>> {
+    let Some(items) = items else { return Ok(Vec::new()) };
+    let items = items.as_array().context("items is a list")?;
+    items
+        .iter()
+        .map(|item| {
+            let args = Args(item);
+            let text = |key: &str| args.text(key).with_context(|| format!("an item's {key} is missing"));
+            Ok(match args.text("type").unwrap_or("file") {
+                kind @ ("file" | "diff") => ReviewItem::File {
+                    path: text("path")?.to_owned(),
+                    line: item.get("line").and_then(Value::as_u64).and_then(|line| u32::try_from(line).ok()),
+                    diff: kind == "diff",
+                    version: None,
+                },
+                "link" => ReviewItem::Link { url: text("url")?.to_owned() },
+                "text" => ReviewItem::Text { text: text("text")?.to_owned() },
+                "output" => ReviewItem::Output {
+                    command: text("command")?.to_owned(),
+                    output: item.get("output").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                },
+                other => bail!("{other} isn't an item type: use file, diff, link, text or output"),
+            })
+        })
+        .collect()
 }
 
 /// The arguments of a call.
@@ -388,6 +445,20 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry]) -> String {
     }
     if !task.purpose.trim().is_empty() {
         let _ = write!(text, "\n\n{}", task.purpose.trim());
+    }
+    if let TaskKind::Review(request) = &task.kind {
+        if let Some(previous) = request.previous {
+            let _ = write!(text, "\nFollow-up of review {previous}");
+        }
+        if !request.summary.trim().is_empty() {
+            let _ = write!(text, "\n\n{}", request.summary.trim());
+        }
+        for path in request.files() {
+            let _ = write!(text, "\nFile: {path}");
+        }
+        if let Some(answer) = &request.answer {
+            let _ = write!(text, "\n\n{}", ar_tasks::sync::answer_message(task.id, answer));
+        }
     }
     if let Some(outcome) = &task.outcome {
         let _ = write!(text, "\n\nOutcome: {outcome}");
@@ -564,6 +635,36 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             },
         }),
     ];
+    tools.push(json!({
+        "name": "request_review",
+        "description": "Asks the operator to review your work in Agent Hub. They see your summary and the items you list beside this conversation (files and diffs, opened at the line you give, links, text, command output) and answer Approve, or Request changes with comments on any line of the files, on whole files and on the review as a whole. It returns at once with the review's id: end your turn after calling it. The answer comes as your next message: \"Review t12: approved\", or \"Review t12: changes requested\" followed by each comment with its file and line. Once you've addressed requested changes, ask again with previous_review_id set to that review: the operator then sees what changed since and the comments still open. Use it when work the operator should look at is ready, before it goes further, rather than asking in your reply.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": id("What to review, in a few words."),
+                "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown)."),
+                "items": {
+                    "type": "array",
+                    "description": "What to look at, most important first.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": { "type": "string", "enum": ["file", "diff", "link", "text", "output"], "description": "file: a file of the folder you work in (with its changes highlighted, if it changed); diff: the same, opened on its changes; link: a URL; text: a note; output: a command and what it printed." },
+                            "path": id("For file and diff: the path, relative to the folder you work in."),
+                            "line": { "type": "integer", "minimum": 1, "description": "For file and diff: the line to open it at." },
+                            "url": id("For link."),
+                            "text": id("For text."),
+                            "command": id("For output: the command run."),
+                            "output": id("For output: what it printed."),
+                        },
+                        "required": ["type"],
+                    },
+                },
+                "previous_review_id": id("The review this one follows up on, such as t12, once you've addressed the changes it asked for."),
+            },
+            "required": ["title", "summary"],
+        },
+    }));
     if role == ToolRole::Bot {
         tools.push(json!({
             "name": "task_assign",
@@ -634,6 +735,30 @@ mod tests {
         );
         assert!(parse("task_create", &json!({"title": "x", "assignee": "gpt"})).is_err());
         assert!(parse("task_start", &json!({})).is_err());
+
+        let call = parse(
+            "request_review",
+            &json!({
+                "title": "Login fix",
+                "summary": "Fixed the redirect.",
+                "items": [{"type": "diff", "path": "src/login.rs", "line": 42}, {"type": "link", "url": "http://localhost:3000"}],
+                "previous_review_id": "t12",
+            }),
+        )
+        .unwrap();
+        let Call::Review(new) = call else { panic!("a review") };
+        assert_eq!(new.assignee, Assignee::Operator);
+        let TaskKind::Review(request) = new.kind else { panic!("a review") };
+        assert_eq!(request.previous, Some(TaskId(12)));
+        assert_eq!(
+            request.items,
+            [
+                ReviewItem::File { path: "src/login.rs".into(), line: Some(42), diff: true, version: None },
+                ReviewItem::Link { url: "http://localhost:3000".into() }
+            ]
+        );
+        assert!(parse("request_review", &json!({"title": "x"})).is_err());
+        assert!(parse("request_review", &json!({"title": "x", "summary": "y", "items": [{"type": "pdf"}]})).is_err());
     }
 
     #[test]

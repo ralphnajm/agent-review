@@ -251,8 +251,38 @@ pub struct ReviewRequest {
     /// finished task), rather than letting its work go on.
     #[serde(default)]
     pub completes_parent: bool,
+    /// The review this one follows up on, once its comments were addressed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<TaskId>,
+    /// The comments of the reviews before it, still open: shown on this
+    /// one until the operator resolves them or answers it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<LineComment>,
     #[serde(default)]
     pub answer: Option<ReviewAnswer>,
+}
+
+impl ReviewRequest {
+    /// The paths of its files, each once, in order.
+    pub fn files(&self) -> Vec<&str> {
+        let mut paths: Vec<&str> = Vec::new();
+        for item in &self.items {
+            if let ReviewItem::File { path, .. } = item
+                && !paths.contains(&path.as_str())
+            {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
+    /// The version of `path` it asked to be reviewed (its git blob id), if known.
+    pub fn version(&self, path: &str) -> Option<&str> {
+        self.items.iter().find_map(|item| match item {
+            ReviewItem::File { path: p, version, .. } if p == path => version.as_deref(),
+            _ => None,
+        })
+    }
 }
 
 /// Something a review asks to look at.
@@ -266,6 +296,10 @@ pub enum ReviewItem {
         line: Option<u32>,
         #[serde(default)]
         diff: bool,
+        /// The git blob id of the file when the review was asked, so later
+        /// reviews tell what changed since.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
     },
     Link {
         url: String,
@@ -298,15 +332,32 @@ pub enum Verdict {
     Chose(String),
 }
 
-/// A comment on a line of a file.
+/// A comment on a line of a file, or on the file as a whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineComment {
     pub path: String,
-    pub line: u32,
-    /// Whether it's on the old side of a diff.
+    /// The line, numbered in the file as it is (or, on the old side, as it
+    /// was); none for a comment on the whole file.
+    #[serde(default)]
+    pub line: Option<u32>,
+    /// Whether it's on the old side of a diff: a removed line.
     #[serde(default)]
     pub old_side: bool,
     pub text: String,
+    /// The review it was first made in, when it was carried over from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<TaskId>,
+}
+
+impl LineComment {
+    /// Where it is: `path:line`, `path (removed line n)`, or the path.
+    pub fn place(&self) -> String {
+        match (self.line, self.old_side) {
+            (Some(line), false) => format!("{}:{line}", self.path),
+            (Some(line), true) => format!("{} (removed line {line})", self.path),
+            (None, _) => self.path.clone(),
+        }
+    }
 }
 
 #[cfg(test)]

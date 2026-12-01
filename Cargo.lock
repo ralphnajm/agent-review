@@ -251,6 +251,7 @@ dependencies = [
  "notify 8.2.0",
  "serde",
  "serde_json",
+ "sha1_smol",
  "tempfile",
  "tracing",
 ]

@@ -40,6 +40,15 @@ pub fn hex(bytes: &[u8]) -> String {
     hasher.hex()
 }
 
+/// The id git gives `content` as a blob (`git hash-object`): the same
+/// version of a file has the same id wherever it is.
+pub fn git_blob(content: &[u8]) -> String {
+    let mut sha = sha1_smol::Sha1::new();
+    sha.update(format!("blob {}\0", content.len()).as_bytes());
+    sha.update(content);
+    sha.digest().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,5 +58,12 @@ mod tests {
         assert_eq!(hex(b""), "cbf29ce484222325");
         assert_eq!(hex(b"a"), "af63dc4c8601ec8c");
         assert_eq!(hex(b"foobar"), "85944171f73967e8");
+    }
+
+    #[test]
+    fn blob_ids_are_gits() {
+        // `printf 'hello\n' | git hash-object --stdin`
+        assert_eq!(git_blob(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+        assert_eq!(git_blob(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
     }
 }

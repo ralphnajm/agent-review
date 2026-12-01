@@ -215,6 +215,11 @@ pub fn tasks_dir() -> PathBuf {
     data_dir().join("tasks")
 }
 
+/// Where the operator's marks on reviewed file versions are kept.
+pub fn reviewed_dir() -> PathBuf {
+    data_dir().join("reviewed")
+}
+
 /// Where the projects' threads are kept.
 pub fn threads_dir() -> PathBuf {
     data_dir().join("threads")

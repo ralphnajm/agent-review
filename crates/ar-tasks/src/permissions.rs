@@ -71,7 +71,13 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
 /// Other tasks `op` names, which the role must be able to see too.
 fn referenced(op: &Op) -> Vec<TaskId> {
     match op {
-        Op::Create(new) => new.parent.into_iter().chain(new.blocked_by.iter().copied()).collect(),
+        Op::Create(new) => {
+            let previous = match &new.kind {
+                TaskKind::Review(request) => request.previous,
+                TaskKind::Work => None,
+            };
+            new.parent.into_iter().chain(new.blocked_by.iter().copied()).chain(previous).collect()
+        }
         Op::SetParent { parent, .. } => parent.iter().copied().collect(),
         Op::Block { by, .. } | Op::Unblock { by, .. } => vec![*by],
         _ => Vec::new(),

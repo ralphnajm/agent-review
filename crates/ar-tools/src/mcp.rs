@@ -35,6 +35,8 @@ pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
 pub enum Described {
     /// Shown elsewhere already (the plan has a card of its own).
     Hidden,
+    /// A request for review, shown as the review's card.
+    Review,
     /// A few words, and the file it's about, if any (`path` or `path:line`).
     Shown { title: &'static str, file: Option<String> },
 }
@@ -56,6 +58,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_attach" => shown("Linked a task", None),
         "task_assign" => shown("Assigned a task", None),
         "task_start" => shown("Started a task", None),
+        "request_review" => Some(Described::Review),
         "workspace_info" => shown("Looked at the workspace", None),
         "changed_files" => shown("Listed the changes", None),
         "file_diff" => shown("Read the changes to", path),

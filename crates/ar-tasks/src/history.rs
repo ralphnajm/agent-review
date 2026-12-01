@@ -86,4 +86,8 @@ pub enum Cause {
     Reviewed { review: TaskId },
     /// Work on it was completed.
     Completed,
+    /// Its agent asked for this review of its work.
+    ReviewRequested { review: TaskId },
+    /// A follow-up review replaced it before it was answered.
+    FollowedUp { by: TaskId },
 }

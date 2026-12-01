@@ -190,6 +190,40 @@ impl FileDiff {
         [old, new]
     }
 
+    /// The whole file with this diff's changes in place: every line of the
+    /// new side (`new_side`, see [`Self::matches_new_side`]), unchanged ones
+    /// as context, with the removed lines where they were. A deleted file
+    /// is its removed lines.
+    pub fn whole_file<S: AsRef<str>>(&self, new_side: &[S]) -> Vec<DiffLine> {
+        if self.is_binary {
+            return Vec::new();
+        }
+        if self.hunks.is_empty() || !self.matches_new_side(new_side) {
+            // No changes to the contents, or the file changed since: as it is.
+            return context_lines(new_side);
+        }
+        let gaps = self.gaps(u32::try_from(new_side.len()).ok());
+        let mut lines = Vec::new();
+        let unchanged = |lines: &mut Vec<DiffLine>, before: usize| {
+            let Some(gap) = gaps.iter().find(|g| g.before == before) else { return };
+            for offset in 0..gap.len {
+                let text = usize::try_from(gap.new_start + offset - 1).ok().and_then(|i| new_side.get(i));
+                lines.push(DiffLine {
+                    kind: LineKind::Context,
+                    old_no: Some(gap.old_start + offset),
+                    new_no: Some(gap.new_start + offset),
+                    text: text.map_or_default(|t| t.as_ref().to_owned()),
+                });
+            }
+        };
+        for (before, hunk) in self.hunks.iter().enumerate() {
+            unchanged(&mut lines, before);
+            lines.extend(hunk.lines.iter().cloned());
+        }
+        unchanged(&mut lines, self.hunks.len());
+        lines
+    }
+
     /// Index (into [`Self::lines`]) of a line by its number on one side.
     /// The old side only matches removed lines, the new side the others.
     pub fn locate(&self, old_side: bool, number: u32) -> Option<usize> {
@@ -273,6 +307,68 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
 
     files.extend(current.map(finish));
     files
+}
+
+/// Every line of `new_side` as unchanged.
+fn context_lines<S: AsRef<str>>(new_side: &[S]) -> Vec<DiffLine> {
+    (1..)
+        .zip(new_side)
+        .map(|(no, text)| DiffLine {
+            kind: LineKind::Context,
+            old_no: Some(no),
+            new_no: Some(no),
+            text: text.as_ref().to_owned(),
+        })
+        .collect()
+}
+
+/// The whole of `new` with what changed from `old` in place, as
+/// [`FileDiff::whole_file`] shows it: for comparing two versions of a file
+/// git doesn't have, such as the one last reviewed.
+pub fn between(old: &str, new: &str) -> Vec<DiffLine> {
+    let split = |text: &str| -> Vec<String> {
+        text.lines().map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned()).collect()
+    };
+    let (old, new) = (split(old), split(new));
+    let (mut o, mut n) = (0_usize, 0_usize);
+    let number = |i: usize| u32::try_from(i + 1).ok();
+    let mut lines = Vec::new();
+    for run in crate::align::runs(&old, &new) {
+        match run {
+            crate::align::Run::Keep(count) => {
+                for _ in 0..count {
+                    lines.push(DiffLine {
+                        kind: LineKind::Context,
+                        old_no: number(o),
+                        new_no: number(n),
+                        text: new[n].clone(),
+                    });
+                    (o, n) = (o + 1, n + 1);
+                }
+            }
+            crate::align::Run::Change { delete, insert } => {
+                for _ in 0..delete {
+                    lines.push(DiffLine {
+                        kind: LineKind::Removed,
+                        old_no: number(o),
+                        new_no: None,
+                        text: old[o].clone(),
+                    });
+                    o += 1;
+                }
+                for _ in 0..insert {
+                    lines.push(DiffLine {
+                        kind: LineKind::Added,
+                        old_no: None,
+                        new_no: number(n),
+                        text: new[n].clone(),
+                    });
+                    n += 1;
+                }
+            }
+        }
+    }
+    lines
 }
 
 /// Builds a diff showing the whole of a new, untracked file as added.
@@ -609,5 +705,29 @@ new mode 100755
         assert_eq!(diff.hunks[0].header, "@@ -0,0 +1,2 @@");
         assert!(untracked("blob", b"\x00\x01").is_binary);
         assert_eq!(untracked("empty", b"").hunks, Vec::new());
+    }
+
+    #[test]
+    fn shows_the_whole_file_with_its_changes_in_place() {
+        let text = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,2 +2,2 @@\n b\n-c\n+C\n";
+        let diff = &parse(text)[0];
+        let new = ["a", "b", "C", "d"];
+        let lines = diff.whole_file(&new);
+        let shown: Vec<String> = lines.iter().map(DiffLine::prefixed).collect();
+        assert_eq!(shown, [" a", " b", "-c", "+C", " d"]);
+        assert_eq!(lines[4].new_no, Some(4));
+        assert_eq!(lines[4].old_no, Some(4));
+        // A file that changed since the diff shows as it is.
+        let shown: Vec<String> = diff.whole_file(&["x"]).iter().map(DiffLine::prefixed).collect();
+        assert_eq!(shown, [" x"]);
+    }
+
+    #[test]
+    fn compares_two_versions() {
+        let lines = between("a\nb\nc\n", "a\nB\nc\nd\n");
+        let shown: Vec<String> = lines.iter().map(DiffLine::prefixed).collect();
+        assert_eq!(shown, [" a", "-b", "+B", " c", "+d"]);
+        assert_eq!(lines[2].new_no, Some(2));
+        assert_eq!(lines[1].old_no, Some(2));
     }
 }

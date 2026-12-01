@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 
 use crate::history::{Change, Entry};
-use crate::model::{Actor, Status, Task, TaskId, ThreadRef};
+use crate::model::{Actor, ReviewAnswer, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
 use crate::tasks::{Applied, Edit, Op, Tasks};
 
 /// Where a thread stands, as the app follows it.
@@ -105,6 +105,13 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     }
                 }
             }
+            Change::Answered { .. } => {
+                if let (TaskKind::Review(request), Some(thread)) = (&task.kind, tasks.requester(task.id))
+                    && let Some(answer) = &request.answer
+                {
+                    effects.push(Effect::Deliver { thread, text: answer_message(task.id, answer) });
+                }
+            }
             Change::Comment { text } => {
                 if let Some(thread) = executing.filter(|_| !by_executor) {
                     let text = format!("Comment on {} from {}: {text}", task.id, actor_name(&entry.actor));
@@ -118,9 +125,13 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
     dedup(effects)
 }
 
-/// What to tell about `task` reaching `status`, if anything.
+/// What to tell about `task` reaching `status`, if anything. A review's
+/// requester hears its answer instead, or that it was cancelled.
 fn status_notice(task: &Task, status: Status) -> Option<String> {
     let name = format!("{} ({})", task.id, task.title);
+    if matches!(task.kind, TaskKind::Review(_)) {
+        return (status == Status::Cancelled).then(|| format!("Review {name} was cancelled"));
+    }
     let outcome = task.outcome.as_deref().map_or_default(|outcome| format!(": {outcome}"));
     match status {
         Status::Done => Some(format!("{name} is done{outcome}")),
@@ -192,6 +203,28 @@ pub fn task_message(tasks: &Tasks, id: TaskId) -> Option<String> {
     Some(text)
 }
 
+/// The answer to review `id`, as its requester reads it: the verdict, the
+/// general comment, then each comment with its file and line.
+pub fn answer_message(id: TaskId, answer: &ReviewAnswer) -> String {
+    let verdict = match &answer.verdict {
+        Verdict::Approved => "approved".to_owned(),
+        Verdict::ChangesRequested => "changes requested".to_owned(),
+        Verdict::Chose(choice) => format!("chose {choice}"),
+    };
+    let mut text = format!("Review {id}: {verdict}");
+    if let Some(comment) = answer.comment.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        let _ = write!(text, "\n\n{comment}");
+    }
+    if !answer.line_comments.is_empty() {
+        text.push('\n');
+        for comment in &answer.line_comments {
+            let body = comment.text.trim().replace('\n', "\n  ");
+            let _ = write!(text, "\n- {}: {body}", comment.place());
+        }
+    }
+    text
+}
+
 /// The entries of `applied` about `id`.
 pub fn entries_of(applied: &Applied, id: TaskId) -> impl Iterator<Item = &Entry> {
     applied.entries.iter().filter(move |(task, _)| *task == id).map(|(_, entry)| entry)
@@ -204,7 +237,7 @@ mod tests {
     use ar_agents::AgentKind;
 
     use super::*;
-    use crate::model::{Assignee, Review};
+    use crate::model::{Assignee, LineComment, Review, ReviewRequest};
     use crate::permissions::Role;
     use crate::tasks::NewTask;
 
@@ -365,5 +398,109 @@ mod tests {
         assert!(text.starts_with("Task t3: Search UI\n\nWire the query to the box.\n\nIt's part of t1: Ship search."));
         assert!(text.contains("- t2 Schema: Added the index"));
         assert!(text.ends_with("call task_complete with a short summary of the outcome."));
+    }
+
+    fn review(title: &str, previous: Option<TaskId>) -> NewTask {
+        let request = ReviewRequest { summary: "See the diff".into(), previous, ..ReviewRequest::default() };
+        NewTask {
+            title: title.into(),
+            kind: TaskKind::Review(request),
+            assignee: Assignee::Operator,
+            ready: true,
+            ..NewTask::default()
+        }
+    }
+
+    fn comment(path: &str, line: Option<u32>, text: &str) -> LineComment {
+        LineComment { path: path.into(), line, old_side: false, text: text.into(), from: None }
+    }
+
+    #[test]
+    fn a_review_waits_on_the_operator_and_its_answer_goes_to_the_agent() {
+        let mut tasks = Tasks::default();
+        let work = started(&mut tasks, &Role::Operator, new("Fix login"), "a");
+        let agent = Role::Agent { thread: thread("a") };
+        let applied = tasks.apply(&agent, Op::Create(review("Login fix", None)), 3).unwrap();
+        let id = applied.created.unwrap();
+        // The agent hears nothing of its own request; its task waits for the answer.
+        assert_eq!(effects(&tasks, &applied), []);
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.parent), (Status::ToDo, Some(work)));
+        assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
+        assert_eq!(tasks.requester(id), Some(thread("a")));
+        // Its turn ending doesn't move its task on.
+        follow(&mut tasks, &thread("a"), &ThreadEvent::TurnEnded { last_reply: None, more_waiting: false });
+        assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
+
+        let answer = ReviewAnswer {
+            verdict: Verdict::ChangesRequested,
+            comment: Some("Close, but not yet.".into()),
+            line_comments: vec![
+                comment("src/login.rs", Some(42), "Check for None"),
+                comment("README.md", None, "Say how"),
+            ],
+        };
+        let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer }, 4).unwrap();
+        assert_eq!(
+            effects(&tasks, &applied),
+            [Effect::Deliver {
+                thread: thread("a"),
+                text: "Review t2: changes requested\n\nClose, but not yet.\n\n- src/login.rs:42: Check for None\n- README.md: Say how".into()
+            }]
+        );
+        assert_eq!(tasks.get(id).unwrap().status, Status::Done);
+        // The answer runs the agent again, which takes its task back.
+        follow(&mut tasks, &thread("a"), &ThreadEvent::Running);
+        assert_eq!(tasks.get(work).unwrap().status, Status::InProgress);
+        let approved = ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: vec![] };
+        assert_eq!(answer_message(id, &approved), "Review t2: approved");
+    }
+
+    #[test]
+    fn a_follow_up_carries_over_the_open_comments_and_replaces_an_unanswered_review() {
+        let mut tasks = Tasks::default();
+        started(&mut tasks, &Role::Operator, new("Fix login"), "a");
+        let agent = Role::Agent { thread: thread("a") };
+        let first = tasks.apply(&agent, Op::Create(review("Login fix", None)), 3).unwrap().created.unwrap();
+        let answer = ReviewAnswer {
+            verdict: Verdict::ChangesRequested,
+            comment: None,
+            line_comments: vec![comment("src/login.rs", Some(42), "Check for None")],
+        };
+        tasks.apply(&Role::Operator, Op::Answer { id: first, answer }, 4).unwrap();
+
+        let second = tasks.apply(&agent, Op::Create(review("Login fix, again", Some(first))), 5).unwrap();
+        let second = second.created.unwrap();
+        let TaskKind::Review(request) = &tasks.get(second).unwrap().kind else { panic!("a review") };
+        assert_eq!(request.carried.len(), 1);
+        assert_eq!(request.carried[0].from, Some(first));
+        assert_eq!(tasks.follow_up_of(first).map(|t| t.id), Some(second));
+
+        // A follow-up of one still open replaces it, carrying what it carried.
+        let third = tasks.apply(&agent, Op::Create(review("Login fix, third", Some(second))), 6).unwrap();
+        let third = third.created.unwrap();
+        assert_eq!(tasks.get(second).unwrap().status, Status::Cancelled);
+        let TaskKind::Review(request) = &tasks.get(third).unwrap().kind else { panic!("a review") };
+        assert_eq!(request.carried[0].from, Some(first));
+        // Only a review can be followed up on.
+        let work = tasks.executed_by(&thread("a")).unwrap().id;
+        assert!(tasks.apply(&agent, Op::Create(review("x", Some(work))), 7).is_err());
+    }
+
+    #[test]
+    fn the_requester_hears_when_its_review_is_cancelled() {
+        let mut tasks = Tasks::default();
+        started(&mut tasks, &Role::Operator, new("Fix login"), "a");
+        let agent = Role::Agent { thread: thread("a") };
+        let id = tasks.apply(&agent, Op::Create(review("Login fix", None)), 3).unwrap().created.unwrap();
+        let cancel = Op::SetStatus { id, status: Status::Cancelled, comment: None };
+        let applied = tasks.apply(&Role::Operator, cancel, 4).unwrap();
+        assert_eq!(
+            effects(&tasks, &applied),
+            [Effect::Notify {
+                to: Actor::Agent { thread: thread("a") },
+                text: "Review t2 (Login fix) was cancelled".into()
+            }]
+        );
     }
 }
