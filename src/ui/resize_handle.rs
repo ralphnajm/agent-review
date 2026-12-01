@@ -121,18 +121,6 @@ impl Split {
         )
     }
 
-    pub fn settings(available: Pixels, window: &Window, cx: &App) -> Self {
-        Self::new(
-            Pane::SettingsTabs,
-            Side::Left,
-            px(232.),
-            SIDEBAR_MIN,
-            SIDEBAR_MAX.min(available - MAIN_MIN),
-            window,
-            cx,
-        )
-    }
-
     pub fn panel(pane: Pane, default: Pixels, available: Pixels, window: &Window, cx: &App) -> Self {
         Self::new(
             pane,
@@ -143,11 +131,6 @@ impl Split {
             window,
             cx,
         )
-    }
-
-    pub fn bot_panel(available: Pixels, chat_panel_open: bool, window: &Window, cx: &App) -> Option<Self> {
-        let available = if chat_panel_open { available - PANEL_MIN } else { available };
-        (available >= MAIN_MIN + PANEL_MIN).then(|| Self::panel(Pane::BotPanel, px(360.), available, window, cx))
     }
 
     pub fn diff(available: Pixels, window: &Window, cx: &App) -> Self {
@@ -189,9 +172,7 @@ impl Split {
             cx.default_global::<Preview>().0 = None;
             if let Some(collapse) = collapse.filter(|_| width < self.min) {
                 collapse(view, cx);
-            } else if width < self.min
-                && matches!(self.pane, Pane::BotPanel | Pane::TaskProperties | Pane::SettingsTabs)
-            {
+            } else if width < self.min && self.pane == Pane::TaskProperties {
                 hide_pane(self.pane);
             } else {
                 self.save(Some(width.clamp(self.min, self.max)));

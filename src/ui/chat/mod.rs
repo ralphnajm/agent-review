@@ -342,15 +342,10 @@ impl ChatView {
         self.thread(cx).active()
     }
 
-    pub(super) fn panel_open(&self) -> bool {
-        self.show_panel
-    }
-
     fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.show_panel != open {
             self.show_panel = open;
-            // The workspace also lays out the bot panel beside this chat.
-            cx.refresh_windows();
+            cx.notify();
         }
     }
 
@@ -637,17 +632,12 @@ impl Render for ChatView {
                 .into_any_element()
         };
 
-        let split = self.show_panel.then(|| {
-            use crate::ui::resize_handle::{Split, pane_visible, workspace_width};
-            use ar_store::ui_state::{Pane, SidebarSection};
+        // A bot's own thread has no project, so no files beside it.
+        let split = (self.show_panel && self.runner.read(cx).bot.is_none()).then(|| {
+            use crate::ui::resize_handle::{Split, workspace_width};
+            use ar_store::ui_state::Pane;
 
-            let mut available = workspace_width(window, cx);
-            let bots = crate::ui::places::store().read(|state| state.sidebar.section == SidebarSection::Bots);
-            if bots && pane_visible(Pane::BotPanel) {
-                available -=
-                    Split::bot_panel(available, true, window, cx).map_or(gpui::Pixels::ZERO, |split| split.width);
-            }
-            Split::panel(Pane::ChatPanel, px(420.), available, window, cx)
+            Split::panel(Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)
         });
         v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
             h_flex()

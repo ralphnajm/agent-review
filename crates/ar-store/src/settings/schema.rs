@@ -12,6 +12,7 @@
 
 use std::sync::LazyLock;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ar_agents::{AgentKind, PermissionMode};
@@ -19,8 +20,10 @@ use ar_agents::{AgentKind, PermissionMode};
 use super::Settings;
 
 /// The tabs of the settings page, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Tab {
+    #[default]
     General,
     Appearance,
     Agents,
@@ -45,8 +48,8 @@ impl Tab {
         Self::Automations,
         Self::Tasks,
         Self::Keyboard,
-        Self::Storage,
         Self::Profile,
+        Self::Storage,
         Self::About,
     ];
 
@@ -59,7 +62,7 @@ impl Tab {
             Self::Integrations => "Integrations",
             Self::Automations => "Bots and automations",
             Self::Tasks => "Tasks and reviews",
-            Self::Keyboard => "Keyboard shortcuts",
+            Self::Keyboard => "Keyboard",
             Self::Storage => "Storage",
             Self::Profile => "Profile",
             Self::About => "About",
@@ -216,11 +219,11 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("previous_thread", "Previous thread", "ctrl-shift-tab".into()),
         ("fixed.open_thread", "First to ninth thread", secondary("1")),
         ("stop_turn", "Stop the agent", "escape".into()),
-        ("full_screen", "Full screen", "f11".into()),
         ("toggle_sidebar", "Toggle sidebar", secondary("b")),
         ("show_shortcuts", "Shortcuts", secondary("/")),
         ("open_settings", "Settings", secondary(",")),
         ("fixed.filter_tasks", "Filter tasks", "f".into()),
+        ("fixed.search_tasks", "Search tasks", "ctrl-f".into()),
     ]
 }
 
@@ -571,8 +574,8 @@ mod tests {
                 Tab::Automations,
                 Tab::Tasks,
                 Tab::Keyboard,
-                Tab::Storage,
                 Tab::Profile,
+                Tab::Storage,
                 Tab::About
             ]
         );

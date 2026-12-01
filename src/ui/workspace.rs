@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Render, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Render, ScrollHandle, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
@@ -21,7 +21,7 @@ use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
 use crate::ui::automations::SeenChanges;
 use crate::ui::board::{Board, Rail};
-use crate::ui::bot_panel::{AutomationForm, BotTab};
+use crate::ui::bot_settings::{AutomationForm, BotSettings};
 use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
@@ -101,6 +101,7 @@ pub struct WorkspaceView {
     /// The sidebar's state, kept with the UI state.
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
+    pub(super) sidebar_scroll: BTreeMap<Rail, ScrollHandle>,
     pub(super) done_limit: usize,
     pub(super) catalog: Entity<Catalog>,
     /// The threads at work or opened so far, by thread id.
@@ -123,7 +124,7 @@ pub struct WorkspaceView {
     /// The app's settings, shown in the main area while open.
     pub(super) app_settings: Option<Entity<SettingsPage>>,
     /// What the settings page asks, while it's open.
-    app_settings_events: Option<Subscription>,
+    pub(super) app_settings_events: Option<Subscription>,
     /// Git identities and avatars.
     profiles: Profiles,
     /// The operator's profile in the open project, for the rail's avatar.
@@ -139,11 +140,11 @@ pub struct WorkspaceView {
     pub(super) open_worker: Option<ar_tasks::ThreadRef>,
     /// A bot being made.
     pub(super) bot_form: Option<BotForm>,
-    /// The open tab of the bot's panel.
-    pub(super) bot_tab: BotTab,
+    /// The bot settings open in the main area.
+    pub(super) bot_settings: Option<BotSettings>,
     /// What the bots' file watchers saw changed last, by project.
     pub(super) seen_changes: SeenChanges,
-    /// An automation being added or changed in a bot's panel.
+    /// An automation being added or changed in a bot's settings.
     pub(super) automation_form: Option<AutomationForm>,
     /// The bar along the bottom: the agents' usage.
     status_bar: Entity<StatusBar>,
@@ -193,6 +194,7 @@ impl WorkspaceView {
             settings,
             sidebar,
             sidebar_search,
+            sidebar_scroll: sidebar::scroll_handles(),
             done_limit: sidebar::DONE_PAGE_SIZE,
             catalog,
             runners: HashMap::new(),
@@ -214,11 +216,11 @@ impl WorkspaceView {
             open_bot_id: None,
             open_worker: None,
             bot_form: None,
-            bot_tab: BotTab::default(),
+            bot_settings: None,
             seen_changes: SeenChanges::default(),
             automation_form: None,
         };
-        this.board.menus = Self::filter_menus(window, cx);
+        this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
         this.tasks_changed(cx);
         // Who's who, for the faces the views show.
         cx.default_global::<crate::ui::avatar::People>().profiles = Some(this.profiles.clone());
@@ -262,10 +264,13 @@ impl WorkspaceView {
         if std::env::var_os("AR_TEST_USAGE").is_some() {
             crate::usage::test_usage(cx);
         }
+        if this.rail() == Rail::Settings {
+            this.ensure_app_settings(window, cx);
+        }
         // A test hook for screenshots: open the settings on the tab `AR_TEST_SETTINGS`.
         #[cfg(debug_assertions)]
         if let Ok(tab) = std::env::var("AR_TEST_SETTINGS") {
-            this.toggle_app_settings(window, cx);
+            this.open_app_settings(window, cx);
             if let Some(page) = this.app_settings.clone() {
                 page.update(cx, |page, cx| page.test_hook(&tab, window, cx));
             }
@@ -442,7 +447,6 @@ impl WorkspaceView {
 
     /// Opens `project`, with the thread last open in it, or a new one.
     pub(super) fn show_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.app_settings = None;
         self.workspace.select(project);
         self.look_up_operator(project, cx);
         if self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() != project) {
@@ -469,7 +473,6 @@ impl WorkspaceView {
     /// Opens a new thread in `project`, unless the open one hasn't started yet.
     pub(super) fn new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.project_settings = None;
-        self.app_settings = None;
         self.workspace.select(project);
         if let Some(chat) = self.open_chat(project)
             && chat.read(cx).runner().read(cx).meta(cx).is_none()
@@ -555,7 +558,6 @@ impl WorkspaceView {
     /// Opens the thread `id` of `project`, from where it was left.
     pub(super) fn open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.project_settings = None;
-        self.app_settings = None;
         self.workspace.select(project);
         if !self.chats.contains_key(id) {
             if self.load_runner(project, id, cx).is_none() {
@@ -704,6 +706,7 @@ impl WorkspaceView {
             let path = path.canonicalize().unwrap_or(path);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.workspace.add_project(path.clone());
+                this.show_rail(Rail::Threads, cx);
                 this.show_project(&path, window, cx);
             });
         })
@@ -716,16 +719,13 @@ impl WorkspaceView {
         self.open.remove(project);
         self.sidebar.collapsed.retain(|group| match group {
             SidebarGroup::Project(path) | SidebarGroup::Workspace { project: path, .. } => path != project,
-            _ => true,
+            SidebarGroup::Bot(_) => true,
         });
         // Filters on its tasks would find nothing.
         let path = project.display().to_string();
-        for set in self.board.filters.values_mut() {
-            if set.has("project", &path) {
-                set.toggle("project", &path);
-            }
+        if self.board.filters.has("project", &path) {
+            self.board.filters.toggle("project", &path);
         }
-        self.board.filters.retain(|_, set| !set.is_empty());
         if self.open_worker.as_ref().is_some_and(|thread| thread.project == project) {
             self.open_worker = None;
         }
@@ -762,10 +762,20 @@ impl WorkspaceView {
         self.open.get(project).and_then(|id| self.chats.get(id))
     }
 
-    /// Opens the app's settings in the main area, unless they're open.
+    /// Opens the app's settings and their category sidebar.
     pub(super) fn open_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_app_settings(window, cx);
+        self.sidebar.visible = true;
+        self.show_rail(Rail::Settings, cx);
+    }
+
+    fn ensure_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.app_settings.is_none() {
-            self.toggle_app_settings(window, cx);
+            let (detected, catalog, profiles) = (self.detected.clone(), self.catalog.clone(), self.profiles.clone());
+            let page = cx.new(|cx| SettingsPage::new(detected, catalog, profiles, window, cx));
+            self.app_settings_events = Some(cx.subscribe_in(&page, window, Self::settings_page_event));
+            cx.observe(&page, |_, _, cx| cx.notify()).detach();
+            self.app_settings = Some(page);
         }
     }
 
@@ -799,24 +809,9 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// Opens the app's settings in the main area, or closes them.
-    pub(super) fn toggle_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.app_settings = if self.app_settings.is_some() {
-            None
-        } else {
-            let (detected, catalog, profiles) = (self.detected.clone(), self.catalog.clone(), self.profiles.clone());
-            let page = cx.new(|cx| SettingsPage::new(detected, catalog, profiles, window, cx));
-            self.app_settings_events = Some(cx.subscribe_in(&page, window, Self::settings_page_event));
-            Some(page)
-        };
-        cx.notify();
-    }
-
     /// Opens Settings > Agents at `agent`'s usage.
     fn open_usage(&mut self, agent: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app_settings.is_none() {
-            self.toggle_app_settings(window, cx);
-        }
+        self.open_app_settings(window, cx);
         if let Some(page) = self.app_settings.clone() {
             page.update(cx, |page, cx| page.open_usage(agent, window, cx));
         }
@@ -833,8 +828,6 @@ impl WorkspaceView {
     ) {
         match event {
             PageEvent::OpenBot(id) => {
-                self.app_settings = None;
-                self.show_rail(Rail::Bots, cx);
                 self.open_bot(id, window, cx);
             }
             PageEvent::ClearReviewed(project) => {
@@ -957,13 +950,13 @@ impl Render for WorkspaceView {
         let theme = cx.theme().clone();
         let app_settings = self.app_settings.clone();
         let section = self.rail();
-        let tasks = app_settings.is_none() && section == Rail::Tasks;
-        let bots = app_settings.is_none() && section == Rail::Bots;
-        let threads = app_settings.is_none() && section == Rail::Threads;
+        let tasks = section == Rail::Tasks;
+        let bots = section == Rail::Bots;
+        let threads = section == Rail::Threads;
         let settings = if threads { self.shown_settings(cx) } else { None };
         let chat = if threads && settings.is_none() { self.active_chat().cloned() } else { None };
         let header = match &settings {
-            _ if app_settings.is_some() => Some(SettingsPage::render_header(cx)),
+            _ if section == Rail::Settings => Some(SettingsPage::render_header(cx)),
             _ if tasks => Some(
                 self.task_page_open()
                     .filter(|_| !self.board.new_task.as_ref().is_some_and(|form| form.open && form.expanded))
@@ -975,18 +968,18 @@ impl Render for WorkspaceView {
             None => chat.as_ref().map(|chat| chat.update(cx, ChatView::render_header)),
         };
         let leading = title_bar::leading(self.navigation_width(window, cx), cx)
-            .when(!self.sidebar_visible(), |bar| bar.justify_center().px_0())
-            .child(if self.sidebar_visible() {
-                title_bar::brand(cx).into_any_element()
-            } else {
-                crate::ui::assets::app_mark().size(IconSize::Md.px()).into_any_element()
-            });
+            .when(self.sidebar_visible(), |bar| {
+                bar.justify_between().pr_2().child(title_bar::brand(cx)).child(Self::sidebar_toggle(cx, true))
+            })
+            .when(!self.sidebar_visible(), |bar| bar.justify_center().px_0().child(Self::sidebar_toggle(cx, false)));
         let title_bar = TitleBar::new().child(leading).children(header);
 
         let main = match (settings, chat) {
-            _ if app_settings.is_some() => div().flex_1().min_w_0().h_full().children(app_settings).into_any_element(),
+            _ if section == Rail::Settings => {
+                div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
+            }
             _ if tasks => self.render_tasks_main(window, cx),
-            _ if bots => self.render_bots_main(window, cx),
+            _ if bots => self.render_bots_main(cx),
             (Some(settings), _) => div().flex_1().min_w_0().h_full().child(settings).into_any_element(),
             (None, Some(chat)) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
             (None, None) => v_flex()
@@ -1034,16 +1027,23 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &OpenThread8, window, cx| this.open_nth_thread(7, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread9, window, cx| this.open_nth_thread(8, window, cx)))
             .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_app_settings(window, cx)))
-            // F filters the tasks, as in Linear, unless a box is being typed in.
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_app_settings(window, cx)))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                if tasks
-                    && event.keystroke.key == "f"
-                    && event.keystroke.modifiers == gpui::Modifiers::default()
-                    && !event.is_held
-                    && !window.has_focused_input(cx)
-                    && !window.has_active_dialog(cx)
+                if !tasks
+                    || event.is_held
+                    || window.has_active_dialog(cx)
+                    || this.board.new_task.as_ref().is_some_and(|form| form.open)
                 {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let modifiers = event.keystroke.modifiers;
+                if (key == "f" && modifiers == (gpui::Modifiers { control: true, ..Default::default() }))
+                    || (key == "/" && !modifiers.modified() && !window.has_focused_input(cx))
+                {
+                    cx.stop_propagation();
+                    this.focus_task_search(window, cx);
+                } else if key == "f" && !modifiers.modified() && !window.has_focused_input(cx) {
                     cx.stop_propagation();
                     this.open_task_filters(window, cx);
                 }

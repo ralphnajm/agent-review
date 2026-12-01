@@ -4,19 +4,21 @@ use std::collections::BTreeMap;
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
 
 use super::board::Rail;
 use super::resize_handle::Split;
 use super::workspace::WorkspaceView;
 use super::{OpenSettings, ToggleSidebar};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, Text};
-use ar_store::ui_state::{SidebarGroup, SidebarState, TASKS_SIDEBAR};
+use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, TITLE_BAR_CONTROL_SIZE, Text};
+use ar_store::settings::schema::Tab;
+use ar_store::ui_state::{SidebarGroup, SidebarState};
 
 pub(super) const DONE_PAGE_SIZE: usize = 32;
 
@@ -34,13 +36,27 @@ pub(super) fn search_inputs(
                 if matches!(event, InputEvent::Change) {
                     let query = input.read(cx).value().to_string();
                     this.sidebar.searches.insert(section, query);
-                    this.done_limit = DONE_PAGE_SIZE;
-                    this.save_settings();
+                    if section == Rail::Threads {
+                        this.done_limit = DONE_PAGE_SIZE;
+                    }
                     cx.notify();
                 }
             })
             .detach();
             (section, input)
+        })
+        .collect()
+}
+
+pub(super) fn scroll_handles() -> BTreeMap<Rail, ScrollHandle> {
+    [Rail::Threads, Rail::Tasks, Rail::Bots, Rail::Settings]
+        .into_iter()
+        .map(|section| {
+            let handle = ScrollHandle::new();
+            if let Some(anchor) = super::places::store().anchor(section.scroll_key()) {
+                handle.set_offset(point(px(0.), px(-anchor.offset)));
+            }
+            (section, handle)
         })
         .collect()
 }
@@ -83,22 +99,24 @@ impl WorkspaceView {
 
     pub(super) fn show_rail(&mut self, rail: Rail, cx: &mut Context<Self>) {
         self.sidebar.section = rail;
-        self.app_settings = None;
-        if rail == Rail::Tasks {
-            self.project_settings = None;
+        if rail != Rail::Settings {
+            self.app_settings = None;
+            self.app_settings_events = None;
         }
-        self.save_settings();
         cx.notify();
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar.visible = !self.sidebar.visible;
-        self.save_settings();
         cx.notify();
     }
 
     pub(super) fn sidebar_query(&self) -> String {
-        self.sidebar.searches.get(&self.rail()).map_or_else(String::new, |query| query.trim().to_lowercase())
+        self.section_query(self.rail())
+    }
+
+    pub(super) fn section_query(&self, section: Rail) -> String {
+        self.sidebar.searches.get(&section).map_or_else(String::new, |query| query.trim().to_lowercase())
     }
 
     pub(super) fn group_open(&self, group: &SidebarGroup) -> bool {
@@ -129,6 +147,27 @@ impl WorkspaceView {
         Split::section(window, cx).handle_at(NAV_RAIL_WIDTH, window, cx, Some(Self::toggle_sidebar))
     }
 
+    /// Hides the section sidebar from its header, or shows it from the rail's top.
+    pub(super) fn sidebar_toggle(cx: &Context<Self>, expanded: bool) -> Button {
+        let (glyph, label) = if expanded {
+            (IconName::PanelLeftClose, "Hide sidebar")
+        } else {
+            (IconName::PanelLeftOpen, "Show sidebar")
+        };
+        Button::new("sidebar-toggle")
+            .ghost()
+            .with_size(TITLE_BAR_CONTROL_SIZE)
+            .size(TITLE_BAR_CONTROL_SIZE)
+            .p_0()
+            .child(icon(glyph, IconSize::Md))
+            .accessibility_label(label)
+            .tooltip_with_action(label, &ToggleSidebar, None)
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_sidebar(cx);
+            }))
+    }
+
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let profile_name: SharedString =
@@ -145,7 +184,7 @@ impl WorkspaceView {
                         .child(icon(glyph, IconSize::Lg))
                         .accessibility_label(label)
                         .tooltip(label)
-                        .selected(self.app_settings.is_none() && self.rail() == section)
+                        .selected(self.rail() == section)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.show_rail(section, cx);
                         })),
@@ -164,27 +203,9 @@ impl WorkspaceView {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
+            .child(entry("rail-bots", IconName::Bot, "Bots", Rail::Bots, self.bots_needing_operator(cx), cx))
             .child(entry("rail-threads", IconName::MessagesSquare, "Threads", Rail::Threads, 0, cx))
             .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
-            .child(entry("rail-bots", IconName::Bot, "Bots", Rail::Bots, self.bots_needing_operator(cx), cx))
-            .child(
-                Button::new("sidebar-toggle")
-                    .ghost()
-                    .with_size(NAV_BUTTON_SIZE)
-                    .size(NAV_BUTTON_SIZE)
-                    .p_0()
-                    .child(icon(
-                        if self.sidebar_visible() { IconName::PanelLeftClose } else { IconName::PanelLeftOpen },
-                        IconSize::Lg,
-                    ))
-                    .accessibility_label("Toggle sidebar")
-                    .tooltip_with_action(
-                        if self.sidebar_visible() { "Hide sidebar" } else { "Show sidebar" },
-                        &ToggleSidebar,
-                        None,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-            )
             .child(div().flex_1())
             .child(
                 Button::new("rail-profile")
@@ -199,7 +220,12 @@ impl WorkspaceView {
                         IconSize::Xl,
                         cx,
                     ))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_app_settings(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_app_settings(window, cx);
+                        if let Some(page) = &this.app_settings {
+                            page.update(cx, |page, cx| page.open_tab(Tab::Profile, window, cx));
+                        }
+                    })),
             )
             .child(
                 Button::new("rail-settings")
@@ -210,8 +236,8 @@ impl WorkspaceView {
                     .child(icon(IconName::Settings, IconSize::Lg))
                     .accessibility_label("Settings")
                     .tooltip_with_action("Settings", &OpenSettings, None)
-                    .selected(self.app_settings.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_app_settings(window, cx))),
+                    .selected(self.rail() == Rail::Settings)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_app_settings(window, cx))),
             )
     }
 
@@ -219,11 +245,19 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let section = self.rail();
         let width = Split::section(window, cx).width;
-        let input = self.sidebar_search[&section].clone();
+        let input = match section {
+            Rail::Settings => self.app_settings.as_ref().map(|page| page.read(cx).search_input().clone()),
+            Rail::Tasks => None,
+            _ => self.sidebar_search.get(&section).cloned(),
+        };
         let body = match section {
             Rail::Threads => self.render_projects(cx),
             Rail::Tasks => self.render_task_sidebar(cx),
             Rail::Bots => self.render_bot_list(cx),
+            Rail::Settings => self.app_settings.as_ref().map_or_else(
+                || div().into_any_element(),
+                |page| page.update(cx, |page, cx| page.render_categories(cx)),
+            ),
         };
         v_flex()
             .relative()
@@ -238,22 +272,25 @@ impl WorkspaceView {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
+            .when_some(input, |sidebar, input| {
+                sidebar.child(
+                    div().px_2().child(
+                        Input::new(&input)
+                            .small()
+                            .cleanable(true)
+                            .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
+                    ),
+                )
+            })
             .child(
-                h_flex()
-                    .px_2()
-                    .gap_1()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&input)
-                                .small()
-                                .cleanable(true)
-                                .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                        ),
-                    )
-                    .when(section == Rail::Tasks, |row| {
-                        row.children(self.render_filter_button(TASKS_SIDEBAR, gpui::Anchor::TopLeft, cx))
-                    }),
+                v_flex()
+                    .id("section-scroll")
+                    .min_h_0()
+                    .flex_1()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll[&section])
+                    .child(body),
             )
-            .child(v_flex().id("section-scroll").min_h_0().flex_1().w_full().overflow_y_scroll().child(body))
     }
 }

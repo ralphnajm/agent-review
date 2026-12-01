@@ -8,10 +8,9 @@ use std::sync::OnceLock;
 
 use gpui::Context;
 
-use super::board::{Board, Layout};
-use super::bot_panel::BotTab;
+use super::board::{Board, Layout, Scope};
 use super::workspace::WorkspaceView;
-use ar_store::ui_state::{self, BoardState, TASKS, TASKS_BOARD, TASKS_SIDEBAR, UiState, UiStore};
+use ar_store::ui_state::{self, BoardState, TASKS, TASKS_BOARD, UiState, UiStore};
 use ar_tasks::TaskId;
 
 /// The app's UI state.
@@ -49,7 +48,7 @@ impl WorkspaceView {
             });
             state.task = self.board.selected.map(|id| id.0);
             state.bot.clone_from(&self.open_bot_id);
-            state.bot_tab = Some(bot_tab_name(self.bot_tab).to_owned());
+            state.bot_settings_open = self.bot_settings.is_some();
             note_board(&self.board, state);
             state.sidebar = sidebar;
             state.board_drafts.new_task = new_task;
@@ -59,6 +58,11 @@ impl WorkspaceView {
         let list = self.board.list_scroll.offset().y;
         for (key, offset) in [(ui_state::BOARD_VIEW, board), (ui_state::TASK_LIST_VIEW, list)] {
             store().scrolled(key.to_owned(), ui_state::Anchor { item: 0, offset: -f32::from(offset) });
+        }
+        if self.sidebar_visible() {
+            let section = self.rail();
+            let offset = self.sidebar_scroll[&section].offset().y;
+            store().scrolled(section.scroll_key().to_owned(), ui_state::Anchor { item: 0, offset: -f32::from(offset) });
         }
     }
 
@@ -91,7 +95,7 @@ impl WorkspaceView {
     }
 
     /// Puts back what was open when the app last closed: the project's
-    /// settings, the task, the bot and its tab, and the board's choices.
+    /// settings, the task, the bot and its settings, and the board's choices.
     pub(super) fn restore_places(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let state = store().get();
         if let Some(active) = self.workspace.active().map(Path::to_path_buf)
@@ -106,10 +110,13 @@ impl WorkspaceView {
             self.open_task_detail(id, window, cx);
         }
         if let Some(bot) = state.bot.filter(|bot| self.bots.iter().any(|known| known.id == *bot)) {
-            self.open_bot_id = Some(bot);
-        }
-        if let Some(tab) = state.bot_tab.as_deref().and_then(bot_tab_named) {
-            self.bot_tab = tab;
+            if state.bot_settings_open {
+                let section = self.rail();
+                self.open_bot_settings(&bot, window, cx);
+                self.show_rail(section, cx);
+            } else {
+                self.open_bot_id = Some(bot);
+            }
         }
         // Where the board and the list were scrolled to.
         for (key, handle, horizontal) in [
@@ -129,36 +136,13 @@ impl WorkspaceView {
     }
 }
 
-fn bot_tab_name(tab: BotTab) -> &'static str {
-    match tab {
-        BotTab::Workers => "workers",
-        BotTab::Automations => "automations",
-        BotTab::Memory => "memory",
-        BotTab::Settings => "settings",
-    }
-}
-
-fn bot_tab_named(name: &str) -> Option<BotTab> {
-    [BotTab::Workers, BotTab::Automations, BotTab::Memory, BotTab::Settings]
-        .into_iter()
-        .find(|tab| bot_tab_name(*tab) == name)
-}
-
-/// The task views whose filters the board keeps.
-const TASK_VIEWS: [&str; 2] = [TASKS_SIDEBAR, TASKS_BOARD];
-
 /// Notes the board's layout, its views' filters and the quick filters in `state`.
 fn note_board(board: &Board, state: &mut UiState) {
-    state.board = BoardState { list: board.layout == Layout::List };
-    for view in TASK_VIEWS {
-        match board.filters.get(view).filter(|set| !set.is_empty()) {
-            Some(set) => {
-                state.filters.insert(view.to_owned(), set.clone());
-            }
-            None => {
-                state.filters.remove(view);
-            }
-        }
+    state.board = BoardState { list: board.layout == Layout::List, deleted: board.scope == Scope::Deleted };
+    if board.filters.is_empty() {
+        state.filters.remove(TASKS_BOARD);
+    } else {
+        state.filters.insert(TASKS_BOARD.to_owned(), board.filters.clone());
     }
     if board.quick == ui_state::QuickFilters::default() {
         state.quick_filters.remove(TASKS);
@@ -167,11 +151,11 @@ fn note_board(board: &Board, state: &mut UiState) {
     }
 }
 
-/// Puts the board back as `state` noted it; it opens on the tasks rather than on deleted ones.
+/// Puts the board back as `state` noted it.
 fn apply_board(board: &mut Board, state: &UiState) {
     board.layout = if state.board.list { Layout::List } else { Layout::Board };
-    board.filters =
-        TASK_VIEWS.into_iter().filter_map(|view| Some((view.to_owned(), state.filters.get(view)?.clone()))).collect();
+    board.scope = if state.board.deleted { Scope::Deleted } else { Scope::Tasks };
+    board.filters = state.filters.get(TASKS_BOARD).cloned().unwrap_or_default();
     board.quick = state.quick_filters.get(TASKS).cloned().unwrap_or_default();
 }
 
@@ -185,14 +169,12 @@ mod tests {
         use crate::ui::task_filters::default_quick_filters;
         let mut board = Board::default();
         board.layout = Layout::List;
-        let mut sidebar = ui_state::FilterSet::default();
-        sidebar.toggle("assignee", "me");
+        board.scope = Scope::Deleted;
         let mut main = ui_state::FilterSet::default();
         main.set("created", Some("7d"));
         main.toggle("status", "cancelled");
         main.negate("status");
-        board.filters.insert(TASKS_SIDEBAR.into(), sidebar.clone());
-        board.filters.insert(TASKS_BOARD.into(), main.clone());
+        board.filters = main.clone();
         let defaults = default_quick_filters();
         quick::pin(&mut board.quick, &defaults, "Fresh".into(), main.clone());
         quick::edit(&mut board.quick, &defaults, &QuickEdit::Remove("bots".into()));
@@ -203,7 +185,8 @@ mod tests {
         let mut again = Board::default();
         apply_board(&mut again, &store.get());
         assert_eq!(again.layout, Layout::List);
-        assert_eq!((again.filters.get(TASKS_SIDEBAR), again.filters.get(TASKS_BOARD)), (Some(&sidebar), Some(&main)));
+        assert_eq!(again.scope, Scope::Deleted);
+        assert_eq!(again.filters, main);
         assert_eq!(again.quick, board.quick);
         assert_eq!(again.quick.active.as_deref(), Some("pin-1"));
 
@@ -211,8 +194,5 @@ mod tests {
         store.update(|state| note_board(&Board::default(), state));
         let state = store.get();
         assert!(state.filters.is_empty() && state.quick_filters.is_empty());
-        for tab in [BotTab::Workers, BotTab::Automations, BotTab::Memory, BotTab::Settings] {
-            assert_eq!(bot_tab_named(bot_tab_name(tab)), Some(tab));
-        }
     }
 }

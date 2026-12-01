@@ -1,29 +1,34 @@
-//! A bot's panel, beside its thread: its workers (the tasks it made or
-//! owns, and the threads working on them), its automations and its memory.
+//! A bot's settings, in the main area: its name, the projects it may work
+//! in, its automations and its memory. Its workers are its threads in the
+//! sidebar.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::switch::Switch;
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use jiff::tz::TimeZone;
 
-use super::board::{assignee_mark, status_icon};
+use super::board::Rail;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
+use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::automations::{Action, Automation, describe_trigger, parse_trigger, store_of};
 use ar_store::bots::{Bot, MEMORY_CAP};
 use ar_store::threads::relative_time;
 use ar_tasks::{Actor, Assignee, Task};
-use gpui::{AppContext as _, Entity, Window};
-use gpui_component::input::{Input, InputState};
-use gpui_component::switch::Switch;
-use jiff::tz::TimeZone;
 
-/// An automation being added, or changed (`editing`), in the panel.
+/// The memory file that sessions read first.
+const MEMORY_INDEX: &str = "MEMORY.md";
+
+/// An automation being added, or changed (`editing`), in the bot's settings.
 pub struct AutomationForm {
     editing: Option<String>,
     name: Entity<InputState>,
@@ -32,16 +37,106 @@ pub struct AutomationForm {
     error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum BotTab {
-    #[default]
-    Workers,
-    Automations,
-    Memory,
-    Settings,
+/// The bot settings open in the main area.
+pub struct BotSettings {
+    bot: String,
+    name: Entity<InputState>,
+    memory: Option<MemoryEditor>,
+    _name_events: Subscription,
+}
+
+/// A memory file open in the editor, with the text it had when opened.
+struct MemoryEditor {
+    file: String,
+    original: String,
+    text: Entity<TextareaState>,
+    error: Option<String>,
+}
+
+impl BotSettings {
+    pub fn bot(&self) -> &str {
+        &self.bot
+    }
 }
 
 impl WorkspaceView {
+    /// Opens the settings of the bot `id` in the main area.
+    pub(super) fn open_bot_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() else { return };
+        self.bot_form = None;
+        self.open_worker = None;
+        self.open_bot_id = Some(bot.id.clone());
+        self.automation_form = None;
+        let name = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Name");
+            input.set_value(bot.name.clone(), window, cx);
+            input
+        });
+        let events = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.rename_bot(cx);
+            }
+        });
+        self.bot_settings = Some(BotSettings { bot: bot.id.clone(), name, memory: None, _name_events: events });
+        self.open_memory_file(MEMORY_INDEX, window, cx);
+        self.show_rail(Rail::Bots, cx);
+    }
+
+    pub(super) fn close_bot_settings(&mut self, cx: &mut Context<Self>) {
+        if self.bot_settings.take().is_some() {
+            self.automation_form = None;
+            cx.notify();
+        }
+    }
+
+    fn rename_bot(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = &self.bot_settings else { return };
+        let name = settings.name.read(cx).value().trim().to_owned();
+        let Some(mut bot) = self.bots.iter().find(|bot| bot.id == settings.bot).cloned() else { return };
+        if name.is_empty() || name == bot.name {
+            return;
+        }
+        bot.name = name;
+        if let Err(err) = self.bot_store.save(&bot) {
+            tracing::error!("Could not rename {}: {err}", bot.id);
+        }
+        self.bots = self.bot_store.list();
+        cx.notify();
+    }
+
+    /// Opens the memory file `file` of the open bot in the editor.
+    fn open_memory_file(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.bot_settings else { return };
+        let (original, error) = match self.bot_store.memory_document(&settings.bot, file) {
+            Ok(text) => (text, None),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (String::new(), None),
+            Err(err) => (String::new(), Some(format!("Couldn't read {file}: {err}"))),
+        };
+        let text = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(8, 32);
+            input.set_value(original.clone(), window, cx);
+            input
+        });
+        if let Some(settings) = &mut self.bot_settings {
+            settings.memory = Some(MemoryEditor { file: file.to_owned(), original, text, error });
+        }
+        cx.notify();
+    }
+
+    fn save_memory_file(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = &mut self.bot_settings else { return };
+        let Some(memory) = &mut settings.memory else { return };
+        let text = memory.text.read(cx).value().to_string();
+        match self.bot_store.save_memory_document(&settings.bot, &memory.file, &memory.original, &text) {
+            Ok(()) => {
+                memory.original = text;
+                memory.error = None;
+            }
+            Err(err) => memory.error = Some(format!("Couldn't save it: {err}")),
+        }
+        cx.notify();
+    }
+
     fn open_automation_form(&mut self, editing: Option<&Automation>, window: &mut Window, cx: &mut Context<Self>) {
         let zone = TimeZone::system();
         let field = |placeholder: &'static str, value: String, window: &mut Window, cx: &mut Context<Self>| {
@@ -274,7 +369,6 @@ impl WorkspaceView {
             })
             .collect();
         v_flex()
-            .p_2()
             .gap_1()
             .text(Text::Sm, cx)
             .child(
@@ -322,46 +416,12 @@ impl WorkspaceView {
         tasks
     }
 
-    pub(super) fn render_bot_panel(&self, bot: &Bot, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    /// The open bot's settings, in the main area.
+    pub(super) fn render_bot_settings(&self, settings: &BotSettings, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let tab = |id: &'static str, label: &'static str, which: BotTab, cx: &mut Context<Self>| {
-            Button::new(id).label(label).ghost().small().selected(self.bot_tab == which).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.bot_tab = which;
-                    cx.notify();
-                },
-            ))
+        let Some(bot) = self.bots.iter().find(|bot| bot.id == settings.bot).cloned() else {
+            return div().into_any_element();
         };
-        let body = match self.bot_tab {
-            BotTab::Workers => self.render_bot_workers(bot, cx),
-            BotTab::Automations => self.render_bot_automations(bot, cx),
-            BotTab::Memory => self.render_bot_memory(bot, cx),
-            BotTab::Settings => self.render_bot_settings(bot, cx),
-        };
-        v_flex()
-            .w(width)
-            .flex_none()
-            .h_full()
-            .border_l_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_1()
-                    .child(tab("bot-workers", "Workers", BotTab::Workers, cx))
-                    .child(tab("bot-automations", "Automations", BotTab::Automations, cx))
-                    .child(tab("bot-memory", "Memory", BotTab::Memory, cx))
-                    .child(tab("bot-settings", "Settings", BotTab::Settings, cx)),
-            )
-            .child(div().id("bot-panel").flex_1().min_h_0().overflow_y_scrollbar().child(body))
-            .into_any_element()
-    }
-
-    /// The bot's settings: the projects it may work in.
-    fn render_bot_settings(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let id = bot.id.clone();
         let access = self.render_access(
             "bot-access",
@@ -376,88 +436,146 @@ impl WorkspaceView {
             },
             cx,
         );
-        v_flex()
-            .p_3()
-            .gap_2()
-            .text(Text::Sm, cx)
-            .child(div().font_weight(FontWeight::MEDIUM).child("Works in"))
+        let section = |title: &'static str| {
+            div().pt_4().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title)
+        };
+        let avatar = div()
+            .flex_none()
+            .size_10()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .bg(theme.sidebar_accent)
+            .text_color(theme.sidebar_accent_foreground)
+            .child(icon(IconName::Bot, IconSize::Lg));
+        div()
+            .id("bot-settings")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(theme.background)
+            .overflow_y_scrollbar()
             .child(
-                div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(
-                    "The projects it may start or attach work in. It works from its own home, not from a project.",
-                ),
-            )
-            .child(access)
-            .into_any_element()
-    }
-
-    fn render_bot_workers(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let tasks = self.bot_tasks(bot);
-        let running = self.bot_workers(bot);
-        let rows: Vec<AnyElement> = tasks
-            .iter()
-            .map(|task| {
-                let (glyph, color) = status_icon(task.status, cx);
-                let id = task.id;
-                let working = task
-                    .threads
-                    .executing
-                    .as_ref()
-                    .and_then(|thread| self.runners.get(&thread.id))
-                    .is_some_and(|runner| runner.read(cx).is_busy());
-                h_flex()
-                    .id(SharedString::from(format!("bot-task-{id}")))
-                    .px_3()
-                    .py_2()
+                v_flex()
+                    .w_full()
+                    .max_w(px(720.))
+                    .mx_auto()
+                    .px_4()
+                    .py_8()
                     .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_accent))
-                    .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
-                    .child(icon(glyph, IconSize::Sm).text_color(color))
+                    .text(Text::Sm, cx)
                     .child(
-                        div()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(id.to_string())),
+                        h_flex()
+                            .gap_3()
+                            .child(avatar)
+                            .child(div().flex_1().min_w_0().child(Input::new(&settings.name)))
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_1p5()
+                                    .text_color(theme.muted_foreground)
+                                    .child(agent_icon(bot.agent).size(IconSize::Md.px()))
+                                    .child(bot.agent.name()),
+                            ),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(task.title.clone())))
-                    .when(working, |this| this.child(icon(IconName::Loader, IconSize::Sm).text_color(theme.primary)))
-                    .children(
-                        assignee_mark(&task.assignee, task.project.as_deref(), cx)
-                            .map(|mark| div().text_color(theme.muted_foreground).child(mark)),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .p_2()
-            .gap_0p5()
-            .text(Text::Sm, cx)
-            .child(
-                div()
-                    .px_3()
-                    .pb_1()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(format!("{running} of {} running", bot.max_workers))),
+                    .child(section("Works in"))
+                    .child(access)
+                    .child(section("Automations"))
+                    .child(self.render_bot_automations(&bot, cx))
+                    .child(section("Memory"))
+                    .child(self.render_bot_memory(&bot, settings, cx)),
             )
-            .when(rows.is_empty(), |this| {
-                this.child(div().px_3().py_2().text_color(theme.muted_foreground).child("No tasks yet"))
-            })
-            .children(rows)
             .into_any_element()
     }
 
-    fn render_bot_memory(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+    /// The memory folder's files, and the open one in an editor.
+    fn render_bot_memory(&self, bot: &Bot, settings: &BotSettings, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let files = self.bot_store.memory_files(&bot.id);
         let (_, cut) = self.bot_store.memory_index(&bot.id);
         let folder = self.bot_store.memory_dir(&bot.id);
+        let open = settings.memory.as_ref().map(|memory| memory.file.clone());
+        let rows = files.into_iter().enumerate().map(|(index, (name, size))| {
+            let selected = open.as_deref() == Some(name.as_str());
+            let file = name.clone();
+            h_flex()
+                .id(("memory-file", index))
+                .px_3()
+                .h_8()
+                .gap_2()
+                .rounded_md()
+                .tab_index(0)
+                .cursor_pointer()
+                .when(selected, |row| row.bg(theme.sidebar_accent))
+                .hover(|style| style.bg(theme.sidebar_accent))
+                .focus_visible(|style| style.bg(theme.sidebar_accent))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_memory_file(&file, window, cx)))
+                .child(icon(IconName::File, IconSize::Sm).text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(name == MEMORY_INDEX, |this| this.font_weight(FontWeight::SEMIBOLD))
+                        .child(SharedString::from(name)),
+                )
+                .child(
+                    div()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(size_label(size))),
+                )
+        });
+        let editor = settings.memory.as_ref().map(|memory| {
+            let changed = memory.text.read(cx).value().as_ref() != memory.original;
+            let file = memory.file.clone();
+            v_flex()
+                .gap_2()
+                .pt_2()
+                .child(Textarea::new(&memory.text))
+                .when_some(memory.error.clone(), |this, error| {
+                    this.child(div().text_color(theme.danger).child(SharedString::from(error)))
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("save-memory")
+                                .label("Save")
+                                .primary()
+                                .small()
+                                .disabled(!changed)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_memory_file(cx))),
+                        )
+                        .child(Button::new("reload-memory").label("Reload").ghost().small().on_click(
+                            cx.listener(move |this, _, window, cx| this.open_memory_file(&file, window, cx)),
+                        )),
+                )
+        });
         v_flex()
-            .p_2()
             .gap_0p5()
-            .text(Text::Sm, cx)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(folder.display().to_string())),
+                    )
+                    .child(
+                        Button::new("open-memory-folder")
+                            .icon(icon(IconName::FolderOpen, IconSize::Sm))
+                            .label("Open folder")
+                            .ghost()
+                            .small()
+                            .on_click(move |_, _, cx| cx.open_with_system(&folder)),
+                    ),
+            )
             .when(cut, |this| {
                 this.child(
                     h_flex()
@@ -467,38 +585,13 @@ impl WorkspaceView {
                         .text_color(theme.warning)
                         .child(icon(IconName::TriangleAlert, IconSize::Sm))
                         .child(SharedString::from(format!(
-                            "MEMORY.md is over {} KB; sessions see its start",
+                            "{MEMORY_INDEX} is over {} KB; sessions see its start",
                             MEMORY_CAP / 1024
                         ))),
                 )
             })
-            .children(files.into_iter().enumerate().map(|(index, (name, size))| {
-                let path = folder.join(&name);
-                h_flex()
-                    .id(("memory-file", index))
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_accent))
-                    .on_click(move |_, _, cx| cx.open_with_system(&path))
-                    .child(icon(IconName::File, IconSize::Sm).text_color(theme.muted_foreground))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(name == "MEMORY.md", |this| this.font_weight(FontWeight::SEMIBOLD))
-                            .child(SharedString::from(name)),
-                    )
-                    .child(
-                        div()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(size_label(size))),
-                    )
-            }))
+            .children(rows)
+            .children(editor)
             .into_any_element()
     }
 }

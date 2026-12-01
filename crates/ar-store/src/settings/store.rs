@@ -678,7 +678,7 @@ mod tests {
         store.set("appearance.animations", false.into()).unwrap();
         store.flush().unwrap();
         let json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(json["version"], 2);
+        assert_eq!(json["version"], 3);
         assert!(json.get("sidebar_width").is_none());
     }
 }

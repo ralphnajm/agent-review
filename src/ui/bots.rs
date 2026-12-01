@@ -1,5 +1,5 @@
 //! The Bots side of the app: the bots in the sidebar, a form to make one,
-//! and a bot's thread with its panel (`bot_panel.rs`).
+//! a bot's thread, and its settings (`bot_settings.rs`).
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -8,11 +8,11 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use super::board::{Rail, status_icon};
-use super::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use super::sidebar::{chevron, matches_query, path_name};
 use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
@@ -25,7 +25,7 @@ use ar_agents::transcript::Activity;
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::bots::{Access, Bot, NewBot};
 use ar_store::threads::{new_thread_id, relative_time};
-use ar_store::ui_state::{Pane, SidebarGroup};
+use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{Actor, Status, TaskId, ThreadRef};
 
 /// A bot being made.
@@ -85,6 +85,7 @@ impl WorkspaceView {
     /// Opens the bot `id`: its thread, with the bot's role and memory.
     pub(super) fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_worker = None;
+        self.close_bot_settings(cx);
         self.restore_bot(id, window, cx);
         self.show_rail(Rail::Bots, cx);
     }
@@ -136,6 +137,7 @@ impl WorkspaceView {
             .filter(|kind| self.agents.iter().any(|agent| agent.kind == *kind))
             .or_else(|| self.agents.first().map(|agent| agent.kind));
         self.bot_form = Some(BotForm { name, purpose, instructions, agent, access: Access::All, error: None });
+        self.bot_settings = None;
         self.open_bot_id = None;
         self.open_worker = None;
         self.save_settings();
@@ -233,6 +235,7 @@ impl WorkspaceView {
     }
 
     fn open_bot_worker(&mut self, bot: &str, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_bot_settings(cx);
         self.restore_bot(bot, window, cx);
         self.restore_worker(thread, window, cx);
         self.save_settings();
@@ -343,6 +346,8 @@ impl WorkspaceView {
         let bot_id = bot.id.clone();
         let home_id = bot.id.clone();
         let running = self.bot_workers(bot);
+        let settings_open = self.bot_settings.as_ref().is_some_and(|settings| settings.bot() == bot.id);
+        let (settings_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
         Some(
             v_flex()
                 .id(SharedString::from(format!("bot-{}", bot.id)))
@@ -419,7 +424,28 @@ impl WorkspaceView {
                                         .text_color(theme.muted_foreground)
                                         .child(SharedString::from(format!("{running} running"))),
                                 ),
-                        ),
+                        )
+                        .child(
+                            Button::new("bot-settings")
+                                .icon(icon(IconName::Settings, IconSize::Sm))
+                                .ghost()
+                                .small()
+                                .selected(settings_open)
+                                .tooltip("Bot settings")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_bot_settings(&settings_id, window, cx);
+                                })),
+                        )
+                        .context_menu(move |menu, _, _| {
+                            let (view, id) = (view.clone(), menu_id.clone());
+                            menu.item(
+                                PopupMenuItem::new("Settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
+                                    move |_, window, cx| {
+                                        let _ = view.update(cx, |this, cx| this.open_bot_settings(&id, window, cx));
+                                    },
+                                ),
+                            )
+                        }),
                 )
                 .when(open, |panel| {
                     panel
@@ -434,7 +460,9 @@ impl WorkspaceView {
                                 .rounded_md()
                                 .tab_index(0)
                                 .cursor_pointer()
-                                .when(selected && self.open_worker.is_none(), |row| row.bg(theme.sidebar_accent))
+                                .when(selected && self.open_worker.is_none() && !settings_open, |row| {
+                                    row.bg(theme.sidebar_accent)
+                                })
                                 .hover(|style| style.bg(theme.sidebar_accent))
                                 .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&home_id, window, cx)))
                                 .child(icon(IconName::House, IconSize::Sm).text_color(theme.muted_foreground))
@@ -454,7 +482,6 @@ impl WorkspaceView {
                 .min_w_0()
                 .h_full()
                 .child(chat.update(cx, crate::ui::chat::ChatView::render_header))
-                .child(pane_toggle(Pane::BotPanel, Side::Right, "bot panel"))
                 .into_any_element();
         }
         let theme = cx.theme().clone();
@@ -472,7 +499,11 @@ impl WorkspaceView {
                 || if self.bot_form.is_some() { "New bot" } else { "Bots" }.to_owned(),
                 |bot| bot.name.clone(),
             ))))
-            .when_some(bot.filter(|bot| !bot.purpose.is_empty()), |this, bot| {
+            .when(self.bot_settings.is_some(), |this| {
+                this.child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
+                    .child("Settings")
+            })
+            .when_some(bot.filter(|bot| !bot.purpose.is_empty() && self.bot_settings.is_none()), |this, bot| {
                 this.child(
                     div()
                         .min_w_0()
@@ -488,39 +519,26 @@ impl WorkspaceView {
                         .gap_1p5()
                         .text_color(theme.muted_foreground)
                         .child(agent_icon(bot.agent).size(IconSize::Md.px()))
-                        .child(bot.agent.name())
-                        .when(self.bot_form.is_none(), |row| {
-                            row.child(pane_toggle(Pane::BotPanel, Side::Right, "bot panel"))
-                        }),
+                        .child(bot.agent.name()),
                 )
             })
             .into_any_element()
     }
 
-    /// The Bots side's main area: the form, a bot's thread and panel, or a start.
-    pub(super) fn render_bots_main(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The Bots side's main area: the form, a bot's settings or thread, or a start.
+    pub(super) fn render_bots_main(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         if let Some(form) = &self.bot_form {
             return self.render_bot_form(form, cx);
         }
-        let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id)).cloned();
+        if let Some(settings) = &self.bot_settings {
+            return self.render_bot_settings(settings, cx);
+        }
+        let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id));
         if let Some(bot) = bot
-            && let Some(chat) =
-                self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id)).cloned()
+            && let Some(chat) = self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id))
         {
-            let panel = pane_visible(Pane::BotPanel)
-                .then(|| Split::bot_panel(workspace_width(window, cx), chat.read(cx).panel_open(), window, cx))
-                .flatten();
-            return h_flex()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(div().flex_1().min_w_0().h_full().child(chat))
-                .when_some(panel, |row, split| {
-                    row.child(self.render_bot_panel(&bot, split.width, cx)).child(split.handle(window, cx, None))
-                })
-                .into_any_element();
+            return div().flex_1().min_w_0().h_full().child(chat.clone()).into_any_element();
         }
         v_flex()
             .flex_1()

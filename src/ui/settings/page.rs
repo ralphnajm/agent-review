@@ -1,5 +1,5 @@
-//! The settings page: the tabs on the left under a search box, and the
-//! open tab's settings beside them. Every change applies at once.
+//! The settings categories in the section sidebar and their settings in
+//! the main area. Every change applies at once.
 //!
 //! The page draws what [`schema`] declares: a tab shows once it has a
 //! setting, and each setting gets the control of its kind (see
@@ -12,22 +12,20 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ListHorizontalSizingBehavior, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    ListHorizontalSizingBehavior, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
-use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{Change, changes, store};
 use crate::config;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
 use ar_store::settings::schema::{self, Def, Kind, Tab};
-use ar_store::ui_state::Pane;
 
 /// The widest the settings read.
 pub(super) const COLUMN: f32 = 720.;
@@ -115,14 +113,14 @@ impl SettingsPage {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let mut subscriptions = vec![
-            cx.subscribe_in(&search, window, |this, search, event: &InputEvent, _, cx| match event {
+            cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     search.read(cx).value().trim().clone_into(&mut this.query);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
                     if let Some(first) = schema::search(&this.query).first() {
-                        this.jump(first, cx);
+                        this.jump(first, window, cx);
                     }
                 }
                 _ => {}
@@ -187,7 +185,7 @@ impl SettingsPage {
             profile_tasks: HashMap::new(),
             project: None,
             project_view: None,
-            tab: Tab::General,
+            tab: crate::ui::places::store().read(|state| state.settings_tab),
             search,
             query: String::new(),
             detected,
@@ -215,9 +213,6 @@ impl SettingsPage {
             .text(Text::Sm, cx)
             .child(icon(IconName::Settings, IconSize::Sm).text_color(cx.theme().muted_foreground))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Settings"))
-            .child(div().flex_1())
-            .pr_2()
-            .child(pane_toggle(Pane::SettingsTabs, Side::Left, "settings tabs"))
             .into_any_element()
     }
 
@@ -233,7 +228,7 @@ impl SettingsPage {
         if let Some(tab) =
             Tab::shown().into_iter().find(|shown| shown.label().to_lowercase().starts_with(&tab.to_lowercase()))
         {
-            self.tab = tab;
+            self.open_tab(tab, window, cx);
         }
         if let Ok(query) = std::env::var("AR_TEST_SETTINGS_SEARCH") {
             self.search.update(cx, |search, cx| search.set_value(query.clone(), window, cx));
@@ -286,10 +281,9 @@ impl SettingsPage {
     }
 
     /// Opens the tab of `def` and points at it.
-    fn jump(&mut self, def: &'static Def, cx: &mut Context<Self>) {
-        self.tab = def.tab;
+    fn jump(&mut self, def: &'static Def, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(def.tab, window, cx);
         self.highlight = Some(def.id.as_str());
-        self.query.clear();
         if let Some(index) = schema::of_tab(def.tab).position(|shown| shown.id == def.id) {
             // The tab's title comes first, and each group's title before its settings.
             let groups = schema::of_tab(def.tab)
@@ -316,9 +310,11 @@ impl SettingsPage {
         self.scroll.scroll_to_item(2 + index);
     }
 
-    fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        crate::ui::places::store().update(|state| state.settings_tab = tab);
         self.highlight = None;
+        self.recording = None;
         self.query.clear();
         self.search.update(cx, |search, cx| search.set_value("", window, cx));
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -408,48 +404,39 @@ impl SettingsPage {
         cx.open_with_system(&folder);
     }
 
-    fn render_nav(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn search_input(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
+    pub fn render_categories(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tabs = Tab::shown().into_iter().map(|tab| {
             let selected = self.query.is_empty() && self.tab == tab;
             h_flex()
                 .id(SharedString::from(format!("settings-tab-{}", tab.label())))
                 .w_full()
-                .px_2p5()
-                .py_1p5()
-                .gap_2p5()
+                .px_2()
+                .min_h_7()
+                .gap_2()
                 .rounded(theme.radius)
+                .tab_index(0)
                 .cursor_pointer()
                 .text_color(if selected { theme.foreground } else { theme.muted_foreground })
                 .when(selected, |this| this.bg(theme.primary.opacity(0.15)))
-                .when(!selected, |this| this.hover(|this| this.bg(theme.secondary.opacity(0.6))))
+                .hover(|this| this.bg(theme.sidebar_accent))
+                .focus_visible(|this| this.bg(theme.sidebar_accent))
+                .active(|this| this.bg(theme.secondary_active))
                 .child(icon(tab_icon(tab), IconSize::Md))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                         .child(tab.label()),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.open_tab(tab, window, cx)))
         });
-        v_flex()
-            .w(width)
-            .flex_none()
-            .h_full()
-            .px_3()
-            .py_4()
-            .gap_0p5()
-            .border_r_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .text(Text::Sm, cx)
-            .child(
-                div().pb_3().child(
-                    Input::new(&self.search)
-                        .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground))
-                        .cleanable(true),
-                ),
-            )
-            .children(tabs)
+        v_flex().w_full().px_1().gap_0p5().children(tabs).into_any_element()
     }
 
     /// The settings matching the search, each a row that jumps to it.
@@ -514,7 +501,7 @@ impl SettingsPage {
                         .text_color(theme.muted_foreground)
                         .child(def.tab.label()),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.jump(def, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.jump(def, window, cx)))
                 .into_any_element()
         });
         let count = found.len();
@@ -709,15 +696,12 @@ impl Render for SettingsPage {
                 .text_color(theme.danger)
                 .child(SharedString::from(error))
         });
-        let split = Split::settings(workspace_width(window, cx), window, cx);
-        h_flex()
-            .relative()
+        v_flex()
             .size_full()
             .bg(theme.background)
             .text(Text::Sm, cx)
-            .when(pane_visible(Pane::SettingsTabs), |row| row.child(self.render_nav(split.width, cx)))
-            .child(v_flex().flex_1().min_w_0().h_full().children(error).child(div().flex_1().min_h_0().child(content)))
-            .when(pane_visible(Pane::SettingsTabs), |row| row.child(split.handle(window, cx, None)))
+            .children(error)
+            .child(div().flex_1().min_h_0().child(content))
     }
 }
 

@@ -41,8 +41,8 @@
 #   AR_TEST_TASK_DELETE=menu|list-menu|dialog|deleted   show a task's context menu, delete
 #                          confirmation, or the Recently deleted view
 #                          (debug builds, use a configured HEADLESS_XDG)
-#   AR_TEST_TASK_FILTERS=menu|submenu|chips   tasks with filters set on the sidebar and the
-#                          board, and the board's filter menu open, its Assignee submenu
+#   AR_TEST_TASK_FILTERS=menu|submenu|chips   tasks with filters set on the board, and its
+#                          filter menu open, its Assignee submenu
 #                          searched, or a quick filter applied (debug builds, use a fresh
 #                          configured HEADLESS_XDG: it adds tasks each run)
 #   AR_TEST_TASK_PAGE=page|assignee|new   a task's page with subtasks, blockers and a comment,

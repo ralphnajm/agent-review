@@ -39,13 +39,6 @@ pub struct MenuData {
 /// Reads the menu's data from the list's owner as it draws.
 pub type Source = Rc<dyn Fn(&App) -> Option<MenuData>>;
 
-/// Which side of the menu submenus open on: away from the window's edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    Left,
-    Right,
-}
-
 /// A row of the menu or a submenu, which a click or Enter acts on.
 #[derive(Debug, Clone)]
 enum Row {
@@ -69,7 +62,6 @@ pub struct FilterMenu {
     id: SharedString,
     source: Source,
     on_edit: OnEdit,
-    side: Side,
     open: bool,
     query: Entity<InputState>,
     search: Entity<InputState>,
@@ -88,7 +80,6 @@ pub struct FilterMenu {
 impl FilterMenu {
     pub fn new(
         id: impl Into<SharedString>,
-        side: Side,
         source: Source,
         on_edit: OnEdit,
         window: &mut Window,
@@ -124,7 +115,6 @@ impl FilterMenu {
             id: id.into(),
             source,
             on_edit,
-            side,
             open: false,
             query,
             search,
@@ -528,10 +518,7 @@ impl FilterMenu {
         v_flex()
             .w(px(PANEL_WIDTH))
             .py_1()
-            .map(|this| match self.side {
-                Side::Right => this.border_l_1(),
-                Side::Left => this.border_r_1(),
-            })
+            .border_r_1()
             .border_color(theme.border)
             .child(div().px_1().child(header))
             .when(field.kind != Kind::Text, |this| this.child(separator(cx)))
@@ -562,11 +549,6 @@ impl Render for FilterMenu {
         let Some(data) = (self.source)(cx) else { return div().into_any_element() };
         let main = self.render_main(&data, cx);
         let sub = self.field.map(|field| self.render_sub(field, &data, cx));
-        let mut panels = vec![main];
-        panels.extend(sub);
-        if self.side == Side::Left {
-            panels.reverse();
-        }
         h_flex()
             .items_start()
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, cx)))
@@ -574,7 +556,8 @@ impl Render for FilterMenu {
             .capture_action(cx.listener(|this, _: &Enter, window, cx| this.on_enter(window, cx)))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| this.on_escape(window, cx)))
             .capture_action(cx.listener(|this, _: &Backspace, window, cx| this.on_backspace(window, cx)))
-            .children(panels)
+            .children(sub)
+            .child(main)
             .into_any_element()
     }
 }

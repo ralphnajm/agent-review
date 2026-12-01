@@ -14,11 +14,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::durable::{self, Debounced};
+use crate::settings::schema::Tab;
 
-const VERSION: u64 = 6;
+const VERSION: u64 = 7;
 
 /// Turns each version of the file into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [durable::Migration; 6] = [
+const MIGRATIONS: [durable::Migration; 7] = [
     |mut value| {
         value["version"] = 1.into();
         value
@@ -62,6 +63,29 @@ const MIGRATIONS: [durable::Migration; 6] = [
         value["version"] = 6.into();
         value
     },
+    // Version 7 uses the section sidebar for Settings and lists only views in Tasks.
+    |mut value| {
+        if let Some(classes) = value.get_mut("pane_widths").and_then(serde_json::Value::as_object_mut) {
+            for panes in classes.values_mut().filter_map(serde_json::Value::as_object_mut) {
+                panes.remove("settings_tabs");
+                panes.remove("bot_panel");
+            }
+        }
+        if let Some(hidden) = value.get_mut("hidden_panes").and_then(serde_json::Value::as_array_mut) {
+            hidden.retain(|pane| !matches!(pane.as_str(), Some("settings_tabs" | "bot_panel")));
+        }
+        if let Some(groups) = value.pointer_mut("/sidebar/collapsed").and_then(serde_json::Value::as_array_mut) {
+            groups.retain(|group| group.get("task_status").is_none() && group.get("quick_filters").is_none());
+        }
+        if let Some(filters) = value.get_mut("filters").and_then(serde_json::Value::as_object_mut) {
+            filters.remove(LEGACY_TASKS_SIDEBAR);
+        }
+        if let Some(old_tab) = value.as_object_mut().and_then(|state| state.remove("bot_tab")) {
+            value["bot_settings_open"] = (old_tab.as_str() == Some("settings")).into();
+        }
+        value["version"] = 7.into();
+        value
+    },
 ];
 
 /// The board's view, assignee, creator and priority of version 2, as the
@@ -91,7 +115,7 @@ fn board_filters_to_sets(mut value: serde_json::Value) -> serde_json::Value {
     }
     if !set.is_empty() {
         let set = serde_json::to_value(&set).unwrap_or_default();
-        value["filters"] = serde_json::json!({ TASKS_SIDEBAR: set, TASKS_BOARD: set });
+        value["filters"] = serde_json::json!({ LEGACY_TASKS_SIDEBAR: set, TASKS_BOARD: set });
     }
     if board.get("scope").and_then(serde_json::Value::as_str) == Some("waiting") {
         value["quick_filters"] = serde_json::json!({ TASKS: { "active": "waiting" } });
@@ -110,9 +134,10 @@ pub struct UiState {
     pub projects: BTreeMap<PathBuf, ProjectState>,
     /// The task whose detail is open.
     pub task: Option<u64>,
-    /// The bot shown on the Bots side, and its panel's tab.
+    /// The bot shown on the Bots side.
     pub bot: Option<String>,
-    pub bot_tab: Option<String>,
+    /// Whether that bot's settings are open in the main area.
+    pub bot_settings_open: bool,
     pub board: BoardState,
     /// Where the window was, on screens that let apps place windows.
     pub window: Option<Position>,
@@ -120,11 +145,13 @@ pub struct UiState {
     pub scroll: BTreeMap<String, Anchor>,
     /// The navigation rail's sidebar.
     pub sidebar: SidebarState,
+    /// The category shown in Settings.
+    pub settings_tab: Tab,
     pub pane_widths: BTreeMap<WindowSizeClass, BTreeMap<Pane, f32>>,
     pub hidden_panes: BTreeSet<Pane>,
     /// What was being written on the board and not sent yet.
     pub board_drafts: BoardDrafts,
-    /// Each list's filters, by view: see [`TASKS_SIDEBAR`] and [`TASKS_BOARD`].
+    /// Each list's filters, by view: see [`TASKS_BOARD`].
     pub filters: BTreeMap<String, FilterSet>,
     /// Each section's quick filters, by section: see [`TASKS`].
     pub quick_filters: BTreeMap<String, QuickFilters>,
@@ -137,11 +164,12 @@ impl Default for UiState {
             projects: BTreeMap::new(),
             task: None,
             bot: None,
-            bot_tab: None,
+            bot_settings_open: false,
             board: BoardState::default(),
             window: None,
             scroll: BTreeMap::new(),
             sidebar: SidebarState::default(),
+            settings_tab: Tab::default(),
             pane_widths: BTreeMap::new(),
             hidden_panes: BTreeSet::new(),
             board_drafts: BoardDrafts::default(),
@@ -151,8 +179,8 @@ impl Default for UiState {
     }
 }
 
-/// The task list in the sidebar's Tasks section.
-pub const TASKS_SIDEBAR: &str = "tasks.sidebar";
+/// The old task list in the sidebar, used by migrations.
+const LEGACY_TASKS_SIDEBAR: &str = "tasks.sidebar";
 /// The Tasks board, or list, in the main area.
 pub const TASKS_BOARD: &str = "tasks.board";
 /// The Tasks section, for its quick filters.
@@ -289,6 +317,18 @@ pub enum SidebarSection {
     Threads,
     Tasks,
     Bots,
+    Settings,
+}
+
+impl SidebarSection {
+    pub fn scroll_key(self) -> &'static str {
+        match self {
+            Self::Threads => "sidebar:threads",
+            Self::Tasks => "sidebar:tasks",
+            Self::Bots => "sidebar:bots",
+            Self::Settings => "sidebar:settings",
+        }
+    }
 }
 
 /// A group in the sidebar that can be collapsed.
@@ -296,15 +336,8 @@ pub enum SidebarSection {
 #[serde(rename_all = "snake_case")]
 pub enum SidebarGroup {
     Project(PathBuf),
-    Workspace {
-        project: PathBuf,
-        folder: Option<PathBuf>,
-        branch: Option<String>,
-    },
-    TaskStatus(String),
+    Workspace { project: PathBuf, folder: Option<PathBuf>, branch: Option<String> },
     Bot(String),
-    /// A section's quick filters.
-    QuickFilters(SidebarSection),
 }
 
 /// The window-width ranges that have independent pane preferences.
@@ -321,9 +354,7 @@ pub enum WindowSizeClass {
 pub enum Pane {
     SectionSidebar,
     ChatPanel,
-    BotPanel,
     TaskProperties,
-    SettingsTabs,
     DiffColumns,
 }
 
@@ -393,6 +424,8 @@ pub struct FileViewer {
 pub struct BoardState {
     /// Shown as a list rather than a board.
     pub list: bool,
+    /// Showing the Recently deleted view.
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,29 +726,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui-state.json");
         let store = UiStore::open(path.clone(), Duration::from_millis(10));
-        let mut sidebar = FilterSet::default();
-        sidebar.toggle("assignee", "me");
         let mut board = FilterSet::default();
         board.toggle("priority", "urgent");
         board.negate("priority");
         let pinned = QuickFilter { id: "pin-1".into(), name: "Urgent".into(), filters: board.clone(), hidden: false };
         let hidden = QuickFilter { id: "bots".into(), name: "Bots".into(), hidden: true, ..QuickFilter::default() };
         store.update(|state| {
-            state.filters.insert(TASKS_SIDEBAR.into(), sidebar.clone());
             state.filters.insert(TASKS_BOARD.into(), board.clone());
             state.quick_filters.insert(
                 TASKS.into(),
                 QuickFilters { items: vec![pinned.clone(), hidden.clone()], active: Some("pin-1".into()) },
             );
-            state.sidebar.collapsed.insert(SidebarGroup::QuickFilters(SidebarSection::Tasks));
+            state.sidebar.collapsed.insert(SidebarGroup::Bot("scout".into()));
         });
         store.flush().unwrap();
         let again = UiStore::open(path, Duration::from_millis(10)).get();
-        assert_eq!(again.filters[TASKS_SIDEBAR], sidebar);
         assert_eq!(again.filters[TASKS_BOARD], board);
         let quick = &again.quick_filters[TASKS];
         assert_eq!((quick.items.clone(), quick.active.as_deref()), (vec![pinned, hidden], Some("pin-1")));
-        assert!(again.sidebar.collapsed.contains(&SidebarGroup::QuickFilters(SidebarSection::Tasks)));
+        assert!(again.sidebar.collapsed.contains(&SidebarGroup::Bot("scout".into())));
     }
 
     #[test]
@@ -734,12 +763,36 @@ mod tests {
         let set = &state.filters[TASKS_BOARD];
         assert!(set.has("project", "/work/demo") && set.has("assignee", "none"));
         assert!(set.has("creator", "bots") && set.has("priority", "high"));
-        assert_eq!(state.filters[TASKS_SIDEBAR], *set);
+        assert!(!state.filters.contains_key(LEGACY_TASKS_SIDEBAR));
         assert!(state.quick_filters.is_empty());
 
         std::fs::write(&path, r#"{"version": 2, "board": {"scope": "waiting", "who": "anyone"}}"#).unwrap();
         let state = UiStore::open(path, Duration::from_millis(10)).get();
         assert!(state.filters.is_empty());
         assert_eq!(state.quick_filters[TASKS].active.as_deref(), Some("waiting"));
+    }
+
+    #[test]
+    fn version_6_drops_the_retired_panes_and_task_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        std::fs::write(
+            &path,
+            r#"{"version": 6, "bot": "scout", "bot_tab": "settings",
+                "pane_widths": {"regular": {"settings_tabs": 240.0, "bot_panel": 360.0, "chat_panel": 420.0}},
+                "hidden_panes": ["settings_tabs", "bot_panel", "task_properties"],
+                "sidebar": {"collapsed": [{"task_status": "Done"}, {"quick_filters": "tasks"}, {"bot": "scout"}]},
+                "filters": {"tasks.sidebar": {"clauses": []}}}"#,
+        )
+        .unwrap();
+        let state = UiStore::open(path, Duration::from_millis(10)).get();
+        assert_eq!(state.version, VERSION);
+        assert!(state.bot_settings_open);
+        assert_eq!(state.settings_tab, Tab::General);
+        let regular = &state.pane_widths[&WindowSizeClass::Regular];
+        assert_eq!(regular.keys().copied().collect::<Vec<_>>(), [Pane::ChatPanel]);
+        assert_eq!(state.hidden_panes.iter().copied().collect::<Vec<_>>(), [Pane::TaskProperties]);
+        assert_eq!(state.sidebar.collapsed.iter().cloned().collect::<Vec<_>>(), [SidebarGroup::Bot("scout".into())]);
+        assert!(state.filters.is_empty());
     }
 }

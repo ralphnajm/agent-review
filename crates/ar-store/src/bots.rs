@@ -10,7 +10,7 @@
 //! as one), and it works in the projects its [`Access`] allows.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -238,13 +238,40 @@ impl BotStore {
         (text[..end].to_owned(), true)
     }
 
+    /// Reads the full UTF-8 memory document the operator picked.
+    pub fn memory_document(&self, id: &str, name: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(&self.memory_file(id, name)?)
+    }
+
+    /// Saves an edit if the document still has the text the editor opened.
+    pub fn save_memory_document(&self, id: &str, name: &str, original: &str, text: &str) -> std::io::Result<()> {
+        let path = self.memory_file(id, name)?;
+        if std::fs::read_to_string(&path)? != original {
+            return Err(std::io::Error::other("The file changed on disk. Reload it before saving."));
+        }
+        durable::write_atomic(&path, text.as_bytes())
+    }
+
+    fn memory_file(&self, id: &str, name: &str) -> std::io::Result<PathBuf> {
+        let mut components = Path::new(name).components();
+        if !matches!(components.next(), Some(Component::Normal(file)) if file == name) || components.next().is_some() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid memory file name"));
+        }
+        let folder = self.memory_dir(id);
+        let path = folder.join(name);
+        if !folder.symlink_metadata()?.file_type().is_dir() || !path.symlink_metadata()?.file_type().is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Expected a file in the memory folder"));
+        }
+        Ok(path)
+    }
+
     /// The memory's files, with their sizes, by name.
     pub fn memory_files(&self, id: &str) -> Vec<(String, u64)> {
         let mut files: Vec<(String, u64)> = std::fs::read_dir(self.memory_dir(id))
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|entry| entry.path().is_file())
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
             .map(|entry| {
                 let size = entry.metadata().map_or(0, |metadata| metadata.len());
                 (entry.file_name().to_string_lossy().into_owned(), size)
@@ -352,6 +379,22 @@ mod tests {
         );
         assert_eq!(store.get("docs-keeper"), Some(bot));
         assert_eq!(store.memory_files("docs-keeper"), [("MEMORY.md".to_owned(), 67)]);
+    }
+
+    #[test]
+    fn memory_documents_open_and_save_only_inside_the_folder_and_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path().to_path_buf());
+        let bot = store.create(&new("Keeper"), AgentKind::Claude, "t".into(), 0).unwrap();
+        let original = store.memory_document(&bot.id, "MEMORY.md").unwrap();
+        store.save_memory_document(&bot.id, "MEMORY.md", &original, "# Memory\n\n- one\n").unwrap();
+        assert_eq!(store.memory_document(&bot.id, "MEMORY.md").unwrap(), "# Memory\n\n- one\n");
+        // Changed on disk since it opened: refused.
+        assert!(store.save_memory_document(&bot.id, "MEMORY.md", &original, "lost").is_err());
+        std::fs::write(store.home(&bot.id).join("secret.md"), "no").unwrap();
+        for name in ["../secret.md", "../instructions.md", "/etc/passwd", "", "missing.md"] {
+            assert!(store.memory_document(&bot.id, name).is_err(), "{name}");
+        }
     }
 
     #[test]

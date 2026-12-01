@@ -34,7 +34,7 @@ impl Channel {
 }
 
 /// The current version of the settings file.
-const SETTINGS_VERSION: u64 = 2;
+const SETTINGS_VERSION: u64 = 3;
 
 const APP_DIR: &str = "agent-hub";
 /// What the app's folders were called before it was Agent Hub.
@@ -265,7 +265,7 @@ impl Default for Settings {
 
 /// Turns each version of the settings file into the next: the one at index
 /// `n` reads version `n`.
-pub const MIGRATIONS: [Migration; 2] = [
+pub const MIGRATIONS: [Migration; 3] = [
     // Version 1 only added the version; its fields were all there before.
     |mut value| {
         value["version"] = 1.into();
@@ -288,6 +288,14 @@ pub const MIGRATIONS: [Migration; 2] = [
             value["appearance"] = serde_json::json!({ "theme": "light" });
         }
         value["version"] = 2.into();
+        value
+    },
+    // Full screen was already written as maximized. Drop its retired shortcut.
+    |mut value| {
+        if let Some(shortcuts) = value.get_mut("shortcuts").and_then(serde_json::Value::as_object_mut) {
+            shortcuts.remove("full_screen");
+        }
+        value["version"] = 3.into();
         value
     },
 ];
@@ -706,7 +714,7 @@ mod tests {
             "sidebar_width": 280, "channel": "prerelease", "main_window": {"width": 900, "height": 700, "maximized": false}}"#;
         std::fs::write(&file, old).unwrap();
         let durable::Loaded::Read(settings) = Settings::read(&file) else { panic!("unread") };
-        assert_eq!(settings.version, 2);
+        assert_eq!(settings.version, SETTINGS_VERSION);
         assert!(settings.setup_done);
         assert_eq!(settings.agents, [AgentKind::Claude]);
         assert_eq!(settings.theme.as_deref(), Some("Mine"));
@@ -747,8 +755,20 @@ mod tests {
         let file = dir.path().join("settings.json");
         std::fs::write(&file, r#"{"projects": ["/a", "/b"], "show_sidebar": true}"#).unwrap();
         let durable::Loaded::Read(settings) = Settings::read(&file) else { panic!("unread") };
-        assert_eq!(settings.version, 2);
+        assert_eq!(settings.version, SETTINGS_VERSION);
         assert_eq!(settings.projects.len(), 2);
+    }
+
+    #[test]
+    fn version_2_files_lose_the_full_screen_shortcut() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"version": 2, "shortcuts": {"full_screen": "f12", "toggle_sidebar": "ctrl-j"}}"#)
+            .unwrap();
+        let durable::Loaded::Read(settings) = Settings::read(&file) else { panic!("unread") };
+        assert_eq!(settings.version, SETTINGS_VERSION);
+        assert!(!settings.shortcuts.contains_key("full_screen"));
+        assert_eq!(settings.shortcuts.get("toggle_sidebar").map(String::as_str), Some("ctrl-j"));
     }
 
     #[test]

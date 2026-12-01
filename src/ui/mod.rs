@@ -4,7 +4,7 @@ mod assets;
 mod automations;
 mod avatar;
 mod board;
-mod bot_panel;
+mod bot_settings;
 mod bots;
 mod chat;
 mod empty;
@@ -50,8 +50,6 @@ use ar_store::settings::{self as store, Settings, WindowGeometry, schema};
 actions!(
     agent_hub,
     [
-        /// Shows the window full screen, or back.
-        ToggleFullScreen,
         /// Shows or hides the section sidebar.
         ToggleSidebar,
         /// Starts a new thread in the open project.
@@ -76,7 +74,7 @@ actions!(
         StopTurn,
         /// Shows the keyboard shortcuts.
         ShowShortcuts,
-        /// Opens the app's settings in the main area, or closes them.
+        /// Opens the Settings section.
         OpenSettings
     ]
 );
@@ -89,7 +87,6 @@ fn shortcut_action(id: &str) -> Option<Box<dyn Action>> {
         "next_thread" => Box::new(NextThread),
         "previous_thread" => Box::new(PreviousThread),
         "stop_turn" => Box::new(StopTurn),
-        "full_screen" => Box::new(ToggleFullScreen),
         "show_shortcuts" => Box::new(ShowShortcuts),
         "open_settings" => Box::new(OpenSettings),
         "toggle_sidebar" => Box::new(ToggleSidebar),
@@ -121,8 +118,6 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
             Err(err) => tracing::warn!("Can't read the keys {keys} for {id}: {err}"),
         }
     }
-    #[cfg(target_os = "macos")]
-    bindings.push(KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None));
     let threads: [Box<dyn Action>; 9] = [
         Box::new(OpenThread1),
         Box::new(OpenThread2),
@@ -183,11 +178,6 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         .detach();
         let bindings = key_bindings(cx);
         cx.bind_keys(bindings);
-        cx.on_action(|_: &ToggleFullScreen, cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
-            }
-        });
         // The window opens maximized, unless the user last left it smaller.
         let geometry = Settings::load().main_window;
         let restore = geometry.map_or_else(
@@ -293,7 +283,7 @@ impl MainView {
         let geometry = WindowGeometry {
             width: f32::from(restore.width).round() as i32,
             height: f32::from(restore.height).round() as i32,
-            maximized: !matches!(bounds, WindowBounds::Windowed(_)),
+            maximized: window.is_maximized() || window.is_fullscreen(),
         };
         if self.geometry == Some(geometry) {
             return;

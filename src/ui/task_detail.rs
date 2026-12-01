@@ -150,13 +150,17 @@ impl WorkspaceView {
             .filter(|id| self.board.scope != super::board::Scope::Deleted && self.tasks.tasks().get(*id).is_some())
     }
 
-    /// Goes back from a task's page to the board.
-    pub(super) fn close_task_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn clear_task_page(&mut self) {
         self.board.selected = None;
         self.board.editing = None;
         self.board.comment = None;
         self.board.subtask = None;
         self.board.picker = None;
+    }
+
+    /// Goes back from a task's page to the board.
+    pub(super) fn close_task_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_task_page();
         self.save_settings();
         self.focus_board(window, cx);
         cx.notify();

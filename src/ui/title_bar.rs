@@ -1,5 +1,5 @@
 //! The window's one top bar: the navigation brand, the active view's header,
-//! then the window's controls (minimize, full screen,
+//! then the window's controls (minimize, maximize,
 //! close). Dragging it moves the window, double-clicking it maximizes or
 //! restores the window, and right-clicking it opens the window menu.
 //!
@@ -76,9 +76,7 @@ impl RenderOnce for TitleBar {
             // Windows maximizes on a double click in the drag area itself.
             .when(!cfg!(target_os = "windows"), |this| {
                 this.on_double_click(|_, window, _| {
-                    if cfg!(target_os = "macos") {
-                        window.titlebar_double_click();
-                    } else {
+                    if window.window_controls().maximize {
                         window.zoom_window();
                     }
                 })
@@ -115,7 +113,7 @@ impl RenderOnce for TitleBar {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Control {
     Minimize,
-    FullScreen,
+    Maximize,
     Close,
 }
 
@@ -123,16 +121,15 @@ impl Control {
     fn id(self) -> &'static str {
         match self {
             Self::Minimize => "window-minimize",
-            Self::FullScreen => "window-full-screen",
+            Self::Maximize => "window-maximize",
             Self::Close => "window-close",
         }
     }
 }
 
-/// Minimize, full screen or back, and close, where the window can do them.
+/// Minimize, maximize or restore, and close, where the window can do them.
 fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
     let can = window.window_controls();
-    let full_screen = window.is_fullscreen();
     h_flex()
         .h_full()
         .flex_none()
@@ -140,13 +137,13 @@ fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
         .pr_1()
         .child(div().h(IconSize::Md.px()).border_l_1().border_color(cx.theme().sidebar_border))
         .when(can.minimize, |this| this.child(control(Control::Minimize, IconName::Minus, "Minimize", cx)))
-        .when(can.fullscreen, |this| {
-            let (glyph, tip) = if full_screen {
-                (IconName::Minimize, "Exit full screen")
+        .when(can.maximize, |this| {
+            let (glyph, tip) = if window.is_maximized() {
+                (IconName::Minimize2, "Restore")
             } else {
-                (IconName::Maximize, "Full screen")
+                (IconName::Maximize2, "Maximize")
             };
-            this.child(control(Control::FullScreen, glyph, tip, cx))
+            this.child(control(Control::Maximize, glyph, tip, cx))
         })
         .child(control(Control::Close, IconName::X, "Close", cx))
 }
@@ -174,7 +171,7 @@ fn control(which: Control, glyph: IconName, tip: &'static str, cx: &App) -> impl
         .when(cfg!(target_os = "windows"), |this| match which {
             Control::Minimize => this.window_control_area(WindowControlArea::Min),
             Control::Close => this.window_control_area(WindowControlArea::Close),
-            Control::FullScreen => this,
+            Control::Maximize => this.window_control_area(WindowControlArea::Max),
         })
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
@@ -183,8 +180,8 @@ fn control(which: Control, glyph: IconName, tip: &'static str, cx: &App) -> impl
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             match which {
-                Control::FullScreen => window.toggle_fullscreen(),
-                _ if cfg!(target_os = "windows") => {}
+                _ if cfg!(target_os = "windows") && !cfg!(target_os = "macos") => {}
+                Control::Maximize => window.zoom_window(),
                 Control::Minimize => window.minimize_window(),
                 Control::Close => window.remove_window(),
             }
