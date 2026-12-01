@@ -14,10 +14,10 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
@@ -68,7 +68,47 @@ fn hover_copy(
         .child(copy_button(id, key, text.to_owned(), view, cx))
 }
 
+/// Edit, on the user's last message, which shows while the pointer is over it.
+fn hover_edit(
+    group: &SharedString,
+    index: usize,
+    view: &Entity<ChatView>,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let chat = view.read(cx);
+    let items = &chat.transcript(cx).items;
+    if items.iter().rposition(|item| matches!(item, Item::User { .. })) != Some(index) {
+        return None;
+    }
+    let can_edit = chat.box_is_empty(cx);
+    let view = view.clone();
+    Some(
+        div().opacity(0.).group_hover(group.clone(), |style| style.opacity(1.)).child(
+            Button::new(("edit-last", index))
+                .icon(icon(IconName::SquarePen, IconSize::Sm))
+                .ghost()
+                .small()
+                .disabled(!can_edit)
+                .tooltip(if can_edit { "Edit and send again" } else { "Send or clear the message box first" })
+                .on_click(move |_, window, cx| view.update(cx, |this, cx| this.edit_last(window, cx))),
+        ),
+    )
+}
+
 impl ChatView {
+    /// Puts the user's last message back in the message box to edit and send
+    /// again, stopping the turn it started if it still runs.
+    fn edit_last(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if !self.box_is_empty(cx) {
+            return;
+        }
+        let Some(message) = self.thread(cx).last_message() else { return };
+        if self.transcript(cx).busy {
+            self.runner.update(cx, ThreadRunner::stop);
+        }
+        self.restore_message(message, window, cx);
+    }
+
     /// Copies `text`; what copied it (`key`) shows a check for a moment.
     pub(super) fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -161,6 +201,7 @@ pub(super) fn render_item(
                                 .group(group.clone())
                                 .items_start()
                                 .gap_1()
+                                .children(hover_edit(&group, index, view, cx))
                                 .child(hover_copy(&group, ("copy-user", index), text, view, cx))
                                 .child(
                                     div()

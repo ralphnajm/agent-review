@@ -454,22 +454,29 @@ impl ThreadRunner {
         self.run(steps, cx);
     }
 
+    /// The user's last message, with its files when it was sent in this run
+    /// of the app, else with its images.
+    pub fn last_message(&self) -> Option<Queued> {
+        let (text, images) = self.transcript.items.iter().rev().find_map(|item| match item {
+            Item::User { text, images, .. } => Some((text, images)),
+            _ => None,
+        })?;
+        if let Some(sent) = self.last_sent.as_ref().filter(|sent| &sent.text == text) {
+            return Some(sent.clone());
+        }
+        Some(Queued {
+            id: String::new(),
+            text: text.clone(),
+            attachments: Vec::new(),
+            images: images.clone(),
+            origin: Origin::User,
+        })
+    }
+
     /// Sends the user's last message again, after its turn failed or was
     /// stopped; what waits goes after it.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
-        let last = self.last_sent.clone().or_else(|| {
-            self.transcript.items.iter().rev().find_map(|item| match item {
-                Item::User { text, images, .. } => Some(Queued {
-                    id: String::new(),
-                    text: text.clone(),
-                    attachments: Vec::new(),
-                    images: images.clone(),
-                    origin: Origin::User,
-                }),
-                _ => None,
-            })
-        });
-        if let Some(last) = last {
+        if let Some(last) = self.last_message() {
             self.send_user(last.text, last.attachments, last.images, cx);
         }
     }
