@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -33,6 +34,11 @@ pub struct Folder {
     /// Whether a refresh is running, and whether another is wanted after it.
     refreshing: bool,
     again: bool,
+    /// Every file and folder, for finding them by name; read when first
+    /// asked for, and again after files change.
+    index: Option<Arc<[Entry]>>,
+    index_stale: bool,
+    indexing: bool,
     _watch: Option<WatchHandle>,
     _changes_task: Option<Task<()>>,
 }
@@ -59,6 +65,9 @@ impl Folder {
             changes: Changes::default(),
             refreshing: false,
             again: false,
+            index: None,
+            index_stale: false,
+            indexing: false,
             _watch: watch,
             _changes_task: Some(task),
         };
@@ -73,6 +82,7 @@ impl Folder {
             return;
         }
         self.refreshing = true;
+        self.index_stale = true;
         let folder = self.info.folder.clone();
         let work = cx.background_spawn(async move {
             let info = WorkspaceInfo::of(&folder);
@@ -96,6 +106,33 @@ impl Folder {
 
     pub fn path(&self) -> &Path {
         &self.info.folder
+    }
+
+    /// Every file and folder in the workspace, as last read; reads them again
+    /// in the background when files changed since, and notifies when done.
+    /// `None` until the first read finishes.
+    pub fn index(&mut self, cx: &mut Context<Self>) -> Option<Arc<[Entry]>> {
+        if (self.index.is_none() || self.index_stale) && !self.indexing {
+            self.indexing = true;
+            self.index_stale = false;
+            let folder = self.info.folder.clone();
+            let work = cx.background_spawn(async move { files::index(&folder) });
+            cx.spawn(async move |this, cx| {
+                let index = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.indexing = false;
+                    match index {
+                        Ok(index) => this.index = Some(index.into()),
+                        Err(err) => {
+                            tracing::warn!("Couldn't list the files of {}: {err:#}", this.info.folder.display());
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        self.index.clone()
     }
 }
 

@@ -5,6 +5,7 @@
 mod composer;
 mod header;
 mod items;
+mod mention;
 mod picker;
 mod tool;
 
@@ -116,6 +117,11 @@ pub struct ChatView {
     session: Option<Session>,
     transcript: Transcript,
     input: Entity<TextareaState>,
+    /// The `@` picker, while a reference is being typed.
+    mention: Option<mention::Mention>,
+    /// Where the `@` is of a reference whose picker the user closed.
+    mention_dismissed: Option<usize>,
+    folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
     events_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -150,12 +156,23 @@ impl ChatView {
             match event {
                 InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                 // The send button follows whether there's something to send.
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.update_mention(cx);
+                    cx.notify();
+                }
                 _ => {}
             }
         })];
         input.update(cx, |input, cx| input.focus(window, cx));
+        // A test hook for screenshots, which can't type.
+        #[cfg(debug_assertions)]
+        if let Ok(message) = std::env::var("AR_TEST_MESSAGE")
+            && transcript.items.is_empty()
+        {
+            cx.defer_in(window, move |this, window, cx| this.test_message(&message, window, cx));
+        }
         let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cx));
+        let folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
         // Redraw when the models arrive, for the model picker.
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.observe(&catalog, |_, _, cx| cx.notify()));
@@ -183,6 +200,9 @@ impl ChatView {
             session: None,
             transcript,
             input,
+            mention: None,
+            mention_dismissed: None,
+            folder_observer,
             scroller,
             events_task: None,
             _subscriptions: subscriptions,
@@ -305,6 +325,7 @@ impl ChatView {
 
     pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.set_folder(folder.clone(), cx));
+        self.folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
         self.folder = folder;
         cx.notify();
     }

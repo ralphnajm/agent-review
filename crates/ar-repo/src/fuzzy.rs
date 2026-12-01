@@ -29,9 +29,11 @@ const SEGMENT_START: i32 = 32;
 /// The first letter of a word: after `_`, `-`, `.` or a space, or a capital after a small letter.
 const WORD_START: i32 = 20;
 /// A letter right after the previous match.
-const CONSECUTIVE: i32 = 18;
+const CONSECUTIVE: i32 = 24;
 /// A letter in the file name, the last segment.
 const IN_NAME: i32 = 8;
+/// Leaving a run of matched letters, so finishing a run beats jumping to a word start.
+const GAP_START: i32 = 12;
 /// Each letter skipped between two matches.
 const GAP: i32 = 2;
 /// Each letter of the path, so shorter paths win ties.
@@ -127,7 +129,7 @@ fn score_word(word: &[char], path: &[char], case_sensitive: bool) -> Option<Matc
         let mut gapped: Option<(i32, usize)> = None;
         for j in i..m {
             if i > 0 && j >= 2 {
-                let skipped_one = best[i - 1][j - 2].map(|score| (score - GAP, j - 2));
+                let skipped_one = best[i - 1][j - 2].map(|score| (score - GAP_START - GAP, j - 2));
                 let further = gapped.map(|(score, at)| (score - GAP, at));
                 gapped = match (further, skipped_one) {
                     (Some(a), Some(b)) => Some(if a.0 > b.0 { a } else { b }),
@@ -187,6 +189,8 @@ mod tests {
         assert_eq!(score("chat", "src/ui/chat.rs").unwrap().positions, [7, 8, 9, 10]);
         // The `c` of the name, not the one in `src`.
         assert_eq!(score("crs", "src/ui/chat.rs").unwrap().positions, [7, 12, 13]);
+        // A run in a folder's name, not its start and the next name's first letter.
+        assert_eq!(score("chat", "src/ui/chat/tool.rs").unwrap().positions, [7, 8, 9, 10]);
     }
 
     #[test]

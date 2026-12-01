@@ -1,5 +1,6 @@
 //! The message box, its attachments, and what shows above it: the welcome, the plan, readiness.
 
+use super::mention::render_chip;
 use super::{COLUMN, COMPOSER_RADIUS, ChatView, Pending, TOOL_RADIUS};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -231,6 +232,7 @@ impl ChatView {
             .gap_1p5()
             .children(self.render_readiness(cx))
             .children(self.render_plan(cx))
+            .children(self.render_mention(cx))
             .child(
                 v_flex()
                     .id("composer")
@@ -242,12 +244,28 @@ impl ChatView {
                     .border_color(theme.input)
                     .bg(theme.muted)
                     .capture_action(cx.listener(Self::paste))
+                    // While the `@` picker is open, it takes the keys that move through it.
+                    .capture_action(cx.listener(Self::mention_up))
+                    .capture_action(cx.listener(Self::mention_down))
+                    .capture_action(cx.listener(Self::mention_enter))
+                    .capture_action(cx.listener(Self::mention_tab))
+                    .capture_action(cx.listener(Self::mention_escape))
                     .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                         this.attach_paths(paths.paths().to_vec(), cx);
                     }))
                     .when(!self.attachments.is_empty(), |this| this.child(attachments))
-                    .child(Textarea::new(&self.input).appearance(false).large())
+                    .child(Textarea::new(&self.input).appearance(false).large().token(render_chip).on_token_click({
+                        let view = cx.entity();
+                        move |click, _, cx| {
+                            let token = click.token();
+                            // A file opens in the viewer; a folder has nothing to show.
+                            if !token.text().ends_with('/') {
+                                let path = token.id().to_string();
+                                view.update(cx, |this, cx| this.reveal(path, None, cx));
+                            }
+                        }
+                    }))
                     .child(toolbar)
                     // The beam runs around the box while the agent works.
                     .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript.busy)),

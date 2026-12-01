@@ -16,6 +16,9 @@
 # AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
 # reach the app, in a toolbox too.
 #
+#   AR_TEST_MESSAGE=text   a new thread's message starts as text (debug builds)
+#   AR_TEST_CHIPS=1        ... with its @path words as chips
+#
 # Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
 # ImageMagick's import.
 set -euo pipefail
