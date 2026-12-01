@@ -36,12 +36,10 @@ mod tests {
     /// agents' logos.
     #[test]
     fn the_ui_uses_one_icon_set() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
         let mut names = std::collections::BTreeSet::new();
         let mut problems = Vec::new();
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("icons.rs") {
+        for path in crate::ui::sources() {
+            if path.ends_with("icons.rs") {
                 continue;
             }
             let source = std::fs::read_to_string(&path).unwrap();

@@ -107,11 +107,9 @@ mod tests {
             ".size_2p5()",
             ".size_3()",
         ];
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
         let mut problems = Vec::new();
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("sizes.rs") {
+        for path in crate::ui::sources() {
+            if path.ends_with("sizes.rs") {
                 continue;
             }
             let source = std::fs::read_to_string(&path).unwrap();
