@@ -1,0 +1,30 @@
+# User settings
+model = "quartz-small"
+model_reasoning_effort = "medium"
+approval_policy = "on-request"
+profile = "careful"
+
+[profiles.careful]
+model_reasoning_effort = "high"
+
+[shell_environment_policy.set]
+USER_FLAG = "fake-user-value"
+
+[mcp_servers.indexer]
+command = "/opt/example/bin/indexer"
+args = ["--read-only", "two words"]
+enabled = true # Keep the trailing user comment.
+env = { INDEXER_CONFIG = "fake-indexer-value" }
+env_vars = ["INDEXER_HOME"]
+
+[mcp_servers.catalog]
+url = "https://catalog.example.invalid/mcp"
+bearer_token_env_var = "CATALOG_TOKEN"
+env_http_headers = { "X-Example" = "CATALOG_HEADER" }
+
+[[hooks.SessionStart]]
+matcher = "startup|resume"
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/opt/example/bin/start"

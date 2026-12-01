@@ -1,0 +1,17 @@
+# Project settings
+model = "quartz-large"
+sandbox_mode = "workspace-write"
+
+[shell_environment_policy.set]
+PROJECT_FLAG = "fake-project-value"
+
+[mcp_servers.catalog]
+enabled = false # The project can disable the user server.
+
+# Preserve this comment between servers.
+[mcp_servers.worksheet]
+url = "https://worksheet.example.invalid/mcp"
+enabled = false # Keep the trailing project comment.
+
+[mcp_servers.reader]
+command = "read-worksheet"

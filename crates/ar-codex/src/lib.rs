@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+mod config;
 pub mod wire;
 
 use ar_agents::policy::AllowRule;
@@ -80,6 +81,33 @@ impl Adapter for CodexAdapter {
 
     fn used_folders(&self, home: &Path) -> Vec<(PathBuf, u64)> {
         used_folders(home)
+    }
+
+    fn project_config(&self, project: &Path, home: &Path) -> ar_agents::config::ProjectConfig {
+        config::project_config(project, home)
+    }
+
+    fn set_mcp_enabled(
+        &self,
+        project: &Path,
+        home: &Path,
+        server: &ar_agents::config::ConfiguredServer,
+        enabled: bool,
+    ) -> anyhow::Result<()> {
+        config::set_server_enabled(project, home, server, enabled)
+    }
+
+    fn add_mcp_server(
+        &self,
+        agent: &DetectedAgent,
+        project: &Path,
+        server: &ar_agents::config::NewServer,
+    ) -> anyhow::Result<()> {
+        config::add_mcp_server(agent, project, server)
+    }
+
+    fn sign_in_mcp(&self, agent: &DetectedAgent, project: &Path, name: &str) -> anyhow::Result<()> {
+        config::sign_in_mcp(agent, project, name)
     }
 
     fn hint(&self, error: &str) -> Option<String> {
