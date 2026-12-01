@@ -1,10 +1,10 @@
-//! The pickers of the message box. Typing `@` offers the thread's files and
-//! folders; typing `/` at the start offers the agent's commands and skills.
-//! What is picked becomes a chip in the text, sent to the agent as
-//! `@relative/path` or `/command`.
+//! The pickers of the message box. Typing `@` offers what a message can refer
+//! to: the thread's files and folders, the project's other threads, and the
+//! agent's subagents. Typing `/` at the start offers the agent's commands and
+//! skills. What is picked becomes a chip in the text, sent to the agent as
+//! `@relative/path`, `@agent-name` or `/command`.
 //!
-//! The picker groups what it finds by kind, so threads, tasks and bots can
-//! join later.
+//! The picker groups what it finds by kind, so tasks and bots can join later.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -19,19 +19,26 @@ use gpui_component::input::{
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use super::export::export_thread;
 use super::{COMPOSER_RADIUS, ChatView};
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::{Capabilities, SlashCommand, Source};
+use ar_agents::{Capabilities, SlashCommand, Source, Subagent};
 use ar_repo::files::Entry;
 use ar_repo::fuzzy;
+use ar_store::settings;
+use ar_store::threads::{ThreadMeta, ThreadStore};
 
 /// The most of each kind the picker shows.
 const MAX_FILES: usize = 8;
 const MAX_FOLDERS: usize = 4;
+const MAX_THREADS: usize = 4;
+const MAX_SUBAGENTS: usize = 4;
 const MAX_COMMANDS: usize = 8;
 const MAX_SKILLS: usize = 6;
+/// The threads offered before anything is typed.
+const RECENT_THREADS: usize = 3;
 
 /// What opens a picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +54,8 @@ pub(super) enum Trigger {
 pub(super) enum Kind {
     File,
     Folder,
+    Thread,
+    Subagent,
     Command,
     Skill,
 }
@@ -56,6 +65,8 @@ impl Kind {
         match self {
             Self::File => "Files",
             Self::Folder => "Folders",
+            Self::Thread => "Threads",
+            Self::Subagent => "Agents",
             Self::Command => "Commands",
             Self::Skill => "Skills",
         }
@@ -65,6 +76,8 @@ impl Kind {
         match self {
             Self::File => IconName::File,
             Self::Folder => IconName::Folder,
+            Self::Thread => IconName::MessagesSquare,
+            Self::Subagent => IconName::Bot,
             Self::Command => IconName::SquareSlash,
             Self::Skill => IconName::Sparkles,
         }
@@ -75,13 +88,17 @@ impl Kind {
         match self {
             Self::File => "file:",
             Self::Folder => "folder:",
+            Self::Thread => "thread:",
+            Self::Subagent => "agent:",
             Self::Command => "command:",
             Self::Skill => "skill:",
         }
     }
 
     fn of_chip(id: &str) -> Option<Self> {
-        [Self::File, Self::Folder, Self::Command, Self::Skill].into_iter().find(|kind| id.starts_with(kind.id_prefix()))
+        [Self::File, Self::Folder, Self::Thread, Self::Subagent, Self::Command, Self::Skill]
+            .into_iter()
+            .find(|kind| id.starts_with(kind.id_prefix()))
     }
 }
 
@@ -93,17 +110,27 @@ pub(super) struct Suggestion {
     pub text: String,
     /// What to type after a command, such as `<pr>`.
     pub hint: Option<String>,
-    /// Muted beside it: what a command does.
+    /// Muted beside it: what a command or subagent does.
     pub detail: String,
     /// Where it comes from, when that isn't the agent itself.
     pub source: Option<Source>,
     /// The matched characters of `text`, as char indices.
     pub positions: Vec<usize>,
+    /// The thread, for a thread.
+    pub thread: Option<Box<ThreadMeta>>,
 }
 
 impl Suggestion {
     fn new(kind: Kind, text: &str) -> Self {
-        Self { kind, text: text.to_owned(), hint: None, detail: String::new(), source: None, positions: Vec::new() }
+        Self {
+            kind,
+            text: text.to_owned(),
+            hint: None,
+            detail: String::new(),
+            source: None,
+            positions: Vec::new(),
+            thread: None,
+        }
     }
 
     fn name(&self) -> &str {
@@ -111,12 +138,15 @@ impl Suggestion {
     }
 
     /// The chip that stands for it in the message box: its id says what it
-    /// is, its text is what the agent gets, its label what the user sees.
+    /// is, its text is what the agent gets, its label what the user sees. A
+    /// thread's chip needs the file it was written to; see [`export_thread`].
     fn chip(&self) -> InlineToken {
         let id = format!("{}{}", self.kind.id_prefix(), self.text);
         let (text, label) = match self.kind {
             Kind::File => (format!("@{}", self.text), self.name().to_owned()),
             Kind::Folder => (format!("@{}/", self.text), format!("{}/", self.name())),
+            Kind::Thread => (format!("@{}", self.text), self.text.clone()),
+            Kind::Subagent => (format!("@agent-{}", self.text), self.text.clone()),
             Kind::Command | Kind::Skill => (format!("/{}", self.text), format!("/{}", self.text)),
         };
         InlineToken::new(id, text).with_label(label)
@@ -130,6 +160,9 @@ pub(super) struct Sources {
     pub entries: Option<Arc<[Entry]>>,
     /// The files changed in the workspace.
     pub changed: Vec<String>,
+    /// The project's other threads, latest first.
+    pub threads: Vec<ThreadMeta>,
+    pub subagents: Vec<Subagent>,
     pub commands: Vec<SlashCommand>,
 }
 
@@ -170,11 +203,38 @@ pub(super) fn query_at<'a>(text: &'a str, cursor: usize, tokens: &[Range<usize>]
 /// What a picker offers for `query`, best matches first in each kind.
 pub(super) fn suggest(trigger: Trigger, query: &str, sources: &Sources) -> Vec<Suggestion> {
     match trigger {
-        Trigger::At => match &sources.entries {
-            Some(entries) if query.is_empty() => starters(entries, &sources.changed),
-            Some(entries) => paths(entries, query),
-            None => Vec::new(),
-        },
+        Trigger::At => {
+            let mut found = match &sources.entries {
+                Some(entries) if query.is_empty() => starters(entries, &sources.changed),
+                Some(entries) => paths(entries, query),
+                None => Vec::new(),
+            };
+            let threads = if query.is_empty() { RECENT_THREADS } else { MAX_THREADS };
+            found.extend(ranked(
+                query,
+                &sources.threads,
+                threads,
+                |thread| &thread.title,
+                |thread| Suggestion {
+                    thread: Some(Box::new(thread.clone())),
+                    ..Suggestion::new(Kind::Thread, &thread.title)
+                },
+            ));
+            if !query.is_empty() {
+                found.extend(ranked(
+                    query,
+                    &sources.subagents,
+                    MAX_SUBAGENTS,
+                    |agent| &agent.name,
+                    |agent| Suggestion {
+                        detail: agent.description.clone(),
+                        source: offered_by(agent.source),
+                        ..Suggestion::new(Kind::Subagent, &agent.name)
+                    },
+                ));
+            }
+            found
+        }
         Trigger::Slash => {
             let mut commands: Vec<&SlashCommand> = sources.commands.iter().collect();
             // The project's own first, the agent's last.
@@ -322,11 +382,21 @@ impl ChatView {
         if trigger == Trigger::At {
             sources.entries = self.folder.update(cx, Folder::index);
             sources.changed = self.folder.read(cx).changes.files.iter().map(|file| file.path.clone()).collect();
+            sources.subagents = capabilities.subagents;
         }
         let Some(mention) = &mut self.mention else { return };
         mention.loading = trigger == Trigger::At && sources.entries.is_none();
         let query = mention.query.clone();
-        let work = cx.background_spawn(async move { suggest(trigger, &query, &sources) });
+        let (project, thread) = (self.cwd.clone(), self.id.clone());
+        let work = cx.background_spawn(async move {
+            if trigger == Trigger::At {
+                let mut threads = ThreadStore::new(settings::threads_dir()).list(&project);
+                threads.retain(|other| other.id != thread);
+                threads.sort_by_key(|other| std::cmp::Reverse(other.updated));
+                sources.threads = threads;
+            }
+            suggest(trigger, &query, &sources)
+        });
         mention.search = Some(cx.spawn(async move |this, cx| {
             let suggestions = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -358,7 +428,22 @@ impl ChatView {
     fn accept_mention(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mention) = self.mention.take() else { return };
         let Some(suggestion) = mention.suggestions.get(index) else { return };
-        let token = suggestion.chip();
+        let token = match &suggestion.thread {
+            // The other thread goes to the agent as a file it can read.
+            Some(thread) => {
+                let store = ThreadStore::new(settings::threads_dir());
+                let items = store.items(&self.cwd, &thread.id);
+                match export_thread(&self.scratch, thread, &items) {
+                    Ok(path) => InlineToken::new(format!("thread:{}", thread.id), format!("@{}", path.display()))
+                        .with_label(thread.title.clone()),
+                    Err(err) => {
+                        tracing::warn!("Couldn't write the thread {} for the agent: {err}", thread.id);
+                        return;
+                    }
+                }
+            }
+            None => suggestion.chip(),
+        };
         self.input.update(cx, |input, cx| {
             let range = mention.start..input.cursor();
             match input.replace_range_with_token(range, token, window, cx) {
@@ -544,7 +629,7 @@ fn render_path(suggestion: &Suggestion, cx: &App) -> impl IntoElement + use<> {
     )
 }
 
-/// A command or skill: its name, what it takes, what it does, and where it comes from.
+/// A thread, subagent, command or skill: its name, what it does, and where it comes from.
 fn render_named(suggestion: &Suggestion, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let command = matches!(suggestion.kind, Kind::Command | Kind::Skill);
@@ -603,6 +688,8 @@ pub(super) fn render_chip(token: &InlineTokenContext, _: &mut Window, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ar_agents::AgentKind;
+    use ar_store::threads::ThreadState;
 
     #[test]
     fn finds_what_is_being_typed() {
@@ -627,12 +714,29 @@ mod tests {
         Entry { name: path.rsplit('/').next().unwrap().to_owned(), path: path.to_owned(), is_dir }
     }
 
+    fn thread(id: &str, title: &str) -> ThreadMeta {
+        ThreadMeta {
+            id: id.into(),
+            agent: AgentKind::Claude,
+            title: title.into(),
+            created: 0,
+            updated: 0,
+            session_id: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            branch: None,
+            state: ThreadState::Idle,
+            plan: Vec::new(),
+        }
+    }
+
     fn kinds(found: &[Suggestion]) -> Vec<(Kind, &str)> {
         found.iter().map(|s| (s.kind, s.text.as_str())).collect()
     }
 
     #[test]
-    fn suggests_files_then_folders() {
+    fn groups_files_folders_threads_and_agents() {
         let sources = Sources {
             entries: Some(
                 vec![
@@ -645,6 +749,12 @@ mod tests {
                 ]
                 .into(),
             ),
+            threads: vec![thread("t1", "Chat layout"), thread("t2", "Release notes")],
+            subagents: vec![Subagent {
+                name: "chat-reviewer".into(),
+                description: "Reviews".into(),
+                source: Source::Project,
+            }],
             ..Sources::default()
         };
         let found = suggest(Trigger::At, "chat", &sources);
@@ -654,21 +764,26 @@ mod tests {
                 (Kind::File, "src/ui/chat/mod.rs"),
                 (Kind::File, "src/ui/chat/composer.rs"),
                 (Kind::Folder, "src/ui/chat"),
+                (Kind::Thread, "Chat layout"),
+                (Kind::Subagent, "chat-reviewer"),
             ]
         );
         assert_eq!(found[2].chip().text().as_ref(), "@src/ui/chat/");
         assert_eq!(found[0].chip().text().as_ref(), "@src/ui/chat/mod.rs");
+        assert_eq!(found[4].chip().text().as_ref(), "@agent-chat-reviewer");
+        assert_eq!(found[4].source, Some(Source::Project));
     }
 
     #[test]
-    fn starts_with_the_changed_files() {
+    fn starts_with_the_changed_files_and_recent_threads() {
         let sources = Sources {
             entries: Some(vec![entry("src", true), entry("README.md", false), entry("src/main.rs", false)].into()),
+            threads: vec![thread("t1", "One"), thread("t2", "Two"), thread("t3", "Three"), thread("t4", "Four")],
             ..Sources::default()
         };
         let texts = |found: Vec<Suggestion>| found.into_iter().map(|s| s.text).collect::<Vec<_>>();
-        assert_eq!(texts(suggest(Trigger::At, "", &sources)), ["README.md", "src"]);
-        let changed = Sources { changed: vec!["src/main.rs".into()], ..sources };
+        assert_eq!(texts(suggest(Trigger::At, "", &sources)), ["README.md", "src", "One", "Two", "Three"]);
+        let changed = Sources { changed: vec!["src/main.rs".into()], threads: Vec::new(), ..sources };
         assert_eq!(texts(suggest(Trigger::At, "", &changed)), ["src/main.rs"]);
     }
 

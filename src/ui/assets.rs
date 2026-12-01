@@ -32,6 +32,7 @@ gpui_kit_assets::icon_assets!(
         GitCompareArrows,
         Image,
         ListChecks,
+        MessagesSquare,
         Paperclip,
         Sparkles,
         SquarePen,

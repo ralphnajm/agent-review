@@ -1,0 +1,94 @@
+//! Another thread, as a markdown file the agent can read when the user
+//! mentions it: its messages, the agent's replies and what its tools did,
+//! without their output.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use ar_agents::transcript::Item;
+use ar_store::threads::ThreadMeta;
+
+/// `items` of the thread `meta` as markdown.
+pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
+    let mut out = format!("# {}\n\nA conversation with {}.\n", meta.title, meta.agent.name());
+    if let Some(branch) = &meta.branch {
+        let _ = writeln!(out, "Branch: {branch}");
+    }
+    for item in items {
+        match item {
+            Item::User { text, attachments } => {
+                out.push_str("\n## The user\n\n");
+                out.push_str(text.trim());
+                out.push('\n');
+                if !attachments.is_empty() {
+                    let _ = writeln!(out, "\nAttached: {}", attachments.join(", "));
+                }
+            }
+            Item::Agent { text } => {
+                out.push_str("\n## The agent\n\n");
+                out.push_str(text.trim());
+                out.push('\n');
+            }
+            Item::Tool(tool) => {
+                let name = if tool.label.is_empty() { &tool.name } else { &tool.label };
+                let _ = writeln!(out, "\n- Used {name}: {}", tool.summary);
+            }
+            Item::Notice { text } => {
+                let _ = writeln!(out, "\n_{text}_");
+            }
+            Item::Error { text, .. } => {
+                let _ = writeln!(out, "\nError: {text}");
+            }
+            // Its thinking was the agent's own working out.
+            Item::Thinking { .. } => {}
+            Item::Compacted { .. } => out.push_str("\n_The conversation was summarized here._\n"),
+        }
+    }
+    out
+}
+
+/// Writes the thread `meta` to the `scratch` folder of the thread that
+/// mentions it, and returns the file's path.
+pub(super) fn export_thread(scratch: &Path, meta: &ThreadMeta, items: &[Item]) -> std::io::Result<PathBuf> {
+    let dir = scratch.join("threads");
+    std::fs::create_dir_all(&dir)?;
+    let safe: String = meta.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let path = dir.join(format!("{safe}.md"));
+    std::fs::write(&path, thread_markdown(meta, items))?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ar_agents::AgentKind;
+    use ar_store::threads::ThreadState;
+
+    #[test]
+    fn writes_a_thread_as_markdown() {
+        let meta = ThreadMeta {
+            id: "t1".into(),
+            agent: AgentKind::Claude,
+            title: "Fix the login".into(),
+            created: 0,
+            updated: 0,
+            session_id: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            branch: Some("fix-login".into()),
+            state: ThreadState::Idle,
+            plan: Vec::new(),
+        };
+        let items = vec![
+            Item::User { text: "Fix the login ".into(), attachments: vec!["shot.png".into()] },
+            Item::Agent { text: "Done.".into() },
+            Item::Notice { text: "Stopped".into() },
+        ];
+        assert_eq!(
+            thread_markdown(&meta, &items),
+            "# Fix the login\n\nA conversation with Claude Code.\nBranch: fix-login\n\n## The user\n\nFix the login\n\n\
+             Attached: shot.png\n\n## The agent\n\nDone.\n\n_Stopped_\n"
+        );
+    }
+}
