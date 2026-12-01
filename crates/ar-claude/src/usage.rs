@@ -44,7 +44,11 @@ pub(crate) fn from_rate_limit(info: &wire::RateLimitInfo) -> UsageUpdate {
             resets_at: window.resets_at,
         })
         .collect();
-    let refused = info.status == "rejected";
+    // Past the limit with usage credits paying, work goes on: as the CLI
+    // counts it, that's not a refusal.
+    let overage =
+        info.is_using_overage || matches!(info.overage_status.as_deref(), Some("allowed" | "allowed_warning"));
+    let refused = info.status == "rejected" && !overage;
     UsageUpdate {
         windows,
         limited: Some(refused),
@@ -182,5 +186,24 @@ impl Protocol for UsageProbe {
             decoded.events.push(Event::Usage(from_get_usage(usage).unwrap_or_default()));
         }
         decoded
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(json: &str) -> wire::RateLimitInfo {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_refusal_paid_by_usage_credits_isnt_a_limit() {
+        let refused = info(r#"{"status":"rejected","resetsAt":1800000000}"#);
+        assert_eq!(from_rate_limit(&refused).limited, Some(true));
+        let paid =
+            info(r#"{"status":"rejected","resetsAt":1800000000,"overageStatus":"allowed","isUsingOverage":true}"#);
+        let update = from_rate_limit(&paid);
+        assert_eq!((update.limited, update.limited_until), (Some(false), None));
     }
 }

@@ -38,6 +38,12 @@ pub struct RateLimitInfo {
     /// When the window that limits now resets, in Unix seconds.
     pub resets_at: Option<i64>,
     pub rate_limit_type: Option<String>,
+    /// Whether usage credits pay for requests past the limit: `allowed` or
+    /// `allowed_warning` while they do.
+    pub overage_status: Option<String>,
+    /// Whether requests run on usage credits now, past the plan's limit.
+    #[serde(default)]
+    pub is_using_overage: bool,
     /// Each window, by name (`five_hour`, `seven_day`).
     #[serde(default)]
     pub unified_windows: std::collections::BTreeMap<String, UnifiedWindow>,

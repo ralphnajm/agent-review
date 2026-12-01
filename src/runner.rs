@@ -123,6 +123,10 @@ pub struct ThreadRunner {
     rolling_over: bool,
     /// Set by the agent saying its usage limit refused the running turn.
     limit_hit: Option<LimitHit>,
+    /// How many times in a row the thread went on by itself after a usage
+    /// limit and was refused again; it waits longer each time, and stops at
+    /// [`MAX_AUTO_RESUMES`] for the user.
+    auto_resumes: u32,
     /// Set while the agent's usage limit holds the thread; it goes on when the limit resets.
     pause: Option<Pause>,
     /// Goes on after a pause once its time comes, or checks the agent's usage again.
@@ -233,6 +237,7 @@ impl ThreadRunner {
             fresh_session: false,
             rolling_over: false,
             limit_hit: None,
+            auto_resumes: 0,
             pause,
             resume_timer: None,
         };
@@ -655,6 +660,7 @@ impl ThreadRunner {
     /// a usage limit's pause, tells the agent to go on first.
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         if self.pause.is_some() {
+            self.auto_resumes = 0;
             self.resume_after_limit(cx);
             return;
         }
@@ -674,6 +680,8 @@ impl ThreadRunner {
             let (book, kind) = (UsageBook::global(cx)?, self.agent_kind()?);
             book.read(cx).status(kind)?.limited_until(now())
         });
+        // A reset time already past says nothing: the agent's usage is read again instead.
+        let until = until.filter(|until| *until > now());
         self.pause = Some(Pause { since: now(), until });
         tracing::info!(thread = %self.id, ?until, "Paused by the agent's usage limit");
         self.delivery.stopped();
@@ -688,6 +696,9 @@ impl ThreadRunner {
         let Some(pause) = self.pause else { return };
         // A little after the reset, so the agent has reset it too.
         let wait = pause.until.map_or(LIMIT_CHECK, |until| (until - now() + LIMIT_GRACE).clamp(1, i64::MAX));
+        // Refused again after going on by itself: longer each time, up to an hour.
+        let backoff = (LIMIT_CHECK << self.auto_resumes.saturating_sub(1).min(4)).min(3600);
+        let wait = if self.auto_resumes > 0 { wait.max(backoff) } else { wait };
         let wait = std::time::Duration::from_secs(u64::try_from(wait).unwrap_or(1));
         self.resume_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
@@ -701,12 +712,19 @@ impl ThreadRunner {
         let now = now();
         let status = UsageBook::global(cx)
             .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()));
+        // The agent's usage, read since the pause, still says it's limited.
+        let still_limited =
+            status.as_ref().is_some_and(|status| status.read_at > pause.since && status.is_limited(now));
         let reset = match pause.until {
-            Some(until) => now >= until,
+            Some(until) => now >= until && !still_limited,
             // The agent's usage, read since the pause, says it takes work again.
             None => status.is_some_and(|status| status.read_at > pause.since && !status.is_limited(now)),
         };
-        if reset {
+        if reset && self.auto_resumes >= MAX_AUTO_RESUMES {
+            // Refused every time: the user goes on when they choose.
+            tracing::info!(thread = %self.id, "Waiting for the user after repeated usage limits");
+        } else if reset {
+            self.auto_resumes += 1;
             self.resume_after_limit(cx);
         } else {
             if let Some(book) = UsageBook::global(cx) {
@@ -1081,9 +1099,14 @@ impl ThreadRunner {
         }
         if let Some(LimitHit { until }) = limited {
             self.pause_for_limit(until, cx);
-            let until = self.pause.and_then(|pause| pause.until);
-            let agent = self.agent_kind().map_or_default(|kind| kind.name().to_owned());
-            cx.emit(ThreadEvent::Paused { agent, until });
+            // Those watching hear of the pause once, not each time going on is refused again.
+            if self.auto_resumes == 0 {
+                let until = self.pause.and_then(|pause| pause.until);
+                let agent = self.agent_kind().map_or_default(|kind| kind.name().to_owned());
+                cx.emit(ThreadEvent::Paused { agent, until });
+            }
+        } else if finished {
+            self.auto_resumes = 0;
         }
         self.run(steps, cx);
     }
@@ -1267,6 +1290,9 @@ impl ThreadRunner {
 const LIMIT_RESET_MESSAGE: &str = "Your usage limit has reset. Carry on where you left off.";
 /// How often a pause without a time checks the agent's usage, in seconds.
 const LIMIT_CHECK: i64 = 300;
+/// How many times in a row a thread goes on by itself after a usage limit
+/// refuses it again, before it waits for the user.
+const MAX_AUTO_RESUMES: u32 = 5;
 /// How long after a limit's reset a paused thread goes on, in seconds.
 const LIMIT_GRACE: i64 = 15;
 

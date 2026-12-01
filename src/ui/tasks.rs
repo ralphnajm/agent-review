@@ -161,12 +161,8 @@ impl WorkspaceView {
             };
             agent.is_none_or(|agent| agent == kind)
         });
-        if let Some(left) = task.threads.executing.as_ref().filter(|_| executing.is_none() && start.thread.is_none())
-            && let Some(runner) = self.load_runner(&left.project, &left.id, cx)
-        {
-            // The thread it leaves stops waiting for its agent's limit; what it held stays for the user.
-            runner.update(cx, ThreadRunner::cancel_pause);
-        }
+        // The thread it leaves, once the start is allowed.
+        let left = task.threads.executing.clone().filter(|_| executing.is_none() && start.thread.is_none());
         let existing = start.thread.clone().or(executing);
         let thread = if let Some(thread) = existing {
             thread
@@ -181,6 +177,12 @@ impl WorkspaceView {
             !self.runners.contains_key(&thread.id) && self.workspace.thread(&thread.project, &thread.id).is_none();
         // The tasks check the start before any thread is made for it.
         self.apply_task(role, Op::Start { id, thread: thread.clone() }, cx).map_err(|err| err.to_string())?;
+        if let Some(left) = left
+            && let Some(runner) = self.load_runner(&left.project, &left.id, cx)
+        {
+            // The thread it leaves stops waiting for its agent's limit; what it held stays for the user.
+            runner.update(cx, ThreadRunner::cancel_pause);
+        }
         let runner = if is_new {
             let runner = self.add_runner(
                 &thread.project,
