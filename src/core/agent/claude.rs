@@ -47,6 +47,14 @@ impl Protocol for Claude {
                 args.extend([OsString::from(flag), OsString::from(value)]);
             }
         }
+        // Added to the user's own MCP servers, which stay.
+        if !options.mcp_servers.is_empty() {
+            let servers: serde_json::Map<String, Value> = options.mcp_servers.iter().cloned().collect();
+            args.extend([OsString::from("--mcp-config"), OsString::from(json!({"mcpServers": servers}).to_string())]);
+        }
+        if !options.allowed_tools.is_empty() {
+            args.extend([OsString::from("--allowedTools"), OsString::from(options.allowed_tools.join(","))]);
+        }
         args
     }
 
@@ -444,11 +452,17 @@ mod tests {
             resume: Some("abc".into()),
             model: Some("opus".into()),
             effort: None,
+            mcp_servers: vec![("tools".into(), json!({"type": "stdio", "command": "x"}))],
+            allowed_tools: vec!["mcp__tools__a".into(), "mcp__tools__b".into()],
         });
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
         assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]));
         assert!(!args.contains(&"--effort"));
+        let config: Value =
+            serde_json::from_str(args[args.iter().position(|a| *a == "--mcp-config").unwrap() + 1]).unwrap();
+        assert_eq!(config["mcpServers"]["tools"]["command"], "x");
+        assert!(args.windows(2).any(|pair| pair == ["--allowedTools", "mcp__tools__a,mcp__tools__b"]));
     }
 
     #[test]

@@ -103,6 +103,8 @@ src/
     projects.rs   the user's projects, found from where they used their agents
     workspace.rs  projects and their threads, and where threads are saved
     files.rs      a thread's workspace: its folder, branch, changes and files
+    mcp.rs        the tools each agent session gets (`agent-review --mcp-tools`)
+    ipc.rs        how those tools reach the running app
     orbs.rs       the orbs' geometry, ported from thinking-orbs
     git.rs, diff.rs, split.rs, align.rs, review.rs, ...
                   git access, diffs and review state, for the review views being rebuilt

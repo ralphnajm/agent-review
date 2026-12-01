@@ -6,6 +6,8 @@ pub mod agent;
 pub mod chat;
 // The whole thinking-orbs port; voice input will use `Listening`.
 pub mod files;
+pub mod ipc;
+pub mod mcp;
 #[allow(dead_code)]
 pub mod orbs;
 pub mod projects;

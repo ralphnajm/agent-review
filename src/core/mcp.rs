@@ -1,0 +1,393 @@
+//! The tools the app gives each agent session, as a Model Context Protocol
+//! server run with `agent-review --mcp-tools`: what the thread's workspace is,
+//! what changed in it, a file's diff, and showing a file to the user.
+//!
+//! The agent starts the server and talks to it over stdio, one JSON-RPC
+//! message per line. The server asks the running app which folder the thread
+//! works in now and to show files (see [`crate::core::ipc`]); without the app
+//! it uses the folder it started in.
+
+use std::fmt::Write as _;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde_json::{Value, json};
+
+use crate::config;
+use crate::core::files::{self, WorkspaceInfo};
+use crate::core::ipc::{self, Request, Response};
+
+/// The name the agent knows the server by; its tools are `mcp__agent-review__<tool>`.
+pub const SERVER_NAME: &str = "agent-review";
+/// The tools, all read-only apart from showing a file to the user.
+pub const TOOLS: [&str; 4] = ["workspace_info", "changed_files", "file_diff", "reveal_file"];
+
+const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+const INSTRUCTIONS: &str = "Agent Review is the desktop app the user is talking to you in. Beside the conversation \
+it shows the user a file viewer of the folder you work in: what changed there and the files. Use workspace_info to \
+learn the folder, branch and what changes are measured from; changed_files and file_diff to see the work so far as \
+the user sees it; and reveal_file to open a file, or its diff, in the user's viewer when you want them to look at \
+something, such as a change you made or a line you're asking about.";
+
+/// The app, as the server sees it.
+pub trait Host {
+    /// The folder the thread works in now, if the app says.
+    fn workspace(&self) -> Option<PathBuf>;
+    fn reveal(&self, path: &str, line: Option<u32>) -> Result<()>;
+}
+
+/// The running app, over its socket.
+pub struct AppHost {
+    pub socket: Option<PathBuf>,
+    pub thread: String,
+}
+
+impl Host for AppHost {
+    fn workspace(&self) -> Option<PathBuf> {
+        let socket = self.socket.as_deref()?;
+        match ipc::ask(socket, &Request::Workspace { thread: self.thread.clone() }) {
+            Ok(Response::Workspace { folder }) => Some(folder),
+            _ => None,
+        }
+    }
+
+    fn reveal(&self, path: &str, line: Option<u32>) -> Result<()> {
+        let socket = self.socket.as_deref().context("Agent Review isn't running")?;
+        let request = Request::Reveal { thread: self.thread.clone(), path: path.to_owned(), line };
+        match ipc::ask(socket, &request).context("Agent Review isn't reachable")? {
+            Response::Done | Response::Workspace { .. } => Ok(()),
+            Response::Error { message } => bail!(message),
+        }
+    }
+}
+
+/// Serves requests from stdin until it closes.
+pub fn serve(workspace: PathBuf, host: impl Host) -> Result<()> {
+    let server = Server { workspace, host };
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        if let Some(response) = server.handle(&line?) {
+            writeln!(stdout, "{response}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+/// The arguments `agent-review --mcp-tools` takes: `--workspace <folder>
+/// --thread <id> [--app <socket>]`.
+pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(PathBuf, AppHost)> {
+    let (mut workspace, mut thread, mut socket) = (None, None, None);
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let value = || anyhow!("{} needs a value", arg.to_string_lossy());
+        match arg.to_str() {
+            Some("--workspace") => workspace = Some(PathBuf::from(args.next().ok_or_else(value)?)),
+            Some("--thread") => thread = Some(args.next().ok_or_else(value)?.to_string_lossy().into_owned()),
+            Some("--app") => socket = Some(PathBuf::from(args.next().ok_or_else(value)?)),
+            _ => bail!("Unknown argument {}", arg.to_string_lossy()),
+        }
+    }
+    let workspace = workspace.context("--workspace is missing")?;
+    Ok((workspace, AppHost { socket, thread: thread.unwrap_or_default() }))
+}
+
+/// The server's entry in the agent's MCP configuration: run this app again as the tool server.
+pub fn server_command(program: &Path, workspace: &Path, thread: &str, socket: Option<&Path>) -> Value {
+    let mut args = vec![
+        "--mcp-tools".to_owned(),
+        "--workspace".to_owned(),
+        workspace.display().to_string(),
+        "--thread".to_owned(),
+        thread.to_owned(),
+    ];
+    if let Some(socket) = socket {
+        args.extend(["--app".to_owned(), socket.display().to_string()]);
+    }
+    json!({ "type": "stdio", "command": program.display().to_string(), "args": args })
+}
+
+struct Server<H> {
+    /// The folder the thread started in.
+    workspace: PathBuf,
+    host: H,
+}
+
+impl<H: Host> Server<H> {
+    /// Answers one JSON-RPC message; notifications get no answer.
+    fn handle(&self, line: &str) -> Option<String> {
+        if line.trim().is_empty() {
+            return None;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return Some(error(&Value::Null, -32700, "Parse error").to_string());
+        };
+        let id = message.get("id")?.clone();
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let result = match message.get("method").and_then(Value::as_str) {
+            Some("initialize") => initialize(&params),
+            Some("ping") => json!({}),
+            Some("tools/list") => json!({ "tools": tools() }),
+            Some("tools/call") => self.call_tool(&params),
+            Some(method) => return Some(error(&id, -32601, &format!("Unknown method {method}")).to_string()),
+            None => return Some(error(&id, -32600, "Invalid request").to_string()),
+        };
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string())
+    }
+
+    fn call_tool(&self, params: &Value) -> Value {
+        let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let text = |key: &str| arguments.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+        let info = WorkspaceInfo::of(&self.folder());
+        let outcome = match params.get("name").and_then(Value::as_str) {
+            Some("workspace_info") => workspace_info(&info),
+            Some("changed_files") => changed_files(&info),
+            Some("file_diff") => text("path").context("path is missing").and_then(|path| file_diff(&info, path)),
+            Some("reveal_file") => text("path").context("path is missing").and_then(|path| {
+                let line = arguments.get("line").and_then(Value::as_u64).and_then(|line| u32::try_from(line).ok());
+                files::resolve(&info.folder, path)?;
+                self.host.reveal(path, line)?;
+                Ok(format!("Showing {path} to the user."))
+            }),
+            other => Err(anyhow!("Unknown tool {}", other.unwrap_or("(none)"))),
+        };
+        match outcome {
+            Ok(text) => json!({ "content": [text_content(&text)] }),
+            Err(err) => json!({ "content": [text_content(&format!("{err:#}"))], "isError": true }),
+        }
+    }
+
+    /// The folder the thread works in now: the app's answer, or where it started.
+    fn folder(&self) -> PathBuf {
+        self.host.workspace().filter(|folder| folder.is_dir()).unwrap_or_else(|| self.workspace.clone())
+    }
+}
+
+fn workspace_info(info: &WorkspaceInfo) -> Result<String> {
+    let changes = files::changes(info)?;
+    let mut text = format!("Folder: {}\n", info.folder.display());
+    if let Some(root) = &info.root {
+        let _ = writeln!(text, "Repository: {}", root.display());
+    }
+    if let Some(main) = &info.worktree_of {
+        let _ = writeln!(text, "Worktree of: {}", main.display());
+    }
+    let _ = writeln!(text, "Branch: {}", info.branch.as_deref().unwrap_or("(none)"));
+    if let Some(base) = &info.base_branch {
+        let _ = writeln!(text, "Main branch: {base}");
+    }
+    let _ = write!(
+        text,
+        "Changes are measured from: {}\nChanged files: {}",
+        measured_from(&changes.base),
+        changes.files.len()
+    );
+    Ok(text)
+}
+
+fn changed_files(info: &WorkspaceInfo) -> Result<String> {
+    if info.root.is_none() {
+        return Ok("The folder isn't in a git repository, so there are no changes to list.".into());
+    }
+    let changes = files::changes(info)?;
+    if changes.files.is_empty() {
+        return Ok(format!("No changes ({}).", measured_from(&changes.base)));
+    }
+    let mut text = format!("{} changed files ({}):\n", changes.files.len(), measured_from(&changes.base));
+    for file in &changes.files {
+        let _ = writeln!(text, "{} {} (+{} -{})", file.kind.letter(), file.path, file.additions, file.deletions);
+    }
+    Ok(text.trim_end().to_owned())
+}
+
+fn file_diff(info: &WorkspaceInfo, path: &str) -> Result<String> {
+    files::resolve(&info.folder, path)?;
+    let changes = files::changes(info)?;
+    let diff =
+        changes.diff(path).with_context(|| format!("{path} hasn't changed ({})", measured_from(&changes.base)))?;
+    if diff.is_binary {
+        return Ok(format!("{path} is a binary file; its contents changed."));
+    }
+    let mut text = format!(
+        "--- {}\n+++ {}\n",
+        diff.old_path.as_deref().unwrap_or("/dev/null"),
+        diff.new_path.as_deref().unwrap_or("/dev/null")
+    );
+    for hunk in &diff.hunks {
+        let _ = writeln!(text, "{}", hunk.header);
+        for line in &hunk.lines {
+            let _ = writeln!(text, "{}", line.prefixed());
+        }
+    }
+    Ok(text.trim_end().to_owned())
+}
+
+fn measured_from(base: &str) -> String {
+    if base == "HEAD" { "uncommitted, against HEAD".to_owned() } else { format!("since the branch left {base}") }
+}
+
+fn text_content(text: &str) -> Value {
+    json!({ "type": "text", "text": text })
+}
+
+fn initialize(params: &Value) -> Value {
+    let requested = params.get("protocolVersion").and_then(Value::as_str);
+    let version = requested.filter(|v| PROTOCOL_VERSIONS.contains(v)).unwrap_or(PROTOCOL_VERSIONS[2]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": { "tools": {} },
+        "serverInfo": { "name": SERVER_NAME, "title": config::APP_NAME, "version": config::VERSION },
+        "instructions": INSTRUCTIONS,
+    })
+}
+
+fn tools() -> Value {
+    let read_only = json!({ "readOnlyHint": true });
+    let path = |what: &str| json!({ "type": "string", "description": what });
+    json!([
+        {
+            "name": "workspace_info",
+            "description": "The folder you work in, as the user's file viewer shows it: its repository, whether it's a worktree, the branch, the main branch, what changes are measured from and how many files changed.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": read_only,
+        },
+        {
+            "name": "changed_files",
+            "description": "The files changed in the folder you work in, as the user's file viewer lists them: on the main branch, what isn't committed; on another branch, everything since it left the main branch, committed or not. Each with its status (A added, M modified, D deleted, R renamed) and lines added and removed.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": read_only,
+        },
+        {
+            "name": "file_diff",
+            "description": "The diff of one changed file, measured as changed_files measures it, as a unified diff.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": path("The file's path, relative to the folder you work in.") },
+                "required": ["path"],
+            },
+            "annotations": read_only,
+        },
+        {
+            "name": "reveal_file",
+            "description": "Opens a file in the user's file viewer beside the conversation: its diff if it changed, else its contents, scrolled to a line if you give one. Use it to point the user at something you want them to look at.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": path("The file's path, relative to the folder you work in."),
+                    "line": { "type": "integer", "minimum": 1, "description": "The line to show, in the file as it is now." },
+                },
+                "required": ["path"],
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+        },
+    ])
+}
+
+fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeHost {
+        folder: Option<PathBuf>,
+        revealed: RefCell<Vec<(String, Option<u32>)>>,
+    }
+
+    impl Host for FakeHost {
+        fn workspace(&self) -> Option<PathBuf> {
+            self.folder.clone()
+        }
+
+        fn reveal(&self, path: &str, line: Option<u32>) -> Result<()> {
+            self.revealed.borrow_mut().push((path.to_owned(), line));
+            Ok(())
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn call(server: &Server<FakeHost>, tool: &str, arguments: &Value) -> (String, bool) {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
+        let response: Value = serde_json::from_str(&server.handle(&request.to_string()).unwrap()).unwrap();
+        let result = &response["result"];
+        (result["content"][0]["text"].as_str().unwrap().to_owned(), result["isError"].as_bool().unwrap_or(false))
+    }
+
+    #[test]
+    fn speaks_the_protocol_and_lists_its_tools() {
+        let server = Server { workspace: PathBuf::from("/"), host: FakeHost::default() };
+        let init = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#;
+        let response: Value = serde_json::from_str(&server.handle(init).unwrap()).unwrap();
+        assert_eq!(response["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(server.handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), None);
+        let list: Value =
+            serde_json::from_str(&server.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap()).unwrap();
+        let names: Vec<_> =
+            list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, TOOLS);
+    }
+
+    #[test]
+    fn tells_the_agent_what_changed_and_shows_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "Start"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        // The app says where the thread works now.
+        let server = Server {
+            workspace: PathBuf::from("/nowhere"),
+            host: FakeHost { folder: Some(root.clone()), ..FakeHost::default() },
+        };
+
+        let (info, _) = call(&server, "workspace_info", &json!({}));
+        assert!(info.contains("Branch: main") && info.contains("Changed files: 1"), "{info}");
+        let (changed, _) = call(&server, "changed_files", &json!({}));
+        assert!(changed.contains("M a.txt (+1 -0)"), "{changed}");
+        let (diff, _) = call(&server, "file_diff", &json!({"path": "a.txt"}));
+        assert!(diff.contains("+two"), "{diff}");
+        let (missing, is_error) = call(&server, "file_diff", &json!({"path": "b.txt"}));
+        assert!(is_error && missing.contains("hasn't changed"), "{missing}");
+
+        let (shown, _) = call(&server, "reveal_file", &json!({"path": "a.txt", "line": 2}));
+        assert_eq!(shown, "Showing a.txt to the user.");
+        assert_eq!(*server.host.revealed.borrow(), [("a.txt".to_owned(), Some(2))]);
+        let (outside, is_error) = call(&server, "reveal_file", &json!({"path": "../x"}));
+        assert!(is_error, "{outside}");
+    }
+
+    #[test]
+    fn reads_its_arguments_and_makes_its_command() {
+        let args = ["--workspace", "/w", "--thread", "t1", "--app", "/run/a.sock"].map(std::ffi::OsString::from);
+        let (workspace, host) = parse_args(args.into_iter()).unwrap();
+        assert_eq!(
+            (workspace, host.thread, host.socket),
+            (PathBuf::from("/w"), "t1".into(), Some(PathBuf::from("/run/a.sock")))
+        );
+        assert!(parse_args(["--thread", "t"].map(std::ffi::OsString::from).into_iter()).is_err());
+        let command = server_command(Path::new("/bin/ar"), Path::new("/w"), "t1", None);
+        assert_eq!(command["args"], json!(["--mcp-tools", "--workspace", "/w", "--thread", "t1"]));
+    }
+}

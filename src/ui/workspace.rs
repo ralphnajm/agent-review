@@ -15,12 +15,12 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, IconName, TitleBar, h_flex, v_flex};
 
 use crate::core::agent::{AgentKind, DetectedAgent, Event, ModelOption, Session, StartOptions};
-use crate::core::now_millis;
 use crate::core::orbs::OrbSize;
 use crate::core::store::{self, Settings};
 use crate::core::workspace::{ThreadStore, Workspace, new_thread_id};
+use crate::core::{ipc, now_millis};
 use crate::ui::assets::agent_icon;
-use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, ThreadInit, activity_orb};
+use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, ThreadInit, activity_orb};
 use crate::ui::files::Folder;
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -46,6 +46,8 @@ pub struct WorkspaceView {
     pub(super) open: HashMap<PathBuf, String>,
     /// The workspace folders threads work in, shared by the threads in the same one.
     pub(super) folders: HashMap<PathBuf, Entity<Folder>>,
+    /// Where the agents' tool server reaches the app, while it listens.
+    app_socket: Option<(PathBuf, ipc::Listener)>,
     /// What each chat is listened to with, by thread id.
     subscriptions: HashMap<String, [Subscription; 3]>,
 }
@@ -74,14 +76,54 @@ impl WorkspaceView {
             chats: HashMap::new(),
             open: HashMap::new(),
             folders: HashMap::new(),
+            app_socket: None,
             subscriptions: HashMap::new(),
         };
         this.ask_models(cx);
+        this.listen(cx);
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
             this.show_project(&active, window, cx);
         }
         this.save_settings();
         this
+    }
+
+    /// Answers the agents' tool server: where a thread works, and showing files.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        let path = ipc::socket_path();
+        let (listener, requests) = match ipc::listen(&path) {
+            Ok(listening) => listening,
+            Err(err) => {
+                eprintln!("agent-review: the agents can't reach the app: {err:#}");
+                return;
+            }
+        };
+        self.app_socket = Some((path, listener));
+        cx.spawn(async move |this, cx| {
+            while let Ok((request, answer)) = requests.recv().await {
+                let response = this
+                    .update(cx, |this, cx| this.answer(request, cx))
+                    .unwrap_or(ipc::Response::Error { message: "Agent Review is closing".into() });
+                let _ = answer.send(response).await;
+            }
+        })
+        .detach();
+    }
+
+    fn answer(&mut self, request: ipc::Request, cx: &mut Context<Self>) -> ipc::Response {
+        match request {
+            ipc::Request::Workspace { thread } => match self.chats.get(&thread) {
+                Some(chat) => ipc::Response::Workspace { folder: chat.read(cx).workspace(cx) },
+                None => ipc::Response::Error { message: "No such thread is open".into() },
+            },
+            ipc::Request::Reveal { thread, path, line } => match self.chats.get(&thread).cloned() {
+                Some(chat) => {
+                    chat.update(cx, |chat, cx| chat.reveal(path, line, cx));
+                    ipc::Response::Done
+                }
+                None => ipc::Response::Error { message: "The thread isn't open in Agent Review".into() },
+            },
+        }
     }
 
     /// Starts each agent briefly to learn its models, model and effort.
@@ -178,7 +220,9 @@ impl WorkspaceView {
         let (agents, catalog, cwd) = (self.agents.clone(), self.catalog.clone(), project.to_path_buf());
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
         let folder = self.folder(workspace.as_deref().unwrap_or(project), cx);
-        let chat = cx.new(|cx| ChatView::new(agents, cwd, init, folder, catalog, window, cx));
+        let app_socket = self.app_socket.as_ref().map(|(path, _)| path.clone());
+        let app = SharedContext { agents, catalog, app_socket };
+        let chat = cx.new(|cx| ChatView::new(app, cwd, init, folder, window, cx));
         let id = chat.read(cx).id().to_owned();
         let subscriptions = [
             cx.subscribe(&chat, |this, chat, _: &SaveThread, cx| this.save_thread(&chat, cx)),

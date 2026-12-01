@@ -31,6 +31,7 @@ use crate::core::agent::{
 use crate::core::chat::{
     Activity, Item, Tool, ToolStatus, Transcript, pasted_paths, percent_label, relative_paths, tokens_label,
 };
+use crate::core::mcp;
 use crate::core::now;
 use crate::core::orbs::{OrbSize, OrbState};
 use crate::core::workspace::{ThreadMeta, title_from};
@@ -54,6 +55,15 @@ const TOOL_RADIUS: f32 = 6.;
 struct Pending {
     attachment: Attachment,
     preview: Option<ImageSource>,
+}
+
+/// What every thread shares: the agents, their models, and where the app
+/// listens for the tool server it gives them.
+#[derive(Clone)]
+pub struct SharedContext {
+    pub agents: Vec<DetectedAgent>,
+    pub catalog: Entity<Catalog>,
+    pub app_socket: Option<PathBuf>,
 }
 
 /// A thread to show: a new one, or one from an earlier run.
@@ -87,6 +97,8 @@ pub struct ChatView {
     model_choice: Option<String>,
     effort_choice: Option<String>,
     catalog: Entity<Catalog>,
+    /// Where the app listens for the tool server it gives the agent, if it does.
+    app_socket: Option<PathBuf>,
     /// Whether the thread was empty when it opened, so the message box starts in the middle.
     opened_empty: bool,
     cwd: PathBuf,
@@ -105,14 +117,14 @@ pub struct ChatView {
 
 impl ChatView {
     pub fn new(
-        agents: Vec<DetectedAgent>,
+        app: SharedContext,
         cwd: PathBuf,
         thread: ThreadInit,
         folder: Entity<Folder>,
-        catalog: Entity<Catalog>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let SharedContext { agents, catalog, app_socket } = app;
         let meta = thread.meta;
         let active =
             meta.as_ref().and_then(|meta| agents.iter().position(|agent| agent.kind == meta.agent)).unwrap_or_default();
@@ -148,6 +160,7 @@ impl ChatView {
             model_choice: meta.as_ref().and_then(|meta| meta.model.clone()),
             effort_choice: meta.as_ref().and_then(|meta| meta.effort.clone()),
             catalog,
+            app_socket,
             opened_empty: transcript.items.is_empty(),
             cwd,
             folder,
@@ -200,6 +213,18 @@ impl ChatView {
             workspace: Some(self.folder.read(cx).path().to_path_buf()).filter(|folder| *folder != self.cwd),
             branch: self.folder.read(cx).info.branch.clone(),
         })
+    }
+
+    /// Opens `path` in the file viewer, scrolled to `line`.
+    pub fn reveal(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        self.show_panel = true;
+        self.panel.update(cx, |panel, cx| panel.reveal(path, line, cx));
+        cx.notify();
+    }
+
+    /// The folder the thread works in.
+    pub fn workspace(&self, cx: &App) -> PathBuf {
+        self.folder.read(cx).path().to_path_buf()
     }
 
     /// The branch the thread works on.
@@ -280,10 +305,17 @@ impl ChatView {
     /// earlier session if it has one; reports why it couldn't.
     fn start_session(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(agent) = self.agents.get(self.active) else { return false };
+        // The app's tools for the agent: the workspace, its changes, and showing files.
+        let tools = std::env::current_exe().ok().map(|program| {
+            let folder = self.folder.read(cx).path().to_path_buf();
+            mcp::server_command(&program, &folder, &self.id, self.app_socket.as_deref())
+        });
         let options = StartOptions {
             resume: self.transcript.session_id.clone(),
             model: self.model_choice.clone(),
             effort: self.effort_choice.clone(),
+            mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
+            allowed_tools: mcp::TOOLS.iter().map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME)).collect(),
         };
         match Session::start(agent, &self.cwd, &options) {
             Ok(session) => {

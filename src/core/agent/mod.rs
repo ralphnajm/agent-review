@@ -289,6 +289,10 @@ pub struct StartOptions {
     /// The model to use, one of the [`ModelOption`] ids.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// MCP servers to give the session, by name, as stdio server configurations.
+    pub mcp_servers: Vec<(String, serde_json::Value)>,
+    /// Tools the session may use without asking, by the agent's names.
+    pub allowed_tools: Vec<String>,
 }
 
 /// A conversation with an agent running in `cwd`. Ends the agent's process when dropped.

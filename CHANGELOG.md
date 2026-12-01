@@ -38,6 +38,9 @@ and Windows.
   going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
   thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
   shows which ones are working. Agent Review opens on the project you used last.
+- The agent sees what you see: each session gets Agent Review's tools to learn the folder and branch it works in,
+  list what changed, read a file's diff, and open a file or its diff in your file viewer to point you at something.
+  They only read, so the agent uses them without asking.
 - A file viewer beside each thread. The thread's header shows the folder it works in and its branch; the panel lists
   what changed there, with line counts (uncommitted changes, plus a branch's commits since it left the main branch),
   and the folder's files with the changed ones marked. Click a file to see its diff or its contents. It updates as the
