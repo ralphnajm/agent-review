@@ -309,7 +309,7 @@ impl WorkspaceView {
     }
 
     /// The tasks the bot made or owns, open ones first.
-    fn bot_tasks(&self, bot: &Bot) -> Vec<Task> {
+    pub(super) fn bot_tasks(&self, bot: &Bot) -> Vec<Task> {
         let actor = Actor::Bot { id: bot.id.clone() };
         let assignee = Assignee::Bot { id: bot.id.clone() };
         let mut tasks: Vec<Task> = self

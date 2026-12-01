@@ -22,6 +22,7 @@ mod sizes;
 mod task_detail;
 mod tasks;
 mod theme;
+mod thread_sidebar;
 mod title_bar;
 pub(crate) mod workspace;
 
@@ -44,6 +45,8 @@ actions!(
     [
         /// Shows the window full screen, or back.
         ToggleFullScreen,
+        /// Shows or hides the section sidebar.
+        ToggleSidebar,
         /// Starts a new thread in the open project.
         NewThread,
         /// Puts the cursor in the message box.
@@ -82,6 +85,7 @@ fn shortcut_action(id: &str) -> Option<Box<dyn Action>> {
         "full_screen" => Box::new(ToggleFullScreen),
         "show_shortcuts" => Box::new(ShowShortcuts),
         "open_settings" => Box::new(OpenSettings),
+        "toggle_sidebar" => Box::new(ToggleSidebar),
         _ => return None,
     })
 }

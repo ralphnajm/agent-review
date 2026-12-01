@@ -25,6 +25,8 @@ pub struct ThreadMeta {
     /// When it started and last changed, in Unix seconds.
     pub created: i64,
     pub updated: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
     /// The agent's id for the conversation, to continue it.
     #[serde(default)]
     pub session_id: Option<String>,
@@ -47,6 +49,12 @@ pub struct ThreadMeta {
     /// The agent's last message the conversation can be rewound to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<String>,
+}
+
+impl ThreadMeta {
+    pub fn finished_at(&self) -> i64 {
+        self.finished_at.unwrap_or(self.updated)
+    }
 }
 
 /// Where a thread stands.
@@ -541,6 +549,7 @@ mod tests {
             title: id.into(),
             created: 0,
             updated,
+            finished_at: None,
             session_id: None,
             model: None,
             effort: None,

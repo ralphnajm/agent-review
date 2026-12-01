@@ -736,6 +736,7 @@ mod tests {
             title: title.into(),
             created: 0,
             updated: 0,
+            finished_at: None,
             session_id: None,
             model: None,
             effort: None,

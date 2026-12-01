@@ -170,7 +170,7 @@ impl WorkspaceView {
         }
         // `AR_TEST_TASKS=1`: the Tasks view instead, with the review on the board.
         if std::env::var_os("AR_TEST_TASKS").is_some() {
-            self.board.rail = super::board::Rail::Tasks;
+            self.show_rail(super::board::Rail::Tasks, cx);
         }
     }
 

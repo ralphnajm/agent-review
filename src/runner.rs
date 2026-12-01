@@ -96,7 +96,7 @@ pub struct ThreadRunner {
     /// Whether the user asked to stop the turn, which then ends as stopped.
     stopping: bool,
     /// Whether the thread is marked done; a new message reopens it.
-    done: bool,
+    finished_at: Option<i64>,
     /// Whether its agent asked for a review that isn't answered yet.
     awaiting_review: bool,
     /// Whether the thread's first session starts in a new git worktree, which its agent makes.
@@ -196,7 +196,7 @@ impl ThreadRunner {
             cwd,
             folder,
             stopping: false,
-            done: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Done),
+            finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
             awaiting_review: false,
             in_worktree: false,
             unsaved_from: None,
@@ -211,7 +211,7 @@ impl ThreadRunner {
             fresh_session: false,
             rolling_over: false,
         };
-        if this.done {
+        if this.is_done() {
             this.check_worktree(cx);
         }
         if resume {
@@ -273,7 +273,7 @@ impl ThreadRunner {
     }
 
     pub fn is_done(&self) -> bool {
-        self.done
+        self.finished_at.is_some()
     }
 
     pub fn has_session(&self) -> bool {
@@ -299,6 +299,7 @@ impl ThreadRunner {
             title: title_from(&first),
             created: self.created,
             updated: now(),
+            finished_at: self.finished_at,
             session_id: self.transcript.session_id.clone(),
             model: self.model_choice.clone(),
             effort: self.effort_choice.clone().or_else(|| self.transcript.effort.clone()),
@@ -312,7 +313,7 @@ impl ThreadRunner {
 
     /// Where the thread stands.
     pub fn state(&self) -> ThreadState {
-        if self.done {
+        if self.is_done() {
             return ThreadState::Done;
         }
         if self.transcript.busy {
@@ -335,17 +336,12 @@ impl ThreadRunner {
         }
     }
 
-    /// The agent's plan for its work.
-    pub fn plan(&self) -> &[PlanStep] {
-        &self.transcript.plan
-    }
-
     /// Marks the thread done, archiving it; a new message reopens it.
     pub fn mark_done(&mut self, cx: &mut Context<Self>) {
-        if self.transcript.busy || self.done {
+        if self.transcript.busy || self.is_done() {
             return;
         }
-        self.done = true;
+        self.finished_at = Some(now());
         cx.emit(SaveThread);
         cx.emit(ThreadEvent::MarkedDone);
         self.check_worktree(cx);
@@ -373,8 +369,17 @@ impl ThreadRunner {
     /// Where the done thread's worktree's work landed, when it can be removed.
     pub fn removable_worktree(&self) -> Option<&Landed> {
         match &self.worktree_removal {
-            Some(Removal::Safe(landed)) if self.done => Some(landed),
+            Some(Removal::Safe(landed)) if self.is_done() => Some(landed),
             _ => None,
+        }
+    }
+
+    /// Applies a safety check made for a sidebar menu if the thread is still
+    /// done and using the checked workspace.
+    pub fn remove_checked_worktree(&mut self, folder: &Path, landed: Landed, cx: &mut Context<Self>) {
+        if self.is_done() && self.folder.read(cx).path() == folder {
+            self.worktree_removal = Some(Removal::Safe(landed));
+            self.remove_worktree(cx);
         }
     }
 
@@ -423,7 +428,7 @@ impl ThreadRunner {
     /// Follows the thread to the workspace `folder`.
     pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
         self.folder = folder;
-        if self.done {
+        if self.is_done() {
             self.check_worktree(cx);
         }
         cx.notify();
@@ -486,7 +491,7 @@ impl ThreadRunner {
         cx: &mut Context<Self>,
     ) -> bool {
         // A new message reopens a thread marked done.
-        self.done = false;
+        self.finished_at = None;
         let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
         for queued in &waiting {
             self.delivery.take(&queued.id);
@@ -503,7 +508,7 @@ impl ThreadRunner {
     /// Queues the user's message behind what already waits, such as while a
     /// turn runs; it goes at once when nothing does.
     pub fn queue_user(&mut self, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.done = false;
+        self.finished_at = None;
         let message = Queued { id: message_id(), text, attachments: files, images, origin: Origin::User };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
@@ -723,7 +728,7 @@ impl ThreadRunner {
 
     fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
-        self.done = false;
+        self.finished_at = None;
         if message.origin == Origin::User {
             self.last_sent = Some(message.clone());
         }

@@ -75,6 +75,7 @@ mod tests {
             title: "Fix the login".into(),
             created: 0,
             updated: 0,
+            finished_at: None,
             session_id: None,
             model: None,
             effort: None,

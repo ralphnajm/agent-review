@@ -34,6 +34,8 @@ impl WorkspaceView {
                 (project.clone(), started.then(|| id.clone()), files)
             })
             .collect();
+        let mut sidebar = self.sidebar.clone();
+        sidebar.bot_worker = self.open_worker.as_ref().map(|thread| (thread.project.clone(), thread.id.clone()));
         store().update(|state| {
             for (project, thread, files) in opened {
                 let entry = state.projects.entry(project.clone()).or_default();
@@ -48,6 +50,7 @@ impl WorkspaceView {
             state.bot.clone_from(&self.open_bot_id);
             state.bot_tab = Some(bot_tab_name(self.bot_tab).to_owned());
             state.board = board_state(&self.board);
+            state.sidebar = sidebar;
         });
     }
 
@@ -81,12 +84,12 @@ impl WorkspaceView {
 
     /// Puts back what was open when the app last closed: the project's
     /// settings, the task, the bot and its tab, and the board's choices.
-    pub(super) fn restore_places(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn restore_places(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let state = store().get();
         if let Some(active) = self.workspace.active().map(Path::to_path_buf)
             && state.projects.get(&active).is_some_and(|project| project.settings_open)
         {
-            self.toggle_settings(&active, cx);
+            self.toggle_settings(&active, window, cx);
         }
         apply_board(&mut self.board, &state.board);
         if let Some(id) = state.task.map(TaskId)
@@ -121,6 +124,7 @@ fn who_name(who: Who) -> &'static str {
         Who::Anyone => "anyone",
         Who::Me => "me",
         Who::Agents => "agents",
+        Who::Bots => "bots",
         Who::Nobody => "nobody",
     }
 }
@@ -159,7 +163,7 @@ fn apply_board(board: &mut super::board::Board, saved: &BoardState) {
         BoardScope::Project(project) => Scope::Project(project.clone()),
     };
     board.layout = if saved.list { Layout::List } else { Layout::Board };
-    board.who = [Who::Anyone, Who::Me, Who::Agents, Who::Nobody]
+    board.who = [Who::Anyone, Who::Me, Who::Agents, Who::Bots, Who::Nobody]
         .into_iter()
         .find(|who| who_name(*who) == saved.who)
         .unwrap_or_default();

@@ -209,6 +209,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("fixed.open_thread", "First to ninth thread", secondary("1")),
         ("stop_turn", "Stop the agent", "escape".into()),
         ("full_screen", "Full screen", "f11".into()),
+        ("toggle_sidebar", "Toggle sidebar", secondary("b")),
         ("show_shortcuts", "Shortcuts", secondary("/")),
         ("open_settings", "Settings", secondary(",")),
     ]

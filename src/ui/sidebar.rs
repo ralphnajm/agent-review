@@ -1,331 +1,344 @@
-//! The sidebar: the projects, and under the open one, its threads.
+//! The fixed navigation rail and the searchable, resizable section sidebar.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
 
 use gpui::{
-    App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    img, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
 
-use crate::clock::now;
-use crate::ui::board::Rail;
-use crate::ui::chat::activity_orb;
+use super::board::Rail;
+use super::workspace::WorkspaceView;
+use super::{OpenSettings, ToggleSidebar};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::orb::orb;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use crate::ui::workspace::WorkspaceView;
-use ar_agents::StepStatus;
-use ar_orbs::OrbSize;
-use ar_store::threads::{ThreadMeta, ThreadState, relative_time};
+use crate::ui::sizes::{
+    IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SIDEBAR_MAIN_MIN_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+    SIDEBAR_RESIZE_GRIP, SizeExt as _, Text,
+};
+use ar_profiles::{Avatar, Profile};
+use ar_store::ui_state::{SidebarGroup, SidebarState};
 
-pub(super) const WIDTH: f32 = 248.;
+pub(super) const DONE_PAGE_SIZE: usize = 32;
+
+#[derive(Clone)]
+struct SidebarResize;
+
+pub(super) fn search_inputs(
+    sidebar: &SidebarState,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> BTreeMap<Rail, Entity<InputState>> {
+    [(Rail::Threads, "Search threads"), (Rail::Tasks, "Search tasks"), (Rail::Bots, "Search bots")]
+        .into_iter()
+        .map(|(section, placeholder)| {
+            let query = sidebar.searches.get(&section).cloned().unwrap_or_default();
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(query));
+            cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().to_string();
+                    this.sidebar.searches.insert(section, query);
+                    this.done_limit = DONE_PAGE_SIZE;
+                    this.save_settings();
+                    cx.notify();
+                }
+            })
+            .detach();
+            (section, input)
+        })
+        .collect()
+}
+
+pub(super) fn path_name(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+pub(super) fn matches_query(query: &str, fields: &[&str]) -> bool {
+    query.split_whitespace().all(|word| fields.iter().any(|field| field.to_lowercase().contains(word)))
+}
+
+pub(super) fn chevron(open: bool) -> IconName {
+    if open { IconName::ChevronDown } else { IconName::ChevronRight }
+}
+
+/// The operator's avatar: their picture, or their initials on a color of the theme's.
+fn profile_avatar(profile: Option<&Profile>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let size = IconSize::Xl.px();
+    let (text, color_index) = match profile.map(|profile| &profile.avatar) {
+        Some(Avatar::Image(path)) => {
+            return img(path.clone()).size(size).rounded_full().flex_none().into_any_element();
+        }
+        Some(Avatar::Initials { text, color_index }) => (text.clone(), usize::from(*color_index)),
+        None => (String::new(), 0),
+    };
+    let palette = [
+        theme.chart_1,
+        theme.chart_2,
+        theme.chart_3,
+        theme.chart_4,
+        theme.chart_5,
+        theme.blue,
+        theme.cyan,
+        theme.green,
+        theme.magenta,
+        theme.red,
+        theme.yellow,
+        theme.primary,
+    ];
+    let (background, foreground) = if text.is_empty() {
+        (theme.sidebar_accent, theme.sidebar_accent_foreground)
+    } else {
+        (palette[color_index % palette.len()], theme.background)
+    };
+    div()
+        .size(size)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(background)
+        .text_color(foreground)
+        .text(Text::Xs, cx)
+        .font_weight(FontWeight::SEMIBOLD)
+        .map(|avatar| {
+            if text.is_empty() {
+                avatar.child(icon(IconName::CircleUser, IconSize::Md))
+            } else {
+                avatar.child(SharedString::from(text))
+            }
+        })
+        .into_any_element()
+}
+
+fn count_badge(count: usize, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .min_w(IconSize::Md.px())
+        .h(IconSize::Md.px())
+        .px_1()
+        .rounded_full()
+        .bg(theme.warning)
+        .text_color(theme.background)
+        .text(Text::Xs, cx)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(SharedString::from(if count > 99 { "99+".into() } else { count.to_string() }))
+}
 
 impl WorkspaceView {
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let active = self.workspace.active().map(Path::to_path_buf);
-        let projects = self
-            .workspace
-            .projects()
-            .iter()
-            .enumerate()
-            .map(|(index, project)| {
-                let is_active = active.as_deref() == Some(project.as_path());
-                let name =
-                    project.file_name().map_or_else(|| project.display().to_string(), |n| n.to_string_lossy().into());
-                let (open_project, new_project, remove_project) = (project.clone(), project.clone(), project.clone());
-                let settings_project = project.clone();
-                let settings_open = self
-                    .project_settings
-                    .as_ref()
-                    .is_some_and(|settings| settings.read(cx).project() == project.as_path());
-                let row = h_flex()
-                    .id(("project", index))
-                    .mx_1()
-                    .pl_2()
-                    .pr_1()
-                    .h_8()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_accent))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show_project(&open_project, window, cx)))
-                    .child(
-                        icon(if is_active { IconName::FolderOpen } else { IconName::Folder }, IconSize::Md)
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(is_active, |this| this.font_weight(FontWeight::SEMIBOLD))
-                            .child(SharedString::from(name)),
-                    )
-                    .child(
-                        Button::new(("project-settings", index))
-                            .icon(icon(IconName::Settings, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .selected(settings_open)
-                            .tooltip("Settings")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_settings(&settings_project, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("new-thread", index))
-                            .icon(icon(IconName::SquarePen, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("New thread")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.new_thread(&new_project, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("remove-project", index))
-                            .icon(icon(IconName::X, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Remove from the list")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.remove_project(&remove_project, window, cx);
-                            })),
-                    );
-                v_flex().child(row).when(is_active, |this| this.child(self.render_threads(project, cx)))
-            })
-            .collect::<Vec<_>>();
+    pub(super) fn rail(&self) -> Rail {
+        self.sidebar.section
+    }
 
-        let rail = self.render_rail(cx).into_any_element();
-        let body = if self.board.rail == Rail::Tasks {
-            v_flex()
-                .id("task-views")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(self.render_task_views(cx))
-                .into_any_element()
-        } else if self.board.rail == Rail::Bots {
-            v_flex()
-                .id("bot-list")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(self.render_bot_list(cx))
-                .into_any_element()
-        } else {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .gap_1()
+    pub(super) fn show_rail(&mut self, rail: Rail, cx: &mut Context<Self>) {
+        self.sidebar.section = rail;
+        self.app_settings = None;
+        if rail == Rail::Tasks {
+            self.project_settings = None;
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.visible = !self.sidebar.visible;
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub(super) fn sidebar_query(&self) -> String {
+        self.sidebar.searches.get(&self.rail()).map_or_else(String::new, |query| query.trim().to_lowercase())
+    }
+
+    pub(super) fn group_open(&self, group: &SidebarGroup) -> bool {
+        !self.sidebar.collapsed.contains(group) || !self.sidebar_query().is_empty()
+    }
+
+    pub(super) fn toggle_group(&mut self, group: &SidebarGroup, cx: &mut Context<Self>) {
+        if !self.sidebar_query().is_empty() {
+            return;
+        }
+        if !self.sidebar.collapsed.remove(group) {
+            self.sidebar.collapsed.insert(group.clone());
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub(super) fn sidebar_visible(&self) -> bool {
+        self.sidebar.visible
+    }
+
+    fn max_sidebar_width(window: &Window) -> i32 {
+        let available = (window.viewport_size().width - NAV_RAIL_WIDTH - SIDEBAR_MAIN_MIN_WIDTH).round();
+        i32::try_from(u32::from(available)).unwrap_or(SIDEBAR_MAX_WIDTH).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+    }
+
+    fn sidebar_width(&self, window: &Window) -> Pixels {
+        let width = self.sidebar.width.clamp(SIDEBAR_MIN_WIDTH, Self::max_sidebar_width(window));
+        Pixels::from(width.cast_unsigned())
+    }
+
+    pub(super) fn navigation_width(&self, window: &Window) -> Pixels {
+        NAV_RAIL_WIDTH + if self.sidebar_visible() { self.sidebar_width(window) } else { Pixels::ZERO }
+    }
+
+    pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let profile_name: SharedString =
+            self.operator.as_ref().map_or_else(|| "Profile".into(), |(_, profile)| profile.name.clone().into());
+        let entry = |id, glyph, label, section, count, cx: &mut Context<Self>| {
+            div()
+                .relative()
                 .child(
-                    h_flex()
-                        .pl_3()
-                        .pr_2()
-                        .justify_between()
-                        .child(div().text(Text::Sm, cx).text_color(theme.muted_foreground).child("Projects"))
-                        .child(
-                            Button::new("add-project")
-                                .icon(icon(IconName::FolderPlus, IconSize::Sm))
-                                .ghost()
-                                .small()
-                                .tooltip("Add project")
-                                .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
-                        ),
+                    Button::new(id)
+                        .ghost()
+                        .with_size(NAV_BUTTON_SIZE)
+                        .size(NAV_BUTTON_SIZE)
+                        .p_0()
+                        .child(icon(glyph, IconSize::Lg))
+                        .accessibility_label(label)
+                        .tooltip(label)
+                        .selected(self.app_settings.is_none() && self.rail() == section)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_rail(section, cx);
+                        })),
                 )
-                .child(v_flex().id("projects").flex_1().min_h_0().overflow_y_scroll().gap_0p5().children(projects))
-                .into_any_element()
+                .when(count > 0, |row| row.child(count_badge(count, cx)))
         };
         v_flex()
-            .w(px(WIDTH))
-            .flex_none()
+            .id("navigation-rail")
+            .w(NAV_RAIL_WIDTH)
             .h_full()
+            .flex_none()
+            .items_center()
             .py_2()
             .gap_1()
+            .bg(theme.title_bar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .text_color(theme.sidebar_foreground)
+            .child(entry("rail-threads", IconName::MessagesSquare, "Threads", Rail::Threads, 0, cx))
+            .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
+            .child(entry("rail-bots", IconName::Bot, "Bots", Rail::Bots, self.bots_needing_operator(cx), cx))
+            .child(
+                Button::new("sidebar-toggle")
+                    .ghost()
+                    .with_size(NAV_BUTTON_SIZE)
+                    .size(NAV_BUTTON_SIZE)
+                    .p_0()
+                    .child(icon(
+                        if self.sidebar_visible() { IconName::PanelLeftClose } else { IconName::PanelLeftOpen },
+                        IconSize::Lg,
+                    ))
+                    .accessibility_label("Toggle sidebar")
+                    .tooltip_with_action(
+                        if self.sidebar_visible() { "Hide sidebar" } else { "Show sidebar" },
+                        &ToggleSidebar,
+                        None,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("rail-profile")
+                    .ghost()
+                    .with_size(NAV_BUTTON_SIZE)
+                    .size(NAV_BUTTON_SIZE)
+                    .p_0()
+                    .accessibility_label(profile_name.clone())
+                    .tooltip(profile_name)
+                    .child(profile_avatar(self.operator.as_ref().map(|(_, profile)| profile), cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_app_settings(window, cx))),
+            )
+            .child(
+                Button::new("rail-settings")
+                    .ghost()
+                    .with_size(NAV_BUTTON_SIZE)
+                    .size(NAV_BUTTON_SIZE)
+                    .p_0()
+                    .child(icon(IconName::Settings, IconSize::Lg))
+                    .accessibility_label("Settings")
+                    .tooltip_with_action("Settings", &OpenSettings, None)
+                    .selected(self.app_settings.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_app_settings(window, cx))),
+            )
+    }
+
+    pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let section = self.rail();
+        let width = self.sidebar_width(window);
+        let input = self.sidebar_search[&section].clone();
+        let body = match section {
+            Rail::Threads => self.render_projects(cx),
+            Rail::Tasks => self.render_task_sidebar(cx),
+            Rail::Bots => self.render_bot_list(cx),
+        };
+        v_flex()
+            .relative()
+            .id(("section-sidebar", section as usize))
+            .w(width)
+            .h_full()
+            .flex_none()
+            .py_2()
+            .gap_2()
             .text(Text::Sm, cx)
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(rail)
-            .child(div().h_1())
-            .child(body)
+            .child(
+                div().px_2().child(
+                    Input::new(&input)
+                        .small()
+                        .cleanable(true)
+                        .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
+                ),
+            )
+            .child(v_flex().id("section-scroll").min_h_0().flex_1().w_full().overflow_y_scroll().child(body))
+            .child(
+                div()
+                    .id("sidebar-resize")
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .h_full()
+                    .w(SIDEBAR_RESIZE_GRIP)
+                    .cursor_col_resize()
+                    .hover(|style| style.bg(theme.sidebar_border))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                            this.sidebar_resize_origin = Some((event.position.x, width));
+                        }),
+                    )
+                    .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| gpui::Empty {}))
+                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<SidebarResize>, window, cx| {
+                        if let Some((origin, start_width)) = this.sidebar_resize_origin {
+                            let pixels = (start_width + event.event.position.x - origin).round();
+                            let width = i32::try_from(u32::from(pixels)).unwrap_or(SIDEBAR_MAX_WIDTH);
+                            this.sidebar.width = width.clamp(SIDEBAR_MIN_WIDTH, Self::max_sidebar_width(window));
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.finish_sidebar_resize()))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.finish_sidebar_resize())),
+            )
     }
 
-    /// The threads of `project`, newest first, with the open one marked.
-    fn render_threads(&self, project: &PathBuf, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        // An open thread's state is its chat's; the others', as saved.
-        let state_of = |thread: &ThreadMeta, cx: &App| {
-            self.runners.get(&thread.id).map_or(thread.state, |runner| runner.read(cx).state())
-        };
-        let (active, archived): (Vec<_>, Vec<_>) =
-            self.workspace.threads(project).iter().partition(|thread| state_of(thread, cx) != ThreadState::Done);
-        let mut rows = Vec::new();
-        for (index, thread) in active.iter().enumerate() {
-            rows.push(self.render_thread(project, thread, index, cx));
+    fn finish_sidebar_resize(&mut self) {
+        if self.sidebar_resize_origin.take().is_some() {
+            self.save_settings();
         }
-        // A new thread has no row until its first message; show where it is.
-        let draft = self.open_chat(project).is_some_and(|chat| chat.read(cx).runner().read(cx).meta(cx).is_none());
-        let archive_open = self.archive_open.contains(project);
-        let mut done_rows = Vec::new();
-        if archive_open {
-            for (index, thread) in archived.iter().enumerate() {
-                done_rows.push(self.render_thread(project, thread, 1000 + index, cx));
-            }
-        }
-        let archive = (!archived.is_empty()).then(|| {
-            let toggle = project.clone();
-            let header = h_flex()
-                .id("archive")
-                .mx_1()
-                .pl_8()
-                .pr_2()
-                .h_7()
-                .gap_1p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(theme.muted_foreground)
-                .hover(|style| style.bg(theme.sidebar_accent))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.archive_open.remove(&toggle) {
-                        this.archive_open.insert(toggle.clone());
-                    }
-                    cx.notify();
-                }))
-                .child(icon(IconName::Archive, IconSize::Sm))
-                .child("Done")
-                .child(div().text(Text::Xs, cx).child(SharedString::from(archived.len().to_string())))
-                .child(div().flex_1())
-                .child(icon(if archive_open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm));
-            v_flex().gap_0p5().child(header).children(done_rows)
-        });
-        v_flex()
-            .gap_0p5()
-            .when(draft, |this| {
-                this.child(
-                    h_flex()
-                        .mx_1()
-                        .pl_8()
-                        .pr_2()
-                        .h_7()
-                        .rounded_md()
-                        .bg(theme.sidebar_accent)
-                        .text_color(theme.muted_foreground)
-                        .child("New thread"),
-                )
-            })
-            .children(rows)
-            .children(archive)
-    }
-
-    /// One thread's row: its title, branch, state and age, and a button to mark it done.
-    fn render_thread(
-        &self,
-        project: &PathBuf,
-        thread: &ThreadMeta,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let theme = cx.theme().clone();
-        let is_open = self.open.get(project).map(String::as_str) == Some(thread.id.as_str());
-        let runner = self.runners.get(&thread.id);
-        let state = runner.map_or(thread.state, |runner| runner.read(cx).state());
-        let activity = runner.and_then(|runner| runner.read(cx).activity());
-        let plan = runner.map_or_else(|| thread.plan.clone(), |runner| runner.read(cx).plan().to_vec());
-        // A thread on another branch than the project's shows it.
-        let project_branch = self.folders.get(project).and_then(|folder| folder.read(cx).info.branch.clone());
-        let branch = runner
-            .map_or_else(|| thread.branch.clone(), |runner| runner.read(cx).folder().read(cx).info.branch.clone());
-        let branch = branch.filter(|branch| Some(branch) != project_branch.as_ref());
-        let group: SharedString = format!("thread-{index}").into();
-        let (open_project, open_id) = (project.clone(), thread.id.clone());
-        let (done_project, done_id) = (project.clone(), thread.id.clone());
-        let marker = match state {
-            ThreadState::Interrupted => Some(icon(IconName::CircleAlert, IconSize::Sm).text_color(theme.warning)),
-            ThreadState::Failed => Some(icon(IconName::CircleX, IconSize::Sm).text_color(theme.danger)),
-            ThreadState::NeedsReview => Some(icon(IconName::Eye, IconSize::Sm).text_color(theme.primary)),
-            _ => None,
-        };
-        let task_icon =
-            self.thread_task_icon(&ar_tasks::ThreadRef { project: project.clone(), id: thread.id.clone() }, cx);
-        let progress = (!plan.is_empty() && state != ThreadState::Done).then(|| {
-            let done = plan.iter().filter(|step| step.status == StepStatus::Done).count();
-            format!("{done}/{}", plan.len())
-        });
-        h_flex()
-            .id(("thread", index))
-            .group(group.clone())
-            .mx_1()
-            .pl_8()
-            .pr_2()
-            .h_7()
-            .gap_2()
-            .rounded_md()
-            .cursor_pointer()
-            .when(state == ThreadState::Done, |this| this.text_color(theme.muted_foreground))
-            .when(is_open, |this| this.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open_project, &open_id, window, cx)))
-            .children(marker)
-            .children(task_icon)
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(thread.title.clone())))
-            .when_some(branch, |this, branch| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .max_w(px(80.))
-                        .gap_0p5()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(icon(IconName::GitBranch, IconSize::Sm))
-                        .child(div().truncate().child(SharedString::from(branch))),
-                )
-            })
-            .when_some(progress, |this, progress| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .gap_0p5()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(icon(IconName::ListChecks, IconSize::Sm))
-                        .child(SharedString::from(progress)),
-                )
-            })
-            .child(match activity {
-                // A thread whose agent is working shows its orb instead of its age.
-                Some(activity) => orb(("thread-orb", index), activity_orb(activity).0, OrbSize::Small)
-                    .tint(theme.primary)
-                    .into_any_element(),
-                None => div()
-                    .flex_none()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(relative_time(now(), thread.updated)))
-                    .into_any_element(),
-            })
-            .when(state != ThreadState::Done && activity.is_none(), |this| {
-                this.child(
-                    div().flex_none().opacity(0.).group_hover(group, |style| style.opacity(1.)).child(
-                        Button::new(("mark-done", index))
-                            .icon(icon(IconName::CircleCheck, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Mark done")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.mark_done(&done_project, &done_id, window, cx);
-                            })),
-                    ),
-                )
-            })
-            .into_any_element()
     }
 }

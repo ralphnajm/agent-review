@@ -6,7 +6,7 @@
 //! settings: it changes all the time, and losing it only loses places.
 //! Changes are written in the background once they settle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -15,7 +15,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::durable::{self, Debounced};
 
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
+
+/// Turns each version of the file into the next: the one at index `n` reads version `n`.
+const MIGRATIONS: [durable::Migration; 2] = [
+    |mut value| {
+        value["version"] = 1.into();
+        value
+    },
+    // Version 2 added the sidebar, with its defaults.
+    |mut value| {
+        value["version"] = 2.into();
+        value
+    },
+];
 /// How long changes settle before they're written.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 
@@ -35,6 +48,8 @@ pub struct UiState {
     pub window: Option<Position>,
     /// Where views were scrolled to, by view: see [`chat_view`], [`file_view`] and [`BOARD_VIEW`].
     pub scroll: BTreeMap<String, Anchor>,
+    /// The navigation rail's sidebar.
+    pub sidebar: SidebarState,
 }
 
 impl Default for UiState {
@@ -48,6 +63,59 @@ impl Default for UiState {
             board: BoardState::default(),
             window: None,
             scroll: BTreeMap::new(),
+            sidebar: SidebarState::default(),
+        }
+    }
+}
+
+/// A section of the navigation rail, shown in the sidebar beside it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarSection {
+    #[default]
+    Threads,
+    Tasks,
+    Bots,
+}
+
+/// A group in the sidebar that can be collapsed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarGroup {
+    Project(PathBuf),
+    Workspace { project: PathBuf, folder: Option<PathBuf>, branch: Option<String> },
+    TaskStatus(String),
+    Bot(String),
+}
+
+/// The sidebar's state: the section it shows, how it's laid out, what's open in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarState {
+    pub section: SidebarSection,
+    /// Whether the section sidebar shows beside the rail.
+    pub visible: bool,
+    /// Its width, in pixels.
+    pub width: i32,
+    /// Each section's search.
+    pub searches: BTreeMap<SidebarSection, String>,
+    pub collapsed: BTreeSet<SidebarGroup>,
+    /// Whether the done threads are listed.
+    pub done_open: bool,
+    /// The worker thread open on the Bots side: its project and id.
+    pub bot_worker: Option<(PathBuf, String)>,
+}
+
+impl Default for SidebarState {
+    fn default() -> Self {
+        Self {
+            section: SidebarSection::default(),
+            visible: true,
+            width: 320,
+            searches: BTreeMap::new(),
+            collapsed: BTreeSet::new(),
+            done_open: false,
+            bot_worker: None,
         }
     }
 }
@@ -136,7 +204,7 @@ pub struct UiStore {
 impl UiStore {
     /// The state in the file at `path`, written back there once changes settle.
     pub fn open(path: PathBuf, debounce: Duration) -> Self {
-        let state = durable::read_versioned::<UiState>(&path, &[]).or_default();
+        let state = durable::read_versioned::<UiState>(&path, &MIGRATIONS).or_default();
         Self { state: Mutex::new(state), writer: Some(Debounced::start(path, debounce)) }
     }
 
@@ -257,5 +325,40 @@ mod tests {
                 .unwrap()
                 .any(|entry| { entry.unwrap().file_name().to_string_lossy().starts_with("ui-state.json.unreadable-") })
         );
+    }
+
+    #[test]
+    fn the_sidebar_is_saved_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        let project = PathBuf::from("/work/demo");
+        let sidebar = SidebarState {
+            section: SidebarSection::Tasks,
+            visible: false,
+            width: 360,
+            searches: [(SidebarSection::Tasks, "export".into())].into(),
+            collapsed: [SidebarGroup::Workspace {
+                project: project.clone(),
+                folder: None,
+                branch: Some("main".into()),
+            }]
+            .into(),
+            done_open: true,
+            bot_worker: Some((project, "t1".into())),
+        };
+        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        store.update(|state| state.sidebar = sidebar.clone());
+        store.flush().unwrap();
+        assert_eq!(UiStore::open(path, Duration::from_millis(10)).get().sidebar, sidebar);
+    }
+
+    #[test]
+    fn a_version_1_file_gets_the_default_sidebar() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        std::fs::write(&path, r#"{"version": 1, "task": 7}"#).unwrap();
+        let state = UiStore::open(path, Duration::from_millis(10)).get();
+        assert_eq!((state.version, state.task), (VERSION, Some(7)));
+        assert_eq!(state.sidebar, SidebarState::default());
     }
 }

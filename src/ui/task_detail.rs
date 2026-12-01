@@ -127,7 +127,7 @@ impl WorkspaceView {
         match self.start_task(&Role::Operator, id, &StartTask::default(), cx) {
             Ok(Some(thread)) => {
                 self.board.error = None;
-                self.board.rail = Rail::Threads;
+                self.show_rail(Rail::Threads, cx);
                 self.open_thread(&thread.project, &thread.id, window, cx);
             }
             Ok(None) => self.board.error = None,
@@ -207,7 +207,7 @@ impl WorkspaceView {
     }
 
     fn open_task_thread(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        self.board.rail = Rail::Threads;
+        self.show_rail(Rail::Threads, cx);
         self.open_thread(&thread.project, &thread.id, window, cx);
     }
 
@@ -292,6 +292,7 @@ impl WorkspaceView {
                     .tooltip("Close")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.board.selected = None;
+                        this.save_settings();
                         this.board.comment = None;
                         cx.notify();
                     })),
@@ -351,7 +352,7 @@ impl WorkspaceView {
                     .primary()
                     .small()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.board.rail = Rail::Threads;
+                        this.show_rail(Rail::Threads, cx);
                         this.open_review(id, true, window, cx);
                     })),
             ),

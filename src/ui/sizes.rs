@@ -5,6 +5,13 @@
 use gpui::{App, Pixels, Styled, px};
 use gpui_component::ActiveTheme as _;
 
+pub const NAV_RAIL_WIDTH: Pixels = px(52.);
+pub const NAV_BUTTON_SIZE: Pixels = px(36.);
+pub const SIDEBAR_MIN_WIDTH: i32 = 248;
+pub const SIDEBAR_MAX_WIDTH: i32 = 560;
+pub const SIDEBAR_MAIN_MIN_WIDTH: Pixels = px(300.);
+pub const SIDEBAR_RESIZE_GRIP: Pixels = px(6.);
+
 /// No text is smaller than this.
 pub const MIN_TEXT: f32 = 12.;
 /// No icon is smaller than this.

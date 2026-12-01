@@ -118,6 +118,7 @@ dependencies = [
  "ar-claude",
  "ar-codex",
  "ar-orbs",
+ "ar-profiles",
  "ar-repo",
  "ar-store",
  "ar-tasks",

@@ -271,6 +271,9 @@ impl WorkspaceView {
             return;
         }
         meta.state = ar_store::threads::ThreadState::Done;
+        let finished = now();
+        meta.updated = finished;
+        meta.finished_at = Some(finished);
         self.workspace.save_thread(project, meta.clone());
         let saved = self
             .store

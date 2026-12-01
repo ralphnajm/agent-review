@@ -4,14 +4,15 @@
 //! Every thread opened keeps its own chat, and with it its agent's session,
 //! so switching threads or projects never stops or mixes conversations.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Render, Styled as _, Subscription, Window, div, px,
+    Pixels, Render, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::InputState;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::agents;
@@ -19,7 +20,7 @@ use crate::clock::now_millis;
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
 use crate::ui::automations::SeenChanges;
-use crate::ui::board::{Board, Rail};
+use crate::ui::board::{Board, Rail, Scope};
 use crate::ui::bot_panel::{AutomationForm, BotTab};
 use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
@@ -27,23 +28,26 @@ use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::settings::{self as app_settings, Change, SettingsPage};
-use crate::ui::sidebar;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
     FocusComposer, NewThread, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
     OpenThread5, OpenThread6, OpenThread7, OpenThread8, OpenThread9, PreviousThread, ShowShortcuts, StopTurn,
+    ToggleSidebar,
 };
+use crate::ui::{places, sidebar};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::{
     AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
 };
+use ar_profiles::{Profile, Profiles};
 use ar_store::agent_cache;
 use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::reviewed::ReviewedStore;
 use ar_store::settings::{self, Settings};
-use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, Workspace, new_thread_id};
+use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
+use ar_store::ui_state::{SidebarGroup, SidebarState};
 use ar_tasks::TaskStore;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
@@ -91,7 +95,12 @@ pub struct WorkspaceView {
     pub(super) tasks: TaskStore,
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
-    settings: Settings,
+    pub(super) settings: Settings,
+    /// The sidebar's state, kept with the UI state.
+    pub(super) sidebar: SidebarState,
+    pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
+    pub(super) sidebar_resize_origin: Option<(Pixels, Pixels)>,
+    pub(super) done_limit: usize,
     catalog: Entity<Catalog>,
     /// The threads at work or opened so far, by thread id.
     pub(super) runners: HashMap<String, Entity<ThreadRunner>>,
@@ -106,14 +115,16 @@ pub struct WorkspaceView {
     pub(super) folders: HashMap<PathBuf, Entity<Folder>>,
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
-    /// The projects whose archive of done threads is unfolded.
-    pub(super) archive_open: std::collections::HashSet<PathBuf>,
     /// What each thread and chat is listened to with, by thread id.
     subscriptions: HashMap<String, Vec<Subscription>>,
     /// A project's settings, shown instead of its thread while open.
     pub(super) project_settings: Option<Entity<ProjectSettingsView>>,
     /// The app's settings, shown in the main area while open.
     pub(super) app_settings: Option<Entity<SettingsPage>>,
+    /// Git identities and avatars.
+    profiles: Profiles,
+    /// The operator's profile in the open project, for the rail's avatar.
+    pub(super) operator: Option<(PathBuf, Profile)>,
     /// The Tasks side: the board, its views and the open task.
     pub(super) board: Board,
     pub(super) bot_store: BotStore,
@@ -121,6 +132,8 @@ pub struct WorkspaceView {
     pub(super) bots: Vec<Bot>,
     /// The bot shown on the Bots side.
     pub(super) open_bot_id: Option<String>,
+    /// The bot worker whose chat is open in the main area.
+    pub(super) open_worker: Option<ar_tasks::ThreadRef>,
     /// A bot being made.
     pub(super) bot_form: Option<BotForm>,
     /// The open tab of the bot's panel.
@@ -153,6 +166,8 @@ impl WorkspaceView {
             cx.subscribe(&changes, |this: &mut Self, _, change: &Change, cx| this.settings_changed(change, cx))
                 .detach();
         }
+        let sidebar = places::store().read(|state| state.sidebar.clone());
+        let sidebar_search = sidebar::search_inputs(&sidebar, window, cx);
         let mut this = Self {
             agents,
             detected,
@@ -162,6 +177,10 @@ impl WorkspaceView {
             tasks: TaskStore::open(settings::tasks_dir()),
             reviews,
             settings,
+            sidebar,
+            sidebar_search,
+            sidebar_resize_origin: None,
+            done_limit: sidebar::DONE_PAGE_SIZE,
             catalog,
             runners: HashMap::new(),
             chats: HashMap::new(),
@@ -169,15 +188,17 @@ impl WorkspaceView {
             policy: HashMap::new(),
             open: HashMap::new(),
             folders: HashMap::new(),
-            archive_open: std::collections::HashSet::new(),
             app_socket: None,
             subscriptions: HashMap::new(),
             project_settings: None,
             app_settings: None,
+            profiles: Profiles::new(settings::cache_dir().join("profiles")),
+            operator: None,
             board: Board::default(),
             bot_store: BotStore::new(settings::bots_dir()),
             bots: BotStore::new(settings::bots_dir()).list(),
             open_bot_id: None,
+            open_worker: None,
             bot_form: None,
             bot_tab: BotTab::default(),
             seen_changes: SeenChanges::default(),
@@ -187,9 +208,18 @@ impl WorkspaceView {
         this.ask_models(cx);
         this.listen(cx);
         this.resume_waiting(cx);
+        this.load_bot_homes();
+        if let Some(id) = places::store().read(|state| state.bot.clone()) {
+            this.restore_bot(&id, window, cx);
+            if this.open_bot_id.is_some()
+                && let Some((project, id)) = this.sidebar.bot_worker.clone()
+            {
+                this.restore_worker(ar_tasks::ThreadRef { project, id }, window, cx);
+            }
+        }
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
             this.show_project(&active, window, cx);
-            this.restore_places(cx);
+            this.restore_places(window, cx);
             // A test hook for screenshots, which can't click: open the thread `AR_TEST_THREAD`.
             #[cfg(debug_assertions)]
             if let Ok(id) = std::env::var("AR_TEST_THREAD") {
@@ -379,6 +409,10 @@ impl WorkspaceView {
     pub(super) fn show_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.app_settings = None;
         self.workspace.select(project);
+        self.look_up_operator(project, cx);
+        if self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() != project) {
+            self.project_settings = None;
+        }
         if !self.workspace.has_threads_of(project) {
             let threads = self.store.list(project);
             self.workspace.set_threads(project, threads);
@@ -418,21 +452,7 @@ impl WorkspaceView {
 
     /// The open project's threads, as the sidebar lists them (done ones last, if shown).
     fn thread_order(&self, cx: &App) -> Vec<String> {
-        let Some(project) = self.workspace.active() else { return Vec::new() };
-        let state =
-            |thread: &ThreadMeta| self.runners.get(&thread.id).map_or(thread.state, |runner| runner.read(cx).state());
-        let threads = self.workspace.threads(project);
-        let mut order: Vec<String> = threads
-            .iter()
-            .filter(|thread| state(thread) != ThreadState::Done)
-            .map(|thread| thread.id.clone())
-            .collect();
-        if self.archive_open.contains(project) {
-            order.extend(
-                threads.iter().filter(|thread| state(thread) == ThreadState::Done).map(|thread| thread.id.clone()),
-            );
-        }
-        order
+        self.workspace.active().map_or_else(Vec::new, |project| self.project_thread_order(project, cx))
     }
 
     /// Opens the thread `step` places after the open one (before, when negative).
@@ -450,6 +470,7 @@ impl WorkspaceView {
             None => len - 1,
         };
         let id = order[next.cast_unsigned()].clone();
+        self.show_rail(Rail::Threads, cx);
         self.open_thread(&project, &id, window, cx);
     }
 
@@ -457,6 +478,7 @@ impl WorkspaceView {
     fn open_nth_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.workspace.active().map(Path::to_path_buf) else { return };
         if let Some(id) = self.thread_order(cx).get(index).cloned() {
+            self.show_rail(Rail::Threads, cx);
             self.open_thread(&project, &id, window, cx);
         }
     }
@@ -464,6 +486,7 @@ impl WorkspaceView {
     /// Starts a new thread in the open project, if there is one.
     fn new_thread_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.workspace.active().map(Path::to_path_buf) {
+            self.show_rail(Rail::Threads, cx);
             self.new_thread(&project, window, cx);
         }
     }
@@ -648,6 +671,16 @@ impl WorkspaceView {
     pub(super) fn remove_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.remove_project(project);
         self.open.remove(project);
+        self.sidebar.collapsed.retain(|group| match group {
+            SidebarGroup::Project(path) | SidebarGroup::Workspace { project: path, .. } => path != project,
+            _ => true,
+        });
+        if matches!(&self.board.scope, Scope::Project(path) if path == project) {
+            self.board.scope = Scope::All;
+        }
+        if self.open_worker.as_ref().is_some_and(|thread| thread.project == project) {
+            self.open_worker = None;
+        }
         self.runners.retain(|_, runner| runner.read(cx).cwd() != project);
         self.chats.retain(|id, _| self.runners.contains_key(id));
         self.subscriptions.retain(|id, _| self.runners.contains_key(id));
@@ -658,11 +691,16 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Remembers the projects and the one open.
-    fn save_settings(&mut self) {
+    /// Remembers the projects and the one open; the UI state is noted as it's drawn.
+    pub(super) fn save_settings(&mut self) {
         let (projects, last) = (self.workspace.projects().to_vec(), self.workspace.active().map(Path::to_path_buf));
         self.settings.projects.clone_from(&projects);
         self.settings.last_project.clone_from(&last);
+        let unchanged =
+            app_settings::store().read(|settings| settings.projects == projects && settings.last_project == last);
+        if unchanged {
+            return;
+        }
         let saved = Settings::update(|settings| {
             settings.projects = projects;
             settings.last_project = last;
@@ -674,6 +712,41 @@ impl WorkspaceView {
 
     pub(super) fn open_chat(&self, project: &Path) -> Option<&Entity<ChatView>> {
         self.open.get(project).and_then(|id| self.chats.get(id))
+    }
+
+    /// Opens the app's settings in the main area, unless they're open.
+    pub(super) fn open_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_settings.is_none() {
+            self.toggle_app_settings(window, cx);
+        }
+    }
+
+    /// The operator's profile in `project`: their Git identity and GitHub avatar, as they resolve.
+    fn look_up_operator(&mut self, project: &Path, cx: &mut Context<Self>) {
+        if self.operator.as_ref().is_some_and(|(of, _)| of == project) {
+            return;
+        }
+        let lookup = self.profiles.operator(project);
+        let project = project.to_path_buf();
+        self.operator = Some((project.clone(), lookup.initial));
+        let updates = lookup.updates;
+        cx.spawn(async move |this, cx| {
+            while let Ok(profile) = updates.recv().await {
+                let current = this.update(cx, |this, cx| {
+                    let Some((of, shown)) = &mut this.operator else { return false };
+                    if *of != project {
+                        return false;
+                    }
+                    *shown = profile;
+                    cx.notify();
+                    true
+                });
+                if !current.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Opens the app's settings in the main area, or closes them.
@@ -725,10 +798,9 @@ impl WorkspaceView {
     }
 
     /// Opens the settings of `project` in place of its thread, or closes them.
-    pub(super) fn toggle_settings(&mut self, project: &Path, cx: &mut Context<Self>) {
-        self.app_settings = None;
+    pub(super) fn toggle_settings(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() == project);
-        self.workspace.select(project);
+        self.show_project(project, window, cx);
         // The settings of the agent the project's thread works with.
         let kind = self.open_chat(project).and_then(|chat| chat.read(cx).runner().read(cx).agent_kind());
         let agent = kind.and_then(|kind| self.agents.iter().find(|agent| agent.kind == kind)).or(self.agents.first());
@@ -739,6 +811,7 @@ impl WorkspaceView {
             }
             _ => None,
         };
+        self.save_settings();
         cx.notify();
     }
 
@@ -765,14 +838,12 @@ impl Render for WorkspaceView {
         self.note_places(cx);
         let theme = cx.theme().clone();
         let app_settings = self.app_settings.clone();
-        let tasks = app_settings.is_none() && self.board.rail == Rail::Tasks;
-        let bots = app_settings.is_none() && self.board.rail == Rail::Bots;
-        let settings = if tasks || bots || app_settings.is_some() { None } else { self.shown_settings(cx) };
-        let chat = if settings.is_some() || tasks || bots || app_settings.is_some() {
-            None
-        } else {
-            self.active_chat().cloned()
-        };
+        let section = self.rail();
+        let tasks = app_settings.is_none() && section == Rail::Tasks;
+        let bots = app_settings.is_none() && section == Rail::Bots;
+        let threads = app_settings.is_none() && section == Rail::Threads;
+        let settings = if threads { self.shown_settings(cx) } else { None };
+        let chat = if threads && settings.is_none() { self.active_chat().cloned() } else { None };
         let header = match &settings {
             _ if app_settings.is_some() => Some(SettingsPage::render_header(cx)),
             _ if tasks => Some(self.render_tasks_header(cx)),
@@ -784,9 +855,12 @@ impl Render for WorkspaceView {
                 chat.update(cx, |chat, cx| chat.render_header(task, cx))
             }),
         };
-        let title_bar = TitleBar::new()
-            .child(title_bar::leading(px(sidebar::WIDTH), cx).child(title_bar::brand(cx)))
-            .children(header);
+        let leading = title_bar::leading(self.navigation_width(window), cx).child(if self.sidebar_visible() {
+            title_bar::brand(cx).into_any_element()
+        } else {
+            crate::ui::assets::app_mark().size(IconSize::Lg.px()).into_any_element()
+        });
+        let title_bar = TitleBar::new().child(leading).children(header);
 
         let main = match (settings, chat) {
             _ if app_settings.is_some() => div().flex_1().min_w_0().h_full().children(app_settings).into_any_element(),
@@ -813,6 +887,7 @@ impl Render for WorkspaceView {
 
         v_flex()
             .size_full()
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_thread_here(window, cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
                 if let Some(chat) = this.active_chat().cloned() {
@@ -840,7 +915,14 @@ impl Render for WorkspaceView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title_bar)
-            .child(h_flex().flex_1().min_h_0().child(self.render_sidebar(cx)).child(main))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_rail(cx))
+                    .when(self.sidebar_visible(), |row| row.child(self.render_sidebar(window, cx)))
+                    .child(main),
+            )
     }
 }
 
@@ -854,7 +936,7 @@ fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent
 }
 
 /// The shortcuts dialog.
-fn show_shortcuts(window: &mut Window, cx: &mut App) {
+pub(super) fn show_shortcuts(window: &mut Window, cx: &mut App) {
     use gpui_component::WindowExt as _;
     window.open_dialog(cx, |dialog, _, cx| {
         let theme = cx.theme();
