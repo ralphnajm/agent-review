@@ -77,8 +77,11 @@ reads and writes one JSON-RPC message per line over stdio.
 | `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign` and
-`task_start` for its bot role. The app launches sessions with the agent role and
-derives the caller's role from the thread for each task request.
+`task_start` for its bot role. A bot's thread (its runner has a `BotLink`) starts
+its sessions with `--role bot` and the bot's instructions and memory index in the
+system prompt; other threads use the agent role. The app derives the caller's role
+from the thread for each task request, and `task_start` keeps a bot within its
+number of running tasks.
 
 The server handles Git reads itself through `ar-repo`. It asks the app for the
 thread's current folder and falls back to the launch folder if it cannot get a
@@ -106,6 +109,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.queue.json` | Pending messages. The file is removed when the queue is empty. | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
 | `~/.local/share/agent-hub/reviewed/` | Reviewed marks: which versions of each project's files the operator reviewed (a log per project), with those versions kept as blobs | 1 |
+| `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current tasks and ID counter | 1 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |

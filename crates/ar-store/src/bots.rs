@@ -1,0 +1,279 @@
+//! Bots: agents with a standing role, a home folder and a memory, that plan
+//! and hand out work as tasks.
+//!
+//! Each bot has a folder of its own under the app's data, never in a
+//! repository: `bot.json` (its definition, versioned), `instructions.md`
+//! (what it's for, in its own words to itself) and `memory/`, with
+//! `MEMORY.md` as the index its sessions start with. Its one long-running
+//! thread is kept like any thread, with its home as the thread's project.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use ar_agents::AgentKind;
+
+use crate::durable::{self, Loaded};
+
+const VERSION: u64 = 1;
+/// How much of `MEMORY.md` a session starts with.
+pub const MEMORY_CAP: usize = 8 * 1024;
+/// Tasks a bot may have running at once, unless it says otherwise.
+pub const DEFAULT_WORKERS: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bot {
+    pub version: u64,
+    /// Its folder's name; also its id in tasks (`Assignee::Bot`).
+    pub id: String,
+    pub name: String,
+    /// What it's for, in a line.
+    #[serde(default)]
+    pub purpose: String,
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The projects it may work in.
+    #[serde(default)]
+    pub projects: Vec<PathBuf>,
+    /// Tasks it may have running at once.
+    #[serde(default = "default_workers")]
+    pub max_workers: usize,
+    /// Its thread's id.
+    pub thread: String,
+    pub created: i64,
+}
+
+fn default_workers() -> usize {
+    DEFAULT_WORKERS
+}
+
+/// A bot to make.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewBot {
+    pub name: String,
+    pub purpose: String,
+    pub instructions: String,
+    pub agent: Option<AgentKind>,
+    pub projects: Vec<PathBuf>,
+}
+
+/// The bots, one folder each.
+#[derive(Debug, Clone)]
+pub struct BotStore {
+    dir: PathBuf,
+}
+
+impl BotStore {
+    /// The bots kept in `dir` (`settings::bots_dir()` for the app's own).
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Every bot, by name.
+    pub fn list(&self) -> Vec<Bot> {
+        let mut bots: Vec<Bot> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| match durable::read_versioned::<Bot>(&entry.path().join("bot.json"), &[]) {
+                Loaded::Read(bot) => Some(bot),
+                Loaded::Missing => None,
+                Loaded::SetAside(path) => {
+                    tracing::warn!("Couldn't read a bot and kept it as {}", path.display());
+                    None
+                }
+            })
+            .collect();
+        bots.sort_by_key(|bot| (bot.name.to_lowercase(), bot.id.clone()));
+        bots
+    }
+
+    pub fn get(&self, id: &str) -> Option<Bot> {
+        self.list().into_iter().find(|bot| bot.id == id)
+    }
+
+    /// Makes a bot: its folder, instructions and an empty memory index.
+    pub fn create(&self, new: &NewBot, agent: AgentKind, thread: String, now: i64) -> std::io::Result<Bot> {
+        let id = self.free_id(&new.name);
+        let bot = Bot {
+            version: VERSION,
+            id,
+            name: new.name.trim().to_owned(),
+            purpose: new.purpose.trim().to_owned(),
+            agent,
+            model: None,
+            effort: None,
+            projects: new.projects.clone(),
+            max_workers: DEFAULT_WORKERS,
+            thread,
+            created: now,
+        };
+        let home = self.home(&bot.id);
+        std::fs::create_dir_all(home.join("memory"))?;
+        durable::write_atomic(&home.join("instructions.md"), new.instructions.trim().as_bytes())?;
+        durable::write_atomic(
+            &home.join("memory/MEMORY.md"),
+            b"# Memory\n\nOne line per memory, linking to its file in this folder.\n",
+        )?;
+        self.save(&bot)?;
+        Ok(bot)
+    }
+
+    pub fn save(&self, bot: &Bot) -> std::io::Result<()> {
+        let json = serde_json::to_vec_pretty(bot).map_err(std::io::Error::other)?;
+        durable::write_atomic(&self.home(&bot.id).join("bot.json"), &json)
+    }
+
+    /// The bot's folder: where its session works.
+    pub fn home(&self, id: &str) -> PathBuf {
+        self.dir.join(id)
+    }
+
+    pub fn memory_dir(&self, id: &str) -> PathBuf {
+        self.home(id).join("memory")
+    }
+
+    pub fn instructions(&self, id: &str) -> String {
+        std::fs::read_to_string(self.home(id).join("instructions.md")).unwrap_or_default()
+    }
+
+    pub fn set_instructions(&self, id: &str, text: &str) -> std::io::Result<()> {
+        durable::write_atomic(&self.home(id).join("instructions.md"), text.trim().as_bytes())
+    }
+
+    /// `MEMORY.md`, cut at [`MEMORY_CAP`]; and whether it was cut.
+    pub fn memory_index(&self, id: &str) -> (String, bool) {
+        let text = std::fs::read_to_string(self.memory_dir(id).join("MEMORY.md")).unwrap_or_default();
+        if text.len() <= MEMORY_CAP {
+            return (text, false);
+        }
+        let mut end = MEMORY_CAP;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        (text[..end].to_owned(), true)
+    }
+
+    /// The memory's files, with their sizes, by name.
+    pub fn memory_files(&self, id: &str) -> Vec<(String, u64)> {
+        let mut files: Vec<(String, u64)> = std::fs::read_dir(self.memory_dir(id))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| {
+                let size = entry.metadata().map_or(0, |metadata| metadata.len());
+                (entry.file_name().to_string_lossy().into_owned(), size)
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// An id from `name` no other bot has.
+    fn free_id(&self, name: &str) -> String {
+        let base: String = name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>()
+            .join("-");
+        let base = if base.is_empty() { "bot".to_owned() } else { base };
+        (1..=10_000)
+            .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
+            .find(|id| !self.home(id).exists())
+            .unwrap_or(base)
+    }
+}
+
+/// What a bot's sessions start with, after the app's own context: who it
+/// is, its instructions, its memory index, and how it works.
+pub fn bot_prompt(bot: &Bot, instructions: &str, memory: &str, memory_cut: bool, home: &Path) -> String {
+    let mut text = format!(
+        "You are {name}, a bot in Agent Hub: a standing agent with a role, a memory and the projects it looks after.",
+        name = bot.name
+    );
+    if !bot.purpose.is_empty() {
+        let _ = write!(text, "\nYour purpose: {}", bot.purpose);
+    }
+    let _ = write!(
+        text,
+        "\n\nYou work from your home folder, {home}. You don't change projects yourself: you plan the work as \
+         tasks and give them to agents with the task tools (task_create, task_assign, task_start), at most {workers} \
+         running at once, then follow them and review what comes back. Your projects: {projects}.",
+        home = home.display(),
+        workers = bot.max_workers,
+        projects = if bot.projects.is_empty() {
+            "none yet".to_owned()
+        } else {
+            bot.projects.iter().map(|project| project.display().to_string()).collect::<Vec<_>>().join(", ")
+        },
+    );
+    text.push_str(
+        "\n\nYour memory is the folder memory/ in your home. MEMORY.md is its index, one short line per memory \
+         linking to a file beside it; keep it short. Write down what you'll need in a later session, since your \
+         sessions start fresh from time to time.",
+    );
+    if !instructions.trim().is_empty() {
+        text.push_str("\n\n# Your instructions\n\n");
+        text.push_str(instructions.trim());
+    }
+    text.push_str("\n\n# Your memory (MEMORY.md)\n\n");
+    text.push_str(memory.trim());
+    if memory_cut {
+        text.push_str("\n\n(MEMORY.md is longer than this and was cut; make it shorter.)");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new(name: &str) -> NewBot {
+        NewBot {
+            name: name.into(),
+            purpose: "Keeps the docs right".into(),
+            instructions: "Check the README weekly.".into(),
+            agent: None,
+            projects: vec![PathBuf::from("/p")],
+        }
+    }
+
+    #[test]
+    fn bots_have_a_home_with_instructions_and_a_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path().to_path_buf());
+        let bot = store.create(&new("Docs Keeper"), AgentKind::Claude, "t1".into(), 5).unwrap();
+        assert_eq!(bot.id, "docs-keeper");
+        assert_eq!(store.instructions(&bot.id), "Check the README weekly.");
+        assert!(store.memory_index(&bot.id).0.starts_with("# Memory"));
+        let again = store.create(&new("Docs keeper"), AgentKind::Claude, "t2".into(), 6).unwrap();
+        assert_eq!(again.id, "docs-keeper-2");
+        assert_eq!(
+            store.list().iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>(),
+            ["docs-keeper", "docs-keeper-2"]
+        );
+        assert_eq!(store.get("docs-keeper"), Some(bot));
+        assert_eq!(store.memory_files("docs-keeper"), [("MEMORY.md".to_owned(), 67)]);
+    }
+
+    #[test]
+    fn a_long_memory_is_cut_and_the_prompt_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path().to_path_buf());
+        let bot = store.create(&new("Big"), AgentKind::Claude, "t".into(), 0).unwrap();
+        std::fs::write(store.memory_dir(&bot.id).join("MEMORY.md"), "é".repeat(MEMORY_CAP)).unwrap();
+        let (memory, cut) = store.memory_index(&bot.id);
+        assert!(cut && memory.len() <= MEMORY_CAP);
+        let prompt = bot_prompt(&bot, &store.instructions(&bot.id), &memory, cut, &store.home(&bot.id));
+        assert!(
+            prompt.contains("You are Big") && prompt.contains("Check the README weekly.") && prompt.contains("was cut")
+        );
+        assert!(prompt.contains("at most 3 running"));
+    }
+}

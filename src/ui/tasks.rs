@@ -109,6 +109,23 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<Option<ThreadRef>, String> {
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
+        // A bot has at most its number of tasks running: those it starts, and those it made.
+        let bot = match role {
+            Role::Bot { id, .. } => Some(id.clone()),
+            _ => match &task.created_by {
+                Actor::Bot { id } => Some(id.clone()),
+                _ => None,
+            },
+        };
+        if let Some(bot) = bot.and_then(|bot| self.bots.iter().find(|known| known.id == bot).cloned()) {
+            let running = self.bot_workers(&bot);
+            if running >= bot.max_workers && task.status != Status::InProgress {
+                return Err(format!(
+                    "{} already has {running} tasks running, its most; start {id} when one is done",
+                    bot.name
+                ));
+            }
+        }
         let (kind, model, effort) = match &task.assignee {
             Assignee::Agent { kind, model, effort } => (*kind, model.clone(), effort.clone()),
             Assignee::Operator => {
@@ -169,8 +186,11 @@ impl WorkspaceView {
     ) -> Result<String, String> {
         let runner = self.runners.get(thread).ok_or("This conversation isn't running in Agent Hub")?;
         let caller = ThreadRef { project: runner.read(cx).cwd().to_path_buf(), id: thread.to_owned() };
-        // Bots come later; every session is an agent's for now.
-        let role = Role::Agent { thread: caller.clone() };
+        // A bot's thread acts as the bot, within its projects; any other as its agent.
+        let role = match self.bot_of_thread(thread) {
+            Some(bot) => Role::Bot { id: bot.id.clone(), projects: bot.projects.clone() },
+            None => Role::Agent { thread: caller.clone() },
+        };
         let call = task_tools::parse(tool, arguments).map_err(|err| format!("{err:#}"))?;
         let own = self.tasks.tasks().executed_by(&caller).map(|task| task.id);
         let resolve =

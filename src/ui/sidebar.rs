@@ -111,6 +111,14 @@ impl WorkspaceView {
                 .overflow_y_scroll()
                 .child(self.render_task_views(cx))
                 .into_any_element()
+        } else if self.board.rail == Rail::Bots {
+            v_flex()
+                .id("bot-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(self.render_bot_list(cx))
+                .into_any_element()
         } else {
             v_flex()
                 .flex_1()

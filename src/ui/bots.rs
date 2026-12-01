@@ -1,0 +1,350 @@
+//! The Bots side of the app: the bots in the sidebar, a form to make one,
+//! and a bot's thread with its panel (`bot_panel.rs`).
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+
+use super::board::Rail;
+use super::workspace::WorkspaceView;
+use crate::clock::{now, now_millis};
+use crate::runner::{BotLink, ThreadInit};
+use crate::ui::assets::agent_icon;
+use crate::ui::icons::{IconName, icon};
+use crate::ui::orb::orb;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_orbs::{OrbSize, OrbState};
+use ar_store::bots::{Bot, NewBot};
+use ar_store::threads::new_thread_id;
+use ar_tasks::{Actor, Status};
+
+/// A bot being made.
+pub struct BotForm {
+    name: Entity<InputState>,
+    purpose: Entity<InputState>,
+    instructions: Entity<TextareaState>,
+    projects: Vec<PathBuf>,
+    error: Option<String>,
+}
+
+impl WorkspaceView {
+    /// The bots' running tasks: those they made that a thread works on now.
+    pub(super) fn bot_workers(&self, bot: &Bot) -> usize {
+        self.tasks
+            .tasks()
+            .all()
+            .filter(|task| task.created_by == Actor::Bot { id: bot.id.clone() })
+            .filter(|task| task.status == Status::InProgress && task.threads.executing.is_some())
+            .count()
+    }
+
+    /// The bot whose thread `thread` is, if it's one's.
+    pub(crate) fn bot_of_thread(&self, thread: &str) -> Option<&Bot> {
+        self.bots.iter().find(|bot| bot.thread == thread)
+    }
+
+    /// Opens the bot `id`: its thread, with the bot's role and memory.
+    pub(super) fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() else { return };
+        self.board.rail = Rail::Bots;
+        self.bot_form = None;
+        self.open_bot_id = Some(bot.id.clone());
+        if !self.runners.contains_key(&bot.thread) {
+            let home = self.bot_store.home(&bot.id);
+            if !self.workspace.has_threads_of(&home) {
+                let threads = self.store.list(&home);
+                self.workspace.set_threads(&home, threads);
+            }
+            let runner = self.load_runner(&home, &bot.thread, cx).unwrap_or_else(|| {
+                let runner =
+                    self.add_runner(&home, ThreadInit { id: bot.thread.clone(), meta: None, items: Vec::new() }, cx);
+                runner.update(cx, |runner, _| {
+                    runner.choose(bot.agent, bot.model.clone(), bot.effort.clone());
+                });
+                runner
+            });
+            let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
+            runner.update(cx, |runner, _| runner.bot = Some(link));
+        }
+        if !self.chats.contains_key(&bot.thread) {
+            self.add_chat(&bot.thread, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_bot_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        let purpose = cx.new(|cx| InputState::new(window, cx).placeholder("What it's for, in a line"));
+        let instructions = cx.new(|cx| {
+            TextareaState::new(window, cx).auto_grow(6, 20).placeholder("Its instructions: what to look after, and how")
+        });
+        name.update(cx, |name, cx| name.focus(window, cx));
+        let projects = self.workspace.active().map(Path::to_path_buf).into_iter().collect();
+        self.bot_form = Some(BotForm { name, purpose, instructions, projects, error: None });
+        self.open_bot_id = None;
+        cx.notify();
+    }
+
+    fn create_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.bot_form else { return };
+        let new = NewBot {
+            name: form.name.read(cx).value().trim().to_owned(),
+            purpose: form.purpose.read(cx).value().trim().to_owned(),
+            instructions: form.instructions.read(cx).value().to_string(),
+            agent: None,
+            projects: form.projects.clone(),
+        };
+        if new.name.is_empty() {
+            form.error = Some("A bot needs a name.".into());
+            cx.notify();
+            return;
+        }
+        let Some(agent) = self.agents.first().map(|agent| agent.kind) else {
+            form.error = Some("Install an agent first.".into());
+            cx.notify();
+            return;
+        };
+        match self.bot_store.create(&new, agent, new_thread_id(now_millis()), now()) {
+            Ok(bot) => {
+                let id = bot.id.clone();
+                self.bots = self.bot_store.list();
+                self.open_bot(&id, window, cx);
+            }
+            Err(err) => {
+                form.error = Some(format!("Couldn't make the bot: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The bots, in the sidebar.
+    pub(super) fn render_bot_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows: Vec<AnyElement> = self
+            .bots
+            .iter()
+            .enumerate()
+            .map(|(index, bot)| {
+                let selected = self.open_bot_id.as_deref() == Some(bot.id.as_str());
+                let busy = self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy());
+                let workers = self.bot_workers(bot);
+                let id = bot.id.clone();
+                h_flex()
+                    .id(("bot", index))
+                    .mx_1()
+                    .px_2()
+                    .h_8()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(theme.sidebar_accent))
+                    .hover(|style| style.bg(theme.sidebar_accent))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&id, window, cx)))
+                    .child(icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
+                            .child(SharedString::from(bot.name.clone())),
+                    )
+                    .when(workers > 0, |this| {
+                        this.child(
+                            div()
+                                .text(Text::Xs, cx)
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(format!("{workers}/{}", bot.max_workers))),
+                        )
+                    })
+                    .when(busy, |this| {
+                        this.child(orb(("bot-orb", index), OrbState::Working, OrbSize::Small).tint(theme.primary))
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .gap_0p5()
+            .child(
+                h_flex()
+                    .pl_3()
+                    .pr_2()
+                    .justify_between()
+                    .child(div().text_color(theme.muted_foreground).child("Bots"))
+                    .child(
+                        Button::new("new-bot")
+                            .icon(icon(IconName::Plus, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .tooltip("New bot")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_bot_form(window, cx))),
+                    ),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// The Bots side's part of the title bar.
+    pub(super) fn render_bots_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id));
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pl_4()
+            .pr_2()
+            .gap_2()
+            .text(Text::Sm, cx)
+            .child(icon(IconName::Bot, IconSize::Sm).text_color(theme.muted_foreground))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(bot.map_or_else(
+                || if self.bot_form.is_some() { "New bot" } else { "Bots" }.to_owned(),
+                |bot| bot.name.clone(),
+            ))))
+            .when_some(bot.filter(|bot| !bot.purpose.is_empty()), |this, bot| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(bot.purpose.clone())),
+                )
+            })
+            .child(div().flex_1())
+            .when_some(bot, |this, bot| {
+                this.child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_color(theme.muted_foreground)
+                        .child(agent_icon(bot.agent).size(IconSize::Md.px()))
+                        .child(bot.agent.name()),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The Bots side's main area: the form, a bot's thread and panel, or a start.
+    pub(super) fn render_bots_main(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        if let Some(form) = &self.bot_form {
+            return self.render_bot_form(form, cx);
+        }
+        let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id)).cloned();
+        if let Some(bot) = bot
+            && let Some(chat) = self.chats.get(&bot.thread).cloned()
+        {
+            let panel = self.render_bot_panel(&bot, cx);
+            return h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(div().flex_1().min_w_0().h_full().child(chat))
+                .child(panel)
+                .into_any_element();
+        }
+        v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .bg(theme.background)
+            .child(icon(IconName::Bot, IconSize::Xl).text_color(theme.muted_foreground))
+            .child(div().text_color(theme.muted_foreground).child(if self.bots.is_empty() {
+                "No bots"
+            } else {
+                "Pick a bot"
+            }))
+            .child(
+                Button::new("first-bot")
+                    .icon(icon(IconName::Plus, IconSize::Sm))
+                    .label("New bot")
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.open_bot_form(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_bot_form(&self, form: &BotForm, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let projects: Vec<AnyElement> = self
+            .workspace
+            .projects()
+            .iter()
+            .enumerate()
+            .map(|(index, project)| {
+                let chosen = form.projects.contains(project);
+                let name = project
+                    .file_name()
+                    .map_or_else(|| project.display().to_string(), |name| name.to_string_lossy().into_owned());
+                let toggled = project.clone();
+                Button::new(("bot-project", index))
+                    .icon(icon(IconName::Folder, IconSize::Sm))
+                    .label(SharedString::from(name))
+                    .small()
+                    .ghost()
+                    .selected(chosen)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = &mut this.bot_form {
+                            if let Some(at) = form.projects.iter().position(|project| *project == toggled) {
+                                form.projects.remove(at);
+                            } else {
+                                form.projects.push(toggled.clone());
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("bot-form")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(theme.background)
+            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(640.))
+                    .mx_auto()
+                    .px_4()
+                    .py_8()
+                    .gap_4()
+                    .text(Text::Sm, cx)
+                    .child(div().text(Text::Xl, cx).font_weight(FontWeight::SEMIBOLD).child("New bot"))
+                    .child(Input::new(&form.name))
+                    .child(Input::new(&form.purpose))
+                    .child(Textarea::new(&form.instructions))
+                    .child(div().text_color(theme.muted_foreground).child("Projects"))
+                    .child(h_flex().flex_wrap().gap_1().children(projects))
+                    .when_some(form.error.clone(), |this, error| {
+                        this.child(div().text_color(theme.danger).child(SharedString::from(error)))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("create-bot")
+                                    .label("Make bot")
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, window, cx| this.create_bot(window, cx))),
+                            )
+                            .child(Button::new("cancel-bot").label("Cancel").ghost().on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.bot_form = None;
+                                    cx.notify();
+                                },
+                            ))),
+                    ),
+            )
+            .into_any_element()
+    }
+}

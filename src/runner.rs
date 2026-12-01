@@ -24,6 +24,7 @@ use ar_agents::{
     AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PlanStep, PromptAnswer, Session, StartOptions,
 };
 use ar_repo::worktree::{self, Landed, Removal};
+use ar_store::bots::{BotStore, bot_prompt};
 use ar_store::policy::PolicyStore;
 use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
@@ -111,6 +112,25 @@ pub struct ThreadRunner {
     events_task: Option<Task<()>>,
     /// Whether the worktree of a done thread can be removed, once checked.
     worktree_removal: Option<Removal>,
+    /// The bot whose thread this is, if it's one's.
+    pub bot: Option<BotLink>,
+}
+
+/// A bot's thread: its sessions start with the bot's instructions and
+/// memory, and get the bot's tools.
+#[derive(Debug, Clone)]
+pub struct BotLink {
+    pub store: BotStore,
+    pub id: String,
+}
+
+impl BotLink {
+    /// What the bot's next session starts with: who it is, its instructions and its memory.
+    fn prompt(&self) -> Option<String> {
+        let bot = self.store.get(&self.id)?;
+        let (memory, cut) = self.store.memory_index(&self.id);
+        Some(bot_prompt(&bot, &self.store.instructions(&self.id), &memory, cut, &self.store.home(&self.id)))
+    }
 }
 
 impl ThreadRunner {
@@ -160,6 +180,7 @@ impl ThreadRunner {
             resume_at: None,
             events_task: None,
             worktree_removal: None,
+            bot: None,
         };
         if this.done {
             this.check_worktree(cx);
@@ -685,10 +706,13 @@ impl ThreadRunner {
     /// starts with. Reports why it couldn't.
     fn start_session(&mut self, message: &str, cx: &mut Context<Self>) -> bool {
         let Some(agent) = self.agents.get(self.active).cloned() else { return false };
+        // A bot's sessions get the bot's tools, and start knowing who it is.
+        let role = if self.bot.is_some() { ToolRole::Bot } else { ToolRole::Agent };
+        let bot_prompt = self.bot.as_ref().and_then(BotLink::prompt);
         // The app's tools for the agent: the workspace, its changes, and showing files.
         let tools = std::env::current_exe().ok().map(|program| {
             let folder = self.folder.read(cx).path().to_path_buf();
-            mcp::server_command(&program, &folder, &self.id, ToolRole::Agent, self.app_socket.as_deref())
+            mcp::server_command(&program, &folder, &self.id, role, self.app_socket.as_deref())
         });
         // The scratch pad is the thread's own, outside the repository.
         let scratch = self.store.scratch_dir(&self.cwd, &self.id);
@@ -698,11 +722,14 @@ impl ThreadRunner {
             model: self.model_choice.clone(),
             effort: self.effort_choice.clone(),
             mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
-            allowed_tools: mcp::tool_names(ToolRole::Agent)
+            allowed_tools: mcp::tool_names(role)
                 .iter()
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
                 .collect(),
-            system_prompt: Some(mcp::session_prompt(&self.folder.read(cx).info, &scratch)),
+            system_prompt: Some({
+                let context = mcp::session_prompt(&self.folder.read(cx).info, &scratch);
+                bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
+            }),
             extra_dirs: vec![scratch],
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),

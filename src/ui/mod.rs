@@ -3,6 +3,8 @@
 mod assets;
 mod beam;
 mod board;
+mod bot_panel;
+mod bots;
 mod chat;
 mod empty;
 pub(crate) mod files;

@@ -92,5 +92,6 @@ done
 app=$(comm -13 <(echo "$before") <(pgrep -x agent-hub | sort) || true)
 [ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
 sleep "${WAIT:-8}"
-x import -window "$window" "$out/$name.png"
+# A window that stopped answering mustn't hang the run.
+x timeout 30 import -window "$window" "$out/$name.png" || { echo "The window didn't answer; see $out/$name.log" >&2; exit 1; }
 echo "$out/$name.png"

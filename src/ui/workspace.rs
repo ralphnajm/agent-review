@@ -19,6 +19,8 @@ use crate::clock::now_millis;
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
 use crate::ui::board::{Board, Rail};
+use crate::ui::bot_panel::BotTab;
+use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
@@ -34,6 +36,7 @@ use ar_agents::policy::ToolPolicy;
 use ar_agents::{
     AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
 };
+use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::reviewed::ReviewedStore;
 use ar_store::settings::{self, Settings};
@@ -103,6 +106,15 @@ pub struct WorkspaceView {
     pub(super) project_settings: Option<Entity<ProjectSettingsView>>,
     /// The Tasks side: the board, its views and the open task.
     pub(super) board: Board,
+    pub(super) bot_store: BotStore,
+    /// Every bot, by name.
+    pub(super) bots: Vec<Bot>,
+    /// The bot shown on the Bots side.
+    pub(super) open_bot_id: Option<String>,
+    /// A bot being made.
+    pub(super) bot_form: Option<BotForm>,
+    /// The open tab of the bot's panel.
+    pub(super) bot_tab: BotTab,
 }
 
 impl WorkspaceView {
@@ -141,6 +153,11 @@ impl WorkspaceView {
             subscriptions: HashMap::new(),
             project_settings: None,
             board: Board::default(),
+            bot_store: BotStore::new(settings::bots_dir()),
+            bots: BotStore::new(settings::bots_dir()).list(),
+            open_bot_id: None,
+            bot_form: None,
+            bot_tab: BotTab::default(),
         };
         this.tasks_changed(cx);
         this.ask_models(cx);
@@ -607,10 +624,12 @@ impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let tasks = self.board.rail == Rail::Tasks;
-        let settings = if tasks { None } else { self.shown_settings(cx) };
-        let chat = if settings.is_some() || tasks { None } else { self.active_chat().cloned() };
+        let bots = self.board.rail == Rail::Bots;
+        let settings = if tasks || bots { None } else { self.shown_settings(cx) };
+        let chat = if settings.is_some() || tasks || bots { None } else { self.active_chat().cloned() };
         let header = match &settings {
             _ if tasks => Some(self.render_tasks_header(cx)),
+            _ if bots => Some(self.render_bots_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
             None => chat.as_ref().map(|chat| {
                 let runner = chat.read(cx).runner().clone();
@@ -624,6 +643,7 @@ impl Render for WorkspaceView {
 
         let main = match (settings, chat) {
             _ if tasks => self.render_tasks_main(window, cx),
+            _ if bots => self.render_bots_main(cx),
             (Some(settings), _) => div().flex_1().min_w_0().h_full().child(settings).into_any_element(),
             (None, Some(chat)) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
             (None, None) => v_flex()

@@ -44,6 +44,7 @@ pub enum Rail {
     #[default]
     Threads,
     Tasks,
+    Bots,
 }
 
 /// Which tasks the main area shows.
@@ -381,6 +382,7 @@ impl WorkspaceView {
                     .child(tab("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, cx))
                     .when(waiting > 0, |this| this.child(count_badge(waiting, cx))),
             )
+            .child(tab("rail-bots", IconName::Bot, "Bots", Rail::Bots, cx))
     }
 
     /// The task views, in the sidebar.
