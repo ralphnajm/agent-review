@@ -9,6 +9,7 @@ mod icons;
 // Keeps the port's options (speed, pause) that nothing sets yet.
 #[allow(dead_code)]
 mod orb;
+mod project_settings;
 mod setup;
 mod sidebar;
 mod sizes;

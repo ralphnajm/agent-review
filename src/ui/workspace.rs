@@ -20,6 +20,7 @@ use crate::ui::NewThread;
 use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, ThreadInit};
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sidebar;
 use crate::ui::sizes::IconSize;
 use crate::ui::title_bar::{self, TitleBar};
@@ -78,6 +79,8 @@ pub struct WorkspaceView {
     pub(super) archive_open: std::collections::HashSet<PathBuf>,
     /// What each chat is listened to with, by thread id.
     subscriptions: HashMap<String, [Subscription; 4]>,
+    /// A project's settings, shown instead of its thread while open.
+    pub(super) project_settings: Option<Entity<ProjectSettingsView>>,
 }
 
 impl WorkspaceView {
@@ -107,6 +110,7 @@ impl WorkspaceView {
             archive_open: std::collections::HashSet::new(),
             app_socket: None,
             subscriptions: HashMap::new(),
+            project_settings: None,
         };
         this.ask_models(cx);
         this.listen(cx);
@@ -250,6 +254,7 @@ impl WorkspaceView {
 
     /// Opens a new thread in `project`, unless the open one hasn't started yet.
     pub(super) fn new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_settings = None;
         self.workspace.select(project);
         if let Some(chat) = self.open_chat(project)
             && chat.read(cx).meta(cx).is_none()
@@ -310,6 +315,7 @@ impl WorkspaceView {
 
     /// Opens the thread `id` of `project`, from where it was left.
     pub(super) fn open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_settings = None;
         self.workspace.select(project);
         if !self.chats.contains_key(id) {
             let meta = self.workspace.thread(project, id).cloned();
@@ -423,6 +429,33 @@ impl WorkspaceView {
         self.open.get(project).and_then(|id| self.chats.get(id))
     }
 
+    /// Opens the settings of `project` in place of its thread, or closes them.
+    pub(super) fn toggle_settings(&mut self, project: &Path, cx: &mut Context<Self>) {
+        let open = self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() == project);
+        self.workspace.select(project);
+        self.project_settings = match (open, self.agents.first()) {
+            (false, Some(agent)) => {
+                let (project, kind) = (project.to_path_buf(), agent.kind);
+                Some(cx.new(|cx| ProjectSettingsView::new(project, kind, cx)))
+            }
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    /// The settings to show: those of the open project, with what its sessions said they offer.
+    fn shown_settings(&self, cx: &mut Context<Self>) -> Option<Entity<ProjectSettingsView>> {
+        let settings = self.project_settings.clone()?;
+        let project = settings.read(cx).project().to_path_buf();
+        if self.workspace.active() != Some(project.as_path()) {
+            return None;
+        }
+        let kind = self.agents.first()?.kind;
+        let live = self.catalog.read(cx).capabilities.get(&(kind, project.clone())).cloned();
+        settings.update(cx, |settings, cx| settings.set_live(live, cx));
+        Some(settings)
+    }
+
     fn active_chat(&self) -> Option<&Entity<ChatView>> {
         self.workspace.active().and_then(|project| self.open_chat(project))
     }
@@ -431,15 +464,20 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let chat = self.active_chat().cloned();
-        let header = chat.as_ref().map(|chat| chat.update(cx, |chat, cx| chat.render_header(cx)));
+        let settings = self.shown_settings(cx);
+        let chat = if settings.is_some() { None } else { self.active_chat().cloned() };
+        let header = match &settings {
+            Some(settings) => Some(settings.read(cx).render_header(cx)),
+            None => chat.as_ref().map(|chat| chat.update(cx, |chat, cx| chat.render_header(cx))),
+        };
         let title_bar = TitleBar::new()
             .child(title_bar::leading(px(sidebar::WIDTH), cx).child(title_bar::brand(cx)))
             .children(header);
 
-        let main = match chat {
-            Some(chat) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
-            None => v_flex()
+        let main = match (settings, chat) {
+            (Some(settings), _) => div().flex_1().min_w_0().h_full().child(settings).into_any_element(),
+            (None, Some(chat)) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
+            (None, None) => v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()

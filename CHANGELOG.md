@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- Project settings (the gear on a project): its MCP servers with where they're set and how they're doing, commands and skills, subagents, hooks, permission rules, permission mode, environment variables and model, as the agent's own files set them.
 - A subagent's work shows in the call that started it: its name, what it's doing while it works, how many tools it used, and when opened each of its calls and its answer.
 - Edits and written files show as a diff in their tool call, open by default, with the lines added and removed beside the call.
 - Tool calls open to what they did: a command in full and its output (the first 20 lines, then Show all), a failed call to its error right away. An MCP server's tool shows the server's name, and Agent Hub's own tools read as words ("Showed src/lib.rs:2") instead of their input; its plan updates show only in the plan card.

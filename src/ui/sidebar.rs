@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use crate::clock::now;
 use crate::ui::chat::activity_orb;
@@ -35,6 +35,11 @@ impl WorkspaceView {
                 let name =
                     project.file_name().map_or_else(|| project.display().to_string(), |n| n.to_string_lossy().into());
                 let (open_project, new_project, remove_project) = (project.clone(), project.clone(), project.clone());
+                let settings_project = project.clone();
+                let settings_open = self
+                    .project_settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.read(cx).project() == project.as_path());
                 let row = h_flex()
                     .id(("project", index))
                     .mx_1()
@@ -57,6 +62,18 @@ impl WorkspaceView {
                             .truncate()
                             .when(is_active, |this| this.font_weight(FontWeight::SEMIBOLD))
                             .child(SharedString::from(name)),
+                    )
+                    .child(
+                        Button::new(("project-settings", index))
+                            .icon(icon(IconName::Settings, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .selected(settings_open)
+                            .tooltip("Settings")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_settings(&settings_project, cx);
+                            })),
                     )
                     .child(
                         Button::new(("new-thread", index))
