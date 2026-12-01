@@ -20,6 +20,7 @@
 #   AR_TEST_CHIPS=1        ... with its @path words as chips
 #   AR_TEST_THREAD=id      the project's thread id opens (debug builds)
 #   AR_TEST_HELD=1         ... with two messages held, as after a stopped turn
+#   AR_TEST_PROMPT=1       ... with a question and a plan the agent asks about
 #
 # Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
 # ImageMagick's import.

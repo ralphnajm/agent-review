@@ -321,3 +321,23 @@ pub struct AuthStatus {
     pub logged_in: bool,
     pub auth_method: Option<String>,
 }
+
+/// A question of the `AskUserQuestion` tool's input.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedQuestion {
+    pub question: String,
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub options: Vec<AskedOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AskedOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}

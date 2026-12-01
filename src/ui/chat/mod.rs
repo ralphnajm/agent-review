@@ -11,6 +11,7 @@ mod links;
 mod marks;
 mod mention;
 mod picker;
+mod prompt;
 mod queue;
 mod subagent;
 mod tool;
@@ -91,6 +92,9 @@ pub struct ChatView {
     /// What was just copied, such as a message, to show it did; and the task
     /// that forgets it after a moment.
     copied: Option<(String, Task<()>)>,
+    /// The options picked so far for the questions the agent asks, by the
+    /// tool call that asks them, then by question.
+    picks: std::collections::HashMap<usize, Vec<Vec<usize>>>,
     folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
     _subscriptions: Vec<Subscription>,
@@ -147,6 +151,11 @@ impl ChatView {
         if std::env::var_os("AR_TEST_HELD").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_hold);
         }
+        // And for what the agent asks: a question and a plan.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("AR_TEST_PROMPT").is_some() && !empty {
+            runner.update(cx, ThreadRunner::test_prompts);
+        }
         let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cx));
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
@@ -177,6 +186,7 @@ impl ChatView {
             toggled: std::collections::HashSet::new(),
             full_output: std::collections::HashSet::new(),
             copied: None,
+            picks: std::collections::HashMap::new(),
             folder_observer,
             scroller,
             _subscriptions: subscriptions,

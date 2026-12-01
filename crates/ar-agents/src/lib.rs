@@ -487,6 +487,50 @@ pub struct PermissionRequest {
     /// agent suggests it, for "Always allow"; `None` when it has none.
     #[serde(default)]
     pub always: Option<Box<policy::AllowRule>>,
+    /// What the agent asks the user, when the tool is a way of asking
+    /// rather than doing something: questions, or a plan to approve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Prompt>,
+}
+
+/// What the agent asks the user through a tool call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Prompt {
+    /// Questions, each with options to pick from.
+    Questions { questions: Vec<Question> },
+    /// The plan the agent wants to carry out once the user approves it, in markdown.
+    Plan { plan: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    /// A short name for it, such as "Library".
+    #[serde(default)]
+    pub header: String,
+    pub options: Vec<Choice>,
+    /// Whether more than one option can be picked.
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// The user's answer to a [`Prompt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptAnswer {
+    /// The labels picked for each question, in the questions' order.
+    Answers(Vec<Vec<String>>),
+    /// Go ahead with the plan.
+    Approve,
+    /// Not yet: keep working on the plan.
+    KeepPlanning,
 }
 
 /// What a protocol makes of a line the agent wrote.
@@ -505,6 +549,11 @@ pub trait Protocol: Send {
     fn handshake(&mut self) -> Vec<String>;
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String>;
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String>;
+    /// Answers a request that asks the user something ([`PermissionRequest::prompt`]).
+    /// Without the agent's own way, it is allowed, or denied to keep planning.
+    fn answer_prompt(&mut self, request: &PermissionRequest, answer: &PromptAnswer) -> Vec<String> {
+        self.answer(request, *answer != PromptAnswer::KeepPlanning)
+    }
     /// Whether `rule` covers `request`. Without the agent's own rule
     /// language, only a rule for the whole tool does.
     fn allows(&self, rule: &policy::AllowRule, request: &PermissionRequest) -> bool {
@@ -678,7 +727,8 @@ impl Session {
                         if let Event::PermissionRequest(request) = &event {
                             let mut writer = reader_writer.lock().unwrap();
                             let rules = reader_policy.read().unwrap().clone();
-                            if rules.allows(|rule| writer.protocol.allows(rule, request)) {
+                            // What asks the user is never answered for them.
+                            if request.prompt.is_none() && rules.allows(|rule| writer.protocol.allows(rule, request)) {
                                 let answer = writer.protocol.answer(request, true);
                                 let _ = writer.write(&answer);
                                 tracing::debug!(tool = %request.tool, "Allowed by a rule");
@@ -743,6 +793,13 @@ impl Session {
     pub fn answer(&self, request: &PermissionRequest, allow: bool) -> Result<()> {
         let mut writer = self.writer.lock().unwrap();
         let lines = writer.protocol.answer(request, allow);
+        writer.write(&lines).context("Could not answer the agent")
+    }
+
+    /// Answers a request that asks the user something.
+    pub fn answer_prompt(&self, request: &PermissionRequest, answer: &PromptAnswer) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.answer_prompt(request, answer);
         writer.write(&lines).context("Could not answer the agent")
     }
 
@@ -873,6 +930,7 @@ mod tests {
                 summary: command.into(),
                 input: command.into(),
                 always: None,
+                prompt: None,
             };
             Decoded { events: vec![Event::PermissionRequest(request)], replies: Vec::new() }
         }

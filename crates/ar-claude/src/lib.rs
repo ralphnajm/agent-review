@@ -23,7 +23,7 @@ use ar_agents::{
     Attachment, Capabilities, Compaction, ContextCategory, ContextKind, ContextUsage, Decoded, Event, McpServer,
     McpStatus, ModelOption, PermissionRequest, Protocol, SlashCommand, Source, StartOptions, Subagent, ToolKind,
 };
-use ar_agents::{FileEdit, ToolCall};
+use ar_agents::{Choice, FileEdit, Prompt, PromptAnswer, Question, ToolCall};
 
 /// The oldest Claude Code the adapter speaks to; it's tested with the
 /// version its fixtures were recorded from (`tests/fixtures/`).
@@ -257,6 +257,32 @@ impl Protocol for Claude {
         vec![control_response(&request.id, &decision)]
     }
 
+    fn answer_prompt(&mut self, request: &PermissionRequest, answer: &PromptAnswer) -> Vec<String> {
+        let mut input: Value = serde_json::from_str(&request.input).unwrap_or_else(|_| json!({}));
+        let decision = match answer {
+            // Claude Code takes the answers in the tool's input, by the question's text.
+            PromptAnswer::Answers(picked) => {
+                let questions = match &request.prompt {
+                    Some(Prompt::Questions { questions }) => questions.as_slice(),
+                    _ => &[],
+                };
+                let answers: serde_json::Map<String, Value> = questions
+                    .iter()
+                    .zip(picked)
+                    .map(|(question, labels)| (question.question.clone(), json!(labels.join(", "))))
+                    .collect();
+                input["answers"] = Value::Object(answers);
+                json!({"behavior": "allow", "updatedInput": input})
+            }
+            PromptAnswer::Approve => json!({"behavior": "allow", "updatedInput": input}),
+            PromptAnswer::KeepPlanning => json!({
+                "behavior": "deny",
+                "message": "The user wants to keep planning before you start. Ask what to change, or refine the plan."
+            }),
+        };
+        vec![control_response(&request.id, &decision)]
+    }
+
     fn allows(&self, rule: &AllowRule, request: &PermissionRequest) -> bool {
         rule_covers(rule, request)
     }
@@ -367,6 +393,7 @@ impl Protocol for Claude {
                         summary: summary(&tool_name, &input),
                         input: input.to_string(),
                         always: always_rule(&tool_name, &permission_suggestions).map(Box::new),
+                        prompt: prompt(&tool_name, &input),
                         tool: tool_name,
                     }));
                 }
@@ -926,7 +953,40 @@ fn kind(name: &str) -> ToolKind {
     }
 }
 
+/// What the agent asks the user, when `tool` is one of Claude Code's ways of asking.
+fn prompt(tool: &str, input: &Value) -> Option<Prompt> {
+    match tool {
+        "AskUserQuestion" => {
+            let questions: Vec<wire::AskedQuestion> = serde_json::from_value(input["questions"].clone()).ok()?;
+            Some(Prompt::Questions {
+                questions: questions
+                    .into_iter()
+                    .map(|asked| Question {
+                        question: asked.question,
+                        header: asked.header,
+                        multiple: asked.multi_select,
+                        options: asked
+                            .options
+                            .into_iter()
+                            .map(|option| Choice { label: option.label, description: option.description })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+        }
+        "ExitPlanMode" => Some(Prompt::Plan { plan: input["plan"].as_str()?.to_owned() }),
+        _ => None,
+    }
+}
+
 fn summary(tool: &str, input: &Value) -> String {
+    if tool == "AskUserQuestion" {
+        let first = input["questions"][0]["question"].as_str();
+        return first.map_or_else(String::new, str::to_owned);
+    }
+    if tool == "ExitPlanMode" {
+        return "The plan".to_owned();
+    }
     let key = match tool {
         "Bash" => "command",
         "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => "file_path",
@@ -1180,6 +1240,55 @@ mod tests {
         assert_eq!(line["message"]["content"].as_array().unwrap().len(), 1);
     }
 
+    /// A `can_use_tool` request as Claude Code sends it, for `tool` with `input`.
+    fn asked(tool: &str, input: &Value) -> PermissionRequest {
+        let line = json!({"type": "control_request", "request_id": "q1", "request": {
+            "subtype": "can_use_tool", "tool_name": tool, "input": input, "tool_use_id": "toolu_1"
+        }});
+        let decoded = Claude::default().decode(&line.to_string());
+        let [Event::PermissionRequest(request)] = decoded.events.as_slice() else { panic!("{decoded:?}") };
+        request.clone()
+    }
+
+    #[test]
+    fn questions_are_asked_and_answered_in_the_tools_input() {
+        let input = json!({"questions": [
+            {"question": "Which library?", "header": "Library", "multiSelect": false,
+             "options": [{"label": "serde", "description": "The usual"}, {"label": "miniserde"}]},
+            {"question": "Which targets?", "header": "Targets", "multiSelect": true,
+             "options": [{"label": "Linux"}, {"label": "macOS"}]}
+        ]});
+        let request = asked("AskUserQuestion", &input);
+        assert_eq!(request.summary, "Which library?");
+        let Some(Prompt::Questions { questions }) = &request.prompt else { panic!("{request:?}") };
+        assert_eq!((questions[0].header.as_str(), questions[0].multiple), ("Library", false));
+        assert_eq!(questions[0].options[0], Choice { label: "serde".into(), description: "The usual".into() });
+        assert!(questions[1].multiple);
+        let picked = vec![vec!["serde".to_owned()], vec!["Linux".to_owned(), "macOS".to_owned()]];
+        let reply = Claude::default().answer_prompt(&request, &PromptAnswer::Answers(picked));
+        let reply: Value = serde_json::from_str(&reply[0]).unwrap();
+        let decision = &reply["response"]["response"];
+        assert_eq!(decision["behavior"], "allow");
+        assert_eq!(
+            decision["updatedInput"]["answers"],
+            json!({"Which library?": "serde", "Which targets?": "Linux, macOS"})
+        );
+        assert_eq!(decision["updatedInput"]["questions"], input["questions"]);
+    }
+
+    #[test]
+    fn a_plan_is_approved_or_planned_further() {
+        let request = asked("ExitPlanMode", &json!({"plan": "1. Read\n2. Change"}));
+        assert_eq!(request.prompt, Some(Prompt::Plan { plan: "1. Read\n2. Change".into() }));
+        let answer = |answer| {
+            let reply = Claude::default().answer_prompt(&request, &answer);
+            serde_json::from_str::<Value>(&reply[0]).unwrap()["response"]["response"]["behavior"].clone()
+        };
+        assert_eq!(answer(PromptAnswer::Approve), "allow");
+        assert_eq!(answer(PromptAnswer::KeepPlanning), "deny");
+        assert_eq!(asked("Bash", &json!({"command": "ls"})).prompt, None);
+    }
+
     #[test]
     fn always_allow_follows_claude_codes_rules() {
         let request = |tool: &str, input: Value| PermissionRequest {
@@ -1190,6 +1299,7 @@ mod tests {
             summary: String::new(),
             input: input.to_string(),
             always: None,
+            prompt: None,
         };
         let rule =
             |tool: &str, content: Option<&str>| AllowRule { tool: tool.into(), content: content.map(str::to_owned) };

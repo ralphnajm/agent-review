@@ -19,7 +19,9 @@ use crate::ui::workspace::Catalog;
 use ar_agents::delivery::{Delivery, Origin, Queued, Step};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Item, ToolStatus, Transcript};
-use ar_agents::{AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PlanStep, Session, StartOptions};
+use ar_agents::{
+    AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PlanStep, PromptAnswer, Session, StartOptions,
+};
 use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::policy::PolicyStore;
 use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
@@ -431,6 +433,61 @@ impl ThreadRunner {
         Some(message)
     }
 
+    /// Asks a question and a plan, as Claude Code would, for screenshots.
+    #[cfg(debug_assertions)]
+    pub fn test_prompts(&mut self, cx: &mut Context<Self>) {
+        use ar_agents::{Choice, PermissionRequest, Prompt, Question, ToolKind, transcript::Tool};
+        let choice = |label: &str, description: &str| Choice { label: label.into(), description: description.into() };
+        let prompts = [
+            Prompt::Questions {
+                questions: vec![
+                    Question {
+                        question: "Where should the settings move?".into(),
+                        header: "Folder".into(),
+                        options: vec![choice("~/.config/agent-hub", "The new name"), choice("Keep both", "")],
+                        multiple: false,
+                    },
+                    Question {
+                        question: "Which platforms should I test?".into(),
+                        header: "Platforms".into(),
+                        options: vec![choice("Linux", ""), choice("macOS", ""), choice("Windows", "")],
+                        multiple: true,
+                    },
+                ],
+            },
+            Prompt::Plan {
+                plan: "1. Read the settings from `~/.config/agent-hub`\n2. Move the old folder over on first start\n3. Test on Linux and macOS".into(),
+            },
+        ];
+        for (number, prompt) in prompts.into_iter().enumerate() {
+            let tool = if matches!(prompt, Prompt::Plan { .. }) { "ExitPlanMode" } else { "AskUserQuestion" };
+            let request = PermissionRequest {
+                id: format!("test-{number}"),
+                tool_call_id: None,
+                tool: tool.into(),
+                kind: ToolKind::Other,
+                summary: String::new(),
+                input: "{}".into(),
+                always: None,
+                prompt: Some(prompt),
+            };
+            self.transcript.items.push(Item::Tool(Box::new(Tool {
+                id: format!("test-{number}"),
+                name: tool.into(),
+                kind: ToolKind::Other,
+                summary: if number == 0 { "Where should the settings move?".into() } else { "The plan".into() },
+                status: ToolStatus::Asking(request),
+                output: None,
+                label: String::new(),
+                server: None,
+                input: String::new(),
+                subagent: None,
+            })));
+        }
+        let first = self.transcript.items.len() - 2;
+        self.changed(first, cx);
+    }
+
     /// Holds two messages, as a stopped turn would, for screenshots.
     #[cfg(debug_assertions)]
     pub fn test_hold(&mut self, cx: &mut Context<Self>) {
@@ -699,6 +756,20 @@ impl ThreadRunner {
         let Some(request) = self.transcript.answer(index, allow) else { return };
         if let Some(session) = &self.session
             && let Err(err) = session.answer(&request, allow)
+        {
+            let changed = self.push_error(format!("{err:#}"));
+            self.changed(changed, cx);
+        }
+        self.changed(index, cx);
+    }
+
+    /// Answers what the agent asks through the tool call at `index`: its
+    /// questions, or its plan.
+    pub fn answer_prompt(&mut self, index: usize, answer: &PromptAnswer, cx: &mut Context<Self>) {
+        let allow = *answer != PromptAnswer::KeepPlanning;
+        let Some(request) = self.transcript.answer(index, allow) else { return };
+        if let Some(session) = &self.session
+            && let Err(err) = session.answer_prompt(&request, answer)
         {
             let changed = self.push_error(format!("{err:#}"));
             self.changed(changed, cx);

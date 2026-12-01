@@ -565,6 +565,7 @@ mod tests {
             summary: "ls".into(),
             input: "{}".into(),
             always: None,
+            prompt: None,
         }
     }
 
