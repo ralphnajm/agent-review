@@ -208,22 +208,29 @@ impl ChatView {
                     .children(worktree),
             )
             .child(h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
-                // While the agent works, the send button stops it.
-                if self.transcript(cx).busy && self.thread(cx).has_session() {
-                    Button::new("stop")
-                        .icon(icon(IconName::Square, IconSize::Md))
-                        .primary()
-                        .rounded_full()
-                        .tooltip("Stop")
-                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-                } else {
-                    Button::new("send")
-                        .icon(icon(IconName::ArrowUp, IconSize::Lg))
-                        .primary()
-                        .rounded_full()
-                        .tooltip("Send")
-                        .disabled(!self.can_send(cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                // While the agent works, the send button stops it; with a message
+                // written, Stop steps aside and Send queues the message.
+                {
+                    let busy = self.transcript(cx).busy && self.thread(cx).has_session();
+                    let can_send = self.can_send(cx);
+                    let stop = busy.then(|| {
+                        let stop = Button::new("stop")
+                            .icon(icon(IconName::Square, IconSize::Md))
+                            .rounded_full()
+                            .tooltip("Stop")
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)));
+                        if can_send { stop.ghost() } else { stop.primary() }
+                    });
+                    let send = (!busy || can_send).then(|| {
+                        Button::new("send")
+                            .icon(icon(IconName::ArrowUp, IconSize::Lg))
+                            .primary()
+                            .rounded_full()
+                            .tooltip(if busy { "Send after this turn" } else { "Send" })
+                            .disabled(!can_send)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                    });
+                    h_flex().gap_1().children(stop).children(send)
                 },
             ));
 
@@ -236,6 +243,7 @@ impl ChatView {
             .gap_1p5()
             .children(self.render_readiness(cx))
             .children(self.render_plan(cx))
+            .children(self.render_waiting(cx))
             .children(self.render_mention(cx))
             .child(
                 v_flex()
@@ -277,7 +285,7 @@ impl ChatView {
 }
 
 impl ChatView {
-    fn attach_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn attach_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
         for path in paths {
             if self.attachments.iter().any(|pending| pending.attachment == Attachment::Path(path.clone())) {
                 continue;

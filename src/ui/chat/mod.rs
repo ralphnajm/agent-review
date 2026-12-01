@@ -11,6 +11,7 @@ mod links;
 mod marks;
 mod mention;
 mod picker;
+mod queue;
 mod subagent;
 mod tool;
 mod tool_diff;
@@ -141,6 +142,11 @@ impl ChatView {
         {
             cx.defer_in(window, move |this, window, cx| this.test_message(&message, window, cx));
         }
+        // Another, for the waiting messages: two held, as after a stopped turn.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("AR_TEST_HELD").is_some() && !empty {
+            runner.update(cx, ThreadRunner::test_hold);
+        }
         let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cx));
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
@@ -242,7 +248,7 @@ impl ChatView {
 
     fn can_send(&self, cx: &App) -> bool {
         let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
-        !empty && !self.transcript(cx).busy && !self.agents.is_empty()
+        !empty && !self.agents.is_empty()
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -251,7 +257,13 @@ impl ChatView {
         }
         let text = self.input.read(cx).value().trim().to_owned();
         let Some((files, images)) = self.message_files(cx) else { return };
-        if self.runner.update(cx, |runner, cx| runner.send_user(text, files, images, cx)) {
+        // While a turn runs, the message waits for it to end.
+        let busy = self.transcript(cx).busy && self.thread(cx).has_session();
+        if busy {
+            self.runner.update(cx, |runner, cx| runner.queue_user(text, files, images, cx));
+            self.attachments.clear();
+            self.input.update(cx, |input, cx| input.clean(window, cx));
+        } else if self.runner.update(cx, |runner, cx| runner.send_user(text, files, images, cx)) {
             self.attachments.clear();
             self.input.update(cx, |input, cx| input.clean(window, cx));
         }

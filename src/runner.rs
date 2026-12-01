@@ -96,6 +96,8 @@ pub struct ThreadRunner {
     session: Option<Session>,
     pub transcript: Transcript,
     delivery: Delivery,
+    /// The user's last message sent in this run of the app, with its files, to retry it.
+    last_sent: Option<Queued>,
     events_task: Option<Task<()>>,
     /// Whether the worktree of a done thread can be removed, once checked.
     worktree_removal: Option<Removal>,
@@ -141,6 +143,7 @@ impl ThreadRunner {
             session: None,
             transcript,
             delivery: Delivery::restore(pending),
+            last_sent: None,
             events_task: None,
             worktree_removal: None,
         };
@@ -400,6 +403,77 @@ impl ThreadRunner {
         self.run(steps, cx)
     }
 
+    /// Queues the user's message behind what already waits, such as while a
+    /// turn runs; it goes at once when nothing does.
+    pub fn queue_user(&mut self, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.done = false;
+        let message = Queued { id: message_id(), text, attachments: files, images, origin: Origin::User };
+        let steps = self.delivery.deliver(message);
+        self.run(steps, cx);
+    }
+
+    /// The messages waiting for the agent, in the order they'll go.
+    pub fn waiting(&self) -> impl Iterator<Item = &Queued> {
+        self.delivery.pending()
+    }
+
+    /// Whether the waiting messages are held, after a failed or stopped turn,
+    /// until the user resumes or sends a message.
+    pub fn is_held(&self) -> bool {
+        self.delivery.is_paused()
+    }
+
+    /// Takes back the waiting message `id`, such as to edit it.
+    pub fn take_waiting(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Queued> {
+        let message = self.delivery.take(id)?;
+        self.save_queue();
+        cx.notify();
+        Some(message)
+    }
+
+    /// Holds two messages, as a stopped turn would, for screenshots.
+    #[cfg(debug_assertions)]
+    pub fn test_hold(&mut self, cx: &mut Context<Self>) {
+        self.delivery.stopped();
+        for text in ["Then run the tests and fix what fails", "Also update the changelog"] {
+            let message = Queued {
+                id: message_id(),
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                images: Vec::new(),
+                origin: Origin::User,
+            };
+            self.delivery.deliver(message);
+        }
+        cx.notify();
+    }
+
+    /// Sends what waits again, after a failed or stopped turn held it.
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        let steps = self.delivery.release();
+        self.run(steps, cx);
+    }
+
+    /// Sends the user's last message again, after its turn failed or was
+    /// stopped; what waits goes after it.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        let last = self.last_sent.clone().or_else(|| {
+            self.transcript.items.iter().rev().find_map(|item| match item {
+                Item::User { text, images, .. } => Some(Queued {
+                    id: String::new(),
+                    text: text.clone(),
+                    attachments: Vec::new(),
+                    images: images.clone(),
+                    origin: Origin::User,
+                }),
+                _ => None,
+            })
+        });
+        if let Some(last) = last {
+            self.send_user(last.text, last.attachments, last.images, cx);
+        }
+    }
+
     /// Sends a message from the app (a task, a comment, a review answer) as
     /// soon as the agent can take it.
     pub fn deliver(&mut self, text: String, origin: Origin, cx: &mut Context<Self>) {
@@ -451,6 +525,9 @@ impl ThreadRunner {
     fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         self.done = false;
+        if message.origin == Origin::User {
+            self.last_sent = Some(message.clone());
+        }
         let files = message.attachments.iter().cloned().map(Attachment::Path);
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
         let sent = session.send(&message.text, &attachments);

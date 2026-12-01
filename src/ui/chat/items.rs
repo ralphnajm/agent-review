@@ -4,6 +4,7 @@ use super::links::{self, link_markdown, linked_text, parse_url};
 use super::marks::{render_compacted, render_thinking};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
+use crate::runner::ThreadRunner;
 use std::path::Path;
 
 use std::time::Duration;
@@ -81,6 +82,26 @@ impl ChatView {
         self.copied = Some((key, reset));
         cx.notify();
     }
+}
+
+/// Retry, on the failed or stopped turn that ends the thread: sends the
+/// user's last message again.
+fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Button> {
+    let transcript = view.read(cx).transcript(cx);
+    if transcript.busy || index + 1 != transcript.items.len() {
+        return None;
+    }
+    let view = view.clone();
+    Some(
+        Button::new(("retry", index))
+            .icon(icon(IconName::RotateCcw, IconSize::Sm))
+            .label("Retry")
+            .ghost()
+            .small()
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| this.runner.update(cx, ThreadRunner::retry));
+            }),
+    )
 }
 
 pub(super) fn render_item(
@@ -191,11 +212,14 @@ pub(super) fn render_item(
         Item::Notice { text } => row
             .child(
                 h_flex()
+                    // As tall with its Retry button as without, so the list's measure holds.
+                    .min_h(px(28.))
                     .gap_1p5()
                     .text(Text::Sm, cx)
                     .text_color(theme.muted_foreground)
                     .child(icon(IconName::Square, IconSize::Sm))
-                    .child(SharedString::from(text.clone())),
+                    .child(SharedString::from(text.clone()))
+                    .children(retry_button(index, view, cx)),
             )
             .into_any_element(),
         Item::Error { text: error, hint } => row
@@ -210,12 +234,13 @@ pub(super) fn render_item(
                     .border_color(theme.danger.opacity(0.5))
                     .text(Text::Sm, cx)
                     .child(div().pt_0p5().child(icon(IconName::CircleAlert, IconSize::Md).text_color(theme.danger)))
-                    .child(v_flex().min_w_0().gap_1().child(SharedString::from(error.clone())).when_some(
+                    .child(v_flex().flex_1().min_w_0().gap_1().child(SharedString::from(error.clone())).when_some(
                         hint.clone(),
                         |this, hint| {
                             this.child(div().text_color(theme.muted_foreground).child(SharedString::from(hint)))
                         },
-                    )),
+                    ))
+                    .child(div().flex_none().min_h(px(28.)).children(retry_button(index, view, cx))),
             )
             .into_any_element(),
     }
