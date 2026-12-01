@@ -171,8 +171,12 @@ impl ThreadRunner {
     ) -> Self {
         let SharedContext { agents, catalog, app_socket, store, policies, reviews } = app;
         let meta = thread.meta;
-        let active =
-            meta.as_ref().and_then(|meta| agents.iter().position(|agent| agent.kind == meta.agent)).unwrap_or_default();
+        // A new thread starts with the agent its project's settings give, if it's there.
+        let project = settings::store::global().read(|settings| settings.project_defaults.get(&cwd).cloned());
+        let project = project.unwrap_or_default();
+        let kind = meta.as_ref().map(|meta| meta.agent).or(project.agent);
+        let active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
+        let in_worktree = meta.is_none() && project.worktree;
         let mut transcript = Transcript::restore(thread.items);
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
         transcript.checkpoint = meta.as_ref().and_then(|meta| meta.checkpoint.clone());
@@ -198,7 +202,7 @@ impl ThreadRunner {
             stopping: false,
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
             awaiting_review: false,
-            in_worktree: false,
+            in_worktree,
             unsaved_from: None,
             session: None,
             transcript,
@@ -266,10 +270,21 @@ impl ThreadRunner {
         self.agents.get(self.active).map(|agent| agent.kind)
     }
 
-    /// What the settings say new threads with the thread's agent start with.
+    /// What the settings say new threads with the thread's agent start
+    /// with: the agent's defaults, with the project's model and effort when
+    /// they're for this agent.
     fn defaults(&self) -> AgentDefaults {
-        self.agent_kind()
-            .map_or_default(|kind| settings::store::global().read(|settings| settings.agent_defaults(kind)))
+        let Some(kind) = self.agent_kind() else { return AgentDefaults::default() };
+        settings::store::global().read(|settings| {
+            let mut defaults = settings.agent_defaults(kind);
+            if let Some(project) =
+                settings.project_defaults.get(&self.cwd).filter(|project| project.agent == Some(kind))
+            {
+                defaults.model = project.model.clone().or(defaults.model);
+                defaults.effort = project.effort.clone().or(defaults.effort);
+            }
+            defaults
+        })
     }
 
     pub fn is_done(&self) -> bool {

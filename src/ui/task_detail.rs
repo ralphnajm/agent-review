@@ -353,7 +353,7 @@ impl WorkspaceView {
                     .small()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_rail(Rail::Threads, cx);
-                        this.open_review(id, true, window, cx);
+                        this.open_review(id, crate::ui::settings::open_reviews_on_first_file(), window, cx);
                     })),
             ),
             (_, Status::InReview) => Some(Button::new("approve").label("Approve").primary().small().on_click(

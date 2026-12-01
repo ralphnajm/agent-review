@@ -38,6 +38,8 @@ pub struct ProjectSettingsView {
     error: Option<String>,
     /// The new server being filled in.
     adding: Option<AddForm>,
+    /// Drawn inside another page, which scrolls it.
+    embedded: bool,
 }
 
 /// The fields of a new MCP server.
@@ -58,9 +60,15 @@ impl ProjectSettingsView {
             busy: std::collections::HashSet::default(),
             error: None,
             adding: None,
+            embedded: false,
         };
         this.reload(cx);
         this
+    }
+
+    /// Drawn inside another page, which scrolls it: its sections only.
+    pub fn embed(&mut self) {
+        self.embedded = true;
     }
 
     /// Runs `change` with the agent's adapter off the UI thread; then reads
@@ -387,27 +395,29 @@ impl Render for ProjectSettingsView {
         }))
         .collect();
         let general_empty = general.is_empty();
+        let embedded = self.embedded;
+        let sections = v_flex()
+            .w_full()
+            .max_w(px(COLUMN))
+            .mx_auto()
+            .when(!embedded, |this| this.px_4().py_8())
+            .gap_8()
+            .text(Text::Sm, cx)
+            .child(servers)
+            .child(section("Commands and skills", config.commands.is_empty(), commands, cx))
+            .child(section("Subagents", config.subagents.is_empty(), subagents, cx))
+            .child(section("Hooks", config.hooks.is_empty(), hooks, cx))
+            .child(section("Permissions", config.permissions.is_empty(), rules, cx))
+            .child(section("General", general_empty, general.into_iter(), cx));
+        if embedded {
+            return sections.into_any_element();
+        }
         div()
             .id("project-settings")
             .size_full()
             .bg(theme.background)
             .overflow_y_scrollbar()
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(COLUMN))
-                    .mx_auto()
-                    .px_4()
-                    .py_8()
-                    .gap_8()
-                    .text(Text::Sm, cx)
-                    .child(servers)
-                    .child(section("Commands and skills", config.commands.is_empty(), commands, cx))
-                    .child(section("Subagents", config.subagents.is_empty(), subagents, cx))
-                    .child(section("Hooks", config.hooks.is_empty(), hooks, cx))
-                    .child(section("Permissions", config.permissions.is_empty(), rules, cx))
-                    .child(section("General", general_empty, general.into_iter(), cx)),
-            )
+            .child(sections)
             .into_any_element()
     }
 }

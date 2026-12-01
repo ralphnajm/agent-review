@@ -325,6 +325,19 @@ impl SettingsPage {
                         .map(|model| Choice { value: Value::from(model.id.clone()), label: model.name.clone() }),
                 )
                 .collect(),
+            Source::Agents => std::iter::once(none("The first enabled"))
+                .chain(store().read(|settings| settings.agents.clone()).into_iter().map(|kind| Choice {
+                    value: serde_json::to_value(kind).unwrap_or_default(),
+                    label: kind.name().to_owned(),
+                }))
+                .collect(),
+            Source::BotModels => {
+                let kind = store().read(|settings| settings.bots.agent.or_else(|| settings.agents.first().copied()));
+                match kind {
+                    Some(kind) => self.options(Source::Models(kind), cx),
+                    None => vec![none("The agent's own")],
+                }
+            }
             Source::Efforts(kind) => {
                 let mut efforts: Vec<String> = Vec::new();
                 for effort in catalog.models.get(&kind).into_iter().flatten().flat_map(|model| model.efforts.iter()) {

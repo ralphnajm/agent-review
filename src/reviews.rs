@@ -109,6 +109,14 @@ impl Reviews {
         cx.notify();
     }
 
+    /// Forgets the files of `project` the operator marked reviewed.
+    pub fn clear_marks(&mut self, project: &Path, cx: &mut Context<Self>) -> std::io::Result<()> {
+        self.store.clear(project)?;
+        self.marks.insert(project.to_path_buf(), Marks::default());
+        cx.notify();
+        Ok(())
+    }
+
     pub fn get(&self, id: TaskId) -> Option<&Task> {
         self.tasks.get(&id)
     }

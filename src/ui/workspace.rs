@@ -27,7 +27,7 @@ use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
-use crate::ui::settings::{self as app_settings, Change, SettingsPage};
+use crate::ui::settings::{self as app_settings, Change, PageEvent, SettingsPage};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
@@ -121,6 +121,8 @@ pub struct WorkspaceView {
     pub(super) project_settings: Option<Entity<ProjectSettingsView>>,
     /// The app's settings, shown in the main area while open.
     pub(super) app_settings: Option<Entity<SettingsPage>>,
+    /// What the settings page asks, while it's open.
+    app_settings_events: Option<Subscription>,
     /// Git identities and avatars.
     profiles: Profiles,
     /// The operator's profile in the open project, for the rail's avatar.
@@ -192,6 +194,7 @@ impl WorkspaceView {
             subscriptions: HashMap::new(),
             project_settings: None,
             app_settings: None,
+            app_settings_events: None,
             profiles: Profiles::new(settings::cache_dir().join("profiles")),
             operator: None,
             board: Board::default(),
@@ -751,9 +754,35 @@ impl WorkspaceView {
         self.app_settings = if self.app_settings.is_some() {
             None
         } else {
-            let (detected, catalog) = (self.detected.clone(), self.catalog.clone());
-            Some(cx.new(|cx| SettingsPage::new(detected, catalog, window, cx)))
+            let (detected, catalog, profiles) = (self.detected.clone(), self.catalog.clone(), self.profiles.clone());
+            let page = cx.new(|cx| SettingsPage::new(detected, catalog, profiles, window, cx));
+            self.app_settings_events = Some(cx.subscribe_in(&page, window, Self::settings_page_event));
+            Some(page)
         };
+        cx.notify();
+    }
+
+    /// Does what the settings page asks: shows a bot, or forgets a project's reviewed marks.
+    fn settings_page_event(
+        &mut self,
+        _: &Entity<SettingsPage>,
+        event: &PageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PageEvent::OpenBot(id) => {
+                self.app_settings = None;
+                self.show_rail(Rail::Bots, cx);
+                self.open_bot(id, window, cx);
+            }
+            PageEvent::ClearReviewed(project) => {
+                let cleared = self.reviews.update(cx, |reviews, cx| reviews.clear_marks(project, cx));
+                if let Err(err) = cleared {
+                    tracing::error!("Could not forget the reviewed files of {}: {err}", project.display());
+                }
+            }
+        }
         cx.notify();
     }
 

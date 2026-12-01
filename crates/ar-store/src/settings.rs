@@ -161,6 +161,81 @@ pub struct Settings {
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
     /// The keys of the shortcuts the user changed, by shortcut id.
     pub shortcuts: BTreeMap<String, String>,
+    /// What a project's new threads start with, by project, where it differs.
+    pub project_defaults: BTreeMap<PathBuf, ProjectDefaults>,
+    /// What new bots start with.
+    pub bots: BotDefaults,
+    pub tasks: TaskDefaults,
+    pub reviews: ReviewDefaults,
+}
+
+/// What a project's new threads start with, instead of the agents' defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectDefaults {
+    /// The agent; the first enabled one when unset.
+    pub agent: Option<AgentKind>,
+    /// The model and effort, for that agent.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Whether new threads start in a worktree of their own.
+    pub worktree: bool,
+}
+
+/// What new bots start with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotDefaults {
+    /// The agent; the first enabled one when unset.
+    pub agent: Option<AgentKind>,
+    pub model: Option<String>,
+    /// How many tasks a bot has running at once, at most.
+    pub max_workers: u32,
+}
+
+impl Default for BotDefaults {
+    fn default() -> Self {
+        Self { agent: None, model: None, max_workers: 3 }
+    }
+}
+
+/// The task board's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskDefaults {
+    pub columns: Columns,
+}
+
+/// The board's columns shown; Cancelled follows the board's own switch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Columns {
+    pub backlog: bool,
+    pub to_do: bool,
+    pub in_progress: bool,
+    pub in_review: bool,
+    pub blocked: bool,
+    pub done: bool,
+}
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self { backlog: true, to_do: true, in_progress: true, in_review: true, blocked: true, done: true }
+    }
+}
+
+/// How reviews open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewDefaults {
+    /// Whether opening a review shows its first file, rather than the review's overview.
+    pub open_first_file: bool,
+}
+
+impl Default for ReviewDefaults {
+    fn default() -> Self {
+        Self { open_first_file: true }
+    }
 }
 
 impl Default for Settings {
@@ -180,6 +255,10 @@ impl Default for Settings {
             appearance: Appearance::default(),
             agent_defaults: AgentKind::ALL.into_iter().map(|kind| (kind, AgentDefaults::default())).collect(),
             shortcuts: BTreeMap::new(),
+            project_defaults: BTreeMap::new(),
+            bots: BotDefaults::default(),
+            tasks: TaskDefaults::default(),
+            reviews: ReviewDefaults::default(),
         }
     }
 }

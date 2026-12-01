@@ -55,7 +55,9 @@ pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>
         .text(Text::Sm, cx)
         .cursor_pointer()
         .hover(|style| style.bg(theme.secondary_hover))
-        .on_click(move |_, _, cx| open.update(cx, |chat, cx| chat.open_review(id, true, cx)))
+        .on_click(move |_, _, cx| {
+            open.update(cx, |chat, cx| chat.open_review(id, crate::ui::settings::open_reviews_on_first_file(), cx));
+        })
         .child(
             h_flex()
                 .gap_2()

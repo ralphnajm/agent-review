@@ -60,8 +60,26 @@ pub(super) struct Conflict {
     pub with: &'static Def,
 }
 
+/// What the page asks of the workspace.
+#[derive(Debug, Clone)]
+pub enum PageEvent {
+    /// Show the bot `id`.
+    OpenBot(String),
+    /// Forget which files of the project were reviewed.
+    ClearReviewed(PathBuf),
+}
+
+impl gpui::EventEmitter<PageEvent> for SettingsPage {}
+
 pub struct SettingsPage {
     pub(super) tab: Tab,
+    /// Who the user is, from git and GitHub.
+    pub(super) profiles: ar_profiles::Profiles,
+    /// Who the user is in each project, as read so far.
+    pub(super) profiles_seen: HashMap<PathBuf, ar_profiles::Profile>,
+    /// The project picked in the Projects tab, and its setup.
+    pub(super) project: Option<PathBuf>,
+    pub(super) project_view: Option<Entity<crate::ui::project_settings::ProjectSettingsView>>,
     search: Entity<InputState>,
     query: String,
     /// The agents installed, enabled or not.
@@ -89,6 +107,7 @@ impl SettingsPage {
     pub fn new(
         detected: Vec<DetectedAgent>,
         catalog: Entity<Catalog>,
+        profiles: ar_profiles::Profiles,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -157,6 +176,10 @@ impl SettingsPage {
         }
         Self::measure(cx);
         Self {
+            profiles,
+            profiles_seen: HashMap::new(),
+            project: None,
+            project_view: None,
             tab: Tab::General,
             search,
             query: String::new(),
@@ -337,6 +360,11 @@ impl SettingsPage {
 
     /// Does what the button of `id` says.
     pub(super) fn act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id == "profile.refresh" {
+            let projects = store().read(|settings| settings.projects.clone());
+            self.look_up_profiles(&projects, true, cx);
+            return;
+        }
         if id == "about.licenses" {
             show_licenses(window, cx);
             return;
@@ -488,7 +516,7 @@ impl SettingsPage {
 
     /// The open tab: its title, then its settings, a group at a time. Each is
     /// a child of the scrolled list, so a search can scroll to it.
-    fn render_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let mut children: Vec<AnyElement> = vec![
             div()
@@ -519,6 +547,7 @@ impl SettingsPage {
                     .into_any_element(),
             );
         }
+        children.extend(self.render_sections(window, cx));
         if self.tab == Tab::Keyboard {
             children.push(
                 div()

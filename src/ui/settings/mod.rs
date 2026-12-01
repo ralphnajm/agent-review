@@ -6,15 +6,21 @@
 mod controls;
 pub(crate) use controls::keys_element;
 mod page;
+mod sections;
 
 use gpui::{App, AppContext as _, Entity, EventEmitter, Global};
 
 pub use ar_store::settings::store::Change;
 use ar_store::settings::store::{self, Store};
 use ar_store::settings::{Density, Settings};
-pub use page::SettingsPage;
+pub use page::{PageEvent, SettingsPage};
 
 use crate::ui::theme;
+
+/// Whether opening a review shows its first file (the Tasks and reviews setting).
+pub fn open_reviews_on_first_file() -> bool {
+    store().read(|settings| settings.reviews.open_first_file)
+}
 
 /// The app's settings store.
 pub fn store() -> &'static Store {

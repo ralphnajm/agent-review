@@ -71,6 +71,11 @@ pub struct Marks {
 }
 
 impl Marks {
+    /// How many files have a mark.
+    pub fn files(&self) -> usize {
+        self.latest.keys().map(|(path, _)| path).collect::<std::collections::HashSet<_>>().len()
+    }
+
     fn push(&mut self, mark: Mark) {
         self.latest.insert((mark.path.clone(), mark.blob.clone()), self.all.len());
         self.all.push(mark);
@@ -139,6 +144,11 @@ impl ReviewedStore {
         self.dir.join("drafts").join(format!("t{review}.json"))
     }
 
+    /// How many files of `project` have a reviewed mark.
+    pub fn count(&self, project: &Path) -> usize {
+        self.load(project).files()
+    }
+
     /// The marks of `project`; none when it has none yet or they can't be read.
     pub fn load(&self, project: &Path) -> Marks {
         let mut marks = Marks::default();
@@ -193,6 +203,15 @@ impl ReviewedStore {
             return None;
         }
         std::fs::read(self.blob_file(blob)).ok()
+    }
+
+    /// Forgets every reviewed mark of `project`. The kept file versions stay,
+    /// since other projects' marks may share them.
+    pub fn clear(&self, project: &Path) -> std::io::Result<()> {
+        match std::fs::remove_file(self.marks_file(project)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        }
     }
 
     fn marks_file(&self, project: &Path) -> PathBuf {

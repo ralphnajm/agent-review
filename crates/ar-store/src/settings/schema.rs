@@ -66,9 +66,10 @@ impl Tab {
         }
     }
 
-    /// The tabs with settings in them; the others aren't built yet.
+    /// The tabs with settings in them, and those the app draws itself
+    /// (Projects); the others aren't built yet.
     pub fn shown() -> Vec<Self> {
-        Self::ALL.into_iter().filter(|tab| defs().iter().any(|def| def.tab == *tab)).collect()
+        Self::ALL.into_iter().filter(|tab| *tab == Self::Projects || defs().iter().any(|def| def.tab == *tab)).collect()
     }
 }
 
@@ -88,6 +89,10 @@ pub enum Source {
     Models(AgentKind),
     /// The effort levels the agent's models take.
     Efforts(AgentKind),
+    /// The models of the agent new bots run as.
+    BotModels,
+    /// The agents enabled.
+    Agents,
 }
 
 /// What a setting holds, and so how the page shows it.
@@ -332,7 +337,7 @@ fn choice(value: impl Into<Value>, label: &str) -> Choice {
 }
 
 fn build() -> Vec<Def> {
-    use Tab::{About, Agents, Appearance, General, Keyboard, Storage};
+    use Tab::{About, Agents, Appearance, Automations, General, Keyboard, Profile, Storage, Tasks};
     let mut defs = vec![
         Def::new(
             "general.on_start",
@@ -403,6 +408,41 @@ fn build() -> Vec<Def> {
             .map(|def| def.group(name)),
         );
     }
+    defs.extend([
+        Def::new("bots.agent", Automations, "Agent", Kind::Pick(Source::Agents))
+            .describe("The agent a new bot runs as")
+            .group("New bots"),
+        Def::new("bots.model", Automations, "Model", Kind::Pick(Source::BotModels))
+            .describe("The model a new bot's sessions use")
+            .group("New bots"),
+        Def::new(
+            "bots.max_workers",
+            Automations,
+            "Tasks at once",
+            Kind::Number { min: 1., max: 10., step: 1., unit: "" },
+        )
+        .describe("How many of its tasks a new bot has agents working on at the same time")
+        .group("New bots"),
+    ]);
+    for (field, label) in [
+        ("backlog", "Backlog"),
+        ("to_do", "To do"),
+        ("in_progress", "In progress"),
+        ("in_review", "In review"),
+        ("blocked", "Blocked"),
+        ("done", "Done"),
+    ] {
+        defs.push(Def::new(format!("tasks.columns.{field}"), Tasks, label, Kind::Toggle).group("Board columns"));
+    }
+    defs.push(
+        Def::new("reviews.open_first_file", Tasks, "Open reviews on their first file", Kind::Toggle)
+            .describe("Opening a review shows the first file it asks about, rather than the review's overview")
+            .group("Reviews"),
+    );
+    defs.push(
+        Def::new("profile.refresh", Profile, "GitHub account", Kind::Action { button: "Refresh" })
+            .describe("Who you are on GitHub, from the GitHub CLI's sign-in"),
+    );
     for (id, label, keys) in shortcuts() {
         let rebindable = !id.starts_with("fixed.");
         let mut def = Def::new(format!("shortcuts.{id}"), Keyboard, label, Kind::Shortcut { rebindable });
@@ -504,7 +544,22 @@ mod tests {
     #[test]
     fn only_tabs_with_settings_show() {
         let shown = Tab::shown();
-        assert_eq!(shown, [Tab::General, Tab::Appearance, Tab::Agents, Tab::Keyboard, Tab::Storage, Tab::About]);
+        // Integrations waits for integrations.
+        assert_eq!(
+            shown,
+            [
+                Tab::General,
+                Tab::Appearance,
+                Tab::Agents,
+                Tab::Projects,
+                Tab::Automations,
+                Tab::Tasks,
+                Tab::Keyboard,
+                Tab::Storage,
+                Tab::Profile,
+                Tab::About
+            ]
+        );
     }
 
     #[test]

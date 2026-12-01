@@ -307,7 +307,7 @@ impl WorkspaceView {
     pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         if self.tasks.tasks().get(id).is_some_and(|task| matches!(task.kind, TaskKind::Review(_))) {
             self.show_rail(Rail::Threads, cx);
-            self.open_review(id, true, window, cx);
+            self.open_review(id, crate::ui::settings::open_reviews_on_first_file(), window, cx);
             return;
         }
         self.show_rail(Rail::Tasks, cx);
@@ -991,9 +991,20 @@ impl WorkspaceView {
     }
 
     fn render_board(&self, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
+        // The columns the settings show; Cancelled follows the board's own switch.
+        let shown = crate::ui::settings::store().read(|settings| settings.tasks.columns.clone());
+        let column_shown = |status: Status| match status {
+            Status::Backlog => shown.backlog,
+            Status::ToDo => shown.to_do,
+            Status::InProgress => shown.in_progress,
+            Status::InReview => shown.in_review,
+            Status::Blocked => shown.blocked,
+            Status::Done => shown.done,
+            Status::Cancelled => self.board.show_cancelled,
+        };
         let columns: Vec<AnyElement> = COLUMNS
             .into_iter()
-            .filter(|status| *status != Status::Cancelled || self.board.show_cancelled)
+            .filter(|status| column_shown(*status))
             .map(|status| {
                 let cards: Vec<&Task> = tasks.iter().filter(|task| task.status == status).collect();
                 self.render_column(status, &cards, cx)
