@@ -8,20 +8,20 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    Styled as _, Subscription, Window, div, px,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    Render, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::clock::now_millis;
-use crate::config;
+use crate::ui::NewThread;
 use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, ThreadInit};
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::IconSize;
 use crate::ui::title_bar::{self, TitleBar};
 use ar_agents::{AgentKind, DetectedAgent, Event, ModelOption, Readiness, StartOptions};
 use ar_store::settings::{self, Settings};
@@ -56,7 +56,7 @@ pub struct WorkspaceView {
     /// The projects whose archive of done threads is unfolded.
     pub(super) archive_open: std::collections::HashSet<PathBuf>,
     /// What each chat is listened to with, by thread id.
-    subscriptions: HashMap<String, [Subscription; 3]>,
+    subscriptions: HashMap<String, [Subscription; 4]>,
 }
 
 impl WorkspaceView {
@@ -229,6 +229,13 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Starts a new thread in the open project, if there is one.
+    fn new_thread_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.workspace.active().map(Path::to_path_buf) {
+            self.new_thread(&project, window, cx);
+        }
+    }
+
     /// Marks thread `id` of `project` done, archiving it. If it was open, the
     /// project's most recent other thread opens, or a new one.
     pub(super) fn mark_done(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -294,6 +301,7 @@ impl WorkspaceView {
         let id = chat.read(cx).id().to_owned();
         let subscriptions = [
             cx.subscribe(&chat, |this, chat, _: &SaveThread, cx| this.save_thread(&chat, cx)),
+            cx.subscribe_in(&chat, window, |this, _, _: &NewThread, window, cx| this.new_thread_here(window, cx)),
             cx.subscribe(&chat, |this, chat, MoveWorkspace(folder): &MoveWorkspace, cx| {
                 let project = chat.read(cx).cwd().to_path_buf();
                 let folder = this.folder(folder.as_deref().unwrap_or(&project), cx);
@@ -389,12 +397,7 @@ impl Render for WorkspaceView {
         let chat = self.active_chat().cloned();
         let header = chat.as_ref().map(|chat| chat.update(cx, |chat, cx| chat.render_header(cx)));
         let title_bar = TitleBar::new()
-            .child(
-                title_bar::leading(px(sidebar::WIDTH), cx)
-                    .text(Text::Sm, cx)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(config::APP_NAME),
-            )
+            .child(title_bar::leading(px(sidebar::WIDTH), cx).child(title_bar::brand(cx)))
             .children(header);
 
         let main = match chat {
@@ -418,6 +421,7 @@ impl Render for WorkspaceView {
 
         v_flex()
             .size_full()
+            .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_thread_here(window, cx)))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title_bar)

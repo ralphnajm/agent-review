@@ -1,12 +1,16 @@
 //! The images the app draws: Lucide icons (gpui-component's, and more from the
-//! full set), and the logos of
-//! the agents (from Simple Icons, CC0), drawn in the theme's colors.
+//! full set), the app's own mark, and the logos of the agents (from Simple
+//! Icons, CC0), drawn in the theme's colors.
 
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
 use ar_agents::AgentKind;
+
+/// The app's mark: an A of three connected nodes, one color. Swap the file to
+/// change it; the window and app icons in `data/icons` draw the same shape.
+const APP_MARK: (&str, &[u8]) = ("icons/app/mark.svg", include_bytes!("../../assets/icons/app/mark.svg"));
 
 const AGENT_LOGOS: [(&str, &[u8]); 2] = [
     ("icons/agents/claude.svg", include_bytes!("../../assets/icons/agents/claude.svg")),
@@ -36,6 +40,9 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_MARK.0 {
+            return Ok(Some(Cow::Borrowed(APP_MARK.1)));
+        }
         if let Some((_, bytes)) = AGENT_LOGOS.iter().find(|(logo, _)| *logo == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
@@ -48,9 +55,15 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit_assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        paths.extend(APP_MARK.0.starts_with(path).then(|| APP_MARK.0.into()));
         paths.extend(AGENT_LOGOS.iter().filter(|(logo, _)| logo.starts_with(path)).map(|(logo, _)| (*logo).into()));
         Ok(paths)
     }
+}
+
+/// The app's mark, in the text color.
+pub fn app_mark() -> gpui_component::Icon {
+    gpui_component::Icon::empty().path(APP_MARK.0)
 }
 
 /// The color of the agent's logo, when its brand has one; otherwise the logo
@@ -89,6 +102,7 @@ mod tests {
         for kind in AgentKind::ALL {
             assert!(matches!(Assets.load(agent_logo(kind)), Ok(Some(bytes)) if bytes.starts_with(b"<svg")));
         }
+        assert!(matches!(Assets.load(APP_MARK.0), Ok(Some(bytes)) if bytes.starts_with(b"<svg")));
         assert!(matches!(Assets.load("icons/folder.svg"), Ok(Some(_))));
         assert!(matches!(Assets.load(&gpui_kit_assets::IconName::GitBranch.path()), Ok(Some(_))));
     }

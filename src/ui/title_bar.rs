@@ -7,13 +7,16 @@
 //! the window's decorations itself.
 
 use gpui::{
-    AnyElement, App, Decorations, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
-    StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Decorations, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels,
+    RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, InteractiveElementExt as _, h_flex, tooltip::Tooltip, window_corner_radii};
 
+use crate::config;
+use crate::ui::assets::app_mark;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::IconSize;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
 /// The bar's height.
 pub const HEIGHT: Pixels = px(40.);
@@ -189,6 +192,19 @@ fn control(which: Control, glyph: IconName, tip: &'static str, corner: Pixels, c
         })
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .child(icon(glyph, IconSize::Md))
+}
+
+/// The app's mark and name, where the bar starts.
+pub fn brand(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .text(Text::Sm, cx)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.foreground)
+        .child(app_mark().size(IconSize::Lg.px()).text_color(theme.foreground))
+        .child(config::APP_NAME)
 }
 
 /// The bar's left part above the sidebar, as wide as it.

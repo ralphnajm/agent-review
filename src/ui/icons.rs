@@ -1,6 +1,6 @@
 //! The app's icons: Lucide, one set, drawn alike (a 24px view box and a
-//! 2px stroke) and sized only from [`IconSize`]. The agents' logos are the
-//! only other images (see [`crate::ui::assets::agent_icon`]).
+//! 2px stroke) and sized only from [`IconSize`]. The app's mark and the
+//! agents' logos are the only other images (see [`crate::ui::assets`]).
 
 use gpui::Styled as _;
 use gpui_component::Icon;
@@ -32,7 +32,8 @@ mod tests {
     }
 
     /// Every icon the UI names is in the set the app ships, drawn like the
-    /// rest; and nothing draws an image outside it but the agents' logos.
+    /// rest; and nothing draws an image outside it but the app's mark and the
+    /// agents' logos.
     #[test]
     fn the_ui_uses_one_icon_set() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");

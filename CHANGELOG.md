@@ -64,6 +64,9 @@ and Windows.
   agent and model sit in it, beside the file viewer's toggle, so there's no second bar under it. Drag it to move the
   window, double-click it to maximize or restore, right-click it for the window menu. On the right: minimize, full
   screen (or back) and close.
+- A new logo: an A drawn from three connected nodes, in one color. It heads the sidebar beside the app's name, and is
+  the window's and the app's icon.
+- Start a new thread from the thread's header or with Ctrl+N (Cmd+N on macOS), as well as from a project's row.
 - The agent sees what you see: each session gets Agent Review's tools to learn the folder and branch it works in,
   list what changed, read a file's diff, and open a file or its diff in your file viewer to point you at something.
   They only read, so the agent uses them without asking.

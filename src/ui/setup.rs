@@ -14,13 +14,12 @@ use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
-use crate::config;
 use crate::projects;
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use crate::ui::title_bar::TitleBar;
+use crate::ui::title_bar::{self, TitleBar};
 use ar_agents::{AgentKind, DetectedAgent};
 use ar_orbs::{OrbSize, OrbState};
 
@@ -328,16 +327,9 @@ impl Render for SetupView {
             Step::Projects => 2,
         };
         let title_bar = TitleBar::new().child(
-            h_flex()
-                .w_full()
-                .h_full()
-                .px_3()
-                .justify_between()
-                .text(Text::Sm, cx)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(config::APP_NAME))
-                .child(
-                    div().text_color(theme.muted_foreground).child(SharedString::from(format!("Step {number} of 2"))),
-                ),
+            h_flex().w_full().h_full().px_3().justify_between().text(Text::Sm, cx).child(title_bar::brand(cx)).child(
+                div().text_color(theme.muted_foreground).child(SharedString::from(format!("Step {number} of 2"))),
+            ),
         );
         let body = match self.step {
             Step::Agents => self.render_agents(cx).into_any_element(),

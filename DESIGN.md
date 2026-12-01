@@ -112,6 +112,8 @@ never for large fills.
   and in compact buttons, 16 (`Md`) beside body text, 20 (`Lg`) leading a row, 24 (`Xl`) as a
   screen's mark. Size icons with `.size(IconSize::….px())`; buttons no smaller than `.small()`,
   never `.xsmall()`.
+- The app's mark (`assets/icons/app/mark.svg`, `ui::assets::app_mark`) is an A of three connected nodes, one
+  color, the text color in the app. It heads the sidebar at 20px beside the app's name, and is the app icon.
 - Agents show their own logo (`assets/icons/agents/`) in their brand's color (`ui::assets::agent_icon`), or the
   text color when the brand is monochrome. The only colors outside the theme.
 - Every icon-only button has a tooltip naming its action.

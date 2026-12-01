@@ -23,6 +23,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizabl
 
 use crate::agents;
 use crate::clock::now;
+use crate::ui::NewThread;
 use crate::ui::assets::agent_icon;
 use crate::ui::beam::beam;
 use crate::ui::files::{FilesPanel, Folder};
@@ -86,6 +87,8 @@ impl gpui::EventEmitter<SaveThread> for ChatView {}
 pub struct MoveWorkspace(pub Option<PathBuf>);
 
 impl gpui::EventEmitter<MoveWorkspace> for ChatView {}
+
+impl gpui::EventEmitter<NewThread> for ChatView {}
 
 /// One thread: a conversation with one agent, in one project.
 pub struct ChatView {
@@ -1219,6 +1222,14 @@ impl ChatView {
                         .on_click(cx.listener(|this, _, _, cx| this.mark_done(cx))),
                 )
             })
+            .child(
+                Button::new("new-thread")
+                    .icon(icon(IconName::SquarePen, IconSize::Md))
+                    .ghost()
+                    .small()
+                    .tooltip_with_action("New thread", &NewThread, None)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NewThread))),
+            )
             .child(
                 Button::new("toggle-files")
                     .icon(icon(IconName::PanelRight, IconSize::Md))

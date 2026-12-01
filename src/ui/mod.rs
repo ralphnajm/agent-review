@@ -35,7 +35,9 @@ actions!(
     agent_review,
     [
         /// Shows the window full screen, or back.
-        ToggleFullScreen
+        ToggleFullScreen,
+        /// Starts a new thread in the open project.
+        NewThread
     ]
 );
 
@@ -61,6 +63,10 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
             KeyBinding::new("f11", ToggleFullScreen, None),
             #[cfg(target_os = "macos")]
             KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+            #[cfg(not(target_os = "macos"))]
+            KeyBinding::new("ctrl-n", NewThread, None),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-n", NewThread, None),
         ]);
         cx.on_action(|_: &ToggleFullScreen, cx| {
             if let Some(window) = cx.active_window() {
