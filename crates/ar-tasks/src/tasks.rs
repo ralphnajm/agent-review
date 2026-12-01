@@ -48,6 +48,7 @@ pub struct Edit {
     pub priority: Option<Priority>,
     pub review: Option<Review>,
     pub start_when_unblocked: Option<bool>,
+    pub outcome: Option<Option<String>>,
 }
 
 /// A change to the tasks. Ops live only while they're applied, so a large
@@ -386,6 +387,11 @@ impl Run<'_> {
         if let Some(review) = edit.review {
             let from = std::mem::replace(&mut self.task_mut(id).review, review.clone());
             self.set_if_changed(id, Field::Review, &from, &review);
+        }
+        if let Some(outcome) = edit.outcome {
+            let outcome = outcome.map(|o| o.trim().to_owned()).filter(|o| !o.is_empty());
+            let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
+            self.set_if_changed(id, Field::Outcome, &from, &outcome);
         }
         if let Some(start) = edit.start_when_unblocked {
             let from = std::mem::replace(&mut self.task_mut(id).start_when_unblocked, start);

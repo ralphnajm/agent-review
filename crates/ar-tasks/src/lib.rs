@@ -11,12 +11,14 @@
 //! - [`query`]: finding tasks, the board, what waits on the operator.
 //! - [`history`]: what happened to a task.
 //! - [`store`]: the tasks on disk.
+//! - [`sync`]: keeping tasks and their threads in step.
 
 pub mod history;
 pub mod model;
 pub mod permissions;
 pub mod query;
 pub mod store;
+pub mod sync;
 pub mod tasks;
 
 #[cfg(test)]

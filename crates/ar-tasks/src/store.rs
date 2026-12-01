@@ -73,7 +73,7 @@ impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(refused) => refused.fmt(f),
-            Self::ReadOnly => f.write_str("Another Agent Review window keeps the tasks; change them there"),
+            Self::ReadOnly => f.write_str("Another Agent Hub window keeps the tasks; change them there"),
             Self::Io(err) => write!(f, "Couldn't save the tasks: {err}"),
         }
     }

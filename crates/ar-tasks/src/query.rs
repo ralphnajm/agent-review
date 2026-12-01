@@ -100,7 +100,9 @@ impl Tasks {
             .filter(|task| task.is_open())
             .filter(|task| {
                 let theirs = task.assignee == Assignee::Operator && task.status != Status::Backlog;
-                let to_review = task.status == Status::InReview && task.review == Review::Operator;
+                // Work nobody else reviews comes back to the operator too.
+                let to_review =
+                    task.status == Status::InReview && matches!(task.review, Review::Operator | Review::None);
                 let stuck = task.status == Status::Blocked
                     && task.blocked_reason.is_some()
                     && !matches!(task.created_by, Actor::Bot { .. })
