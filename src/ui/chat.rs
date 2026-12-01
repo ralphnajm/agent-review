@@ -34,11 +34,11 @@ use ar_agents::transcript::{
     Activity, Item, Tool, ToolStatus, Transcript, pasted_paths, percent_label, relative_paths, tokens_label,
 };
 use ar_agents::{
-    AgentKind, Attachment, ContextKind, ContextUsage, DetectedAgent, Event, Image, ModelOption, Readiness, Session,
-    StartOptions, ToolKind,
+    AgentKind, Attachment, ContextKind, ContextUsage, DetectedAgent, Event, Image, ModelOption, PlanStep, Readiness,
+    Session, StartOptions, ToolKind,
 };
 use ar_orbs::{OrbSize, OrbState};
-use ar_store::threads::{ThreadMeta, title_from};
+use ar_store::threads::{ThreadMeta, ThreadState, title_from};
 use ar_tools::mcp;
 
 /// The width of the conversation and the message box.
@@ -70,6 +70,8 @@ pub struct ThreadInit {
     pub id: String,
     pub meta: Option<ThreadMeta>,
     pub items: Vec<Item>,
+    /// The thread's private folder for notes, drafts and intermediate files.
+    pub scratch: PathBuf,
 }
 
 /// The thread changed in a way worth saving: a message was sent, the agent
@@ -107,6 +109,11 @@ pub struct ChatView {
     show_panel: bool,
     /// Whether the user asked to stop the turn, which then ends as stopped.
     stopping: bool,
+    /// Whether the thread is marked done; a new message reopens it.
+    done: bool,
+    /// The first item changed since the thread was last saved.
+    unsaved_from: Option<usize>,
+    scratch: PathBuf,
     attachments: Vec<Pending>,
     session: Option<Session>,
     transcript: Transcript,
@@ -137,6 +144,7 @@ impl ChatView {
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).submit_on_enter(true).placeholder(placeholder));
         let mut transcript = Transcript::restore(thread.items);
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
+        transcript.plan = meta.as_ref().map_or_default(|meta| meta.plan.clone());
         // The conversation's items, then what the agent is doing.
         let count = transcript.items.len() + 1;
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
@@ -168,6 +176,9 @@ impl ChatView {
             panel,
             show_panel: false,
             stopping: false,
+            done: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Done),
+            unsaved_from: None,
+            scratch: thread.scratch,
             attachments: Vec::new(),
             session: None,
             transcript,
@@ -214,7 +225,37 @@ impl ChatView {
             effort: self.effort_choice.clone().or_else(|| self.transcript.effort.clone()),
             workspace: Some(self.folder.read(cx).path().to_path_buf()).filter(|folder| *folder != self.cwd),
             branch: self.folder.read(cx).info.branch.clone(),
+            state: self.state(),
+            plan: self.transcript.plan.clone(),
         })
+    }
+
+    /// Where the thread stands.
+    pub fn state(&self) -> ThreadState {
+        if self.done {
+            return ThreadState::Done;
+        }
+        if self.transcript.busy {
+            return ThreadState::Running;
+        }
+        match self.transcript.items.last() {
+            Some(Item::Error { .. }) => ThreadState::Failed,
+            Some(Item::Tool(tool)) if tool.status == ToolStatus::Interrupted => ThreadState::Interrupted,
+            _ => ThreadState::Idle,
+        }
+    }
+
+    /// The items changed since the thread was last saved, to save now.
+    pub fn take_unsaved(&mut self) -> Vec<(usize, Item)> {
+        let Some(first) = self.unsaved_from.take() else { return Vec::new() };
+        self.transcript.items.iter().cloned().enumerate().skip(first).collect()
+    }
+
+    /// Sets the agent's plan, as it gave it through the app's tool.
+    pub fn set_plan(&mut self, steps: Vec<PlanStep>, cx: &mut Context<Self>) {
+        self.transcript.plan = steps;
+        cx.emit(SaveThread);
+        cx.notify();
     }
 
     /// Opens `path` in the file viewer, scrolled to `line`.
@@ -239,10 +280,6 @@ impl ChatView {
         self.panel.update(cx, |panel, cx| panel.set_folder(folder.clone(), cx));
         self.folder = folder;
         cx.notify();
-    }
-
-    pub fn items(&self) -> &[Item] {
-        &self.transcript.items
     }
 
     /// The models the user can pick: the session's, or before it starts, the catalog's.
@@ -286,6 +323,8 @@ impl ChatView {
             return;
         }
         let text = self.input.read(cx).value().trim().to_owned();
+        // A new message reopens a thread marked done.
+        self.done = false;
         if self.session.is_none() && !self.start_session(cx) {
             return;
         }
@@ -312,13 +351,16 @@ impl ChatView {
             let folder = self.folder.read(cx).path().to_path_buf();
             mcp::server_command(&program, &folder, &self.id, self.app_socket.as_deref())
         });
+        // The scratch pad is the thread's own, outside the repository.
+        let _ = std::fs::create_dir_all(&self.scratch);
         let options = StartOptions {
             resume: self.transcript.session_id.clone(),
             model: self.model_choice.clone(),
             effort: self.effort_choice.clone(),
             mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
             allowed_tools: mcp::TOOLS.iter().map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME)).collect(),
-            system_prompt: Some(mcp::session_prompt(&self.folder.read(cx).info)),
+            system_prompt: Some(mcp::session_prompt(&self.folder.read(cx).info, &self.scratch)),
+            extra_dirs: vec![self.scratch.clone()],
         };
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Review can't run {} yet", agent.kind.name()));
@@ -339,9 +381,16 @@ impl ChatView {
                             // The agent's process ended; the next message resumes its session.
                             let exited = matches!(event, Event::Exited { .. });
                             let ready = matches!(event, Event::Models(_) | Event::TurnFinished { .. });
+                            // Saved as it goes: a crash loses at most what the agent is writing.
                             let save = matches!(
                                 event,
-                                Event::Started { .. } | Event::TurnFinished { .. } | Event::Exited { .. }
+                                Event::Started { .. }
+                                    | Event::TurnFinished { .. }
+                                    | Event::Exited { .. }
+                                    | Event::ToolCall { .. }
+                                    | Event::ToolResult { .. }
+                                    | Event::PermissionRequest(_)
+                                    | Event::Plan(_)
                             );
                             let changed = match event {
                                 Event::TurnFinished { .. } if std::mem::take(&mut this.stopping) => {
@@ -495,6 +544,9 @@ impl ChatView {
 
     /// Shows the items from `first` on, which were added or changed.
     fn changed(&mut self, first: usize, cx: &mut Context<Self>) {
+        if first < self.transcript.items.len() {
+            self.unsaved_from = Some(self.unsaved_from.map_or(first, |from| from.min(first)));
+        }
         // The items, then what the agent is doing.
         let count = self.transcript.items.len() + 1;
         self.scroller.update(cx, |scroller, cx| {

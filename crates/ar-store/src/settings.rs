@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use ar_agents::AgentKind;
 use ar_repo::hash;
+
+use crate::durable::{self, Migration};
 use ar_repo::review::ReviewState;
 
 /// Which releases Check for Updates offers.
@@ -27,6 +29,9 @@ impl Channel {
         if version.contains('-') { Self::Prerelease } else { Self::Stable }
     }
 }
+
+/// The current version of the settings file.
+const SETTINGS_VERSION: u64 = 1;
 
 const APP_DIR: &str = "agent-review";
 const MAX_RECENT_PROJECTS: usize = 20;
@@ -53,6 +58,8 @@ impl Default for WindowGeometry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The schema version of the file.
+    pub version: u64,
     /// Whether the user went through setup, choosing their agents and projects.
     pub setup_done: bool,
     /// The agents the user enabled.
@@ -81,6 +88,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            version: SETTINGS_VERSION,
             setup_done: false,
             agents: Vec::new(),
             projects: Vec::new(),
@@ -99,11 +107,17 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        read_json(&config_dir().join("settings.json")).unwrap_or_default()
+        // Version 1 only added the version; its fields were all there before.
+        let to_v1: Migration = |mut value| {
+            value["version"] = 1.into();
+            value
+        };
+        durable::read_versioned(&config_dir().join("settings.json"), &[to_v1]).or_default()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        write_json(&config_dir().join("settings.json"), self)
+        let settings = Self { version: SETTINGS_VERSION, ..self.clone() };
+        write_json(&config_dir().join("settings.json"), &settings)
     }
 
     /// Changes the saved settings with `change`, keeping what other parts of
@@ -226,12 +240,8 @@ pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 
 /// Writes atomically so a crash never leaves a truncated file behind.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
     let json = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, path)
+    durable::write_atomic(path, &json)
 }
 
 #[cfg(test)]

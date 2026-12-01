@@ -18,6 +18,8 @@ pub enum Request {
     Workspace { thread: String },
     /// Show `path` (relative to the thread's folder) in the thread's file viewer.
     Reveal { thread: String, path: String, line: Option<u32> },
+    /// The thread's plan, whole, as the agent set it.
+    Plan { thread: String, steps: Vec<ar_agents::PlanStep> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +127,7 @@ mod tests {
                     Request::Workspace { thread } => {
                         Response::Workspace { folder: PathBuf::from(format!("/w/{thread}")) }
                     }
-                    Request::Reveal { .. } => Response::Done,
+                    Request::Reveal { .. } | Request::Plan { .. } => Response::Done,
                 };
                 answer.send_blocking(response).unwrap();
             }

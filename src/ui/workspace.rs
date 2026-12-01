@@ -121,6 +121,13 @@ impl WorkspaceView {
                 Some(chat) => ipc::Response::Workspace { folder: chat.read(cx).workspace(cx) },
                 None => ipc::Response::Error { message: "No such thread is open".into() },
             },
+            ipc::Request::Plan { thread, steps } => match self.chats.get(&thread).cloned() {
+                Some(chat) => {
+                    chat.update(cx, |chat, cx| chat.set_plan(steps, cx));
+                    ipc::Response::Done
+                }
+                None => ipc::Response::Error { message: "The thread isn't open in Agent Review".into() },
+            },
             ipc::Request::Reveal { thread, path, line } => match self.chats.get(&thread).cloned() {
                 Some(chat) => {
                     chat.update(cx, |chat, cx| chat.reveal(path, line, cx));
@@ -210,7 +217,9 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let init = ThreadInit { id: new_thread_id(now_millis()), meta: None, items: Vec::new() };
+        let id = new_thread_id(now_millis());
+        let scratch = self.store.scratch_dir(project, &id);
+        let init = ThreadInit { id, meta: None, items: Vec::new(), scratch };
         let chat = self.add_chat(project, init, window, cx);
         self.open.insert(project.to_path_buf(), chat.read(cx).id().to_owned());
         self.save_settings();
@@ -223,7 +232,8 @@ impl WorkspaceView {
         if !self.chats.contains_key(id) {
             let meta = self.workspace.thread(project, id).cloned();
             let items = self.store.items(project, id);
-            self.add_chat(project, ThreadInit { id: id.to_owned(), meta, items }, window, cx);
+            let scratch = self.store.scratch_dir(project, id);
+            self.add_chat(project, ThreadInit { id: id.to_owned(), meta, items, scratch }, window, cx);
         }
         self.open.insert(project.to_path_buf(), id.to_owned());
         self.save_settings();
@@ -266,15 +276,14 @@ impl WorkspaceView {
     }
 
     fn save_thread(&mut self, chat: &Entity<ChatView>, cx: &mut Context<Self>) {
-        let chat = chat.read(cx);
-        let Some(meta) = chat.meta(cx) else { return };
-        let project = chat.cwd().to_path_buf();
-        let id = meta.id.clone();
-        self.workspace.save_thread(&project, meta);
+        let Some(meta) = chat.read(cx).meta(cx) else { return };
+        let project = chat.read(cx).cwd().to_path_buf();
+        let changed = chat.update(cx, |chat, _| chat.take_unsaved());
+        self.workspace.save_thread(&project, meta.clone());
         let saved = self
             .store
-            .save_list(&project, self.workspace.threads(&project))
-            .and_then(|()| self.store.save_items(&project, &id, chat.items()));
+            .append(&project, &meta, &changed)
+            .and_then(|()| self.store.save_list(&project, self.workspace.threads(&project)));
         if let Err(err) = saved {
             eprintln!("agent-review: could not save the thread: {err}");
         }

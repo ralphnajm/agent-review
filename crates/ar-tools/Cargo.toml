@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+ar-agents = { path = "../ar-agents" }
 ar-repo = { path = "../ar-repo" }
 async-channel.workspace = true
 serde.workspace = true

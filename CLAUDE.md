@@ -27,7 +27,7 @@ A version with a pre-release suffix (`1.0.0-alpha.1`) is published as a GitHub p
 - Agent processes run under `ar_agents::supervisor`: each in its own process group, recorded on disk while it runs, ended with the app (and reaped after a crash). Don't spawn agent CLIs any other way.
 - Use the user's installed agent CLIs with their own login and settings; don't bundle an agent or call model APIs directly.
 - Git is accessed through the `git` CLI with `--no-optional-locks` so refreshes never touch the index (which would retrigger the watcher).
-- Review state is stored under XDG data dirs, never in the reviewed repository.
+- Review state is stored under XDG data dirs, never in the reviewed repository. Everything the app keeps on disk goes through `ar_store::durable`: atomic writes, a schema version in every file with migrations from older ones (add one rather than changing a format in place), unreadable files set aside. Threads are append-only JSONL logs (`ar_store::threads`).
 - Target Linux, macOS and Windows: no platform-specific code outside `cfg` blocks with a fallback. `gpui` and `gpui_platform` are pinned to the exact `gpui-pre` version `gpui-component` needs; upgrade them together.
 - Follow `DESIGN.md` for every UI change: frosted glass over deep blue, negative space, labels instead of explanations, whole cards and rows as click targets. One top bar (the window's title bar) with state and actions on the right; build on gpui-component's widgets.
 - Minimum sizes: text 12px (only for badges, times and hints; 14/16 otherwise), icons 14px. Take sizes from `ui::sizes` (`Text`, `IconSize`), never GPUI's `text_*()` helpers, `.xsmall()` or hard-coded sizes; `ui::sizes::tests` fails otherwise.

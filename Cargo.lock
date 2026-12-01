@@ -263,6 +263,7 @@ name = "ar-tools"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ar-agents",
  "ar-repo",
  "async-channel",
  "serde",

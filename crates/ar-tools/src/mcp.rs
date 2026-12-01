@@ -15,12 +15,13 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use crate::ipc::{self, Request, Response};
+use ar_agents::{PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
 
 /// The name the agent knows the server by; its tools are `mcp__agent-review__<tool>`.
 pub const SERVER_NAME: &str = "agent-review";
 /// The tools, all read-only apart from showing a file to the user.
-pub const TOOLS: [&str; 4] = ["workspace_info", "changed_files", "file_diff", "reveal_file"];
+pub const TOOLS: [&str; 5] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_plan"];
 
 /// How the agent shows the server to the user.
 const TITLE: &str = "Agent Review";
@@ -30,7 +31,7 @@ const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", 
 /// What the app adds to every session's system prompt: context only (where
 /// the agent works and the app's conventions), never the tools, which
 /// describe themselves. Each agent keeps its own prompt.
-pub fn session_prompt(info: &WorkspaceInfo) -> String {
+pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
     let mut text = String::from(
         "You're running inside Agent Review, a desktop app where the user chats with you and sees a file viewer \
          of the folder you work in beside the conversation.",
@@ -50,6 +51,12 @@ pub fn session_prompt(info: &WorkspaceInfo) -> String {
         (_, Some(_)) => text.push_str("\nThe user reviews your work as the changes not committed yet."),
         _ => {}
     }
+    let _ = write!(
+        text,
+        "\nYour scratch pad, private to this conversation and outside the repository, for notes, drafts and \
+         intermediate files: {}",
+        scratch.display()
+    );
     text
 }
 
@@ -58,6 +65,7 @@ pub trait Host {
     /// The folder the thread works in now, if the app says.
     fn workspace(&self) -> Option<PathBuf>;
     fn reveal(&self, path: &str, line: Option<u32>) -> Result<()>;
+    fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()>;
 }
 
 /// The running app, over its socket.
@@ -76,9 +84,18 @@ impl Host for AppHost {
     }
 
     fn reveal(&self, path: &str, line: Option<u32>) -> Result<()> {
+        self.ask(&Request::Reveal { thread: self.thread.clone(), path: path.to_owned(), line })
+    }
+
+    fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()> {
+        self.ask(&Request::Plan { thread: self.thread.clone(), steps })
+    }
+}
+
+impl AppHost {
+    fn ask(&self, request: &Request) -> Result<()> {
         let socket = self.socket.as_deref().context("Agent Review isn't running")?;
-        let request = Request::Reveal { thread: self.thread.clone(), path: path.to_owned(), line };
-        match ipc::ask(socket, &request).context("Agent Review isn't reachable")? {
+        match ipc::ask(socket, request).context("Agent Review isn't reachable")? {
             Response::Done | Response::Workspace { .. } => Ok(()),
             Response::Error { message } => bail!(message),
         }
@@ -175,6 +192,11 @@ impl<H: Host> Server<H> {
                 self.host.reveal(path, line)?;
                 Ok(format!("Showing {path} to the user."))
             }),
+            Some("set_plan") => plan_steps(&arguments).and_then(|steps| {
+                let count = steps.len();
+                self.host.set_plan(steps)?;
+                Ok(format!("The plan has {count} steps; the user sees it in the conversation."))
+            }),
             other => Err(anyhow!("Unknown tool {}", other.unwrap_or("(none)"))),
         };
         match outcome {
@@ -187,6 +209,24 @@ impl<H: Host> Server<H> {
     fn folder(&self) -> PathBuf {
         self.host.workspace().filter(|folder| folder.is_dir()).unwrap_or_else(|| self.workspace.clone())
     }
+}
+
+/// The steps of a `set_plan` call: `{"steps": [{"text", "status"}]}`.
+fn plan_steps(arguments: &Value) -> Result<Vec<PlanStep>> {
+    let steps = arguments.get("steps").and_then(Value::as_array).context("steps is missing")?;
+    steps
+        .iter()
+        .map(|step| {
+            let text = step.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+            let status = match step.get("status").and_then(Value::as_str) {
+                None | Some("pending") => StepStatus::Pending,
+                Some("in_progress") => StepStatus::InProgress,
+                Some("done") => StepStatus::Done,
+                Some(other) => bail!("{other} isn't a step status: use pending, in_progress or done"),
+            };
+            Ok(PlanStep { text: text.context("a step's text is missing")?.to_owned(), status })
+        })
+        .collect()
 }
 
 fn workspace_info(info: &WorkspaceInfo) -> Result<String> {
@@ -305,6 +345,28 @@ fn tools() -> Value {
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false },
         },
+        {
+            "name": "set_plan",
+            "description": "Sets your plan for the work in this conversation, which the user follows in Agent Review: the whole list of steps, each pending, in progress or done. Use it for work of more than a couple of steps: set the plan when you start, and call it again with the whole list each time a step starts or finishes, so the user sees where you are.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": { "type": "string", "description": "What the step does, in a few words." },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "done"] },
+                            },
+                            "required": ["text", "status"],
+                        },
+                    },
+                },
+                "required": ["steps"],
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+        },
     ])
 }
 
@@ -323,6 +385,7 @@ mod tests {
     struct FakeHost {
         folder: Option<PathBuf>,
         revealed: RefCell<Vec<(String, Option<u32>)>>,
+        plans: RefCell<Vec<Vec<PlanStep>>>,
     }
 
     impl Host for FakeHost {
@@ -332,6 +395,11 @@ mod tests {
 
         fn reveal(&self, path: &str, line: Option<u32>) -> Result<()> {
             self.revealed.borrow_mut().push((path.to_owned(), line));
+            Ok(())
+        }
+
+        fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()> {
+            self.plans.borrow_mut().push(steps);
             Ok(())
         }
     }
@@ -400,6 +468,17 @@ mod tests {
         assert_eq!(*server.host.revealed.borrow(), [("a.txt".to_owned(), Some(2))]);
         let (outside, is_error) = call(&server, "reveal_file", &json!({"path": "../x"}));
         assert!(is_error, "{outside}");
+
+        let steps = json!({"steps": [{"text": "Read", "status": "done"}, {"text": "Fix", "status": "in_progress"}]});
+        let (planned, _) = call(&server, "set_plan", &steps);
+        assert!(planned.starts_with("The plan has 2 steps"), "{planned}");
+        let step = |text: &str, status| PlanStep { text: text.into(), status };
+        assert_eq!(
+            *server.host.plans.borrow(),
+            [vec![step("Read", StepStatus::Done), step("Fix", StepStatus::InProgress)]]
+        );
+        let (bad, is_error) = call(&server, "set_plan", &json!({"steps": [{"text": "x", "status": "later"}]}));
+        assert!(is_error && bad.contains("isn't a step status"), "{bad}");
     }
 
     #[test]
@@ -411,12 +490,13 @@ mod tests {
             branch: Some("fix".into()),
             base_branch: Some("main".into()),
         };
-        let prompt = session_prompt(&info);
+        let prompt = session_prompt(&info, Path::new("/data/t1.scratch"));
         assert!(prompt.contains("You work in /p/app-fix, a git worktree of /p/app, on the branch fix."), "{prompt}");
         assert!(prompt.contains("since this branch left main"), "{prompt}");
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("reveal_file") && !prompt.contains(SERVER_NAME), "{prompt}");
-        assert!(prompt.lines().count() <= 4);
+        assert!(prompt.contains("scratch pad") && prompt.contains("/data/t1.scratch"), "{prompt}");
+        assert!(prompt.lines().count() <= 5);
     }
 
     #[test]

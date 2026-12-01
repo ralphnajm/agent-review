@@ -16,7 +16,7 @@ pub mod wire;
 
 use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
 
-use ar_agents::{Adapter, AgentKind, DetectedAgent, Readiness, parse_version};
+use ar_agents::{Adapter, AgentKind, DetectedAgent, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
     Attachment, ContextCategory, ContextKind, ContextUsage, Decoded, Event, ModelOption, PermissionRequest, Protocol,
     StartOptions, ToolKind,
@@ -106,13 +106,24 @@ impl Protocol for Claude {
                 args.extend([OsString::from(flag), OsString::from(value)]);
             }
         }
+        for dir in &options.extra_dirs {
+            args.extend([OsString::from("--add-dir"), dir.clone().into_os_string()]);
+        }
         // Added to the user's own MCP servers, which stay.
         if !options.mcp_servers.is_empty() {
             let servers: serde_json::Map<String, Value> = options.mcp_servers.iter().cloned().collect();
             args.extend([OsString::from("--mcp-config"), OsString::from(json!({"mcpServers": servers}).to_string())]);
         }
-        if !options.allowed_tools.is_empty() {
-            args.extend([OsString::from("--allowedTools"), OsString::from(options.allowed_tools.join(","))]);
+        // The extra folders, such as the thread's scratch pad, are the agent's own to read and write.
+        let mut allowed = options.allowed_tools.clone();
+        for dir in &options.extra_dirs {
+            let dir = dir.display().to_string();
+            // Claude Code's rules take an absolute path with a leading `//`.
+            let rule = format!("/{}/**", dir.trim_end_matches('/'));
+            allowed.extend(["Read", "Edit", "Write"].map(|tool| format!("{tool}({rule})")));
+        }
+        if !allowed.is_empty() {
+            args.extend([OsString::from("--allowedTools"), OsString::from(allowed.join(","))]);
         }
         args
     }
@@ -180,6 +191,11 @@ impl Protocol for Claude {
             Message::Assistant(turn) if turn.parent_tool_use_id.is_none() => {
                 for block in turn.message.blocks() {
                     if let Block::ToolUse { id, name, input } = block {
+                        // Claude Code's plan is a tool; the app shows it as the thread's plan.
+                        if name == "TodoWrite" {
+                            decoded.events.push(Event::Plan(plan(&input)));
+                            continue;
+                        }
                         self.note_worktree_call(&id, &name);
                         decoded.events.push(Event::ToolCall {
                             kind: kind(&name),
@@ -434,6 +450,23 @@ fn result_text(content: &Value) -> String {
 }
 
 /// One line saying what a tool call does, from the input that matters most for the tool.
+/// The plan in a `TodoWrite` call: `{"todos": [{"content", "status"}]}`.
+fn plan(input: &Value) -> Vec<PlanStep> {
+    let todos = input.get("todos").and_then(Value::as_array).map_or_default(Vec::as_slice);
+    todos
+        .iter()
+        .filter_map(|todo| {
+            let text = todo.get("content").and_then(Value::as_str)?.to_owned();
+            let status = match todo.get("status").and_then(Value::as_str) {
+                Some("in_progress") => StepStatus::InProgress,
+                Some("completed") => StepStatus::Done,
+                _ => StepStatus::Pending,
+            };
+            Some(PlanStep { text, status })
+        })
+        .collect()
+}
+
 /// What Claude Code's tool `name` does.
 fn kind(name: &str) -> ToolKind {
     match name {
@@ -512,6 +545,25 @@ mod tests {
     }
 
     #[test]
+    fn its_todo_list_is_the_threads_plan() {
+        let line = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {"todos": [
+            {"content": "Read the code", "status": "completed", "activeForm": "Reading the code"},
+            {"content": "Fix the bug", "status": "in_progress", "activeForm": "Fixing the bug"},
+            {"content": "Run the tests", "status": "pending", "activeForm": "Running the tests"}
+        ]}}]}});
+        let decoded = Claude::default().decode(&line.to_string());
+        let step = |text: &str, status| PlanStep { text: text.into(), status };
+        assert_eq!(
+            decoded.events,
+            [Event::Plan(vec![
+                step("Read the code", StepStatus::Done),
+                step("Fix the bug", StepStatus::InProgress),
+                step("Run the tests", StepStatus::Pending),
+            ])]
+        );
+    }
+
+    #[test]
     fn asks_to_stop_the_turn() {
         let line: Value = serde_json::from_str(&Claude::default().interrupt()[0]).unwrap();
         assert_eq!(line["request"]["subtype"], "interrupt");
@@ -551,6 +603,7 @@ mod tests {
             mcp_servers: vec![("tools".into(), json!({"type": "stdio", "command": "x"}))],
             allowed_tools: vec!["mcp__tools__a".into(), "mcp__tools__b".into()],
             system_prompt: Some("You're in Agent Review.".into()),
+            extra_dirs: vec![PathBuf::from("/scratch/t1")],
         });
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
@@ -559,8 +612,13 @@ mod tests {
         let config: Value =
             serde_json::from_str(args[args.iter().position(|a| *a == "--mcp-config").unwrap() + 1]).unwrap();
         assert_eq!(config["mcpServers"]["tools"]["command"], "x");
-        assert!(args.windows(2).any(|pair| pair == ["--allowedTools", "mcp__tools__a,mcp__tools__b"]));
+        assert!(args.windows(2).any(|pair| pair
+            == [
+                "--allowedTools",
+                "mcp__tools__a,mcp__tools__b,Read(//scratch/t1/**),Edit(//scratch/t1/**),Write(//scratch/t1/**)"
+            ]));
         assert!(args.windows(2).any(|pair| pair == ["--append-system-prompt", "You're in Agent Review."]));
+        assert!(args.windows(2).any(|pair| pair == ["--add-dir", "/scratch/t1"]));
     }
 
     #[test]

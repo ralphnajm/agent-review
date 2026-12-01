@@ -38,6 +38,12 @@ and Windows.
   going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
   thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
   shows which ones are working. Agent Review opens on the project you used last.
+- Threads are saved as they go, not only at the end of a turn, in a log a crash can't garble; a thread that was
+  working when the app stopped comes back as interrupted. Settings and threads now carry a format version, and files
+  from earlier versions are converted when first read; one that can't be read is kept aside instead of overwritten.
+- Each thread has a scratch pad: a private folder outside the repository where the agent keeps notes, drafts and
+  intermediate files without asking. Agents can share their plan for the work (a list of steps), which the thread
+  keeps.
 - Stop the agent: while it works, the send button stops its turn, and the thread notes it stopped.
 - Agents never outlive Agent Review: quitting ends every session, along with what the agent started (such as its
   tools), and if the app crashed, the next start stops the agents it left running. If an agent stops on its own, the

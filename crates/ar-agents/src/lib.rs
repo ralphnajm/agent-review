@@ -248,6 +248,22 @@ pub enum ContextKind {
     Deferred,
 }
 
+/// A step of the agent's plan for its work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub text: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    #[default]
+    Pending,
+    InProgress,
+    Done,
+}
+
 /// What happened in a session, in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -276,6 +292,8 @@ pub enum Event {
     /// The agent moved to work in another folder, such as a git worktree it
     /// made; `None` when it went back to where the session started.
     WorkspaceChanged { folder: Option<PathBuf> },
+    /// The agent's plan for its work, whole, as it set or updated it.
+    Plan(Vec<PlanStep>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +347,9 @@ pub struct StartOptions {
     pub allowed_tools: Vec<String>,
     /// Added to the agent's own system prompt: what the app tells every session.
     pub system_prompt: Option<String>,
+    /// Folders outside the working folder the agent may use too, such as the
+    /// thread's scratch pad.
+    pub extra_dirs: Vec<PathBuf>,
 }
 
 /// A conversation with an agent running in `cwd`. Ends the agent's process when dropped.

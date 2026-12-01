@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContextUsage, Event, ModelOption, PermissionRequest, ToolKind};
+use crate::{ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, ToolKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -78,6 +78,8 @@ pub struct Transcript {
     /// The models the user can switch to.
     pub models: Vec<ModelOption>,
     pub context: Option<ContextUsage>,
+    /// The agent's plan for its work, as last set.
+    pub plan: Vec<PlanStep>,
     /// Whether the agent began a block of text that has no item yet.
     text_started: bool,
 }
@@ -177,6 +179,10 @@ impl Transcript {
             }
             // The thread follows the move; the conversation doesn't change.
             Event::WorkspaceChanged { .. } => None,
+            Event::Plan(plan) => {
+                self.plan = plan;
+                None
+            }
             Event::Exited { error } => {
                 self.busy = false;
                 self.interrupt();
