@@ -184,9 +184,13 @@ impl ChatView {
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
         let folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
-        // Redraw when the models arrive, for the model picker.
+        // Redraw when the models arrive, for the model picker, and search
+        // again when the commands do, for an open picker.
         let mut subscriptions = subscriptions;
-        subscriptions.push(cx.observe(&catalog, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(&catalog, |this, _, cx| {
+            this.offers_changed(cx);
+            cx.notify();
+        }));
         Self {
             id: thread.id,
             created: meta.as_ref().map_or_else(now, |meta| meta.created),

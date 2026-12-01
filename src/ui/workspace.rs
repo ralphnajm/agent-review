@@ -23,7 +23,9 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar;
 use crate::ui::sizes::IconSize;
 use crate::ui::title_bar::{self, TitleBar};
-use ar_agents::{AgentKind, DetectedAgent, Event, ModelOption, Readiness, StartOptions};
+use ar_agents::{
+    AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
+};
 use ar_store::settings::{self, Settings};
 use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_tools::ipc;
@@ -37,6 +39,25 @@ pub struct Catalog {
     pub models: HashMap<AgentKind, Vec<ModelOption>>,
     pub model: HashMap<AgentKind, String>,
     pub effort: HashMap<AgentKind, String>,
+    /// The commands, skills and subagents each agent offers in a project,
+    /// before a thread's own session says.
+    pub capabilities: HashMap<(AgentKind, PathBuf), Capabilities>,
+}
+
+/// `offered` with what the agent's files describe: which commands are
+/// skills, and the commands and subagents it didn't list.
+fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents: Vec<Subagent>) {
+    for command in commands {
+        match offered.commands.iter_mut().find(|known| known.name == command.name) {
+            Some(known) => known.skill |= command.skill,
+            None => offered.commands.push(command),
+        }
+    }
+    for subagent in subagents {
+        if !offered.subagents.iter().any(|known| known.name == subagent.name) {
+            offered.subagents.push(subagent);
+        }
+    }
 }
 
 pub struct WorkspaceView {
@@ -169,11 +190,12 @@ impl WorkspaceView {
                 }
                 let Ok(session) = adapter.launch(&agent, &cwd, &StartOptions::default()) else { return };
                 let events = session.events();
-                let (mut models, mut settings) = (None, None);
+                let (mut models, mut settings, mut capabilities) = (None, None, None);
                 while let Ok(event) = events.recv().await {
                     match event {
                         Event::Models(options) => models = Some(options),
                         Event::Settings { model, effort } => settings = Some((model, effort)),
+                        Event::Capabilities(offered) => capabilities = Some(offered),
                         Event::Exited { .. } => break,
                         _ => {}
                     }
@@ -183,9 +205,19 @@ impl WorkspaceView {
                 }
                 // Dropping the session ends the agent's process.
                 drop(session);
+                // The project's files say which commands are skills, which the agent says only once a
+                // conversation starts.
+                if let (Some(offered), Some(home)) = (capabilities.as_mut(), std::env::home_dir()) {
+                    let project = cwd.clone();
+                    let files = cx.background_spawn(async move { adapter.project_config(&project, &home) }).await;
+                    with_files(offered, files.commands, files.subagents);
+                }
                 catalog.update(cx, |catalog, cx| {
                     if let Some(models) = models {
                         catalog.models.insert(agent.kind, models);
+                    }
+                    if let Some(capabilities) = capabilities {
+                        catalog.capabilities.insert((agent.kind, cwd), capabilities);
                     }
                     if let Some((model, effort)) = settings {
                         if let Some(model) = model {
@@ -431,5 +463,26 @@ impl Render for WorkspaceView {
             .text_color(theme.foreground)
             .child(title_bar)
             .child(h_flex().flex_1().min_h_0().child(self.render_sidebar(cx)).child(main))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ar_agents::Source;
+
+    #[test]
+    fn the_files_say_which_commands_are_skills() {
+        let command = |name: &str, skill| SlashCommand {
+            name: name.into(),
+            description: String::new(),
+            argument_hint: None,
+            skill,
+            source: Source::User,
+        };
+        let mut offered = Capabilities { commands: vec![command("notes", false)], ..Capabilities::default() };
+        with_files(&mut offered, vec![command("notes", true), command("tidy", true)], Vec::new());
+        let commands: Vec<_> = offered.commands.iter().map(|c| (c.name.as_str(), c.skill)).collect();
+        assert_eq!(commands, [("notes", true), ("tidy", true)]);
     }
 }

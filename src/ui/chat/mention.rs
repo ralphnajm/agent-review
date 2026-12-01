@@ -1,13 +1,14 @@
-//! References in the message box: typing `@` opens a picker over the thread's
-//! workspace, and the file or folder picked becomes a chip in the text, sent
-//! to the agent as `@relative/path`.
+//! The pickers of the message box. Typing `@` offers the thread's files and
+//! folders; typing `/` at the start offers the agent's commands and skills.
+//! What is picked becomes a chip in the text, sent to the agent as
+//! `@relative/path` or `/command`.
 //!
-//! The picker groups what it finds by kind: files and folders now, room for
-//! threads, tasks and bots later.
+//! The picker groups what it finds by kind, so threads, tasks and bots can
+//! join later.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use crate::ui::files::Folder;
 use gpui::{
     App, AppContext as _, Context, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task, Window, div,
@@ -19,20 +20,35 @@ use gpui_component::input::{
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{COMPOSER_RADIUS, ChatView};
+use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_agents::{Capabilities, SlashCommand, Source};
 use ar_repo::files::Entry;
 use ar_repo::fuzzy;
 
-/// The most files and folders the picker shows.
+/// The most of each kind the picker shows.
 const MAX_FILES: usize = 8;
 const MAX_FOLDERS: usize = 4;
+const MAX_COMMANDS: usize = 8;
+const MAX_SKILLS: usize = 6;
 
-/// What a reference points at, in the order the picker groups them.
+/// What opens a picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Trigger {
+    /// `@`, anywhere a word starts: a reference.
+    At,
+    /// `/` at the start of the message: a command.
+    Slash,
+}
+
+/// What a suggestion is, in the order the picker groups them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Kind {
     File,
     Folder,
+    Command,
+    Skill,
 }
 
 impl Kind {
@@ -40,6 +56,8 @@ impl Kind {
         match self {
             Self::File => "Files",
             Self::Folder => "Folders",
+            Self::Command => "Commands",
+            Self::Skill => "Skills",
         }
     }
 
@@ -47,47 +65,78 @@ impl Kind {
         match self {
             Self::File => IconName::File,
             Self::Folder => IconName::Folder,
+            Self::Command => IconName::SquareSlash,
+            Self::Skill => IconName::Sparkles,
         }
+    }
+
+    /// How a chip's id starts, so the chip knows what it stands for.
+    fn id_prefix(self) -> &'static str {
+        match self {
+            Self::File => "file:",
+            Self::Folder => "folder:",
+            Self::Command => "command:",
+            Self::Skill => "skill:",
+        }
+    }
+
+    fn of_chip(id: &str) -> Option<Self> {
+        [Self::File, Self::Folder, Self::Command, Self::Skill].into_iter().find(|kind| id.starts_with(kind.id_prefix()))
     }
 }
 
-/// One thing the picker offers.
+/// One thing a picker offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Suggestion {
     pub kind: Kind,
-    /// Relative to the workspace folder, with `/` between parts.
-    pub path: String,
-    /// The matched characters of `path`, as char indices.
+    /// What it's found and shown by: a path, a thread's title, a name.
+    pub text: String,
+    /// What to type after a command, such as `<pr>`.
+    pub hint: Option<String>,
+    /// Muted beside it: what a command does.
+    pub detail: String,
+    /// Where it comes from, when that isn't the agent itself.
+    pub source: Option<Source>,
+    /// The matched characters of `text`, as char indices.
     pub positions: Vec<usize>,
 }
 
 impl Suggestion {
-    /// The text the reference stands for in the message.
-    fn reference(&self) -> String {
-        match self.kind {
-            Kind::File => format!("@{}", self.path),
-            Kind::Folder => format!("@{}/", self.path),
-        }
+    fn new(kind: Kind, text: &str) -> Self {
+        Self { kind, text: text.to_owned(), hint: None, detail: String::new(), source: None, positions: Vec::new() }
     }
 
     fn name(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
+        self.text.rsplit('/').next().unwrap_or(&self.text)
     }
 
-    /// The chip that stands for it in the message box: its id is the path,
-    /// its text the reference, its label the name.
+    /// The chip that stands for it in the message box: its id says what it
+    /// is, its text is what the agent gets, its label what the user sees.
     fn chip(&self) -> InlineToken {
-        let label = match self.kind {
-            Kind::File => self.name().to_owned(),
-            Kind::Folder => format!("{}/", self.name()),
+        let id = format!("{}{}", self.kind.id_prefix(), self.text);
+        let (text, label) = match self.kind {
+            Kind::File => (format!("@{}", self.text), self.name().to_owned()),
+            Kind::Folder => (format!("@{}/", self.text), format!("{}/", self.name())),
+            Kind::Command | Kind::Skill => (format!("/{}", self.text), format!("/{}", self.text)),
         };
-        InlineToken::new(self.path.clone(), self.reference()).with_label(label)
+        InlineToken::new(id, text).with_label(label)
     }
 }
 
-/// The picker while a reference is being typed.
+/// What the pickers choose from.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Sources {
+    /// The workspace's files and folders; `None` while they're being read.
+    pub entries: Option<Arc<[Entry]>>,
+    /// The files changed in the workspace.
+    pub changed: Vec<String>,
+    pub commands: Vec<SlashCommand>,
+}
+
+/// A picker while something is being typed.
 pub(super) struct Mention {
-    /// Where the `@` is in the message, in bytes.
+    trigger: Trigger,
+    /// Where the `@` or `/` is in the message, in bytes.
     start: usize,
     query: String,
     suggestions: Vec<Suggestion>,
@@ -97,12 +146,17 @@ pub(super) struct Mention {
     search: Option<Task<()>>,
 }
 
-/// The reference being typed before `cursor` in `text`: where its `@` is and
-/// what follows it. An `@` counts at the start or after a space, so an email
-/// address doesn't open the picker, and not inside a chip (`tokens`).
-pub(super) fn query_at<'a>(text: &'a str, cursor: usize, tokens: &[Range<usize>]) -> Option<(usize, &'a str)> {
+/// What is being typed before `cursor` in `text` that opens a picker: what
+/// opens it, where, and what follows. An `@` counts at the start or after a
+/// space, so an email address doesn't open it; a `/` only at the very start;
+/// neither inside a chip (`tokens`).
+pub(super) fn query_at<'a>(text: &'a str, cursor: usize, tokens: &[Range<usize>]) -> Option<(Trigger, usize, &'a str)> {
     let before = text.get(..cursor)?;
-    let at = before.rfind('@')?;
+    let (trigger, at) = match before.rfind('@') {
+        Some(at) => (Trigger::At, at),
+        None if before.starts_with('/') => (Trigger::Slash, 0),
+        None => return None,
+    };
     let query = &before[at + 1..];
     if query.chars().any(char::is_whitespace) || tokens.iter().any(|token| token.contains(&at)) {
         return None;
@@ -110,21 +164,89 @@ pub(super) fn query_at<'a>(text: &'a str, cursor: usize, tokens: &[Range<usize>]
     if before[..at].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
         return None;
     }
-    Some((at, query))
+    Some((trigger, at, query))
 }
 
-/// What the picker offers for `query` among the workspace's `entries`: files
-/// first, then folders, best matches first in each.
-pub(super) fn suggest(entries: &[Entry], query: &str) -> Vec<Suggestion> {
+/// What a picker offers for `query`, best matches first in each kind.
+pub(super) fn suggest(trigger: Trigger, query: &str, sources: &Sources) -> Vec<Suggestion> {
+    match trigger {
+        Trigger::At => match &sources.entries {
+            Some(entries) if query.is_empty() => starters(entries, &sources.changed),
+            Some(entries) => paths(entries, query),
+            None => Vec::new(),
+        },
+        Trigger::Slash => {
+            let mut commands: Vec<&SlashCommand> = sources.commands.iter().collect();
+            // The project's own first, the agent's last.
+            commands.sort_by_key(|command| source_order(command.source));
+            let command = |command: &&SlashCommand| {
+                let kind = if command.skill { Kind::Skill } else { Kind::Command };
+                Suggestion {
+                    hint: command.argument_hint.clone(),
+                    detail: command.description.clone(),
+                    source: offered_by(command.source),
+                    ..Suggestion::new(kind, &command.name)
+                }
+            };
+            let (skills, commands): (Vec<_>, Vec<_>) = commands.into_iter().partition(|command| command.skill);
+            let mut found = ranked(query, &commands, MAX_COMMANDS, |command| &command.name, command);
+            found.extend(ranked(query, &skills, MAX_SKILLS, |command| &command.name, command));
+            found
+        }
+    }
+}
+
+/// The best `max` of `items` for `query`, by `text`, as suggestions.
+fn ranked<T>(
+    query: &str,
+    items: &[T],
+    max: usize,
+    text: impl Fn(&T) -> &String,
+    suggestion: impl Fn(&T) -> Suggestion,
+) -> Vec<Suggestion> {
+    let texts: Vec<&str> = items.iter().map(|item| text(item).as_str()).collect();
+    fuzzy::rank(query, &texts, max)
+        .into_iter()
+        .map(|found| Suggestion { positions: found.positions, ..suggestion(&items[found.index]) })
+        .collect()
+}
+
+/// Where something comes from, worth saying: not the agent's own.
+fn offered_by(source: Source) -> Option<Source> {
+    (!matches!(source, Source::Builtin | Source::Unknown)).then_some(source)
+}
+
+fn source_order(source: Source) -> u8 {
+    match source {
+        Source::Project => 0,
+        Source::User => 1,
+        Source::Plugin => 2,
+        Source::Account => 3,
+        Source::Builtin => 4,
+        Source::Unknown => 5,
+    }
+}
+
+fn source_label(source: Source) -> &'static str {
+    match source {
+        Source::Project => "Project",
+        Source::User => "User",
+        Source::Plugin => "Plugin",
+        Source::Account => "Account",
+        Source::Builtin | Source::Unknown => "",
+    }
+}
+
+/// The workspace's files and folders that match `query`: files first.
+fn paths(entries: &[Entry], query: &str) -> Vec<Suggestion> {
     let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
-    let ranked = fuzzy::rank(query, &paths, entries.len());
     let (mut files, mut folders) = (Vec::new(), Vec::new());
-    for found in ranked {
+    for found in fuzzy::rank(query, &paths, entries.len()) {
         let entry = &entries[found.index];
         let (kind, list, max) =
             if entry.is_dir { (Kind::Folder, &mut folders, MAX_FOLDERS) } else { (Kind::File, &mut files, MAX_FILES) };
         if list.len() < max {
-            list.push(Suggestion { kind, path: entry.path.clone(), positions: found.positions });
+            list.push(Suggestion { positions: found.positions, ..Suggestion::new(kind, &entry.path) });
         }
         if files.len() == MAX_FILES && folders.len() == MAX_FOLDERS {
             break;
@@ -137,24 +259,45 @@ pub(super) fn suggest(entries: &[Entry], query: &str) -> Vec<Suggestion> {
 /// Before anything is typed after `@`: the files changed in the workspace, or
 /// else what's at its top level.
 fn starters(entries: &[Entry], changed: &[String]) -> Vec<Suggestion> {
-    let suggestion = |kind, path: &str| Suggestion { kind, path: path.to_owned(), positions: Vec::new() };
     if !changed.is_empty() {
-        return changed.iter().take(MAX_FILES).map(|path| suggestion(Kind::File, path)).collect();
+        return changed.iter().take(MAX_FILES).map(|path| Suggestion::new(Kind::File, path)).collect();
     }
     let top = entries.iter().filter(|entry| !entry.path.contains('/'));
     let mut files: Vec<_> =
-        top.clone().filter(|e| !e.is_dir).take(MAX_FILES).map(|e| suggestion(Kind::File, &e.path)).collect();
-    files.extend(top.filter(|e| e.is_dir).take(MAX_FOLDERS).map(|e| suggestion(Kind::Folder, &e.path)));
+        top.clone().filter(|e| !e.is_dir).take(MAX_FILES).map(|e| Suggestion::new(Kind::File, &e.path)).collect();
+    files.extend(top.filter(|e| e.is_dir).take(MAX_FOLDERS).map(|e| Suggestion::new(Kind::Folder, &e.path)));
     files
 }
 
 impl ChatView {
+    /// What the thread's agent offers: its session's, or before that, what
+    /// the agent offered in the project, or in another one (without that
+    /// project's own).
+    fn capabilities(&self, cx: &App) -> Capabilities {
+        if let Some(capabilities) = &self.transcript.capabilities {
+            return capabilities.clone();
+        }
+        let Some(kind) = self.agent_kind() else { return Capabilities::default() };
+        let catalog = self.catalog.read(cx);
+        if let Some(capabilities) = catalog.capabilities.get(&(kind, self.cwd.clone())) {
+            return capabilities.clone();
+        }
+        let Some((_, other)) = catalog.capabilities.iter().find(|((agent, _), _)| *agent == kind) else {
+            return Capabilities::default();
+        };
+        Capabilities {
+            commands: other.commands.iter().filter(|c| c.source != Source::Project).cloned().collect(),
+            subagents: other.subagents.iter().filter(|a| a.source != Source::Project).cloned().collect(),
+            mcp_servers: Vec::new(),
+        }
+    }
+
     /// Opens, follows or closes the picker as the message changes.
     pub(super) fn update_mention(&mut self, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         let text = input.value();
         let tokens: Vec<Range<usize>> = input.tokens().iter().map(InlineTokenSpan::range).collect();
-        let Some((start, query)) = query_at(&text, input.cursor(), &tokens) else {
+        let Some((trigger, start, query)) = query_at(&text, input.cursor(), &tokens) else {
             self.mention = None;
             self.mention_dismissed = None;
             return;
@@ -162,42 +305,28 @@ impl ChatView {
         if self.mention_dismissed == Some(start) {
             return;
         }
-        if self.mention.as_ref().is_some_and(|mention| mention.start == start && mention.query == query) {
+        if self.mention.as_ref().is_some_and(|m| m.trigger == trigger && m.start == start && m.query == query) {
             return;
         }
         let query = query.to_owned();
-        self.mention = Some(Mention {
-            start,
-            query,
-            suggestions: self.mention.take().map_or_default(|mention| mention.suggestions),
-            selected: 0,
-            loading: false,
-            search: None,
-        });
+        let suggestions = self.mention.take().filter(|m| m.trigger == trigger).map_or_default(|m| m.suggestions);
+        self.mention = Some(Mention { trigger, start, query, suggestions, selected: 0, loading: false, search: None });
         self.search_mention(cx);
     }
 
     /// Finds what the picker offers for its query, in the background.
     pub(super) fn search_mention(&mut self, cx: &mut Context<Self>) {
-        let Some(mention) = &mut self.mention else { return };
-        let index = self.folder.update(cx, Folder::index);
-        let Some(index) = index else {
-            mention.loading = true;
-            cx.notify();
-            return;
-        };
-        mention.loading = false;
-        let query = mention.query.clone();
-        if query.is_empty() {
-            let changed: Vec<String> =
-                self.folder.read(cx).changes.files.iter().map(|file| file.path.clone()).collect();
-            mention.suggestions = starters(&index, &changed);
-            mention.selected = 0;
-            mention.search = None;
-            cx.notify();
-            return;
+        let Some(trigger) = self.mention.as_ref().map(|mention| mention.trigger) else { return };
+        let capabilities = self.capabilities(cx);
+        let mut sources = Sources { commands: capabilities.commands, ..Sources::default() };
+        if trigger == Trigger::At {
+            sources.entries = self.folder.update(cx, Folder::index);
+            sources.changed = self.folder.read(cx).changes.files.iter().map(|file| file.path.clone()).collect();
         }
-        let work = cx.background_spawn(async move { suggest(&index, &query) });
+        let Some(mention) = &mut self.mention else { return };
+        mention.loading = trigger == Trigger::At && sources.entries.is_none();
+        let query = mention.query.clone();
+        let work = cx.background_spawn(async move { suggest(trigger, &query, &sources) });
         mention.search = Some(cx.spawn(async move |this, cx| {
             let suggestions = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -208,6 +337,7 @@ impl ChatView {
                 }
             });
         }));
+        cx.notify();
     }
 
     /// Searches again once the workspace's files have been read, if the picker waited for them.
@@ -217,7 +347,14 @@ impl ChatView {
         }
     }
 
-    /// Puts the picked reference in place of what was typed, as a chip.
+    /// Searches again when what the agent offers changed while a picker is open.
+    pub(super) fn offers_changed(&mut self, cx: &mut Context<Self>) {
+        if self.mention.is_some() {
+            self.search_mention(cx);
+        }
+    }
+
+    /// Puts the picked suggestion in place of what was typed, as a chip.
     fn accept_mention(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mention) = self.mention.take() else { return };
         let Some(suggestion) = mention.suggestions.get(index) else { return };
@@ -276,6 +413,13 @@ impl ChatView {
         cx.notify();
     }
 
+    /// What a click on a chip does: a file opens in the viewer.
+    pub(super) fn chip_clicked(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(path) = id.strip_prefix(Kind::File.id_prefix()) {
+            self.reveal(path.to_owned(), None, cx);
+        }
+    }
+
     /// Starts the message as `message`, for screenshots, which can't type.
     /// With `AR_TEST_CHIPS` set, its `@path` words that name a file or folder
     /// in the workspace become chips.
@@ -300,7 +444,7 @@ impl ChatView {
                 let Some(path) = word.strip_prefix('@').map(|path| path.trim_end_matches('/')) else { continue };
                 let Ok(meta) = std::fs::metadata(folder.join(path)) else { continue };
                 let kind = if meta.is_dir() { Kind::Folder } else { Kind::File };
-                let chip = Suggestion { kind, path: path.to_owned(), positions: Vec::new() }.chip();
+                let chip = Suggestion::new(kind, path).chip();
                 let _ = input.replace_range_with_token(start..start + word.len(), chip, window, cx);
             }
         });
@@ -308,7 +452,7 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The picker above the message box, while a reference is being typed.
+    /// The picker above the message box, while something is being typed.
     pub(super) fn render_mention(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let mention = self.mention.as_ref()?;
         let theme = cx.theme().clone();
@@ -316,7 +460,12 @@ impl ChatView {
             |text: &'static str| div().px_2().py_1().text(Text::Sm, cx).text_color(theme.muted_foreground).child(text);
         let mut list = v_flex().gap_0p5();
         if mention.suggestions.is_empty() {
-            list = list.child(muted(if mention.loading { "Reading files" } else { "No matches" }));
+            let empty = match mention.trigger {
+                Trigger::At if mention.loading => "Reading files",
+                Trigger::At => "No matches",
+                Trigger::Slash => "No commands",
+            };
+            list = list.child(muted(empty));
         }
         let mut group = None;
         for (index, suggestion) in mention.suggestions.iter().enumerate() {
@@ -325,6 +474,10 @@ impl ChatView {
                 list = list.child(muted(suggestion.kind.heading()));
             }
             let selected = index == mention.selected;
+            let row = match suggestion.kind {
+                Kind::File | Kind::Folder => render_path(suggestion, cx).into_any_element(),
+                _ => render_named(suggestion, cx).into_any_element(),
+            };
             list = list.child(
                 h_flex()
                     .id(("mention", index))
@@ -336,8 +489,8 @@ impl ChatView {
                     .when(selected, |this| this.bg(theme.accent))
                     .hover(|style| style.bg(theme.accent))
                     .on_click(cx.listener(move |this, _, window, cx| this.accept_mention(index, window, cx)))
-                    .child(icon(suggestion.kind.icon(), IconSize::Sm).text_color(theme.muted_foreground))
-                    .child(render_path(suggestion, cx)),
+                    .child(icon(suggestion.kind.icon(), IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                    .child(row),
             );
         }
         Some(
@@ -356,49 +509,83 @@ impl ChatView {
     }
 }
 
-/// A suggestion's name, then its folder in muted text, with the matched letters marked.
-fn render_path(suggestion: &Suggestion, cx: &App) -> impl IntoElement + use<> {
+/// `text` with the characters at `positions` (char indices) marked.
+fn marked(text: &str, positions: &[usize], cx: &App) -> StyledText {
     let theme = cx.theme();
-    let path = &suggestion.path;
-    let name_start = path.rfind('/').map_or(0, |slash| slash + 1);
     let mark =
         HighlightStyle { color: Some(theme.primary), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-    // The matched characters as byte ranges of `path`.
-    let marked: Vec<Range<usize>> = path
+    let ranges: Vec<_> = text
         .char_indices()
         .enumerate()
-        .filter(|(index, _)| suggestion.positions.contains(index))
-        .map(|(_, (at, c))| at..at + c.len_utf8())
+        .filter(|(index, _)| positions.contains(index))
+        .map(|(_, (at, c))| (at..at + c.len_utf8(), mark))
         .collect();
-    let within = |range: Range<usize>| {
-        marked
-            .iter()
-            .filter(|m| m.start >= range.start && m.end <= range.end)
-            .map(|m| (m.start - range.start..m.end - range.start, mark))
-            .collect::<Vec<_>>()
-    };
-    let name = SharedString::from(path[name_start..].to_owned());
-    let folder = SharedString::from(path[..name_start.saturating_sub(1)].to_owned());
+    StyledText::new(text.to_owned()).with_highlights(ranges)
+}
+
+/// A file or folder: its name, then its folder in muted text, the matched letters marked.
+fn render_path(suggestion: &Suggestion, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let path = &suggestion.text;
+    let name_start = path.rfind('/').map_or(0, |slash| slash + 1);
+    let name_chars = path[..name_start].chars().count();
+    let shifted: Vec<usize> =
+        suggestion.positions.iter().filter(|at| **at >= name_chars).map(|at| at - name_chars).collect();
+    let folder = path[..name_start.saturating_sub(1)].to_owned();
+    h_flex().min_w_0().gap_2().child(div().flex_none().child(marked(&path[name_start..], &shifted, cx))).when(
+        !folder.is_empty(),
+        |this| {
+            this.child(div().min_w_0().truncate().text(Text::Sm, cx).text_color(theme.muted_foreground).child(marked(
+                &folder,
+                &suggestion.positions,
+                cx,
+            )))
+        },
+    )
+}
+
+/// A command or skill: its name, what it takes, what it does, and where it comes from.
+fn render_named(suggestion: &Suggestion, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let command = matches!(suggestion.kind, Kind::Command | Kind::Skill);
+    let name = h_flex().flex_none().when(command, |this| this.child("/")).child(marked(
+        &suggestion.text,
+        &suggestion.positions,
+        cx,
+    ));
     h_flex()
+        .flex_1()
         .min_w_0()
         .gap_2()
-        .child(div().flex_none().child(StyledText::new(name).with_highlights(within(name_start..path.len()))))
-        .when(!folder.is_empty(), |this| {
+        .child(name)
+        .when_some(suggestion.hint.clone(), |this, hint| {
             this.child(
                 div()
-                    .min_w_0()
-                    .truncate()
+                    .flex_none()
+                    .font_family(theme.mono_font_family.clone())
                     .text(Text::Sm, cx)
                     .text_color(theme.muted_foreground)
-                    .child(StyledText::new(folder).with_highlights(within(0..name_start.saturating_sub(1)))),
+                    .child(SharedString::from(hint)),
             )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text(Text::Sm, cx)
+                .text_color(theme.muted_foreground)
+                .child(SharedString::from(suggestion.detail.clone())),
+        )
+        .when_some(suggestion.source.map(source_label), |this, source| {
+            this.child(div().flex_none().text(Text::Xs, cx).text_color(theme.muted_foreground).child(source))
         })
 }
 
-/// A reference in the message box: a chip with the file or folder's icon and name.
+/// A chip in the message box, with the icon of what it stands for and its name.
 pub(super) fn render_chip(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let folder = token.token().text().ends_with('/');
+    let kind = Kind::of_chip(token.token().id()).unwrap_or(Kind::File);
     h_flex()
         .gap_1()
         .px_1()
@@ -409,11 +596,7 @@ pub(super) fn render_chip(token: &InlineTokenContext, _: &mut Window, cx: &mut A
         .border_color(if token.is_selected() { theme.ring } else { theme.border })
         .bg(if token.is_selected() { theme.selection } else { theme.secondary })
         .text_color(theme.foreground)
-        .child(
-            icon(if folder { IconName::Folder } else { IconName::File }, IconSize::Sm)
-                .flex_none()
-                .text_color(theme.muted_foreground),
-        )
+        .child(icon(kind.icon(), IconSize::Sm).flex_none().text_color(theme.muted_foreground))
         .child(div().min_w_0().truncate().child(token.token().label().clone()))
 }
 
@@ -422,52 +605,98 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_reference_being_typed() {
-        assert_eq!(query_at("@", 1, &[]), Some((0, "")));
-        assert_eq!(query_at("look at @src/ch", 15, &[]), Some((8, "src/ch")));
+    fn finds_what_is_being_typed() {
+        assert_eq!(query_at("@", 1, &[]), Some((Trigger::At, 0, "")));
+        assert_eq!(query_at("look at @src/ch", 15, &[]), Some((Trigger::At, 8, "src/ch")));
         // Only up to the cursor.
-        assert_eq!(query_at("@chat more", 5, &[]), Some((0, "chat")));
+        assert_eq!(query_at("@chat more", 5, &[]), Some((Trigger::At, 0, "chat")));
         assert_eq!(query_at("@chat more", 10, &[]), None);
         // Not in an email address, nor in a chip.
         assert_eq!(query_at("me@example.com", 14, &[]), None);
         let chip = 0..9;
         assert_eq!(query_at("@src/a.rs ", 4, std::slice::from_ref(&chip)), None);
-        assert_eq!(query_at("é @x", 5, &[]), Some((3, "x")));
+        assert_eq!(query_at("é @x", 5, &[]), Some((Trigger::At, 3, "x")));
+        // A command only at the start.
+        assert_eq!(query_at("/rev", 4, &[]), Some((Trigger::Slash, 0, "rev")));
+        assert_eq!(query_at("/review now", 11, &[]), None);
+        assert_eq!(query_at("a /rev", 6, &[]), None);
+        assert_eq!(query_at("/review @src", 12, &[]), Some((Trigger::At, 8, "src")));
     }
 
     fn entry(path: &str, is_dir: bool) -> Entry {
         Entry { name: path.rsplit('/').next().unwrap().to_owned(), path: path.to_owned(), is_dir }
     }
 
+    fn kinds(found: &[Suggestion]) -> Vec<(Kind, &str)> {
+        found.iter().map(|s| (s.kind, s.text.as_str())).collect()
+    }
+
     #[test]
     fn suggests_files_then_folders() {
-        let entries = [
-            entry("src", true),
-            entry("src/ui", true),
-            entry("src/ui/chat", true),
-            entry("src/main.rs", false),
-            entry("src/ui/chat/mod.rs", false),
-            entry("src/ui/chat/composer.rs", false),
-        ];
-        let found = suggest(&entries, "chat");
-        let paths: Vec<_> = found.iter().map(|s| (s.kind, s.path.as_str())).collect();
+        let sources = Sources {
+            entries: Some(
+                vec![
+                    entry("src", true),
+                    entry("src/ui", true),
+                    entry("src/ui/chat", true),
+                    entry("src/main.rs", false),
+                    entry("src/ui/chat/mod.rs", false),
+                    entry("src/ui/chat/composer.rs", false),
+                ]
+                .into(),
+            ),
+            ..Sources::default()
+        };
+        let found = suggest(Trigger::At, "chat", &sources);
         assert_eq!(
-            paths,
+            kinds(&found),
             [
                 (Kind::File, "src/ui/chat/mod.rs"),
                 (Kind::File, "src/ui/chat/composer.rs"),
-                (Kind::Folder, "src/ui/chat")
+                (Kind::Folder, "src/ui/chat"),
             ]
         );
-        assert_eq!(found[2].reference(), "@src/ui/chat/");
-        assert_eq!(found[0].reference(), "@src/ui/chat/mod.rs");
+        assert_eq!(found[2].chip().text().as_ref(), "@src/ui/chat/");
+        assert_eq!(found[0].chip().text().as_ref(), "@src/ui/chat/mod.rs");
     }
 
     #[test]
     fn starts_with_the_changed_files() {
-        let entries = [entry("src", true), entry("README.md", false), entry("src/main.rs", false)];
-        let paths = |found: Vec<Suggestion>| found.into_iter().map(|s| s.path).collect::<Vec<_>>();
-        assert_eq!(paths(starters(&entries, &["src/main.rs".into()])), ["src/main.rs"]);
-        assert_eq!(paths(starters(&entries, &[])), ["README.md", "src"]);
+        let sources = Sources {
+            entries: Some(vec![entry("src", true), entry("README.md", false), entry("src/main.rs", false)].into()),
+            ..Sources::default()
+        };
+        let texts = |found: Vec<Suggestion>| found.into_iter().map(|s| s.text).collect::<Vec<_>>();
+        assert_eq!(texts(suggest(Trigger::At, "", &sources)), ["README.md", "src"]);
+        let changed = Sources { changed: vec!["src/main.rs".into()], ..sources };
+        assert_eq!(texts(suggest(Trigger::At, "", &changed)), ["src/main.rs"]);
+    }
+
+    #[test]
+    fn offers_commands_then_skills() {
+        let command = |name: &str, skill, source, hint: Option<&str>| SlashCommand {
+            name: name.into(),
+            description: format!("About {name}"),
+            argument_hint: hint.map(str::to_owned),
+            skill,
+            source,
+        };
+        let sources = Sources {
+            commands: vec![
+                command("compact", false, Source::Builtin, None),
+                command("review", false, Source::Project, Some("<pr>")),
+                command("release-notes", true, Source::User, None),
+            ],
+            ..Sources::default()
+        };
+        let found = suggest(Trigger::Slash, "", &sources);
+        assert_eq!(
+            kinds(&found),
+            [(Kind::Command, "review"), (Kind::Command, "compact"), (Kind::Skill, "release-notes")]
+        );
+        assert_eq!((found[0].hint.as_deref(), found[0].detail.as_str()), (Some("<pr>"), "About review"));
+        assert_eq!(found[0].chip().text().as_ref(), "/review");
+        assert_eq!(found[1].source, None);
+        assert_eq!(kinds(&suggest(Trigger::Slash, "rel", &sources)), [(Kind::Skill, "release-notes")]);
     }
 }

@@ -35,6 +35,7 @@ gpui_kit_assets::icon_assets!(
         Paperclip,
         Sparkles,
         SquarePen,
+        SquareSlash,
         X
     ]
 );

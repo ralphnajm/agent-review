@@ -258,12 +258,8 @@ impl ChatView {
                     .child(Textarea::new(&self.input).appearance(false).large().token(render_chip).on_token_click({
                         let view = cx.entity();
                         move |click, _, cx| {
-                            let token = click.token();
-                            // A file opens in the viewer; a folder has nothing to show.
-                            if !token.text().ends_with('/') {
-                                let path = token.id().to_string();
-                                view.update(cx, |this, cx| this.reveal(path, None, cx));
-                            }
+                            let id = click.token().id().to_string();
+                            view.update(cx, |this, cx| this.chip_clicked(&id, cx));
                         }
                     }))
                     .child(toolbar)
