@@ -18,8 +18,8 @@ use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
 
 use ar_agents::{Adapter, AgentKind, DetectedAgent, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
-    Attachment, ContextCategory, ContextKind, ContextUsage, Decoded, Event, ModelOption, PermissionRequest, Protocol,
-    StartOptions, ToolKind,
+    Attachment, Capabilities, Compaction, ContextCategory, ContextKind, ContextUsage, Decoded, Event, McpServer,
+    McpStatus, ModelOption, PermissionRequest, Protocol, SlashCommand, Source, StartOptions, Subagent, ToolKind,
 };
 
 /// The oldest Claude Code the adapter speaks to; it's tested with the
@@ -106,6 +106,8 @@ pub struct Claude {
     /// The calls of the worktree tools waiting for their results, by id:
     /// whether each enters a worktree or leaves it.
     worktree_calls: HashMap<String, bool>,
+    /// What the session offers, as far as Claude Code has said.
+    offers: Offers,
 }
 
 impl Protocol for Claude {
@@ -212,49 +214,61 @@ impl Protocol for Claude {
         };
         let mut decoded = Decoded::default();
         match message {
-            Message::System(system) if system.subtype == "init" => {
-                decoded.events.push(Event::Started {
-                    id: system.session_id,
-                    model: system.model,
-                    folder: system.cwd.map(PathBuf::from),
-                });
+            Message::System(system) => decoded.events.extend(self.decode_system(*system)),
+            Message::StreamEvent(stream) => {
+                let event = match stream.event {
+                    Streamed::ContentBlockStart { content_block: BlockStart::Text } => Some(Event::TextStarted),
+                    Streamed::ContentBlockStart { content_block: BlockStart::Thinking } => Some(Event::ThinkingStarted),
+                    Streamed::ContentBlockDelta { delta: Delta::TextDelta { text } } => Some(Event::TextDelta(text)),
+                    Streamed::ContentBlockDelta { delta: Delta::ThinkingDelta { thinking } } => {
+                        Some(Event::ThinkingDelta(thinking))
+                    }
+                    _ => None,
+                };
+                decoded.events.extend(under(stream.parent_tool_use_id, event));
             }
-            // Messages of subagents carry the tool call that started them; the chat shows the top level.
-            Message::StreamEvent(stream) if stream.parent_tool_use_id.is_none() => match stream.event {
-                Streamed::ContentBlockStart { content_block: BlockStart::Text } => {
-                    decoded.events.push(Event::TextStarted);
-                }
-                Streamed::ContentBlockDelta { delta: Delta::TextDelta { text } } => {
-                    decoded.events.push(Event::TextDelta(text));
-                }
-                _ => {}
-            },
-            Message::Assistant(turn) if turn.parent_tool_use_id.is_none() => {
+            Message::Assistant(turn) => {
+                let parent = turn.parent_tool_use_id;
+                let mut events = Vec::new();
                 for block in turn.message.blocks() {
-                    if let Block::ToolUse { id, name, input } = block {
+                    match block {
                         // Claude Code's plan is a tool; the app shows it as the thread's plan.
-                        if name == "TodoWrite" {
-                            decoded.events.push(Event::Plan(plan(&input)));
-                            continue;
+                        Block::ToolUse { name, input, .. } if name == "TodoWrite" && parent.is_none() => {
+                            events.push(Event::Plan(plan(&input)));
                         }
-                        self.note_worktree_call(&id, &name);
-                        decoded.events.push(Event::ToolCall {
-                            kind: kind(&name),
-                            summary: summary(&name, &input),
-                            id,
-                            name,
-                        });
+                        Block::ToolUse { id, name, input } => {
+                            if parent.is_none() {
+                                self.note_worktree_call(&id, &name);
+                            }
+                            events.push(Event::ToolCall {
+                                kind: kind(&name),
+                                summary: summary(&name, &input),
+                                id,
+                                name,
+                            });
+                        }
+                        // The session's own text arrives streamed; a subagent's only whole.
+                        Block::Text { text } if parent.is_some() => {
+                            events.extend([Event::TextStarted, Event::TextDelta(text)]);
+                        }
+                        _ => {}
                     }
                 }
+                decoded.events.extend(under(parent, events));
             }
-            Message::User(turn) if turn.parent_tool_use_id.is_none() => {
+            Message::User(turn) => {
+                let parent = turn.parent_tool_use_id;
+                let mut events = Vec::new();
                 for block in turn.message.blocks() {
                     if let Block::ToolResult { tool_use_id, content, is_error } = block {
                         let output = result_text(&content);
-                        decoded.events.extend(self.worktree_move(&tool_use_id, &output, is_error));
-                        decoded.events.push(Event::ToolResult { id: tool_use_id, output, is_error });
+                        if parent.is_none() {
+                            events.extend(self.worktree_move(&tool_use_id, &output, is_error));
+                        }
+                        events.push(Event::ToolResult { id: tool_use_id, output, is_error });
                     }
                 }
+                decoded.events.extend(under(parent, events));
             }
             Message::Result(result) => {
                 let error = result.is_error.then(|| match result.result.filter(|text| !text.is_empty()) {
@@ -263,7 +277,19 @@ impl Protocol for Claude {
                 });
                 decoded.events.push(Event::TurnFinished { error });
             }
-            Message::ControlResponse(answer) => decoded.events.extend(decode_response(answer.response)),
+            Message::ControlResponse(answer) => {
+                // The answer to initialize also describes the commands and subagents.
+                let initialized = (answer.response.request_id == INITIALIZE && answer.response.subtype == "success")
+                    .then(|| read::<wire::Initialized>(answer.response.response.clone()));
+                decoded.events.extend(decode_response(answer.response));
+                if let Some(initialized) = initialized
+                    && !(initialized.commands.is_empty() && initialized.agents.is_empty())
+                {
+                    self.offers.describe_commands(initialized.commands);
+                    self.offers.describe_subagents(initialized.agents);
+                    decoded.events.push(Event::Capabilities(self.offers.capabilities()));
+                }
+            }
             Message::ControlRequest(asked) => match asked.request {
                 Request::CanUseTool { tool_name, input, tool_use_id } => {
                     decoded.events.push(Event::PermissionRequest(PermissionRequest {
@@ -281,7 +307,7 @@ impl Protocol for Claude {
                         .to_string(),
                 ),
             },
-            _ => {}
+            Message::Other => {}
         }
         decoded
     }
@@ -292,6 +318,51 @@ impl Protocol for Claude {
 }
 
 impl Claude {
+    /// The events of a message about the session.
+    fn decode_system(&mut self, system: wire::System) -> Vec<Event> {
+        match system.subtype.as_str() {
+            "init" => {
+                self.offers.init(&system);
+                vec![
+                    Event::Started {
+                        id: system.session_id,
+                        model: system.model,
+                        folder: system.cwd.map(PathBuf::from),
+                    },
+                    Event::Capabilities(self.offers.capabilities()),
+                ]
+            }
+            "commands_changed" => {
+                self.offers.describe_commands(system.commands);
+                vec![Event::Capabilities(self.offers.capabilities())]
+            }
+            "compact_boundary" => {
+                let metadata = system.compact_metadata;
+                vec![Event::Compacted(Compaction {
+                    manual: metadata.as_ref().is_some_and(|metadata| metadata.trigger == "manual"),
+                    tokens_before: metadata.as_ref().and_then(|metadata| metadata.pre_tokens),
+                    tokens_after: metadata.and_then(|metadata| metadata.post_tokens),
+                })]
+            }
+            "task_started" | "task_progress" | "task_notification" => {
+                let Some(tool_call_id) = system.tool_use_id else { return Vec::new() };
+                let description = system.description.unwrap_or_default();
+                vec![match system.subtype.as_str() {
+                    "task_started" => {
+                        Event::SubagentStarted { tool_call_id, subagent: system.subagent_type, description }
+                    }
+                    "task_progress" => Event::SubagentProgress { tool_call_id, description },
+                    _ => {
+                        let status = system.status.unwrap_or_default();
+                        let error = (status != "completed").then(|| system.summary.unwrap_or(status));
+                        Event::SubagentFinished { tool_call_id, error }
+                    }
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Remembers a call of a worktree tool, to follow the agent once it's done.
     fn note_worktree_call(&mut self, id: &str, name: &str) {
         let enters = match name {
@@ -316,7 +387,153 @@ impl Claude {
     }
 }
 
-/// The folders Claude Code was used in, with when it was last used there
+/// `events` as the app sees them: under the subagent's tool call when
+/// `parent` is one.
+fn under(parent: Option<String>, events: impl IntoIterator<Item = Event>) -> Vec<Event> {
+    match parent {
+        None => events.into_iter().collect(),
+        Some(parent) => events
+            .into_iter()
+            .map(|event| Event::Subagent { tool_call_id: parent.clone(), event: Box::new(event) })
+            .collect(),
+    }
+}
+
+/// What a session offers, put together from what Claude Code says in `init`
+/// (names only, and the MCP servers) and in its lists of commands and
+/// subagents (described).
+#[derive(Debug, Default)]
+struct Offers {
+    command_names: Vec<String>,
+    skills: Vec<String>,
+    subagent_names: Vec<String>,
+    tools: Vec<String>,
+    mcp_servers: Vec<wire::McpServer>,
+    commands: Vec<wire::Command>,
+    subagents: Vec<wire::Agent>,
+}
+
+impl Offers {
+    fn init(&mut self, system: &wire::System) {
+        self.command_names.clone_from(&system.slash_commands);
+        self.skills.clone_from(&system.skills);
+        self.subagent_names.clone_from(&system.agents);
+        self.tools.clone_from(&system.tools);
+        self.mcp_servers = system
+            .mcp_servers
+            .iter()
+            .map(|server| wire::McpServer {
+                name: server.name.clone(),
+                status: server.status.clone(),
+                source: server.source.clone(),
+            })
+            .collect();
+    }
+
+    fn describe_commands(&mut self, commands: Vec<wire::Command>) {
+        if !commands.is_empty() {
+            self.commands = commands;
+        }
+    }
+
+    fn describe_subagents(&mut self, subagents: Vec<wire::Agent>) {
+        if !subagents.is_empty() {
+            self.subagents = subagents;
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        let is_skill = |name: &str| self.skills.iter().any(|skill| skill == name);
+        let mut commands: Vec<SlashCommand> = self
+            .commands
+            .iter()
+            .map(|command| {
+                let (description, source) = described_source(&command.name, &command.description, command.builtin);
+                SlashCommand {
+                    name: command.name.clone(),
+                    description,
+                    argument_hint: command.argument_hint.clone().filter(|hint| !hint.is_empty()),
+                    skill: is_skill(&command.name),
+                    source,
+                }
+            })
+            .collect();
+        // Those init names that no list described.
+        for name in self.command_names.iter().chain(&self.skills) {
+            if !commands.iter().any(|command| &command.name == name) {
+                commands.push(SlashCommand {
+                    name: name.clone(),
+                    description: String::new(),
+                    argument_hint: None,
+                    skill: is_skill(name),
+                    source: described_source(name, "", false).1,
+                });
+            }
+        }
+        let mut subagents: Vec<Subagent> = self
+            .subagents
+            .iter()
+            .map(|agent| {
+                let (description, source) = described_source(&agent.name, &agent.description, false);
+                Subagent { name: agent.name.clone(), description, source }
+            })
+            .collect();
+        for name in &self.subagent_names {
+            if !subagents.iter().any(|agent| &agent.name == name) {
+                subagents.push(Subagent {
+                    name: name.clone(),
+                    description: String::new(),
+                    source: described_source(name, "", false).1,
+                });
+            }
+        }
+        let mcp_servers = self
+            .mcp_servers
+            .iter()
+            .map(|server| {
+                // Claude Code names an MCP tool `mcp__<server>__<tool>`, with the server's name made safe.
+                let safe: String =
+                    server.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+                let prefix = format!("mcp__{safe}__");
+                McpServer {
+                    name: server.name.clone(),
+                    status: match server.status.as_str() {
+                        "connected" => McpStatus::Connected,
+                        "needs-auth" => McpStatus::NeedsSignIn,
+                        "failed" => McpStatus::Failed,
+                        "disabled" => McpStatus::Disabled,
+                        _ => McpStatus::Pending,
+                    },
+                    source: match server.source.as_str() {
+                        "project" | "local" => Source::Project,
+                        "user" => Source::User,
+                        "plugin" => Source::Plugin,
+                        "claudeai" => Source::Account,
+                        _ => Source::Unknown,
+                    },
+                    tools: self.tools.iter().filter_map(|tool| tool.strip_prefix(&prefix)).map(str::to_owned).collect(),
+                }
+            })
+            .collect();
+        Capabilities { commands, subagents, mcp_servers }
+    }
+}
+
+/// A command's or subagent's description without the source Claude Code
+/// adds to it (`… (project)`), and that source.
+fn described_source(name: &str, description: &str, builtin: bool) -> (String, Source) {
+    if builtin {
+        return (description.to_owned(), Source::Builtin);
+    }
+    for (suffix, source) in [(" (project)", Source::Project), (" (user)", Source::User)] {
+        if let Some(description) = description.strip_suffix(suffix) {
+            return (description.to_owned(), source);
+        }
+    }
+    let source = if name.contains(':') { Source::Plugin } else { Source::Unknown };
+    (description.to_owned(), source)
+}
+
 /// Where Claude Code makes its worktrees, as a git exclude pattern.
 const WORKTREES_PATTERN: &str = ".claude/worktrees/";
 
@@ -349,6 +566,7 @@ fn add_exclude(path: &Path, pattern: &str) -> std::io::Result<()> {
     std::fs::write(path, format!("{text}{separator}{pattern}\n"))
 }
 
+/// The folders Claude Code was used in, with when it was last used there
 /// (Unix seconds, 0 when unknown): those it keeps settings for in
 /// `~/.claude.json`, and those of the sessions in `~/.claude/projects`.
 pub fn used_folders(home: &Path) -> Vec<(PathBuf, u64)> {
@@ -838,23 +1056,26 @@ mod tests {
             &json!({"type": "system", "subtype": "init", "session_id": "abc", "model": "claude-opus-5-5", "cwd": "/repo/.claude/worktrees/w"}),
         );
         assert_eq!(
-            decoded.events,
-            [Event::Started {
+            decoded.events[0],
+            Event::Started {
                 id: "abc".into(),
                 model: Some("claude-opus-5-5".into()),
                 folder: Some(PathBuf::from("/repo/.claude/worktrees/w")),
-            }]
+            }
         );
     }
 
     #[test]
-    fn streams_top_level_text_only() {
+    fn streams_text_and_puts_a_subagents_under_its_call() {
         let start = json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}});
         let delta = json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi"}}});
         let nested = json!({"type": "stream_event", "parent_tool_use_id": "toolu_1", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "inner"}}});
         assert_eq!(decode(&start).events, [Event::TextStarted]);
         assert_eq!(decode(&delta).events, [Event::TextDelta("hi".into())]);
-        assert_eq!(decode(&nested).events, []);
+        assert_eq!(
+            decode(&nested).events,
+            [Event::Subagent { tool_call_id: "toolu_1".into(), event: Box::new(Event::TextDelta("inner".into())) }]
+        );
     }
 
     #[test]

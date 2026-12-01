@@ -11,7 +11,7 @@ use serde_json::Value;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
-    System(System),
+    System(Box<System>),
     StreamEvent(StreamEvent),
     Assistant(Turn),
     User(Turn),
@@ -22,6 +22,8 @@ pub enum Message {
     Other,
 }
 
+/// A message about the session rather than the conversation; what it holds
+/// depends on its subtype.
 #[derive(Debug, Deserialize)]
 pub struct System {
     #[serde(default)]
@@ -31,6 +33,63 @@ pub struct System {
     pub model: Option<String>,
     /// The folder the session works in.
     pub cwd: Option<String>,
+    // `init`: what the session offers, by name.
+    #[serde(default)]
+    pub slash_commands: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServer>,
+    /// `commands_changed`: the commands, described.
+    #[serde(default)]
+    pub commands: Vec<Command>,
+    /// `compact_boundary`.
+    pub compact_metadata: Option<CompactMetadata>,
+    // `task_started`, `task_progress`, `task_notification`: a subagent's work.
+    pub tool_use_id: Option<String>,
+    pub description: Option<String>,
+    pub subagent_type: Option<String>,
+    pub status: Option<String>,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Command {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub argument_hint: Option<String>,
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Agent {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompactMetadata {
+    #[serde(default)]
+    pub trigger: String,
+    pub pre_tokens: Option<u64>,
+    pub post_tokens: Option<u64>,
 }
 
 /// A piece of a message as the model streams it.
@@ -58,6 +117,7 @@ pub enum Streamed {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BlockStart {
     Text,
+    Thinking,
     #[serde(other)]
     Other,
 }
@@ -67,6 +127,10 @@ pub enum BlockStart {
 pub enum Delta {
     TextDelta {
         text: String,
+    },
+    ThinkingDelta {
+        #[serde(default)]
+        thinking: String,
     },
     #[serde(other)]
     Other,
@@ -98,6 +162,9 @@ impl TurnMessage {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Block {
+    Text {
+        text: String,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -168,6 +235,10 @@ pub struct Response {
 pub struct Initialized {
     #[serde(default)]
     pub models: Vec<Model>,
+    #[serde(default)]
+    pub commands: Vec<Command>,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
 }
 
 #[derive(Debug, Deserialize)]

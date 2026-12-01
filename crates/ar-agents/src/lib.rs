@@ -308,6 +308,102 @@ pub enum Event {
     WorkspaceChanged { folder: Option<PathBuf> },
     /// The agent's plan for its work, whole, as it set or updated it.
     Plan(Vec<PlanStep>),
+    /// What the session offers: commands, skills, subagents and MCP servers;
+    /// whole, again each time the agent says more.
+    Capabilities(Capabilities),
+    /// The agent began thinking before it replies.
+    ThinkingStarted,
+    /// More of its thinking. Agents may keep the text to themselves, so it
+    /// can stay empty.
+    ThinkingDelta(String),
+    /// The conversation was summarized to free up context.
+    Compacted(Compaction),
+    /// A subagent started on the task the tool call `tool_call_id` gave it.
+    SubagentStarted { tool_call_id: String, subagent: Option<String>, description: String },
+    /// What a subagent is doing now.
+    SubagentProgress { tool_call_id: String, description: String },
+    /// A subagent finished; `error` says why when it failed.
+    SubagentFinished { tool_call_id: String, error: Option<String> },
+    /// Something a subagent did (its text, tool calls and results), under the
+    /// tool call that started it.
+    Subagent { tool_call_id: String, event: Box<Event> },
+}
+
+/// What a session offers the user and the agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// What the user can start a message with, such as `/review`; skills too.
+    pub commands: Vec<SlashCommand>,
+    /// The subagents the agent can hand work to.
+    pub subagents: Vec<Subagent>,
+    pub mcp_servers: Vec<McpServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    /// Without the leading `/`.
+    pub name: String,
+    pub description: String,
+    /// What to type after it, such as `<name>`, if it takes something.
+    pub argument_hint: Option<String>,
+    /// Whether it's a skill: instructions the agent can also use by itself.
+    pub skill: bool,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    pub name: String,
+    pub description: String,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    pub status: McpStatus,
+    pub source: Source,
+    /// The server's tools, by the names it gives them.
+    pub tools: Vec<String>,
+}
+
+/// Where a command, skill, subagent or MCP server comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// The agent's own.
+    Builtin,
+    /// The user's, for every project.
+    User,
+    /// The project's.
+    Project,
+    /// A plugin's.
+    Plugin,
+    /// The user's account with the agent's maker, such as a connector.
+    Account,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpStatus {
+    Connected,
+    /// Still starting.
+    Pending,
+    /// The user has to sign in to it first.
+    NeedsSignIn,
+    Failed,
+    Disabled,
+}
+
+/// A summary of the conversation that replaced it, to free up context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compaction {
+    /// Whether the user asked for it, rather than the agent doing it when the context filled up.
+    pub manual: bool,
+    /// The context's size before and after, in tokens, when the agent says.
+    pub tokens_before: Option<u64>,
+    pub tokens_after: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

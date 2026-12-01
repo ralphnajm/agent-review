@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ar_agents::{ContextKind, Event, Protocol as _, ToolKind};
+use ar_agents::{Capabilities, ContextKind, Event, McpStatus, Protocol as _, Source, ToolKind};
 use ar_claude::Claude;
 use ar_claude::wire::Message;
 
@@ -93,4 +93,109 @@ fn an_unknown_model_ends_the_turn_with_its_error() {
         _ => None,
     });
     assert!(error.is_some_and(|error| error.contains("issue with the selected model")));
+}
+
+/// What the session offered, as it last said.
+fn capabilities(events: &[Event]) -> Capabilities {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::Capabilities(capabilities) => Some(capabilities.clone()),
+            _ => None,
+        })
+        .expect("the session says what it offers")
+}
+
+#[test]
+fn a_session_says_what_it_offers() {
+    let (events, _) = decode("reply");
+    let offers = capabilities(&events);
+    let command = |name: &str| offers.commands.iter().find(|command| command.name == name).cloned();
+    let greet = command("greet").expect("the project's command");
+    assert_eq!((greet.description.as_str(), greet.argument_hint.as_deref()), ("Greets someone", Some("<name>")));
+    assert_eq!((greet.source, greet.skill), (Source::Project, false));
+    let tidy = command("tidy").expect("the project's skill");
+    assert_eq!((tidy.source, tidy.skill), (Source::Project, true));
+    assert_eq!(tidy.description, "Tidies a text file's whitespace.");
+    assert_eq!(command("compact").map(|command| command.source), Some(Source::Builtin));
+    assert!(offers.subagents.iter().any(|agent| agent.name == "reviewer" && agent.description == "Reviews a change."));
+    let demo = offers.mcp_servers.iter().find(|server| server.name == "demo").expect("the project's MCP server");
+    assert_eq!(
+        (demo.status, demo.source, demo.tools.as_slice()),
+        (McpStatus::Connected, Source::Project, &["echo".to_owned()][..])
+    );
+    assert!(
+        offers
+            .mcp_servers
+            .iter()
+            .any(|server| server.status == McpStatus::NeedsSignIn && server.source == Source::Account)
+    );
+}
+
+#[test]
+fn thinking_comes_before_the_reply() {
+    let (events, _) = decode("thinking");
+    let thinking = events.iter().position(|event| *event == Event::ThinkingStarted).expect("thinking");
+    let text = events.iter().position(|event| *event == Event::TextStarted).expect("a reply");
+    assert!(thinking < text);
+    assert!(events.iter().any(|event| matches!(event, Event::ThinkingDelta(_))));
+}
+
+#[test]
+fn a_subagents_work_is_under_its_call() {
+    let (events, _) = decode("subagent");
+    let call = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolCall { id, name, .. } if name == "Agent" => Some(id.clone()),
+            _ => None,
+        })
+        .expect("the call that starts the subagent");
+    assert!(events.iter().any(|event| matches!(event,
+        Event::SubagentStarted { tool_call_id, subagent: Some(subagent), .. } if *tool_call_id == call && subagent == "general-purpose")));
+    let inner: Vec<&Event> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Subagent { tool_call_id, event } if *tool_call_id == call => Some(event.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert!(inner.iter().any(|event| matches!(event, Event::ToolCall { name, .. } if name == "Bash")), "{inner:?}");
+    assert!(inner.iter().any(|event| matches!(event, Event::ToolResult { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::SubagentProgress { tool_call_id, .. } if *tool_call_id == call))
+    );
+    assert!(events.contains(&Event::SubagentFinished { tool_call_id: call, error: None }));
+    // Only the session's own tool calls are top-level.
+    assert!(!events.iter().any(|event| matches!(event, Event::ToolCall { name, .. } if name == "Bash")));
+}
+
+#[test]
+fn compacting_reports_the_context_before_and_after() {
+    let (events, _) = decode("compact");
+    let compaction = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Compacted(compaction) => Some(compaction.clone()),
+            _ => None,
+        })
+        .expect("a compaction");
+    assert!(compaction.manual);
+    assert!(compaction.tokens_before.zip(compaction.tokens_after).is_some_and(|(before, after)| before > after));
+}
+
+#[test]
+fn mcp_tools_and_edits_are_tool_calls() {
+    let (events, _) = decode("mcp-edit");
+    let names: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCall { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(names.contains(&"mcp__demo__echo") && names.contains(&"Edit"), "{names:?}");
 }

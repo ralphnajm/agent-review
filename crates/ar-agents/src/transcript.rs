@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, ToolKind};
+use crate::{Capabilities, ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, ToolKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -83,6 +83,8 @@ pub struct Transcript {
     pub context: Option<ContextUsage>,
     /// The agent's plan for its work, as last set.
     pub plan: Vec<PlanStep>,
+    /// What the session offers, once the agent has said.
+    pub capabilities: Option<Capabilities>,
     /// Whether the agent began a block of text that has no item yet.
     text_started: bool,
 }
@@ -181,7 +183,19 @@ impl Transcript {
                 None
             }
             // The thread follows the move; the conversation doesn't change.
-            Event::WorkspaceChanged { .. } => None,
+            Event::Capabilities(capabilities) => {
+                self.capabilities = Some(capabilities);
+                None
+            }
+            // The thinking, compactions and subagents show once the thread view has a place for them.
+            Event::WorkspaceChanged { .. }
+            | Event::ThinkingStarted
+            | Event::ThinkingDelta(_)
+            | Event::Compacted(_)
+            | Event::SubagentStarted { .. }
+            | Event::SubagentProgress { .. }
+            | Event::SubagentFinished { .. }
+            | Event::Subagent { .. } => None,
             Event::Plan(plan) => {
                 self.plan = plan;
                 None
