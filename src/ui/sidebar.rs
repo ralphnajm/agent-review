@@ -10,6 +10,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use crate::clock::now;
+use crate::ui::board::Rail;
 use crate::ui::chat::activity_orb;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
@@ -101,6 +102,38 @@ impl WorkspaceView {
             })
             .collect::<Vec<_>>();
 
+        let rail = self.render_rail(cx).into_any_element();
+        let body = if self.board.rail == Rail::Tasks {
+            v_flex()
+                .id("task-views")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(self.render_task_views(cx))
+                .into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .pl_3()
+                        .pr_2()
+                        .justify_between()
+                        .child(div().text(Text::Sm, cx).text_color(theme.muted_foreground).child("Projects"))
+                        .child(
+                            Button::new("add-project")
+                                .icon(icon(IconName::FolderPlus, IconSize::Sm))
+                                .ghost()
+                                .small()
+                                .tooltip("Add project")
+                                .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
+                        ),
+                )
+                .child(v_flex().id("projects").flex_1().min_h_0().overflow_y_scroll().gap_0p5().children(projects))
+                .into_any_element()
+        };
         v_flex()
             .w(px(WIDTH))
             .flex_none()
@@ -112,22 +145,9 @@ impl WorkspaceView {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(
-                h_flex()
-                    .pl_3()
-                    .pr_2()
-                    .justify_between()
-                    .child(div().text(Text::Sm, cx).text_color(theme.muted_foreground).child("Projects"))
-                    .child(
-                        Button::new("add-project")
-                            .icon(icon(IconName::FolderPlus, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Add project")
-                            .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
-                    ),
-            )
-            .child(v_flex().id("projects").flex_1().min_h_0().overflow_y_scroll().gap_0p5().children(projects))
+            .child(rail)
+            .child(div().h_1())
+            .child(body)
     }
 
     /// The threads of `project`, newest first, with the open one marked.

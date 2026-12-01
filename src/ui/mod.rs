@@ -2,6 +2,7 @@
 
 mod assets;
 mod beam;
+mod board;
 mod chat;
 mod empty;
 pub(crate) mod files;
@@ -13,6 +14,7 @@ mod project_settings;
 mod setup;
 mod sidebar;
 mod sizes;
+mod task_detail;
 mod tasks;
 mod theme;
 mod title_bar;

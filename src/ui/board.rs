@@ -1,0 +1,765 @@
+//! The Tasks side of the app: the rail's switch between threads and tasks,
+//! the task views in the sidebar, and the board (or list) of tasks, with the
+//! selected task's detail beside it (`task_detail.rs`).
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+
+use super::workspace::WorkspaceView;
+use crate::clock::now;
+use crate::ui::assets::agent_icon;
+use crate::ui::icons::{IconName, icon};
+use crate::ui::orb::orb;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_orbs::{OrbSize, OrbState};
+use ar_store::threads::ThreadState;
+use ar_tasks::query::{AssigneeFilter, Filter};
+use ar_tasks::{Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, ThreadRef};
+
+/// The board's columns, in order; Cancelled shows only when asked for.
+const COLUMNS: [Status; 7] = [
+    Status::Backlog,
+    Status::ToDo,
+    Status::InProgress,
+    Status::InReview,
+    Status::Blocked,
+    Status::Done,
+    Status::Cancelled,
+];
+const COLUMN_WIDTH: f32 = 272.;
+/// Cards are raised surfaces (DESIGN.md).
+const CARD_RADIUS: f32 = 10.;
+
+/// What the left of the window shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Rail {
+    #[default]
+    Threads,
+    Tasks,
+}
+
+/// Which tasks the main area shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Scope {
+    /// What waits on the user.
+    #[default]
+    Waiting,
+    All,
+    Project(PathBuf),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Board,
+    List,
+}
+
+/// Whose tasks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Who {
+    #[default]
+    Anyone,
+    Me,
+    Agents,
+    Nobody,
+}
+
+/// The Tasks side's state.
+#[derive(Default)]
+pub struct Board {
+    pub rail: Rail,
+    pub scope: Scope,
+    pub layout: Layout,
+    pub who: Who,
+    pub show_cancelled: bool,
+    /// The task whose detail is open.
+    pub selected: Option<TaskId>,
+    /// A new task being named, in a column.
+    pub adding: Option<(Status, gpui::Entity<InputState>)>,
+    /// The detail's comment box, for the selected task.
+    pub comment: Option<gpui::Entity<InputState>>,
+    /// What went wrong with the last change.
+    pub error: Option<String>,
+}
+
+/// A card being dragged to another column.
+#[derive(Clone)]
+pub struct DraggedTask {
+    pub id: TaskId,
+    title: SharedString,
+}
+
+impl Render for DraggedTask {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .w(px(COLUMN_WIDTH - 24.))
+            .px_3()
+            .py_2p5()
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(theme.ring)
+            .bg(theme.popover)
+            .shadow_lg()
+            .text(Text::Sm, cx)
+            .child(self.title.clone())
+    }
+}
+
+/// A status's icon and color.
+pub fn status_icon(status: Status, cx: &App) -> (IconName, gpui::Hsla) {
+    let theme = cx.theme();
+    match status {
+        Status::Backlog => (IconName::CircleDashed, theme.muted_foreground),
+        Status::ToDo => (IconName::Circle, theme.muted_foreground),
+        Status::InProgress => (IconName::CircleDot, theme.primary),
+        Status::InReview => (IconName::Eye, theme.warning),
+        Status::Blocked => (IconName::OctagonPause, theme.danger),
+        Status::Done => (IconName::CircleCheck, theme.success),
+        Status::Cancelled => (IconName::CircleX, theme.muted_foreground),
+    }
+}
+
+/// A priority's icon, when it isn't normal.
+fn priority_icon(priority: Priority, cx: &App) -> Option<(IconName, gpui::Hsla)> {
+    let theme = cx.theme();
+    match priority {
+        Priority::Urgent => Some((IconName::TriangleAlert, theme.danger)),
+        Priority::High => Some((IconName::SignalHigh, theme.warning)),
+        Priority::Normal => None,
+        Priority::Low => Some((IconName::SignalLow, theme.muted_foreground)),
+    }
+}
+
+/// Who a task is for, as a mark: the agent's logo, a bot, or the user.
+pub fn assignee_mark(assignee: &Assignee) -> Option<AnyElement> {
+    match assignee {
+        Assignee::Unassigned => None,
+        Assignee::Operator => Some(icon(IconName::User, IconSize::Sm).into_any_element()),
+        Assignee::Bot { .. } => Some(icon(IconName::Bot, IconSize::Sm).into_any_element()),
+        Assignee::Agent { kind, .. } => Some(agent_icon(*kind).size(IconSize::Sm.px()).into_any_element()),
+    }
+}
+
+/// Who a task is for, in words.
+pub fn assignee_label(assignee: &Assignee) -> String {
+    match assignee {
+        Assignee::Unassigned => "Nobody".into(),
+        Assignee::Operator => "Me".into(),
+        Assignee::Bot { id } => id.clone(),
+        Assignee::Agent { kind, model, .. } => {
+            model.as_ref().map_or_else(|| kind.name().to_owned(), |model| format!("{} · {model}", kind.name()))
+        }
+    }
+}
+
+fn project_name(project: &Path) -> String {
+    project.file_name().map_or_else(|| project.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+impl WorkspaceView {
+    /// Whether `thread` needs the user: its agent failed or was cut off.
+    fn thread_needs_user(&self, thread: &ThreadRef, cx: &App) -> bool {
+        let state = self.runners.get(&thread.id).map_or_else(
+            || self.workspace.thread(&thread.project, &thread.id).map(|meta| meta.state),
+            |runner| Some(runner.read(cx).state()),
+        );
+        matches!(state, Some(ThreadState::Failed | ThreadState::Interrupted))
+    }
+
+    /// The tasks waiting on the user, for the rail's badge and its view.
+    pub(super) fn waiting_on_me(&self, cx: &App) -> Vec<TaskId> {
+        self.tasks
+            .tasks()
+            .waiting_on_operator(|thread| self.thread_needs_user(thread, cx))
+            .iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// The tasks the main area shows.
+    fn shown_tasks(&self, cx: &App) -> Vec<Task> {
+        let assignee = match self.board.who {
+            Who::Anyone | Who::Agents => None,
+            Who::Me => Some(AssigneeFilter::Operator),
+            Who::Nobody => Some(AssigneeFilter::Unassigned),
+        };
+        let project = match &self.board.scope {
+            Scope::Project(project) => Some(Some(project.clone())),
+            _ => None,
+        };
+        let filter = Filter { project, assignee, ..Filter::default() };
+        let waiting = (self.board.scope == Scope::Waiting).then(|| self.waiting_on_me(cx));
+        self.tasks
+            .tasks()
+            .on_board(&filter, now())
+            .into_iter()
+            .filter(|task| self.board.who != Who::Agents || matches!(task.assignee, Assignee::Agent { .. }))
+            .filter(|task| waiting.as_ref().is_none_or(|waiting| waiting.contains(&task.id)))
+            .cloned()
+            .collect()
+    }
+
+    /// Applies `op` for the user, keeping what went wrong to show.
+    pub(super) fn task_op(&mut self, op: Op, cx: &mut Context<Self>) -> Option<ar_tasks::Applied> {
+        match self.apply_task(&Role::Operator, op, cx) {
+            Ok(applied) => {
+                self.board.error = None;
+                Some(applied)
+            }
+            Err(err) => {
+                self.board.error = Some(err.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    pub(super) fn show_rail(&mut self, rail: Rail, cx: &mut Context<Self>) {
+        self.board.rail = rail;
+        if rail == Rail::Tasks {
+            self.project_settings = None;
+        }
+        cx.notify();
+    }
+
+    /// Opens task `id`'s detail beside the board.
+    pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        self.board.rail = Rail::Tasks;
+        self.board.selected = Some(id);
+        let comment = cx.new(|cx| InputState::new(window, cx).placeholder("Comment"));
+        cx.subscribe_in(&comment, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.add_comment(window, cx);
+            }
+        })
+        .detach();
+        self.board.comment = Some(comment);
+        cx.notify();
+    }
+
+    /// Moves a card to another column.
+    fn move_task(&mut self, id: TaskId, status: Status, cx: &mut Context<Self>) {
+        if self.tasks.tasks().get(id).is_some_and(|task| task.status == status) {
+            return;
+        }
+        // A task blocked by hand needs its reason; the board gives one.
+        let comment = (status == Status::Blocked).then(|| "Blocked from the board".to_owned());
+        self.task_op(Op::SetStatus { id, status, comment }, cx);
+    }
+
+    /// Opens the box for a new task's title atop `status`'s column.
+    fn open_adding(&mut self, status: Status, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.add_task(window, cx),
+            InputEvent::Blur
+                if this.board.adding.as_ref().is_some_and(|(_, input)| input.read(cx).value().trim().is_empty()) =>
+            {
+                this.board.adding = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.board.adding = Some((status, input));
+        cx.notify();
+    }
+
+    /// Makes the task named in the adding box, in its column, and opens it.
+    fn add_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((status, input)) = self.board.adding.take() else { return };
+        let title = input.read(cx).value().trim().to_owned();
+        if title.is_empty() {
+            cx.notify();
+            return;
+        }
+        let project = match &self.board.scope {
+            Scope::Project(project) => Some(project.clone()),
+            _ => self.workspace.active().map(Path::to_path_buf),
+        };
+        let assignee = if self.board.who == Who::Me { Assignee::Operator } else { Assignee::Unassigned };
+        let new = NewTask { title, project, assignee, ready: status != Status::Backlog, ..NewTask::default() };
+        let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
+        if !matches!(status, Status::Backlog | Status::ToDo) {
+            self.move_task(id, status, cx);
+        }
+        self.select_task(id, window, cx);
+    }
+
+    /// The rail's switch, atop the sidebar.
+    pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let waiting = self.waiting_on_me(cx).len();
+        let tab = |id: &'static str, glyph: IconName, label: &'static str, rail: Rail, cx: &mut Context<Self>| {
+            Button::new(id)
+                .icon(icon(glyph, IconSize::Sm))
+                .label(label)
+                .ghost()
+                .small()
+                .selected(self.board.rail == rail)
+                .on_click(cx.listener(move |this, _, _, cx| this.show_rail(rail, cx)))
+        };
+        h_flex()
+            .px_2()
+            .gap_1()
+            .child(tab("rail-threads", IconName::MessagesSquare, "Threads", Rail::Threads, cx))
+            .child(
+                h_flex()
+                    .relative()
+                    .child(tab("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, cx))
+                    .when(waiting > 0, |this| this.child(count_badge(waiting, cx))),
+            )
+    }
+
+    /// The task views, in the sidebar.
+    pub(super) fn render_task_views(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let waiting = self.waiting_on_me(cx).len();
+        let view = |id: SharedString,
+                    glyph: IconName,
+                    label: String,
+                    scope: Scope,
+                    count: Option<usize>,
+                    cx: &mut Context<Self>| {
+            let selected = self.board.scope == scope;
+            h_flex()
+                .id(id)
+                .mx_1()
+                .px_2()
+                .h_8()
+                .gap_2()
+                .rounded_md()
+                .cursor_pointer()
+                .when(selected, |this| this.bg(theme.sidebar_accent))
+                .hover(|style| style.bg(theme.sidebar_accent))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.board.scope = scope.clone();
+                    cx.notify();
+                }))
+                .child(icon(glyph, IconSize::Md).text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
+                        .child(SharedString::from(label)),
+                )
+                .children(count.filter(|count| *count > 0).map(|count| {
+                    div()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(count.to_string()))
+                }))
+                .into_any_element()
+        };
+        let mut rows = vec![
+            view("view-waiting".into(), IconName::Inbox, "Waiting on me".into(), Scope::Waiting, Some(waiting), cx),
+            view("view-all".into(), IconName::SquareKanban, "All tasks".into(), Scope::All, None, cx),
+        ];
+        let projects: Vec<PathBuf> = self.workspace.projects().to_vec();
+        let open = |project: &Path| {
+            self.tasks.tasks().all().filter(|task| task.is_open() && task.project.as_deref() == Some(project)).count()
+        };
+        let project_rows: Vec<AnyElement> = projects
+            .iter()
+            .enumerate()
+            .map(|(index, project)| {
+                let count = open(project);
+                view(
+                    format!("view-project-{index}").into(),
+                    IconName::Folder,
+                    project_name(project),
+                    Scope::Project(project.clone()),
+                    Some(count),
+                    cx,
+                )
+            })
+            .collect();
+        rows.push(div().h_3().into_any_element());
+        rows.push(div().px_3().text_color(theme.muted_foreground).child("Projects").into_any_element());
+        rows.extend(project_rows);
+        v_flex().gap_0p5().children(rows)
+    }
+
+    /// The Tasks side's part of the title bar: where you are, and how to look.
+    pub(super) fn render_tasks_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let title = match &self.board.scope {
+            Scope::Waiting => "Waiting on me".to_owned(),
+            Scope::All => "All tasks".to_owned(),
+            Scope::Project(project) => project_name(project),
+        };
+        let pill = |id: &'static str, label: &'static str, who: Who, cx: &mut Context<Self>| {
+            Button::new(id).label(label).ghost().small().selected(self.board.who == who).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.board.who = who;
+                    cx.notify();
+                },
+            ))
+        };
+        let layout = |id: &'static str, glyph: IconName, tip: &'static str, layout: Layout, cx: &mut Context<Self>| {
+            Button::new(id)
+                .icon(icon(glyph, IconSize::Md))
+                .ghost()
+                .small()
+                .tooltip(tip)
+                .selected(self.board.layout == layout)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.board.layout = layout;
+                    cx.notify();
+                }))
+        };
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pl_4()
+            .pr_2()
+            .gap_1()
+            .text(Text::Sm, cx)
+            .child(icon(IconName::SquareKanban, IconSize::Sm).text_color(theme.muted_foreground))
+            .child(div().ml_1().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
+            .child(div().flex_1())
+            .child(pill("who-anyone", "Everyone", Who::Anyone, cx))
+            .child(pill("who-me", "Me", Who::Me, cx))
+            .child(pill("who-agents", "Agents", Who::Agents, cx))
+            .child(pill("who-nobody", "Unassigned", Who::Nobody, cx))
+            .child(div().w_2())
+            .child(
+                Button::new("show-cancelled")
+                    .icon(icon(IconName::CircleX, IconSize::Md))
+                    .ghost()
+                    .small()
+                    .tooltip("Cancelled")
+                    .selected(self.board.show_cancelled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.board.show_cancelled = !this.board.show_cancelled;
+                        cx.notify();
+                    })),
+            )
+            .child(layout("layout-board", IconName::SquareKanban, "Board", Layout::Board, cx))
+            .child(layout("layout-list", IconName::List, "List", Layout::List, cx))
+            .into_any_element()
+    }
+
+    /// The board or the list, with the selected task's detail beside it.
+    pub(super) fn render_tasks_main(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tasks = self.shown_tasks(cx);
+        let body = match self.board.layout {
+            Layout::Board => self.render_board(&tasks, cx),
+            Layout::List => self.render_list(&tasks, cx),
+        };
+        let detail = self.board.selected.and_then(|id| self.render_task_detail(id, window, cx));
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(theme.background)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .when_some(self.board.error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .px_4()
+                                .pt_3()
+                                .text(Text::Sm, cx)
+                                .text_color(theme.danger)
+                                .child(SharedString::from(error)),
+                        )
+                    })
+                    .when(!self.tasks.is_writable(), |this| {
+                        this.child(
+                            div()
+                                .px_4()
+                                .pt_3()
+                                .text(Text::Sm, cx)
+                                .text_color(theme.muted_foreground)
+                                .child("Read only: another Agent Hub has the tasks open"),
+                        )
+                    })
+                    .child(body),
+            )
+            .children(detail)
+            .into_any_element()
+    }
+
+    fn render_board(&self, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
+        let columns: Vec<AnyElement> = COLUMNS
+            .into_iter()
+            .filter(|status| *status != Status::Cancelled || self.board.show_cancelled)
+            .map(|status| {
+                let cards: Vec<&Task> = tasks.iter().filter(|task| task.status == status).collect();
+                self.render_column(status, &cards, cx)
+            })
+            .collect();
+        div()
+            .id("board")
+            .flex_1()
+            .min_h_0()
+            .overflow_x_scrollbar()
+            .child(h_flex().items_start().h_full().p_4().gap_3().children(columns))
+            .into_any_element()
+    }
+
+    fn render_column(&self, status: Status, cards: &[&Task], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (glyph, color) = status_icon(status, cx);
+        let adding = self.board.adding.as_ref().filter(|(at, _)| *at == status).map(|(_, input)| input.clone());
+        v_flex()
+            .id(SharedString::from(format!("column-{}", status.label())))
+            .w(px(COLUMN_WIDTH))
+            .flex_none()
+            .h_full()
+            .gap_2()
+            .p_1p5()
+            .rounded(px(CARD_RADIUS + 2.))
+            .drag_over::<DraggedTask>(|style, _, _, cx| style.bg(cx.theme().secondary.opacity(0.6)))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| this.move_task(dragged.id, status, cx)))
+            .child(
+                h_flex()
+                    .px_1p5()
+                    .h_8()
+                    .gap_2()
+                    .text(Text::Sm, cx)
+                    .child(icon(glyph, IconSize::Sm).text_color(color))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(status.label()))
+                    .child(
+                        div()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(cards.len().to_string())),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(SharedString::from(format!("add-{}", status.label())))
+                            .icon(icon(IconName::Plus, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .tooltip("New task")
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_adding(status, window, cx))),
+                    ),
+            )
+            .children(adding.map(|input| div().child(Input::new(&input))))
+            .child(
+                v_flex()
+                    .id(SharedString::from(format!("cards-{}", status.label())))
+                    .flex_1()
+                    .min_h_0()
+                    .gap_2()
+                    .overflow_y_scrollbar()
+                    .children(cards.iter().map(|task| self.render_card(task, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_card(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = task.id;
+        let selected = self.board.selected == Some(id);
+        let (done, total) = self.tasks.tasks().progress(id);
+        let running = task
+            .threads
+            .executing
+            .as_ref()
+            .and_then(|thread| self.runners.get(&thread.id))
+            .is_some_and(|runner| runner.read(cx).is_busy());
+        let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
+        v_flex()
+            .id(SharedString::from(format!("card-{id}")))
+            .gap_1p5()
+            .px_3()
+            .py_2p5()
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(if selected { theme.ring } else { theme.border })
+            .bg(theme.secondary.opacity(0.55))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.secondary))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
+            .text(Text::Sm, cx)
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(SharedString::from(task.title.clone())))
+                    .when(running, |this| {
+                        this.child(
+                            orb(SharedString::from(format!("card-orb-{id}")), OrbState::Working, OrbSize::Small)
+                                .tint(theme.primary),
+                        )
+                    })
+                    .children(
+                        assignee_mark(&task.assignee)
+                            .map(|mark| div().flex_none().text_color(theme.muted_foreground).child(mark)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(id.to_string()))
+                    .children(
+                        priority_icon(task.priority, cx)
+                            .map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
+                    )
+                    .when(!task.blocked_by.is_empty(), |this| {
+                        this.child(icon(IconName::OctagonPause, IconSize::Sm).text_color(theme.danger))
+                    })
+                    .when(total > 0, |this| {
+                        this.child(
+                            h_flex()
+                                .gap_1()
+                                .child(icon(IconName::ListChecks, IconSize::Sm))
+                                .child(SharedString::from(format!("{done}/{total}"))),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .children(
+                        task.project
+                            .as_deref()
+                            .map(|project| div().truncate().child(SharedString::from(project_name(project)))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_list(&self, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let groups: Vec<AnyElement> = COLUMNS
+            .into_iter()
+            .filter(|status| *status != Status::Cancelled || self.board.show_cancelled)
+            .filter_map(|status| {
+                let rows: Vec<&Task> = tasks.iter().filter(|task| task.status == status).collect();
+                if rows.is_empty() {
+                    return None;
+                }
+                let (glyph, color) = status_icon(status, cx);
+                Some(
+                    v_flex()
+                        .child(
+                            h_flex()
+                                .px_3()
+                                .h_8()
+                                .gap_2()
+                                .child(icon(glyph, IconSize::Sm).text_color(color))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(status.label()))
+                                .child(
+                                    div()
+                                        .text(Text::Xs, cx)
+                                        .text_color(theme.muted_foreground)
+                                        .child(SharedString::from(rows.len().to_string())),
+                                ),
+                        )
+                        .children(rows.into_iter().map(|task| self.render_list_row(task, cx)))
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        let empty = groups.is_empty();
+        div()
+            .id("task-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .p_4()
+                    .gap_4()
+                    .text(Text::Sm, cx)
+                    .when(empty, |this| this.child(div().p_3().text_color(theme.muted_foreground).child("No tasks")))
+                    .children(groups),
+            )
+            .into_any_element()
+    }
+
+    fn render_list_row(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = task.id;
+        let selected = self.board.selected == Some(id);
+        h_flex()
+            .id(SharedString::from(format!("row-{id}")))
+            .px_3()
+            .h_9()
+            .gap_3()
+            .rounded_md()
+            .cursor_pointer()
+            .when(selected, |this| this.bg(theme.secondary))
+            .hover(|style| style.bg(theme.secondary.opacity(0.6)))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
+            .child(
+                div()
+                    .w(px(44.))
+                    .flex_none()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(id.to_string())),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(task.title.clone())))
+            .child(
+                h_flex()
+                    .w(px(180.))
+                    .flex_none()
+                    .gap_1p5()
+                    .text_color(theme.muted_foreground)
+                    .children(assignee_mark(&task.assignee))
+                    .child(div().truncate().child(SharedString::from(assignee_label(&task.assignee)))),
+            )
+            .child(
+                div()
+                    .w(px(120.))
+                    .flex_none()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(task.project.as_deref().map_or_default(project_name))),
+            )
+            .child(div().w(px(20.)).flex_none().children(
+                priority_icon(task.priority, cx).map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
+            ))
+            .child(
+                div()
+                    .w(px(56.))
+                    .flex_none()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
+            )
+            .into_any_element()
+    }
+}
+
+/// A small count over the corner of a button.
+fn count_badge(count: usize, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .absolute()
+        .top(px(-4.))
+        .right(px(-4.))
+        .min_w(px(16.))
+        .h(px(16.))
+        .px_1()
+        .rounded_full()
+        .bg(theme.primary)
+        .text_color(theme.primary_foreground)
+        .text(Text::Xs, cx)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(SharedString::from(count.to_string()))
+}

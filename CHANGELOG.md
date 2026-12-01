@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- Tasks: switch the sidebar between Threads and Tasks (with a count of what waits on you). Tasks show as a board, Backlog to Done, where dragging a card moves it, or as a list; by view (waiting on you, all, each project) and by assignee. + atop a column adds a task by its title. A task opens beside the board with its fields, purpose, subtasks, blockers, threads, outcome and activity, a comment box, and the action that moves it on: Start (in a new thread of its agent), Done, or Approve.
 - On Windows, the agents' tools reach Agent Hub through a named pipe, so showing files, the plan and the tasks work there as on Linux and macOS.
 - Agents get Agent Hub's task tools: they read the project's tasks, keep their own task's status true, comment, make subtasks of their task (or file what they notice for you to triage), and complete their task with a summary of the outcome, which puts it in review for you.
 - A thread marked done that worked in a worktree of its own offers to remove it (the folder with an ×, in its header) once nothing in it would be lost: its changes committed, and merged into the main branch or pushed. Its branch stays, and the thread goes back to the project's folder.

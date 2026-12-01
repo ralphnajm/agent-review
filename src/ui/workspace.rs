@@ -17,6 +17,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use crate::agents;
 use crate::clock::now_millis;
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
+use crate::ui::board::{Board, Rail};
 use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
@@ -96,6 +97,8 @@ pub struct WorkspaceView {
     subscriptions: HashMap<String, Vec<Subscription>>,
     /// A project's settings, shown instead of its thread while open.
     pub(super) project_settings: Option<Entity<ProjectSettingsView>>,
+    /// The Tasks side: the board, its views and the open task.
+    pub(super) board: Board,
 }
 
 impl WorkspaceView {
@@ -130,6 +133,7 @@ impl WorkspaceView {
             app_socket: None,
             subscriptions: HashMap::new(),
             project_settings: None,
+            board: Board::default(),
         };
         this.ask_models(cx);
         this.listen(cx);
@@ -587,11 +591,13 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let settings = self.shown_settings(cx);
-        let chat = if settings.is_some() { None } else { self.active_chat().cloned() };
+        let tasks = self.board.rail == Rail::Tasks;
+        let settings = if tasks { None } else { self.shown_settings(cx) };
+        let chat = if settings.is_some() || tasks { None } else { self.active_chat().cloned() };
         let header = match &settings {
+            _ if tasks => Some(self.render_tasks_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
             None => chat.as_ref().map(|chat| chat.update(cx, |chat, cx| chat.render_header(cx))),
         };
@@ -600,6 +606,7 @@ impl Render for WorkspaceView {
             .children(header);
 
         let main = match (settings, chat) {
+            _ if tasks => self.render_tasks_main(window, cx),
             (Some(settings), _) => div().flex_1().min_w_0().h_full().child(settings).into_any_element(),
             (None, Some(chat)) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
             (None, None) => v_flex()
