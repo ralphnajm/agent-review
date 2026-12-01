@@ -1,6 +1,7 @@
 //! A tool call's card, with the permission prompt when it waits for the user.
 
 use super::items::activity_orb;
+use super::links::{self, linked_text};
 use super::{ChatView, TOOL_RADIUS};
 use std::path::Path;
 
@@ -64,7 +65,7 @@ pub(super) fn render_tool(
                         .truncate()
                         .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground)
-                        .child(SharedString::from(relative_paths(&tool.summary, cwd))),
+                        .child(summary(tool, index, cwd, cx, view)),
                 ),
         )
         .when(asking, |this| {
@@ -82,4 +83,15 @@ pub(super) fn render_tool(
         })
         // The beam draws the eye to a call waiting for the user.
         .child(beam(("tool-beam", index), px(TOOL_RADIUS), asking))
+}
+
+/// What a tool call is about, its files as links.
+fn summary(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
+    let text = relative_paths(&tool.summary, cwd);
+    let folder = view.read(cx).folder.read(cx);
+    let found = links::find(&text, folder.path(), |path| folder.has_file(path));
+    if found.is_empty() {
+        return SharedString::from(text).into_any_element();
+    }
+    linked_text(("tool-summary", index), &text, found, view, cx).into_any_element()
 }

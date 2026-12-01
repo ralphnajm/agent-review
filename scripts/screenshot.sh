@@ -18,6 +18,7 @@
 #
 #   AR_TEST_MESSAGE=text   a new thread's message starts as text (debug builds)
 #   AR_TEST_CHIPS=1        ... with its @path words as chips
+#   AR_TEST_THREAD=id      the project's thread id opens (debug builds)
 #
 # Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
 # ImageMagick's import.

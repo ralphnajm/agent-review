@@ -1,5 +1,6 @@
 //! The conversation's items: messages, notices, errors, and what the agent is doing.
 
+use super::links::{self, link_markdown, linked_text, parse_url};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use std::path::Path;
@@ -16,6 +17,16 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::ToolKind;
 use ar_agents::transcript::{Activity, Item};
 use ar_orbs::{OrbSize, OrbState};
+
+/// A message of the user's, its references to files as links.
+fn user_text(text: &str, index: usize, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
+    let folder = view.read(cx).folder.read(cx);
+    let found = links::find(text, folder.path(), |path| folder.has_file(path));
+    if found.is_empty() {
+        return SharedString::from(text.to_owned()).into_any_element();
+    }
+    linked_text(("user-text", index), text, found, view, cx).into_any_element()
+}
 
 pub(super) fn render_item(
     item: &Item,
@@ -59,13 +70,23 @@ pub(super) fn render_item(
                                 .rounded_lg()
                                 .bg(theme.secondary)
                                 .text_color(theme.secondary_foreground)
-                                .child(SharedString::from(text.clone())),
+                                .child(user_text(text, index, cx, view)),
                         )
                     }),
             )
             .into_any_element(),
         Item::Agent { text } => {
-            row.child(TextView::markdown(("agent", index), SharedString::from(text.clone()))).into_any_element()
+            let folder = view.read(cx).folder.read(cx);
+            let text = link_markdown(text, folder.path(), |path| folder.has_file(path));
+            let view = view.clone();
+            let markdown =
+                TextView::markdown(("agent", index), SharedString::from(text)).on_link_click(move |url, _, _, cx| {
+                    match parse_url(url) {
+                        Some((path, line)) => view.update(cx, |this, cx| this.reveal(path, line, cx)),
+                        None => cx.open_url(url),
+                    }
+                });
+            row.child(markdown).into_any_element()
         }
         Item::Tool(tool) => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
         Item::Notice { text } => row

@@ -12,6 +12,7 @@ your agents in. It runs on GPUI, the UI framework of the Zed editor, instead of 
 and Windows.
 
 ### Added
+- Paths to the workspace's files in the conversation are links: in the agent's replies (`src/main.rs:12`, `src/main.rs#L12`, in code spans too, not in code blocks), in your messages and in what each tool call is about. Click one to open the file in the file viewer at that line.
 - Type **@** in the message box to pick a file or folder of the thread's workspace by a few letters of its path: the picker lists files, then folders, the letters that matched marked, and before you type it offers the files that changed. Up and Down move, Enter or Tab picks, Escape closes it. The pick becomes a chip in your message, and the agent gets it as `@path`; click a file's chip to open it in the file viewer.
 - A new thread can work in a git worktree of its own: turn on Worktree in the message box before the first message. The agent makes the worktree and its branch, the thread moves there, and it goes back there when resumed. Claude Code's worktree folder is kept out of the project's git status, in the repository's local excludes.
 

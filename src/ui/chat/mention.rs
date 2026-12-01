@@ -211,7 +211,7 @@ impl ChatView {
     }
 
     /// Searches again once the workspace's files have been read, if the picker waited for them.
-    pub(super) fn folder_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn files_read(&mut self, cx: &mut Context<Self>) {
         if self.mention.as_ref().is_some_and(|mention| mention.loading) {
             self.search_mention(cx);
         }

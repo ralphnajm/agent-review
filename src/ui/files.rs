@@ -5,7 +5,7 @@
 //! in it) and refreshes when files change; each thread has its own
 //! [`FilesPanel`], so what it shows stays with the thread.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,6 +37,8 @@ pub struct Folder {
     /// Every file and folder, for finding them by name; read when first
     /// asked for, and again after files change.
     index: Option<Arc<[Entry]>>,
+    /// The files of the index, for telling whether a path names one.
+    files: HashSet<String>,
     index_stale: bool,
     indexing: bool,
     _watch: Option<WatchHandle>,
@@ -66,6 +68,7 @@ impl Folder {
             refreshing: false,
             again: false,
             index: None,
+            files: HashSet::new(),
             index_stale: false,
             indexing: false,
             _watch: watch,
@@ -122,7 +125,10 @@ impl Folder {
                 let _ = this.update(cx, |this, cx| {
                     this.indexing = false;
                     match index {
-                        Ok(index) => this.index = Some(index.into()),
+                        Ok(index) => {
+                            this.files = index.iter().filter(|entry| !entry.is_dir).map(|e| e.path.clone()).collect();
+                            this.index = Some(index.into());
+                        }
                         Err(err) => {
                             tracing::warn!("Couldn't list the files of {}: {err:#}", this.info.folder.display());
                         }
@@ -133,6 +139,12 @@ impl Folder {
             .detach();
         }
         self.index.clone()
+    }
+
+    /// Whether `path`, relative to the folder, is one of its files, as last
+    /// read by [`Self::index`]; `false` before that.
+    pub fn has_file(&self, path: &str) -> bool {
+        self.files.contains(path)
     }
 }
 

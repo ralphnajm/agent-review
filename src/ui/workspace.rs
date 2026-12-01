@@ -91,6 +91,11 @@ impl WorkspaceView {
         this.listen(cx);
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
             this.show_project(&active, window, cx);
+            // A test hook for screenshots, which can't click: open the thread `AR_TEST_THREAD`.
+            #[cfg(debug_assertions)]
+            if let Ok(id) = std::env::var("AR_TEST_THREAD") {
+                this.open_thread(&active, &id, window, cx);
+            }
         }
         this.save_settings();
         this

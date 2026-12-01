@@ -8,6 +8,7 @@ pub mod files;
 pub mod fuzzy;
 pub mod git;
 pub mod hash;
+pub mod links;
 pub mod review;
 pub mod split;
 pub mod watcher;

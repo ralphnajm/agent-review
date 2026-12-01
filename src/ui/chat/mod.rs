@@ -5,6 +5,7 @@
 mod composer;
 mod header;
 mod items;
+mod links;
 mod mention;
 mod picker;
 mod tool;
@@ -172,6 +173,8 @@ impl ChatView {
             cx.defer_in(window, move |this, window, cx| this.test_message(&message, window, cx));
         }
         let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cx));
+        // The workspace's files, for links to them and the `@` picker.
+        folder.update(cx, Folder::index);
         let folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
         // Redraw when the models arrive, for the model picker.
         let mut subscriptions = subscriptions;
@@ -327,6 +330,15 @@ impl ChatView {
         self.panel.update(cx, |panel, cx| panel.set_folder(folder.clone(), cx));
         self.folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
         self.folder = folder;
+        self.folder_changed(cx);
+        cx.notify();
+    }
+
+    /// The workspace changed: its files are read again when they changed,
+    /// for links to them and the `@` picker.
+    fn folder_changed(&mut self, cx: &mut Context<Self>) {
+        self.folder.update(cx, Folder::index);
+        self.files_read(cx);
         cx.notify();
     }
 
