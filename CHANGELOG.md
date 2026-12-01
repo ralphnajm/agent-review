@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- On Windows, the agents' tools reach Agent Hub through a named pipe, so showing files, the plan and the tasks work there as on Linux and macOS.
 - Agents get Agent Hub's task tools: they read the project's tasks, keep their own task's status true, comment, make subtasks of their task (or file what they notice for you to triage), and complete their task with a summary of the outcome, which puts it in review for you.
 - A thread marked done that worked in a worktree of its own offers to remove it (the folder with an ×, in its header) once nothing in it would be lost: its changes committed, and merged into the main branch or pushed. Its branch stays, and the thread goes back to the project's folder.
 - When the agent asks to run a tool, **Always allow** (when the agent suggests a rule, such as the command's prefix) allows it and, from then on, what the rule covers in that project, in every thread, without asking again.

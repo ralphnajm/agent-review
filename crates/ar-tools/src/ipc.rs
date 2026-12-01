@@ -1,10 +1,12 @@
 //! How the agents' tool server reaches the running app: a local socket the
-//! app listens on, one JSON request and one JSON answer per connection.
+//! app listens on (a Unix socket, or a named pipe on Windows), one JSON
+//! request and one JSON answer per connection.
 //!
-//! The tool server asks which folder a thread works in now, and asks the app
-//! to show a file to the user. Unix sockets only; elsewhere the tool server
-//! does without the app.
+//! The tool server asks which folder a thread works in now, asks the app to
+//! show a file to the user or set the plan, and passes on the task tools'
+//! calls, which only the app can answer.
 
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -40,8 +42,12 @@ pub enum Response {
     },
 }
 
-/// Where this app process listens.
+/// Where this app process listens: a socket in the runtime folder, or on
+/// Windows a named pipe.
 pub fn socket_path() -> PathBuf {
+    if cfg!(windows) {
+        return PathBuf::from(format!(r"\\.\pipe\agent-hub-{}", std::process::id()));
+    }
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -59,14 +65,49 @@ pub struct Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // A named pipe goes with the process; a socket file stays unless removed.
+        if cfg!(unix) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
+
+/// Answers one connection: reads its request, hands it to the app through
+/// `sender`, and writes back the app's answer.
+fn answer<S: Read + Write>(stream: S, sender: &async_channel::Sender<Incoming>) {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let response = match serde_json::from_str::<Request>(&line) {
+        Ok(request) => {
+            let (answer, answered) = async_channel::bounded(1);
+            if sender.send_blocking((request, answer)).is_err() {
+                return;
+            }
+            answered.recv_blocking().unwrap_or(Response::Error { message: "The app didn't answer".into() })
+        }
+        Err(err) => Response::Error { message: format!("Bad request: {err}") },
+    };
+    let _ = writeln!(reader.get_mut(), "{}", serde_json::to_string(&response).unwrap_or_default());
+}
+
+/// Sends `request` over `stream` and reads the answer.
+fn exchange<S: Read + Write>(mut stream: S, request: &Request) -> Result<Response> {
+    writeln!(stream, "{}", serde_json::to_string(request)?)?;
+    stream.flush()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    Ok(serde_json::from_str(&line)?)
+}
+
+/// How long the tool server waits for the app's answer.
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Starts listening on `path`; requests arrive on the returned channel.
 #[cfg(unix)]
 pub fn listen(path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming>)> {
-    use std::io::{BufRead as _, BufReader, Write as _};
     use std::os::unix::net::UnixListener;
 
     let _ = std::fs::remove_file(path);
@@ -74,62 +115,74 @@ pub fn listen(path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming
     let (sender, receiver) = async_channel::unbounded::<Incoming>();
     std::thread::Builder::new().name("app-socket".into()).spawn(move || {
         for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
+            let Ok(stream) = stream else { continue };
             let sender = sender.clone();
-            std::thread::spawn(move || {
-                let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).is_err() {
-                    return;
-                }
-                let response = match serde_json::from_str::<Request>(&line) {
-                    Ok(request) => {
-                        let (answer, answered) = async_channel::bounded(1);
-                        if sender.send_blocking((request, answer)).is_err() {
-                            return;
-                        }
-                        answered.recv_blocking().unwrap_or(Response::Error { message: "The app didn't answer".into() })
-                    }
-                    Err(err) => Response::Error { message: format!("Bad request: {err}") },
-                };
-                let _ = writeln!(stream, "{}", serde_json::to_string(&response).unwrap_or_default());
-            });
+            std::thread::spawn(move || answer(stream, &sender));
         }
     })?;
     Ok((Listener { path: path.to_path_buf() }, receiver))
 }
 
-#[cfg(not(unix))]
+/// Starts listening on the named pipe `path`; requests arrive on the returned channel.
+#[cfg(windows)]
+pub fn listen(path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming>)> {
+    use interprocess::local_socket::prelude::*;
+    use interprocess::local_socket::{GenericFilePath, ListenerOptions};
+
+    let name = path.as_os_str().to_fs_name::<GenericFilePath>()?;
+    let listener = ListenerOptions::new().name(name).create_sync()?;
+    let (sender, receiver) = async_channel::unbounded::<Incoming>();
+    std::thread::Builder::new().name("app-pipe".into()).spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let sender = sender.clone();
+            std::thread::spawn(move || answer(stream, &sender));
+        }
+    })?;
+    Ok((Listener { path: path.to_path_buf() }, receiver))
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn listen(_path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming>)> {
-    anyhow::bail!("Showing files to the user from the agent's tools needs Unix sockets")
+    anyhow::bail!("The agents' tools can't reach the app on this system")
 }
 
 /// Asks the app listening on `path`.
 #[cfg(unix)]
 pub fn ask(path: &Path, request: &Request) -> Result<Response> {
-    use std::io::{BufRead as _, BufReader, Write as _};
-    use std::os::unix::net::UnixStream;
-
-    let mut stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-    writeln!(stream, "{}", serde_json::to_string(request)?)?;
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line)?;
-    Ok(serde_json::from_str(&line)?)
+    let stream = std::os::unix::net::UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    exchange(stream, request)
 }
 
-#[cfg(not(unix))]
+/// Asks the app listening on the named pipe `path`.
+#[cfg(windows)]
+pub fn ask(path: &Path, request: &Request) -> Result<Response> {
+    use interprocess::local_socket::GenericFilePath;
+    use interprocess::local_socket::prelude::*;
+
+    let stream = LocalSocketStream::connect(path.as_os_str().to_fs_name::<GenericFilePath>()?)?;
+    stream.set_recv_timeout(Some(TIMEOUT))?;
+    exchange(stream, request)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn ask(_path: &Path, _request: &Request) -> Result<Response> {
     anyhow::bail!("The app can't be reached on this system")
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn asks_and_answers_over_the_socket() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("app.sock");
+        let path = if cfg!(windows) {
+            PathBuf::from(format!(r"\\.\pipe\agent-hub-test-{}", std::process::id()))
+        } else {
+            dir.path().join("app.sock")
+        };
         let (listener, requests) = listen(&path).unwrap();
         std::thread::spawn(move || {
             while let Ok((request, answer)) = requests.recv_blocking() {
@@ -147,8 +200,13 @@ mod tests {
         assert_eq!(workspace, Response::Workspace { folder: "/w/t1".into() });
         let reveal = Request::Reveal { thread: "t1".into(), path: "a.rs".into(), line: Some(3) };
         assert_eq!(ask(&path, &reveal).unwrap(), Response::Done);
+        let task = Request::Task { thread: "t1".into(), tool: "task_get".into(), arguments: serde_json::json!({}) };
+        assert_eq!(ask(&path, &task).unwrap(), Response::Text { text: "task_get".into() });
         drop(listener);
-        assert!(!path.exists());
-        assert!(ask(&path, &reveal).is_err());
+        // A socket goes with its listener; a named pipe with the process.
+        if cfg!(unix) {
+            assert!(!path.exists());
+            assert!(ask(&path, &reveal).is_err());
+        }
     }
 }
