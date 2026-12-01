@@ -599,7 +599,11 @@ impl Render for WorkspaceView {
         let header = match &settings {
             _ if tasks => Some(self.render_tasks_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
-            None => chat.as_ref().map(|chat| chat.update(cx, |chat, cx| chat.render_header(cx))),
+            None => chat.as_ref().map(|chat| {
+                let runner = chat.read(cx).runner().clone();
+                let task = self.render_task_chip(&runner, cx);
+                chat.update(cx, |chat, cx| chat.render_header(task, cx))
+            }),
         };
         let title_bar = TitleBar::new()
             .child(title_bar::leading(px(sidebar::WIDTH), cx).child(title_bar::brand(cx)))

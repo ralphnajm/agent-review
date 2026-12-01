@@ -744,6 +744,71 @@ impl WorkspaceView {
     }
 }
 
+impl WorkspaceView {
+    /// The task `thread` works on: the one it executes, else the first it's attached to;
+    /// and how many more it's attached to.
+    pub(super) fn thread_task(&self, thread: &ThreadRef) -> Option<(Task, usize)> {
+        let tasks = self.tasks.tasks();
+        let attached: Vec<Task> = tasks.attached_to(thread).cloned().collect();
+        match tasks.executed_by(thread) {
+            Some(task) => Some((task.clone(), attached.iter().filter(|other| other.id != task.id).count())),
+            None => attached.first().map(|task| (task.clone(), attached.len() - 1)),
+        }
+    }
+
+    /// The chip of the task the thread of `runner` works on, for its header:
+    /// the task's status and "t42 Title"; a click opens the task.
+    pub(super) fn render_task_chip(
+        &self,
+        runner: &gpui::Entity<crate::runner::ThreadRunner>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let thread = {
+            let runner = runner.read(cx);
+            ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
+        };
+        let (task, more) = self.thread_task(&thread)?;
+        let theme = cx.theme().clone();
+        let (glyph, color) = status_icon(task.status, cx);
+        let id = task.id;
+        Some(
+            h_flex()
+                .id("task-chip")
+                .flex_none()
+                .max_w(px(240.))
+                .gap_1p5()
+                .px_2()
+                .h_7()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.secondary))
+                .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
+                .child(icon(glyph, IconSize::Sm).text_color(color))
+                .child(div().text(Text::Xs, cx).child(SharedString::from(id.to_string())))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.foreground)
+                        .child(SharedString::from(task.title.clone())),
+                )
+                .when(more > 0, |this| {
+                    this.child(div().text(Text::Xs, cx).child(SharedString::from(format!("+{more}"))))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The status icon of the task `thread` works on, for its row in the sidebar.
+    pub(super) fn thread_task_icon(&self, thread: &ThreadRef, cx: &App) -> Option<AnyElement> {
+        let (task, _) = self.thread_task(thread)?;
+        let (glyph, color) = status_icon(task.status, cx);
+        Some(icon(glyph, IconSize::Sm).text_color(color).flex_none().into_any_element())
+    }
+}
+
 /// A small count over the corner of a button.
 fn count_badge(count: usize, cx: &App) -> impl IntoElement {
     let theme = cx.theme();

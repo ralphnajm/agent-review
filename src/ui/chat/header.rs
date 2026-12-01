@@ -22,7 +22,8 @@ impl ChatView {
     /// The thread's workspace and branch, and the file viewer's toggle.
     /// The thread's part of the window's top bar: its title, where it works,
     /// its agent and model, and its actions.
-    pub fn render_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// `task` is the chip of the thread's task, if it has one.
+    pub fn render_header(&self, task: Option<gpui::AnyElement>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let folder = self.folder.read(cx);
         let info = folder.info.clone();
@@ -61,6 +62,7 @@ impl ChatView {
             .child(
                 div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title),
             )
+            .children(task)
             .child(
                 // Where it works gives way before the actions on the right.
                 h_flex()

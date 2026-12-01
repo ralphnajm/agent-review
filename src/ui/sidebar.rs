@@ -244,6 +244,8 @@ impl WorkspaceView {
             ThreadState::Failed => Some(icon(IconName::CircleX, IconSize::Sm).text_color(theme.danger)),
             _ => None,
         };
+        let task_icon =
+            self.thread_task_icon(&ar_tasks::ThreadRef { project: project.clone(), id: thread.id.clone() }, cx);
         let progress = (!plan.is_empty() && state != ThreadState::Done).then(|| {
             let done = plan.iter().filter(|step| step.status == StepStatus::Done).count();
             format!("{done}/{}", plan.len())
@@ -263,6 +265,7 @@ impl WorkspaceView {
             .hover(|style| style.bg(theme.sidebar_accent))
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open_project, &open_id, window, cx)))
             .children(marker)
+            .children(task_icon)
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(thread.title.clone())))
             .when_some(branch, |this, branch| {
                 this.child(
