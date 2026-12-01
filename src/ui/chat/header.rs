@@ -9,12 +9,14 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
 
+use crate::runner::ThreadRunner;
 use crate::ui::NewThread;
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::OrbSize;
+use ar_repo::worktree::Landed;
 
 impl ChatView {
     /// The thread's workspace and branch, and the file viewer's toggle.
@@ -29,6 +31,11 @@ impl ChatView {
             info.worktree_of.as_ref().and_then(|main| main.file_name()).map(|name| name.to_string_lossy().into_owned());
         let thread = self.thread(cx);
         let (done, started, busy) = (thread.is_done(), !thread.transcript.items.is_empty(), thread.transcript.busy);
+        // A done thread's worktree goes once nothing in it would be lost.
+        let landed = thread.removable_worktree().map(|landed| match landed {
+            Landed::Merged(base) => format!("Remove worktree (merged into {base})"),
+            Landed::Pushed => "Remove worktree (pushed)".to_owned(),
+        });
         let title: SharedString = thread.meta(cx).map_or_else(|| "New thread".into(), |meta| meta.title.into());
         // The agent, or its orb while it works, and the model.
         let agent = thread.agent_kind().map(|kind| {
@@ -55,20 +62,23 @@ impl ChatView {
                 div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title),
             )
             .child(
+                // Where it works gives way before the actions on the right.
                 h_flex()
-                    .flex_none()
+                    .min_w_0()
                     .gap_1p5()
-                    .child(icon(IconName::Folder, IconSize::Sm))
-                    .child(SharedString::from(info.name()))
-                    .when_some(worktree_of, |this, main| this.child(SharedString::from(format!("worktree of {main}")))),
+                    .child(icon(IconName::Folder, IconSize::Sm).flex_none())
+                    .child(div().min_w_0().truncate().child(SharedString::from(info.name())))
+                    .when_some(worktree_of, |this, main| {
+                        this.child(div().flex_none().child(SharedString::from(format!("worktree of {main}"))))
+                    }),
             )
             .when_some(info.branch.clone(), |this, branch| {
                 this.child(
                     h_flex()
-                        .flex_none()
+                        .min_w_0()
                         .gap_1p5()
-                        .child(icon(IconName::GitBranch, IconSize::Sm))
-                        .child(SharedString::from(branch)),
+                        .child(icon(IconName::GitBranch, IconSize::Sm).flex_none())
+                        .child(div().min_w_0().truncate().child(SharedString::from(branch))),
                 )
             })
             .child(div().flex_1())
@@ -76,9 +86,20 @@ impl ChatView {
             .when(done, |this| {
                 this.child(
                     h_flex()
+                        .flex_none()
                         .gap_1()
                         .child(icon(IconName::Archive, IconSize::Sm))
                         .child("Done. A new message reopens it."),
+                )
+            })
+            .when_some(landed, |this, tooltip| {
+                this.child(
+                    Button::new("remove-worktree")
+                        .icon(icon(IconName::FolderX, IconSize::Md))
+                        .ghost()
+                        .small()
+                        .tooltip(tooltip)
+                        .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::remove_worktree))),
                 )
             })
             .when(!done && started && !busy, |this| {

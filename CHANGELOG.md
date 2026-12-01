@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- A thread marked done that worked in a worktree of its own offers to remove it (the folder with an ×, in its header) once nothing in it would be lost: its changes committed, and merged into the main branch or pushed. Its branch stays, and the thread goes back to the project's folder.
 - When the agent asks to run a tool, **Always allow** (when the agent suggests a rule, such as the command's prefix) allows it and, from then on, what the rule covers in that project, in every thread, without asking again.
 - Manage a project's MCP servers in its settings: turn each on or off for new sessions, add one (a command or a URL, for you here, the whole project, or every project), and sign in to one that needs it. Changes go where Claude Code reads them.
 - Project settings (the gear on a project): its MCP servers with where they're set and how they're doing, commands and skills, subagents, hooks, permission rules, permission mode, environment variables and model, as the agent's own files set them.

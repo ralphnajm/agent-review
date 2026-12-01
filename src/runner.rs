@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Context, Entity, EventEmitter, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 
 use crate::agents;
 use crate::clock::{now, now_millis};
@@ -20,6 +20,7 @@ use ar_agents::delivery::{Delivery, Origin, Queued, Step};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Item, ToolStatus, Transcript};
 use ar_agents::{AgentKind, Attachment, DetectedAgent, Event, ModelOption, PlanStep, Session, StartOptions};
+use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::policy::PolicyStore;
 use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
@@ -95,6 +96,8 @@ pub struct ThreadRunner {
     pub transcript: Transcript,
     delivery: Delivery,
     events_task: Option<Task<()>>,
+    /// Whether the worktree of a done thread can be removed, once checked.
+    worktree_removal: Option<Removal>,
 }
 
 impl ThreadRunner {
@@ -138,7 +141,11 @@ impl ThreadRunner {
             transcript,
             delivery: Delivery::restore(pending),
             events_task: None,
+            worktree_removal: None,
         };
+        if this.done {
+            this.check_worktree(cx);
+        }
         if resume {
             let steps = this.delivery.release();
             this.run(steps, cx);
@@ -241,7 +248,63 @@ impl ThreadRunner {
         self.done = true;
         cx.emit(SaveThread);
         cx.emit(ThreadEvent::MarkedDone);
+        self.check_worktree(cx);
         cx.notify();
+    }
+
+    /// Whether the done thread's worktree can go: its work committed, and
+    /// merged or pushed. Checked in the background.
+    fn check_worktree(&mut self, cx: &mut Context<Self>) {
+        let folder = self.folder.read(cx).path().to_path_buf();
+        if folder == self.cwd {
+            self.worktree_removal = None;
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let removal = cx.background_spawn(async move { worktree::removal(&folder) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.worktree_removal = Some(removal);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Where the done thread's worktree's work landed, when it can be removed.
+    pub fn removable_worktree(&self) -> Option<&Landed> {
+        match &self.worktree_removal {
+            Some(Removal::Safe(landed)) if self.done => Some(landed),
+            _ => None,
+        }
+    }
+
+    /// Removes the done thread's worktree, ending its session first; the
+    /// thread goes back to the project's folder. Its branch stays.
+    pub fn remove_worktree(&mut self, cx: &mut Context<Self>) {
+        if self.removable_worktree().is_none() {
+            return;
+        }
+        self.session = None;
+        self.events_task = None;
+        self.delivery.ended();
+        self.worktree_removal = None;
+        let folder = self.folder.read(cx).path().to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let removed = cx.background_spawn(async move { worktree::remove(&folder) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match removed {
+                    Ok(_) => cx.emit(MoveWorkspace(None)),
+                    Err(err) => {
+                        let changed = this.push_error(format!("{err:#}"));
+                        this.changed(changed, cx);
+                        this.check_worktree(cx);
+                    }
+                }
+                cx.emit(SaveThread);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The items changed since the thread was last saved, to save now.
@@ -260,6 +323,9 @@ impl ThreadRunner {
     /// Follows the thread to the workspace `folder`.
     pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
         self.folder = folder;
+        if self.done {
+            self.check_worktree(cx);
+        }
         cx.notify();
     }
 

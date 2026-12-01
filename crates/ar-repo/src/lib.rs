@@ -12,3 +12,4 @@ pub mod links;
 pub mod review;
 pub mod split;
 pub mod watcher;
+pub mod worktree;

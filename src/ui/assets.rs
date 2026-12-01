@@ -28,6 +28,7 @@ gpui_kit_assets::icon_assets!(
         FoldVertical,
         FolderPlus,
         FolderTree,
+        FolderX,
         GitBranch,
         GitCompareArrows,
         Image,
