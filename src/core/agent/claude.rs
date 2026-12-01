@@ -3,18 +3,26 @@
 //! (with partial messages for streaming text) and control requests, such as
 //! asking to use a tool, as JSON lines on stdout.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
+use std::io::{BufRead as _, BufReader};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Decoded, Event, PermissionRequest, Protocol};
+use base64::Engine as _;
+
+use super::{
+    Attachment, ContextCategory, ContextKind, ContextUsage, Decoded, Event, ModelOption, PermissionRequest, Protocol,
+    StartOptions, ToolKind,
+};
 
 #[derive(Debug, Default)]
 pub struct Claude;
 
 impl Protocol for Claude {
-    fn args(&self) -> Vec<OsString> {
-        [
+    fn args(&self, options: &StartOptions) -> Vec<OsString> {
+        let mut args: Vec<OsString> = [
             "-p",
             "--input-format",
             "stream-json",
@@ -28,18 +36,26 @@ impl Protocol for Claude {
         ]
         .into_iter()
         .map(OsString::from)
-        .collect()
+        .collect();
+        let flags = [("--resume", &options.resume), ("--model", &options.model), ("--effort", &options.effort)];
+        for (flag, value) in flags {
+            if let Some(value) = value {
+                args.extend([OsString::from(flag), OsString::from(value)]);
+            }
+        }
+        args
     }
 
     fn handshake(&mut self) -> Vec<String> {
         vec![
-            json!({"type": "control_request", "request_id": "initialize", "request": {"subtype": "initialize"}})
-                .to_string(),
+            control_request(INITIALIZE, &json!({"subtype": "initialize"})),
+            control_request(SETTINGS, &json!({"subtype": "get_settings"})),
         ]
     }
 
-    fn user_message(&mut self, text: &str) -> Vec<String> {
-        vec![json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()]
+    fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String> {
+        let content = if attachments.is_empty() { json!(text) } else { content_blocks(text, attachments) };
+        vec![json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()]
     }
 
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String> {
@@ -50,6 +66,25 @@ impl Protocol for Claude {
             json!({"behavior": "deny", "message": "The user declined this tool call."})
         };
         vec![control_response(&request.id, &decision)]
+    }
+
+    fn set_model(&mut self, id: &str) -> Vec<String> {
+        vec![control_request(SET_MODEL, &json!({"subtype": "set_model", "model": id}))]
+    }
+
+    fn set_effort(&mut self, effort: &str) -> Vec<String> {
+        vec![
+            control_request(
+                SET_EFFORT,
+                &json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+            ),
+            control_request(SETTINGS, &json!({"subtype": "get_settings"})),
+        ]
+    }
+
+    fn request_context_usage(&mut self) -> Vec<String> {
+        // `summary` answers from the last response and local estimates, without counting tokens again.
+        vec![control_request(CONTEXT, &json!({"subtype": "get_context_usage", "detail": "summary"}))]
     }
 
     fn decode(&mut self, line: &str) -> Decoded {
@@ -83,6 +118,7 @@ impl Protocol for Claude {
                         decoded.events.push(Event::ToolCall {
                             id: str_at(block, "id").to_owned(),
                             name: name.to_owned(),
+                            kind: kind(name),
                             summary: summary(name, &block["input"]),
                         });
                     }
@@ -106,6 +142,7 @@ impl Protocol for Claude {
                 });
                 decoded.events.push(Event::TurnFinished { error });
             }
+            "control_response" => decoded.events.extend(decode_response(&message["response"])),
             "control_request" => {
                 let id = str_at(&message, "request_id");
                 let request = &message["request"];
@@ -115,6 +152,7 @@ impl Protocol for Claude {
                         id: id.to_owned(),
                         tool_call_id: request.get("tool_use_id").and_then(Value::as_str).map(str::to_owned),
                         tool: tool.to_owned(),
+                        kind: kind(tool),
                         summary: summary(tool, &request["input"]),
                         input: request["input"].to_string(),
                     }));
@@ -129,6 +167,145 @@ impl Protocol for Claude {
             _ => {}
         }
         decoded
+    }
+}
+
+/// The folders Claude Code was used in, with when it was last used there
+/// (Unix seconds, 0 when unknown): those it keeps settings for in
+/// `~/.claude.json`, and those of the sessions in `~/.claude/projects`.
+pub fn used_folders(home: &Path) -> Vec<(PathBuf, u64)> {
+    let mut folders: HashMap<PathBuf, u64> = HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(home.join(".claude.json"))
+        && let Ok(config) = serde_json::from_str::<Value>(&text)
+        && let Some(projects) = config["projects"].as_object()
+    {
+        for path in projects.keys() {
+            folders.entry(PathBuf::from(path)).or_default();
+        }
+    }
+    let sessions = std::fs::read_dir(home.join(".claude/projects")).into_iter().flatten().flatten();
+    for file in sessions.flat_map(|dir| std::fs::read_dir(dir.path()).into_iter().flatten().flatten()) {
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "jsonl") {
+            continue;
+        }
+        let Some(cwd) = session_folder(&path) else { continue };
+        let modified = file
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_secs());
+        let last = folders.entry(cwd).or_default();
+        *last = (*last).max(modified);
+    }
+    folders.into_iter().collect()
+}
+
+/// The folder a session ran in: the `cwd` of one of its first entries.
+fn session_folder(path: &Path) -> Option<PathBuf> {
+    let file = std::fs::File::open(path).ok()?;
+    BufReader::new(file).lines().take(20).map_while(Result::ok).find_map(|line| {
+        let entry = serde_json::from_str::<Value>(&line).ok()?;
+        entry.get("cwd").and_then(Value::as_str).map(PathBuf::from)
+    })
+}
+
+/// The message as content blocks: the text, naming the attached files for the
+/// agent to read, then the images.
+fn content_blocks(text: &str, attachments: &[Attachment]) -> Value {
+    let mut text = text.to_owned();
+    let paths: Vec<_> = attachments
+        .iter()
+        .filter_map(|attachment| match attachment {
+            Attachment::Path(path) => Some(format!("- {}", path.display())),
+            Attachment::Image(_) => None,
+        })
+        .collect();
+    if !paths.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str("Attached files:\n");
+        text.push_str(&paths.join("\n"));
+    }
+    let mut blocks = Vec::new();
+    if !text.is_empty() {
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    for attachment in attachments {
+        if let Attachment::Image(image) = attachment {
+            let data = base64::engine::general_purpose::STANDARD.encode(&image.data);
+            blocks.push(
+                json!({"type": "image", "source": {"type": "base64", "media_type": image.media_type, "data": data}}),
+            );
+        }
+    }
+    Value::Array(blocks)
+}
+
+/// The ids of the requests the app sends, which their answers carry.
+const INITIALIZE: &str = "initialize";
+const SETTINGS: &str = "settings";
+const SET_MODEL: &str = "set-model";
+const SET_EFFORT: &str = "set-effort";
+const CONTEXT: &str = "context";
+
+fn control_request(id: &str, request: &Value) -> String {
+    json!({"type": "control_request", "request_id": id, "request": request}).to_string()
+}
+
+/// The events in the answer to one of the app's requests.
+fn decode_response(response: &Value) -> Option<Event> {
+    if str_at(response, "subtype") != "success" {
+        return None;
+    }
+    let body = &response["response"];
+    let text = |value: &Value| value.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+    match str_at(response, "request_id") {
+        INITIALIZE => {
+            let models = body["models"].as_array()?;
+            Some(Event::Models(
+                models
+                    .iter()
+                    .filter(|model| str_at(model, "value") != "default")
+                    .map(|model| ModelOption {
+                        id: str_at(model, "value").to_owned(),
+                        model: text(&model["resolvedModel"]),
+                        name: text(&model["displayName"]).unwrap_or_else(|| str_at(model, "value").to_owned()),
+                        efforts: model["supportedEffortLevels"]
+                            .as_array()
+                            .map_or_default(|levels| levels.iter().filter_map(text).collect()),
+                    })
+                    .collect(),
+            ))
+        }
+        SETTINGS => {
+            let applied = &body["applied"];
+            Some(Event::Settings { model: text(&applied["model"]), effort: text(&applied["effort"]) })
+        }
+        SET_MODEL => Some(Event::Settings { model: text(&body["model"]), effort: None }),
+        CONTEXT => {
+            let categories = body["categories"].as_array()?;
+            Some(Event::ContextUsage(ContextUsage {
+                used: body["totalTokens"].as_u64().unwrap_or_default(),
+                max: body["maxTokens"].as_u64().unwrap_or_default(),
+                categories: categories
+                    .iter()
+                    .map(|category| ContextCategory {
+                        name: str_at(category, "name").to_owned(),
+                        tokens: category["tokens"].as_u64().unwrap_or_default(),
+                        kind: match str_at(category, "kind") {
+                            "free" => ContextKind::Free,
+                            "buffer" => ContextKind::Buffer,
+                            "deferred" => ContextKind::Deferred,
+                            _ => ContextKind::Used,
+                        },
+                    })
+                    .collect(),
+            }))
+        }
+        _ => None,
     }
 }
 
@@ -157,6 +334,18 @@ fn result_text(content: &Value) -> String {
 }
 
 /// One line saying what a tool call does, from the input that matters most for the tool.
+/// What Claude Code's tool `name` does.
+fn kind(name: &str) -> ToolKind {
+    match name {
+        "Read" | "WebFetch" => ToolKind::Read,
+        "Grep" | "Glob" | "WebSearch" | "ToolSearch" => ToolKind::Search,
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ToolKind::Edit,
+        "Bash" | "BashOutput" | "KillShell" => ToolKind::Run,
+        "Task" | "Agent" => ToolKind::Delegate,
+        _ => ToolKind::Other,
+    }
+}
+
 fn summary(tool: &str, input: &Value) -> String {
     let key = match tool {
         "Bash" => "command",
@@ -193,6 +382,114 @@ mod tests {
     }
 
     #[test]
+    fn resumes_with_the_model_and_effort() {
+        let args = Claude.args(&StartOptions { resume: Some("abc".into()), model: Some("opus".into()), effort: None });
+        let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+        assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
+        assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]));
+        assert!(!args.contains(&"--effort"));
+    }
+
+    #[test]
+    fn reads_models_settings_and_context_usage() {
+        let response = |id: &str, body: Value| {
+            decode(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": body}}))
+                .events
+        };
+        let models = response(
+            "initialize",
+            json!({"models": [
+                {"value": "default", "displayName": "Default"},
+                {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5", "supportedEffortLevels": ["low", "high"]},
+                {"value": "claude-haiku-4-5", "displayName": "Haiku 4.5"}
+            ]}),
+        );
+        assert_eq!(
+            models,
+            [Event::Models(vec![
+                ModelOption {
+                    id: "opus".into(),
+                    model: Some("claude-opus-5-5".into()),
+                    name: "Opus 5.5".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                },
+                ModelOption { id: "claude-haiku-4-5".into(), model: None, name: "Haiku 4.5".into(), efforts: vec![] },
+            ])]
+        );
+        assert_eq!(
+            response("settings", json!({"applied": {"model": "claude-opus-5-5", "effort": "high"}})),
+            [Event::Settings { model: Some("claude-opus-5-5".into()), effort: Some("high".into()) }]
+        );
+        assert_eq!(
+            response("set-model", json!({"model": "claude-sonnet-5-5"})),
+            [Event::Settings { model: Some("claude-sonnet-5-5".into()), effort: None }]
+        );
+        let usage = response(
+            "context",
+            json!({"totalTokens": 26000, "maxTokens": 1_000_000, "categories": [
+                {"name": "System prompt", "tokens": 3000, "kind": "used"},
+                {"name": "System tools (deferred)", "tokens": 25000, "kind": "deferred"},
+                {"name": "Free space", "tokens": 941_000, "kind": "free"}
+            ]}),
+        );
+        let [Event::ContextUsage(usage)] = usage.as_slice() else { panic!("{usage:?}") };
+        assert_eq!((usage.used, usage.max), (26000, 1_000_000));
+        assert_eq!(
+            usage.categories.iter().map(|c| c.kind).collect::<Vec<_>>(),
+            [ContextKind::Used, ContextKind::Deferred, ContextKind::Free]
+        );
+        assert_eq!(
+            decode(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "context"}}))
+                .events,
+            []
+        );
+    }
+
+    #[test]
+    fn finds_the_folders_it_was_used_in() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        std::fs::write(home.join(".claude.json"), r#"{"projects": {"/a": {}, "/b": {}}}"#).unwrap();
+        let sessions = home.join(".claude/projects/-b");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("1.jsonl"), "{\"type\":\"summary\"}\n{\"cwd\":\"/b\"}\n").unwrap();
+        let other = home.join(".claude/projects/-c");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("2.jsonl"), "{\"cwd\":\"/c\"}\n").unwrap();
+        std::fs::write(other.join("notes.txt"), "{\"cwd\":\"/d\"}\n").unwrap();
+
+        let mut folders = used_folders(home);
+        folders.sort();
+        let paths: Vec<_> = folders.iter().map(|(path, _)| path.to_str().unwrap()).collect();
+        assert_eq!(paths, ["/a", "/b", "/c"]);
+        assert_eq!(folders[0].1, 0);
+        assert!(folders[1].1 > 0);
+    }
+
+    #[test]
+    fn sends_plain_text_or_blocks_with_attachments() {
+        let plain: Value = serde_json::from_str(&Claude.user_message("hi", &[])[0]).unwrap();
+        assert_eq!(plain["message"]["content"], json!("hi"));
+
+        let attachments = [
+            Attachment::Path("/tmp/notes.md".into()),
+            Attachment::Image(super::super::Image { media_type: "image/png", data: vec![1, 2, 3] }),
+        ];
+        let line: Value = serde_json::from_str(&Claude.user_message("Look", &attachments)[0]).unwrap();
+        assert_eq!(
+            line["message"]["content"],
+            json!([
+                {"type": "text", "text": "Look\n\nAttached files:\n- /tmp/notes.md"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}},
+            ])
+        );
+
+        let image_only = [Attachment::Image(super::super::Image { media_type: "image/png", data: vec![1] })];
+        let line: Value = serde_json::from_str(&Claude.user_message("", &image_only)[0]).unwrap();
+        assert_eq!(line["message"]["content"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn starts_with_the_session_id_and_model() {
         let decoded =
             decode(&json!({"type": "system", "subtype": "init", "session_id": "abc", "model": "claude-opus-5-5"}));
@@ -217,7 +514,12 @@ mod tests {
         ]}});
         assert_eq!(
             decode(&call).events,
-            [Event::ToolCall { id: "toolu_1".into(), name: "Bash".into(), summary: "touch a…".into() }]
+            [Event::ToolCall {
+                id: "toolu_1".into(),
+                name: "Bash".into(),
+                kind: ToolKind::Run,
+                summary: "touch a…".into()
+            }]
         );
         let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
             {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "done"}], "is_error": true}

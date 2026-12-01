@@ -1,24 +1,89 @@
-//! The chat with a coding agent: the conversation, and a message box below it.
-//! Before the first message only the message box shows, in the middle.
+//! The chat with a coding agent: the conversation, and a message box below it
+//! where files and images can be attached. Before the first message the box
+//! shows in the middle; sending it moves the box down.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    Animation, AnimationExt as _, App, AppContext as _, ClipboardEntry, Context, Entity, ExternalPaths, FontWeight,
+    ImageFormat, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, ease_out_quint, img,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::hover_card::HoverCard;
+use gpui_component::input::{InputEvent, Paste, Textarea, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
+use gpui_component::popover::Popover;
+use gpui_component::progress::{Progress, ProgressCircle};
 use gpui_component::text::TextView;
-use gpui_component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+};
+use gpui_kit_assets::IconName as Lucide;
 
-use crate::core::agent::{DetectedAgent, Session};
-use crate::core::chat::{Item, Tool, ToolStatus, Transcript, relative_paths};
+use crate::core::agent::{
+    AgentKind, Attachment, ContextKind, ContextUsage, DetectedAgent, Event, Image, ModelOption, Session, StartOptions,
+    ToolKind,
+};
+use crate::core::chat::{
+    Activity, Item, Tool, ToolStatus, Transcript, pasted_paths, percent_label, relative_paths, tokens_label,
+};
+use crate::core::git::Repo;
+use crate::core::now;
+use crate::core::orbs::{OrbSize, OrbState};
+use crate::core::workspace::{ThreadMeta, title_from};
+use crate::ui::assets::agent_icon;
+use crate::ui::beam::beam;
+use crate::ui::orb::orb;
+use crate::ui::workspace::Catalog;
 
+/// The width of the conversation and the message box.
+const COLUMN: f32 = 760.;
+/// The corner radius of the message box.
+const COMPOSER_RADIUS: f32 = 10.;
+/// The corner radius of a tool call's card.
+const TOOL_RADIUS: f32 = 6.;
+
+/// An attachment of the message being written, with its preview if it's an image.
+struct Pending {
+    attachment: Attachment,
+    preview: Option<ImageSource>,
+}
+
+/// A thread to show: a new one, or one from an earlier run.
+pub struct ThreadInit {
+    pub id: String,
+    pub meta: Option<ThreadMeta>,
+    pub items: Vec<Item>,
+}
+
+/// The thread changed in a way worth saving: a message was sent, the agent
+/// gave its session id, or a turn ended.
+#[derive(Debug, Clone, Copy)]
+pub struct SaveThread;
+
+impl gpui::EventEmitter<SaveThread> for ChatView {}
+
+/// One thread: a conversation with one agent, in one project.
 pub struct ChatView {
+    id: String,
+    created: i64,
     agents: Vec<DetectedAgent>,
+    /// The agent of the thread, among `agents`; fixed once it has started.
+    active: usize,
+    /// The model and effort picked for the thread, passed on when its session starts.
+    model_choice: Option<String>,
+    effort_choice: Option<String>,
+    catalog: Entity<Catalog>,
+    /// Whether the thread was empty when it opened, so the message box starts in the middle.
+    opened_empty: bool,
     cwd: PathBuf,
+    /// The branch checked out in `cwd`, if it's a git repository.
+    branch: Option<String>,
+    attachments: Vec<Pending>,
     session: Option<Session>,
     transcript: Transcript,
     input: Entity<TextareaState>,
@@ -28,25 +93,55 @@ pub struct ChatView {
 }
 
 impl ChatView {
-    pub fn new(agents: Vec<DetectedAgent>, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = match agents.first() {
+    pub fn new(
+        agents: Vec<DetectedAgent>,
+        cwd: PathBuf,
+        thread: ThreadInit,
+        catalog: Entity<Catalog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let meta = thread.meta;
+        let active =
+            meta.as_ref().and_then(|meta| agents.iter().position(|agent| agent.kind == meta.agent)).unwrap_or_default();
+        let placeholder = match agents.get(active) {
             Some(agent) => format!("Message {}", agent.kind.name()),
             None => String::new(),
         };
         let input =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).submit_on_enter(true).placeholder(placeholder));
-        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let mut transcript = Transcript::restore(thread.items);
+        transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
+        // The conversation's items, then what the agent is doing.
+        let count = transcript.items.len() + 1;
+        let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         let subscriptions = vec![cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.submit(window, cx);
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                // The send button follows whether there's something to send.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         })];
         input.update(cx, |input, cx| input.focus(window, cx));
+        let branch = Repo::discover(&cwd).ok().and_then(|repo| repo.branch());
+        // Redraw when the models arrive, for the model picker.
+        let mut subscriptions = subscriptions;
+        subscriptions.push(cx.observe(&catalog, |_, _, cx| cx.notify()));
         Self {
+            id: thread.id,
+            created: meta.as_ref().map_or_else(now, |meta| meta.created),
             agents,
+            active,
+            model_choice: meta.as_ref().and_then(|meta| meta.model.clone()),
+            effort_choice: meta.as_ref().and_then(|meta| meta.effort.clone()),
+            catalog,
+            opened_empty: transcript.items.is_empty(),
             cwd,
+            branch,
+            attachments: Vec::new(),
             session: None,
-            transcript: Transcript::default(),
+            transcript,
             input,
             scroller,
             events_task: None,
@@ -54,17 +149,95 @@ impl ChatView {
         }
     }
 
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The project folder the thread works in.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub fn activity(&self) -> Option<Activity> {
+        self.transcript.activity()
+    }
+
+    pub fn agent_kind(&self) -> Option<AgentKind> {
+        self.agents.get(self.active).map(|agent| agent.kind)
+    }
+
+    /// The thread as its project's list shows it; `None` before its first message.
+    pub fn meta(&self) -> Option<ThreadMeta> {
+        let first = self.transcript.items.iter().find_map(|item| match item {
+            Item::User { text, attachments } => {
+                Some(if text.is_empty() { attachments.join(", ") } else { text.clone() })
+            }
+            _ => None,
+        })?;
+        Some(ThreadMeta {
+            id: self.id.clone(),
+            agent: self.agent_kind()?,
+            title: title_from(&first),
+            created: self.created,
+            updated: now(),
+            session_id: self.transcript.session_id.clone(),
+            model: self.model_choice.clone(),
+            effort: self.effort_choice.clone().or_else(|| self.transcript.effort.clone()),
+        })
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.transcript.items
+    }
+
+    /// The models the user can pick: the session's, or before it starts, the catalog's.
+    fn models(&self, cx: &App) -> Vec<ModelOption> {
+        if !self.transcript.models.is_empty() {
+            return self.transcript.models.clone();
+        }
+        let kind = self.agent_kind();
+        kind.and_then(|kind| self.catalog.read(cx).models.get(&kind).cloned()).unwrap_or_default()
+    }
+
+    /// The model the thread uses, or will use once it starts.
+    fn current_model(&self, cx: &App) -> Option<ModelOption> {
+        if self.session.is_some() && self.transcript.model.is_some() {
+            return self.transcript.current_model().cloned();
+        }
+        let models = self.models(cx);
+        if let Some(choice) = &self.model_choice {
+            return models.into_iter().find(|option| &option.id == choice);
+        }
+        let default = self.agent_kind().and_then(|kind| self.catalog.read(cx).model.get(&kind).cloned())?;
+        models.into_iter().find(|option| option.model.as_deref() == Some(default.as_str()) || option.id == default)
+    }
+
+    fn current_effort(&self, cx: &App) -> Option<String> {
+        if self.session.is_some() && self.transcript.effort.is_some() {
+            return self.transcript.effort.clone();
+        }
+        self.effort_choice
+            .clone()
+            .or_else(|| self.agent_kind().and_then(|kind| self.catalog.read(cx).effort.get(&kind).cloned()))
+    }
+
+    fn can_send(&self, cx: &App) -> bool {
+        let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
+        !empty && !self.transcript.busy && !self.transcript.ended && !self.agents.is_empty()
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_owned();
-        if text.is_empty() || self.transcript.busy || self.transcript.ended {
+        if !self.can_send(cx) {
             return;
         }
+        let text = self.input.read(cx).value().trim().to_owned();
         if self.session.is_none() && !self.start_session(cx) {
             return;
         }
         let Some(session) = &self.session else { return };
-        let sent = session.send(&text);
-        self.transcript.push_user(text);
+        let attachments: Vec<Attachment> = self.attachments.drain(..).map(|pending| pending.attachment).collect();
+        let sent = session.send(&text, &attachments);
+        self.transcript.push_user(text, attachments.iter().map(Attachment::label).collect());
         let mut changed = self.transcript.items.len() - 1;
         if let Err(err) = sent {
             self.transcript.busy = false;
@@ -72,22 +245,39 @@ impl ChatView {
         }
         self.input.update(cx, |input, cx| input.clean(window, cx));
         self.changed(changed, cx);
+        cx.emit(SaveThread);
     }
 
-    /// Starts the session with the first agent; reports why it couldn't.
+    /// Starts the session with the thread's agent, continuing the thread's
+    /// earlier session if it has one; reports why it couldn't.
     fn start_session(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(agent) = self.agents.first() else { return false };
-        match Session::start(agent, &self.cwd) {
+        let Some(agent) = self.agents.get(self.active) else { return false };
+        let options = StartOptions {
+            resume: self.transcript.session_id.clone(),
+            model: self.model_choice.clone(),
+            effort: self.effort_choice.clone(),
+        };
+        match Session::start(agent, &self.cwd, &options) {
             Ok(session) => {
                 let events = session.events();
                 self.session = Some(session);
                 self.events_task = Some(cx.spawn(async move |this, cx| {
                     while let Ok(event) = events.recv().await {
                         let updated = this.update(cx, |this, cx| {
-                            if let Some(changed) = this.transcript.apply(event) {
-                                this.changed(changed, cx);
-                            } else {
-                                cx.notify();
+                            // The agent answers about its context once it's ready, and after each turn.
+                            let ready = matches!(event, Event::Models(_) | Event::TurnFinished { .. });
+                            let save = matches!(
+                                event,
+                                Event::Started { .. } | Event::TurnFinished { .. } | Event::Exited { .. }
+                            );
+                            let changed = this.transcript.apply(event);
+                            // What the agent is doing comes after the items, and changes with every event.
+                            this.changed(changed.unwrap_or(this.transcript.items.len()), cx);
+                            if ready && let Some(session) = &this.session {
+                                let _ = session.request_context_usage();
+                            }
+                            if save {
+                                cx.emit(SaveThread);
                             }
                         });
                         if updated.is_err() {
@@ -105,8 +295,63 @@ impl ChatView {
         }
     }
 
+    fn attach_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            if self.attachments.iter().any(|pending| pending.attachment == Attachment::Path(path.clone())) {
+                continue;
+            }
+            let is_image = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.to_ascii_lowercase().as_str()));
+            let preview = is_image.then(|| ImageSource::from(path.clone()));
+            self.attachments.push(Pending { attachment: Attachment::Path(path), preview });
+        }
+        cx.notify();
+    }
+
+    fn pick_files(cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let _ = this.update(cx, |this, cx| this.attach_paths(paths, cx));
+        })
+        .detach();
+    }
+
+    /// Attaches the images and files on the clipboard; leaves other pastes to the message box.
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        let mut images = Vec::new();
+        let mut paths = Vec::new();
+        for entry in &item.entries {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    if let Some(media_type) = media_type(image.format) {
+                        images.push((Image { media_type, data: image.bytes.clone() }, Arc::new(image.clone())));
+                    }
+                }
+                ClipboardEntry::ExternalPaths(external) => paths.extend(external.paths().iter().cloned()),
+                ClipboardEntry::String(text) => paths.extend(pasted_paths(text.text()).unwrap_or_default()),
+            }
+        }
+        if images.is_empty() && paths.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        for (image, preview) in images {
+            self.attachments.push(Pending { attachment: Attachment::Image(image), preview: Some(preview.into()) });
+        }
+        self.attach_paths(paths, cx);
+    }
+
     fn push_error(&mut self, error: String) -> usize {
-        self.transcript.items.push(Item::Error(error));
+        self.transcript.items.push(Item::Error { text: error });
         self.transcript.items.len() - 1
     }
 
@@ -121,9 +366,43 @@ impl ChatView {
         self.changed(index, cx);
     }
 
+    fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.model_choice = Some(id.to_owned());
+        if let Some(session) = &self.session
+            && session.set_model(id).is_ok()
+        {
+            let option = self.transcript.models.iter().find(|option| option.id == id);
+            self.transcript.model =
+                Some(option.and_then(|option| option.model.clone()).unwrap_or_else(|| id.to_owned()));
+        }
+        cx.notify();
+    }
+
+    fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+        self.effort_choice = Some(effort.to_owned());
+        if let Some(session) = &self.session
+            && session.set_effort(effort).is_ok()
+        {
+            self.transcript.effort = Some(effort.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Switches the thread to another of the agents, before its first message.
+    fn select_agent(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index == self.active || !self.transcript.items.is_empty() || self.session.is_some() {
+            return;
+        }
+        self.active = index;
+        self.model_choice = None;
+        self.effort_choice = None;
+        cx.notify();
+    }
+
     /// Shows the items from `first` on, which were added or changed.
     fn changed(&mut self, first: usize, cx: &mut Context<Self>) {
-        let count = self.transcript.items.len();
+        // The items, then what the agent is doing.
+        let count = self.transcript.items.len() + 1;
         self.scroller.update(cx, |scroller, cx| {
             let known = scroller.item_count();
             if known < count {
@@ -137,27 +416,49 @@ impl ChatView {
 
 fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
     let theme = cx.theme();
-    let row = div().w_full().max_w(px(760.)).mx_auto().px_4().py_1p5();
+    let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().py_1p5();
     match item {
-        Item::User(text) => row
+        Item::User { text, attachments } => row
             .child(
-                h_flex().justify_end().child(
-                    div()
-                        .max_w(px(600.))
-                        .px_3()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(theme.secondary)
-                        .text_color(theme.secondary_foreground)
-                        .child(SharedString::from(text.clone())),
-                ),
+                v_flex()
+                    .items_end()
+                    .gap_1p5()
+                    .when(!attachments.is_empty(), |this| {
+                        this.child(h_flex().flex_wrap().justify_end().gap_1p5().children(attachments.iter().map(
+                            |label| {
+                                h_flex()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(Icon::new(Lucide::Paperclip).xsmall())
+                                    .child(SharedString::from(label.clone()))
+                            },
+                        )))
+                    })
+                    .when(!text.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .max_w(px(600.))
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(theme.secondary)
+                                .text_color(theme.secondary_foreground)
+                                .child(SharedString::from(text.clone())),
+                        )
+                    }),
             )
             .into_any_element(),
-        Item::Agent(text) => {
+        Item::Agent { text } => {
             row.child(TextView::markdown(("agent", index), SharedString::from(text.clone()))).into_any_element()
         }
         Item::Tool(tool) => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
-        Item::Error(error) => row
+        Item::Error { text: error } => row
             .child(div().text_sm().text_color(theme.danger).child(SharedString::from(error.clone())))
             .into_any_element(),
     }
@@ -165,19 +466,28 @@ fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
 
 fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> impl IntoElement {
     let theme = cx.theme();
-    let (status, color) = match &tool.status {
-        ToolStatus::Asking(_) => ("Asks to run", theme.warning),
-        ToolStatus::Running => ("Running", theme.muted_foreground),
-        ToolStatus::Done => ("Ran", theme.muted_foreground),
-        ToolStatus::Failed => ("Failed", theme.danger),
-        ToolStatus::Denied => ("Denied", theme.muted_foreground),
+    let (icon, status, color) = match &tool.status {
+        ToolStatus::Asking(_) => (IconName::TriangleAlert, "Asks to run", theme.warning),
+        ToolStatus::Running => (IconName::Check, "Running", theme.muted_foreground),
+        ToolStatus::Done => (IconName::Check, "Ran", theme.muted_foreground),
+        ToolStatus::Failed => (IconName::CircleX, "Failed", theme.danger),
+        ToolStatus::Denied => (IconName::Ban, "Denied", theme.muted_foreground),
+        ToolStatus::Interrupted => (IconName::CircleX, "Stopped", theme.muted_foreground),
     };
     let asking = matches!(tool.status, ToolStatus::Asking(_));
+    let mark = if tool.status == ToolStatus::Running {
+        orb(("tool-orb", index), activity_orb(Activity::Tool(tool.kind)).0, OrbSize::Small)
+            .tint(theme.primary)
+            .into_any_element()
+    } else {
+        Icon::new(icon).small().text_color(color).into_any_element()
+    };
     v_flex()
+        .relative()
         .gap_1p5()
         .px_3()
         .py_2()
-        .rounded_md()
+        .rounded(px(TOOL_RADIUS))
         .border_1()
         .border_color(if asking { theme.warning } else { theme.border })
         .text_sm()
@@ -185,13 +495,14 @@ fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
             h_flex()
                 .gap_2()
                 .min_w_0()
+                .child(mark)
                 .child(div().flex_none().text_color(color).child(status))
                 .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(tool.name.clone())))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family("monospace")
+                        .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(relative_paths(&tool.summary, cwd))),
                 ),
@@ -209,38 +520,364 @@ fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
                     })),
             )
         })
+        // The beam draws the eye to a call waiting for the user.
+        .child(beam(("tool-beam", index), px(TOOL_RADIUS), asking))
+}
+
+impl ChatView {
+    /// What shows above the message box before the first message.
+    fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let agent = self.agents.get(self.active);
+        let name = agent.map_or("the agent", |agent| agent.kind.name());
+        v_flex()
+            .items_center()
+            .gap_2()
+            .when_some(agent, |this, agent| {
+                this.child(
+                    div()
+                        .size_12()
+                        .mb_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(theme.secondary)
+                        .child(agent_icon(agent.kind).size_6()),
+                )
+            })
+            .child(
+                div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(format!("Start a chat with {name}"))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Ask it to inspect code, explain output or make a change."),
+            )
+    }
+
+    /// The message box: the attachments, the text, and its buttons, with
+    /// where the agent works below it.
+    fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let attachments =
+            h_flex().flex_wrap().gap_2().children(self.attachments.iter().enumerate().map(|(index, pending)| {
+                let remove = Button::new(("remove-attachment", index))
+                    .icon(IconName::Close)
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Remove")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.attachments.remove(index);
+                        cx.notify();
+                    }));
+                let thumbnail = match &pending.preview {
+                    Some(preview) => img(preview.clone()).size_8().rounded_sm().into_any_element(),
+                    None => Icon::new(IconName::File).small().text_color(theme.muted_foreground).into_any_element(),
+                };
+                h_flex()
+                    .gap_1p5()
+                    .pl_1p5()
+                    .pr_0p5()
+                    .py_1()
+                    .max_w(px(220.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .text_xs()
+                    .child(thumbnail)
+                    .child(div().min_w_0().truncate().child(SharedString::from(pending.attachment.label())))
+                    .child(remove)
+            }));
+
+        let toolbar = h_flex()
+            .justify_between()
+            .child(
+                Button::new("attach")
+                    .icon(Icon::new(IconName::Plus).size_5())
+                    .ghost()
+                    .rounded_full()
+                    .tooltip("Attach files")
+                    .disabled(self.transcript.ended)
+                    .on_click(cx.listener(|_, _, _, cx| Self::pick_files(cx))),
+            )
+            .child(
+                h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
+                    Button::new("send")
+                        .icon(Icon::new(IconName::ArrowUp).size_5())
+                        .primary()
+                        .rounded_full()
+                        .tooltip("Send")
+                        .disabled(!self.can_send(cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                ),
+            );
+
+        let folder =
+            self.cwd.file_name().map_or_else(|| self.cwd.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let context = h_flex()
+            .px_2()
+            .gap_3()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(h_flex().gap_1().child(Icon::new(IconName::Folder).xsmall()).child(SharedString::from(folder)))
+            .when_some(self.branch.clone(), |this, branch| {
+                this.child(
+                    h_flex().gap_1().child(Icon::new(Lucide::GitBranch).xsmall()).child(SharedString::from(branch)),
+                )
+            });
+
+        v_flex()
+            .w_full()
+            .max_w(px(COLUMN))
+            .mx_auto()
+            .px_4()
+            .pb_3()
+            .gap_1p5()
+            .child(
+                v_flex()
+                    .id("composer")
+                    .relative()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(COMPOSER_RADIUS))
+                    .border_1()
+                    .border_color(theme.input)
+                    .bg(theme.muted)
+                    .capture_action(cx.listener(Self::paste))
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        this.attach_paths(paths.paths().to_vec(), cx);
+                    }))
+                    .when(!self.attachments.is_empty(), |this| this.child(attachments))
+                    .child(Textarea::new(&self.input).appearance(false).large().disabled(self.transcript.ended))
+                    .child(toolbar)
+                    // The beam runs around the box while the agent works.
+                    .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript.busy)),
+            )
+            .child(context)
+    }
+}
+
+impl ChatView {
+    /// The model and effort, which open a picker of the agent, its models and their effort.
+    fn render_model_picker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let agent = self.agents.get(self.active)?;
+        let model = self.current_model(cx)?;
+        let effort = self.current_effort(cx);
+        let theme = cx.theme();
+        let trigger = Button::new("model").ghost().child(
+            h_flex()
+                .gap_1p5()
+                .child(agent_icon(agent.kind).small())
+                .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(model.name.clone())))
+                .when_some(effort, |this, effort| {
+                    this.child(div().text_color(theme.muted_foreground).child(effort_label(&effort)))
+                })
+                .child(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground)),
+        );
+        let view = cx.entity();
+        Some(Popover::new("model-picker").anchor(gpui::Anchor::BottomRight).trigger(trigger).content(
+            move |_, _, cx| {
+                let this = view.read(cx);
+                let theme = cx.theme();
+                let current_model = this.current_model(cx);
+                let current = current_model.as_ref().map(|model| model.id.clone());
+                let efforts = current_model.map_or_default(|model| model.efforts);
+                let chosen_effort = this.current_effort(cx);
+                let models = this.models(cx);
+                let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+                let started = !this.transcript.items.is_empty();
+                // The agents as tabs, when there's more than one to pick from.
+                let tabs = (this.agents.len() > 1).then(|| {
+                    h_flex().gap_1().children(this.agents.iter().enumerate().map(|(index, agent)| {
+                        let view = view.clone();
+                        Button::new(("agent-tab", index))
+                            .ghost()
+                            .small()
+                            .rounded_full()
+                            .selected(index == this.active)
+                            .disabled(started && index != this.active)
+                            .child(h_flex().gap_1p5().child(agent_icon(agent.kind).xsmall()).child(agent.kind.name()))
+                            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.select_agent(index, cx)))
+                    }))
+                });
+                let models = v_flex().id("models").max_h(px(240.)).overflow_y_scroll().gap_0p5().children(
+                    models.iter().enumerate().map(|(index, option)| {
+                        let (view, id) = (view.clone(), option.id.clone());
+                        let selected = current.as_deref() == Some(option.id.as_str());
+                        Button::new(("model-option", index))
+                            .ghost()
+                            .w_full()
+                            .selected(selected)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .child(SharedString::from(option.name.clone()))
+                                    .when(selected, |this| this.child(Icon::new(IconName::Check).small())),
+                            )
+                            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.set_model(&id, cx)))
+                    }),
+                );
+                let effort_pills = (!efforts.is_empty()).then(|| {
+                    h_flex().gap_1().children(efforts.iter().enumerate().map(|(index, effort)| {
+                        let (view, level) = (view.clone(), effort.clone());
+                        Button::new(("effort", index))
+                            .outline()
+                            .small()
+                            .rounded_full()
+                            .selected(chosen_effort.as_deref() == Some(level.as_str()))
+                            .label(effort_label(effort))
+                            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.set_effort(&level, cx)))
+                    }))
+                });
+                v_flex()
+                    .w(px(300.))
+                    .gap_3()
+                    .children(tabs)
+                    .child(v_flex().gap_1().child(heading("Model")).child(models))
+                    .when_some(effort_pills, |this, pills| {
+                        this.child(v_flex().gap_1p5().child(heading("Effort")).child(pills))
+                    })
+            },
+        ))
+    }
+
+    /// How full the context window is, as a ring with the breakdown on hover.
+    fn render_context(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let usage = self.transcript.context.clone()?;
+        if usage.max == 0 {
+            return None;
+        }
+        let theme = cx.theme();
+        #[allow(clippy::cast_precision_loss)]
+        let percent = usage.used as f32 * 100. / usage.max as f32;
+        let ring = div()
+            .id("context-ring")
+            .size_8()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ProgressCircle::new("context-progress").value(percent).color(theme.primary).small());
+        Some(
+            HoverCard::new("context")
+                .anchor(gpui::Anchor::BottomRight)
+                .trigger(ring)
+                .content(move |_, _, cx| context_breakdown(&usage, percent, cx)),
+        )
+    }
+}
+
+/// The context window's use, by category.
+fn context_breakdown(usage: &ContextUsage, percent: f32, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let row = |name: String, value: String| {
+        h_flex()
+            .justify_between()
+            .gap_6()
+            .child(SharedString::from(name))
+            .child(div().text_color(theme.muted_foreground).child(SharedString::from(value)))
+    };
+    let mut counted: Vec<_> =
+        usage.categories.iter().filter(|c| c.kind != ContextKind::Deferred && c.tokens > 0).collect();
+    counted.sort_by_key(|category| std::cmp::Reverse(category.tokens));
+    let deferred: Vec<_> =
+        usage.categories.iter().filter(|c| c.kind == ContextKind::Deferred && c.tokens > 0).collect();
+    v_flex()
+        .w(px(280.))
+        .gap_2()
+        .text_sm()
+        .child(
+            h_flex()
+                .justify_between()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Context"))
+                .child(SharedString::from(format!("{}/{}", tokens_label(usage.used), tokens_label(usage.max)))),
+        )
+        .child(Progress::new("context-bar").value(percent).color(theme.primary))
+        .child(
+            v_flex()
+                .gap_1()
+                .children(counted.into_iter().map(|c| row(c.name.clone(), percent_label(c.tokens, usage.max)))),
+        )
+        .when(!deferred.is_empty(), |this| {
+            this.child(div().h(px(1.)).bg(theme.border)).child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Loaded when needed, not counted as used."),
+                    )
+                    .children(deferred.into_iter().map(|c| row(c.name.clone(), tokens_label(c.tokens)))),
+            )
+        })
+}
+
+/// An effort level the short way.
+fn effort_label(effort: &str) -> SharedString {
+    match effort {
+        "low" => "Low".into(),
+        "medium" => "Med".into(),
+        "high" => "High".into(),
+        "xhigh" => "XHigh".into(),
+        "max" => "Max".into(),
+        other => SharedString::from(other.to_owned()),
+    }
+}
+
+/// What the agent is doing, where its reply's text will appear.
+fn render_activity(activity: Option<Activity>, cx: &App) -> gpui::AnyElement {
+    let Some(activity) = activity else { return div().into_any_element() };
+    let (state, label) = activity_orb(activity);
+    h_flex()
+        .w_full()
+        .max_w(px(COLUMN))
+        .mx_auto()
+        .px_4()
+        .py_1p5()
+        .gap_2()
+        .text_color(cx.theme().muted_foreground)
+        .child(orb("activity-orb", state, OrbSize::Small).tint(cx.theme().primary))
+        .child(label)
+        .into_any_element()
+}
+
+/// The orb and the word for what the agent is doing.
+pub fn activity_orb(activity: Activity) -> (OrbState, &'static str) {
+    match activity {
+        Activity::Starting => (OrbState::Connecting, "Starting"),
+        Activity::Thinking => (OrbState::Solving, "Thinking"),
+        Activity::Writing => (OrbState::Composing, "Writing"),
+        Activity::Waiting => (OrbState::Breathing, "Waiting for you"),
+        Activity::Tool(ToolKind::Read) => (OrbState::Searching, "Reading"),
+        Activity::Tool(ToolKind::Search) => (OrbState::Searching, "Searching"),
+        Activity::Tool(ToolKind::Edit) => (OrbState::Shaping, "Editing"),
+        Activity::Tool(ToolKind::Run) => (OrbState::Working, "Running"),
+        Activity::Tool(ToolKind::Delegate) => (OrbState::Weaving, "Delegating"),
+        Activity::Tool(ToolKind::Other) => (OrbState::Working, "Working"),
+    }
+}
+
+/// The media type agents know an image of `format` by, if they accept it.
+fn media_type(format: ImageFormat) -> Option<&'static str> {
+    let media_type = match format {
+        ImageFormat::Png => "image/png",
+        ImageFormat::Jpeg => "image/jpeg",
+        ImageFormat::Gif => "image/gif",
+        ImageFormat::Webp => "image/webp",
+        _ => return None,
+    };
+    debug_assert!(Image::MEDIA_TYPES.contains(&media_type));
+    Some(media_type)
 }
 
 impl Render for ChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let folder =
-            self.cwd.file_name().map_or_else(|| self.cwd.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let agent = self.agents.first().map(|agent| {
-            let model = self.transcript.model.as_deref().map_or_default(|m| format!(" · {m}"));
-            format!("{}{model}", agent.kind.name())
-        });
-
-        let title_bar = TitleBar::new().child(
-            h_flex()
-                .w_full()
-                .pr_2()
-                .justify_between()
-                .text_sm()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(folder)))
-                .when_some(agent, |this, agent| {
-                    this.child(div().text_color(theme.muted_foreground).child(SharedString::from(agent)))
-                }),
-        );
-
-        let composer = div()
-            .w_full()
-            .max_w(px(760.))
-            .mx_auto()
-            .px_4()
-            .pb_4()
-            .child(Textarea::new(&self.input).disabled(self.transcript.ended));
-
         let body = if self.agents.is_empty() {
             v_flex()
                 .flex_1()
@@ -254,42 +891,49 @@ impl Render for ChatView {
                         .child("Install Claude Code, then open Agent Review again."),
                 )
                 .into_any_element()
-        } else if self.transcript.items.is_empty() {
-            v_flex()
-                .flex_1()
-                .justify_center()
-                .gap_3()
-                .child(div().text_center().text_xl().font_weight(FontWeight::SEMIBOLD).child("What should we work on?"))
-                .child(composer)
-                .into_any_element()
         } else {
-            let view = cx.entity();
-            let cwd = self.cwd.clone();
-            let scroller = MessageScroller::new("transcript", self.scroller.clone(), move |index, _, cx| {
-                let item = view.read(cx).transcript.items.get(index).cloned();
-                item.map_or_else(|| div().into_any_element(), |item| render_item(&item, index, &cwd, cx, &view))
-            });
+            // The conversation above the message box. Before the first message
+            // a space below the box as tall as the conversation keeps it in the
+            // middle; it shrinks away once the conversation starts.
+            let started = !self.transcript.items.is_empty();
+            let above = if started {
+                let view = cx.entity();
+                let cwd = self.cwd.clone();
+                let scroller = MessageScroller::new("transcript", self.scroller.clone(), move |index, _, cx| {
+                    let transcript = &view.read(cx).transcript;
+                    match transcript.items.get(index).cloned() {
+                        Some(item) => render_item(&item, index, &cwd, cx, &view),
+                        None => render_activity(transcript.activity(), cx),
+                    }
+                });
+                v_flex().child(div().flex_1().min_h_0().child(scroller))
+            } else {
+                v_flex().justify_end().items_center().pb_6().child(self.render_welcome(cx))
+            };
+            let space_below = div().flex_basis(px(0.)).flex_grow(1.);
+            // A thread opened with its conversation starts with the box at the bottom.
+            let space_below = if started && !self.opened_empty {
+                div().into_any_element()
+            } else if started {
+                space_below
+                    .with_animation(
+                        "composer-moves-down",
+                        Animation::new(Duration::from_millis(450)).with_easing(ease_out_quint()),
+                        |space, delta| space.flex_grow(1. - delta),
+                    )
+                    .into_any_element()
+            } else {
+                space_below.into_any_element()
+            };
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(div().flex_1().min_h_0().child(scroller))
-                .when(self.transcript.busy, |this| {
-                    this.child(
-                        div()
-                            .w_full()
-                            .max_w(px(760.))
-                            .mx_auto()
-                            .px_4()
-                            .pb_2()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Working…"),
-                    )
-                })
-                .child(composer)
+                .child(above.flex_1().min_h_0())
+                .child(self.render_composer(cx))
+                .child(space_below)
                 .into_any_element()
         };
 
-        v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(title_bar).child(body)
+        v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(body)
     }
 }

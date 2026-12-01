@@ -32,7 +32,7 @@ run:
 # Rebuild and restart the app whenever a source file is saved.
 dev:
 	@command -v watchexec > /dev/null || { echo "make dev needs watchexec: cargo install --locked watchexec-cli"; exit 1; }
-	watchexec --restart --watch src --watch Cargo.toml --exts rs,toml -- $(CARGO) run -- $(ARGS)
+	watchexec --restart --watch src --watch themes --watch Cargo.toml --exts rs,toml,json -- $(CARGO) run -- $(ARGS)
 
 # Patch saved changes into the running app without restarting it (Dioxus' subsecond, which GPUI
 # supports). Changes to a struct's fields, or to main, still need a restart.

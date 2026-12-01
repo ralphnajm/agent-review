@@ -4,6 +4,11 @@
 
 pub mod agent;
 pub mod chat;
+// The whole thinking-orbs port; voice input will use `Listening`.
+#[allow(dead_code)]
+pub mod orbs;
+pub mod projects;
+pub mod workspace;
 
 // Git access, diffs and review state for the review views, which are being
 // rebuilt on GPUI; nothing uses them until then.

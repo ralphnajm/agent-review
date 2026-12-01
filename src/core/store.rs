@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::agent::AgentKind;
 use crate::core::hash;
 use crate::core::review::ReviewState;
 use crate::core::update::Channel;
@@ -37,6 +38,15 @@ impl Default for WindowGeometry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Whether the user went through setup, choosing their agents and projects.
+    pub setup_done: bool,
+    /// The agents the user enabled.
+    pub agents: Vec<AgentKind>,
+    /// The folders of the projects the user works on.
+    pub projects: Vec<PathBuf>,
+    /// The name of the theme; the app's own dark theme when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     pub recent: Vec<RecentProject>,
     pub last_project: Option<PathBuf>,
     /// Whether diffs show the old and new sides beside each other.
@@ -52,6 +62,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            setup_done: false,
+            agents: Vec::new(),
+            projects: Vec::new(),
+            theme: None,
             recent: Vec::new(),
             last_project: None,
             side_by_side: false,
@@ -78,6 +92,15 @@ impl Settings {
         self.recent.insert(0, RecentProject { path: path.to_path_buf(), opened_at: now });
         self.recent.truncate(MAX_RECENT_PROJECTS);
         self.last_project = Some(path.to_path_buf());
+    }
+
+    /// Adds `path` to the projects unless it is one already; returns whether it was added.
+    pub fn add_project(&mut self, path: PathBuf) -> bool {
+        if self.projects.contains(&path) {
+            return false;
+        }
+        self.projects.push(path);
+        true
     }
 
     pub fn forget_project(&mut self, path: &Path) {
@@ -138,6 +161,16 @@ pub fn screenshot_file(millis: u128) -> PathBuf {
     data_dir().join("screenshots").join(format!("{millis}-{}.png", std::process::id()))
 }
 
+/// Where the projects' threads are kept.
+pub fn threads_dir() -> PathBuf {
+    data_dir().join("threads")
+}
+
+/// Where the user's own theme files go.
+pub fn themes_dir() -> PathBuf {
+    config_dir().join("themes")
+}
+
 fn config_dir() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", ".config").join(APP_DIR)
 }
@@ -183,6 +216,22 @@ mod tests {
         settings.forget_project(Path::new("/a"));
         assert_eq!(settings.last_project, None);
         assert_eq!(settings.recent.len(), 1);
+    }
+
+    #[test]
+    fn projects_are_added_once_in_order() {
+        let mut settings = Settings::default();
+        assert!(settings.add_project(PathBuf::from("/b")));
+        assert!(settings.add_project(PathBuf::from("/a")));
+        assert!(!settings.add_project(PathBuf::from("/b")));
+        assert_eq!(settings.projects, [PathBuf::from("/b"), PathBuf::from("/a")]);
+    }
+
+    #[test]
+    fn enabled_agents_are_stored_by_name() {
+        let settings = Settings { agents: vec![AgentKind::Claude], ..Settings::default() };
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["agents"], serde_json::json!(["claude"]));
     }
 
     #[test]

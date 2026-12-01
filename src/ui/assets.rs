@@ -1,0 +1,78 @@
+//! The images the app draws: gpui-component's Lucide icons, and the logos of
+//! the agents (from Simple Icons, CC0), drawn in the theme's colors.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, SharedString};
+
+use crate::core::agent::AgentKind;
+
+const AGENT_LOGOS: [(&str, &[u8]); 2] = [
+    ("icons/agents/claude.svg", include_bytes!("../../assets/icons/agents/claude.svg")),
+    ("icons/agents/codex.svg", include_bytes!("../../assets/icons/agents/codex.svg")),
+];
+
+// Lucide icons beyond the ones gpui-component bundles, for `gpui_kit_assets::IconName`.
+gpui_kit_assets::icon_assets!(ExtraIcons, [FolderPlus, GitBranch, Image, Paperclip, SquarePen]);
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = AGENT_LOGOS.iter().find(|(logo, _)| *logo == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
+        if let Some(icon) = ExtraIcons.load(path)? {
+            return Ok(Some(icon));
+        }
+        gpui_kit_assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = gpui_kit_assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.extend(AGENT_LOGOS.iter().filter(|(logo, _)| logo.starts_with(path)).map(|(logo, _)| (*logo).into()));
+        Ok(paths)
+    }
+}
+
+/// The color of the agent's logo, when its brand has one; otherwise the logo
+/// takes the text color.
+pub fn agent_color(kind: AgentKind) -> Option<gpui::Hsla> {
+    match kind {
+        // Claude's terracotta.
+        AgentKind::Claude => Some(gpui::rgb(0xD9_77_57).into()),
+        AgentKind::Codex => None,
+    }
+}
+
+/// The agent's logo, in its brand's color.
+pub fn agent_icon(kind: AgentKind) -> gpui_component::Icon {
+    let icon = gpui_component::Icon::empty().path(agent_logo(kind));
+    match agent_color(kind) {
+        Some(color) => gpui::Styled::text_color(icon, color),
+        None => icon,
+    }
+}
+
+/// The path of the agent's logo, for `Icon::path`.
+pub fn agent_logo(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => AGENT_LOGOS[0].0,
+        AgentKind::Codex => AGENT_LOGOS[1].0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_agent_has_a_logo_and_icons_load() {
+        for kind in AgentKind::ALL {
+            assert!(matches!(Assets.load(agent_logo(kind)), Ok(Some(bytes)) if bytes.starts_with(b"<svg")));
+        }
+        assert!(matches!(Assets.load("icons/folder.svg"), Ok(Some(_))));
+        assert!(matches!(Assets.load(&gpui_kit_assets::IconName::GitBranch.path()), Ok(Some(_))));
+    }
+}

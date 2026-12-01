@@ -28,4 +28,6 @@ A version with a pre-release suffix (`1.0.0-alpha.1`) is published as a GitHub p
 - Git is accessed through the `git` CLI with `--no-optional-locks` so refreshes never touch the index (which would retrigger the watcher).
 - Review state is stored under XDG data dirs, never in the reviewed repository.
 - Target Linux, macOS and Windows: no platform-specific code outside `cfg` blocks with a fallback. `gpui` and `gpui_platform` are pinned to the exact `gpui-pre` version `gpui-component` needs; upgrade them together.
-- The UI follows a compact, flat style: one top bar (the window's title bar) with state and actions on the right; build on gpui-component's widgets and theme colors rather than hard-coded colors.
+- Follow `DESIGN.md` for every UI change: frosted glass over deep blue, negative space, labels instead of explanations, whole cards and rows as click targets. One top bar (the window's title bar) with state and actions on the right; build on gpui-component's widgets.
+- Everything is themable: take every color, font and radius from `cx.theme()`, never hard-code them. The built-in themes are in `themes/` (gpui-component's theme format); dark is the default.
+- Give things icons: Lucide icons through gpui-component's `IconName`, and each agent's logo (`ui::assets::agent_logo`, monochrome SVGs in `assets/icons/agents/`, tinted by the theme).

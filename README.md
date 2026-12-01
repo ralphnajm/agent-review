@@ -34,10 +34,20 @@ agent-review path/to/project
 ```
 
 It finds the agents installed on your machine (Claude Code for now: the `claude` command) and
-asks what to work on. Your first message starts the agent in the project's folder. Its replies
+asks what to work on. Your first message starts the agent in the project's folder. Attach
+files and images to a message with **+**, by pasting them or by dropping them on the message box. Its replies
 stream in as it writes them, and every tool it uses shows in the conversation. When the agent
 asks to run a tool that your Claude Code settings don't already allow, **Allow** or **Deny** it
 right there.
+
+### Themes
+
+Agent Review opens in its own dark theme, and every color, font size and corner radius comes
+from the theme, so a theme file restyles the whole app. Put theme files in
+`~/.config/agent-review/themes/`, in [gpui-component's theme
+format](https://github.com/longbridge/gpui-component/tree/main/themes) (the built-in one is
+[`themes/agent-review.json`](themes/agent-review.json)), and pick one by name with `"theme"` in
+`~/.config/agent-review/settings.json`. Changes to the files show right away.
 
 ## Installation
 
@@ -90,10 +100,23 @@ src/
       mod.rs        detection, the agent's process, and the agent-neutral events
       claude.rs     Claude Code's stream-json protocol
     chat.rs       a conversation as the chat shows it, built from a session's events
+    projects.rs   the user's projects, found from where they used their agents
+    workspace.rs  projects and their threads, and where threads are saved
+    orbs.rs       the orbs' geometry, ported from thinking-orbs
     git.rs, diff.rs, split.rs, align.rs, review.rs, ...
                   git access, diffs and review state, for the review views being rebuilt
   ui/           GPUI views
-    chat.rs       the chat: conversation, tool calls and their permission prompts, message box
+    assets.rs     the icons (Lucide, from gpui-component) and the agents' logos
+    beam.rs       the beam that travels around where the agent is working
+    orb.rs        the orbs that show what the agent is doing
+    chat.rs       a thread: conversation, tool calls and their permission prompts, message box
+    sidebar.rs    the projects and their threads
+    workspace.rs  the window: sidebar, open thread, and a session per thread
+    setup.rs      first-run setup: the agents to use, then the projects
+    theme.rs      loads the themes and installs the chosen one
+DESIGN.md       how the app looks, moves and speaks
+themes/         the built-in themes
+assets/         the agents' logos (from Simple Icons, CC0)
 data/           desktop entry, AppStream metadata, icons
 ```
 
@@ -129,4 +152,5 @@ for, so it gets a lot of dogfooding.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The orbs and the beam are ported from [Libraries.dev](https://libraries.dev)'s thinking-orbs and
+border-beam (MIT); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -66,6 +66,32 @@ pub struct Snapshot {
     pub diffs: HashMap<String, FileDiff>,
 }
 
+/// The main working tree of the repository containing `path`: its top-level
+/// folder, or for a linked worktree the checkout it belongs to. `None` outside
+/// a repository.
+pub fn main_checkout(path: &Path) -> Option<PathBuf> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let toplevel = PathBuf::from(lines.next()?);
+    let common_dir = Path::new(lines.next()?);
+    match common_dir.parent() {
+        Some(parent) if common_dir.file_name().is_some_and(|name| name == ".git") => Some(parent.to_path_buf()),
+        _ => Some(toplevel),
+    }
+}
+
 impl Repo {
     /// Finds the repository that contains `path`.
     pub fn discover(path: &Path) -> Result<Self> {
@@ -429,6 +455,21 @@ mod tests {
         let author = Repo::discover(dir.path()).unwrap().author().unwrap();
         assert_eq!(author.name, "Ada Lovelace");
         assert_eq!(author.email.as_deref(), Some("ada@example.com"));
+    }
+
+    #[test]
+    fn finds_the_main_checkout_of_worktrees_and_subfolders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let main = root.join("main");
+        std::fs::create_dir_all(main.join("sub/dir")).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&main, &["worktree", "add", "-q", root.join("linked").to_str().unwrap()]);
+
+        assert_eq!(main_checkout(&main.join("sub/dir")), Some(main.clone()));
+        assert_eq!(main_checkout(&root.join("linked")), Some(main));
+        assert_eq!(main_checkout(&root), None);
     }
 
     #[test]

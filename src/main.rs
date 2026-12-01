@@ -9,15 +9,17 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    // `agent-review [path]` works in `path`, or else in the current directory.
-    let cwd = std::env::args_os().nth(1).map_or_else(|| std::env::current_dir().unwrap_or_default(), PathBuf::from);
-    let cwd = match cwd.canonicalize() {
-        Ok(cwd) if cwd.is_dir() => cwd,
-        _ => {
-            eprintln!("agent-review: {} is not a folder", cwd.display());
-            return ExitCode::FAILURE;
-        }
+    // `agent-review [path]` opens the project in `path`, or else the first of the user's projects.
+    let project = match std::env::args_os().nth(1).map(PathBuf::from) {
+        None => None,
+        Some(path) => match path.canonicalize() {
+            Ok(path) if path.is_dir() => Some(path),
+            _ => {
+                eprintln!("agent-review: {} is not a folder", path.display());
+                return ExitCode::FAILURE;
+            }
+        },
     };
-    ui::run(core::agent::detect(), cwd);
+    ui::run(core::agent::detect(), project);
     ExitCode::SUCCESS
 }

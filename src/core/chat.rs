@@ -1,25 +1,40 @@
 //! A conversation as the chat shows it, built from a session's [`Event`]s.
 
-use crate::core::agent::{Event, PermissionRequest};
+use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+use crate::core::agent::{ContextUsage, Event, ModelOption, PermissionRequest, ToolKind};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Item {
-    User(String),
-    Agent(String),
+    /// A message from the user, with the labels of its attachments.
+    User {
+        text: String,
+        attachments: Vec<String>,
+    },
+    Agent {
+        text: String,
+    },
     Tool(Tool),
-    Error(String),
+    Error {
+        text: String,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
     pub id: String,
     pub name: String,
+    pub kind: ToolKind,
     pub summary: String,
     pub status: ToolStatus,
     pub output: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
     /// Waiting for the user to allow or deny it.
     Asking(PermissionRequest),
@@ -27,6 +42,23 @@ pub enum ToolStatus {
     Done,
     Failed,
     Denied,
+    /// The agent stopped, or the app quit, before it finished.
+    Interrupted,
+}
+
+/// What the agent is doing during a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    /// Nothing has come back since the user's message.
+    Starting,
+    /// Working out what to do next, between tools and text.
+    Thinking,
+    /// Writing its reply.
+    Writing,
+    /// Using a tool of this kind.
+    Tool(ToolKind),
+    /// Waiting for the user to allow a tool.
+    Waiting,
 }
 
 #[derive(Debug, Default)]
@@ -37,14 +69,39 @@ pub struct Transcript {
     /// Whether the agent's process has ended; nothing more can be sent.
     pub ended: bool,
     pub session_id: Option<String>,
+    /// The model in use, as the agent names it.
     pub model: Option<String>,
+    /// The effort level in use, if the agent says.
+    pub effort: Option<String>,
+    /// The models the user can switch to.
+    pub models: Vec<ModelOption>,
+    pub context: Option<ContextUsage>,
     /// Whether the agent began a block of text that has no item yet.
     text_started: bool,
 }
 
 impl Transcript {
-    pub fn push_user(&mut self, text: String) {
-        self.items.push(Item::User(text));
+    /// A transcript continuing `items` from an earlier run, whose agent is no
+    /// longer running: what was still going on then was interrupted.
+    pub fn restore(items: Vec<Item>) -> Self {
+        let mut transcript = Self { items, ..Self::default() };
+        transcript.interrupt();
+        transcript
+    }
+
+    /// Marks the tool calls still running or waiting as interrupted.
+    fn interrupt(&mut self) {
+        for item in &mut self.items {
+            if let Item::Tool(tool) = item
+                && matches!(tool.status, ToolStatus::Running | ToolStatus::Asking(_))
+            {
+                tool.status = ToolStatus::Interrupted;
+            }
+        }
+    }
+
+    pub fn push_user(&mut self, text: String, attachments: Vec<String>) {
+        self.items.push(Item::User { text, attachments });
         self.busy = true;
     }
 
@@ -63,16 +120,16 @@ impl Transcript {
             }
             Event::TextDelta(text) => {
                 if !std::mem::take(&mut self.text_started)
-                    && let Some(Item::Agent(current)) = self.items.last_mut()
+                    && let Some(Item::Agent { text: current }) = self.items.last_mut()
                 {
                     current.push_str(&text);
                     Some(self.items.len() - 1)
                 } else {
-                    Some(self.push(Item::Agent(text)))
+                    Some(self.push(Item::Agent { text }))
                 }
             }
-            Event::ToolCall { id, name, summary } => {
-                Some(self.push(Item::Tool(Tool { id, name, summary, status: ToolStatus::Running, output: None })))
+            Event::ToolCall { id, name, kind, summary } => {
+                Some(self.push(Item::Tool(Tool { id, name, kind, summary, status: ToolStatus::Running, output: None })))
             }
             Event::ToolResult { id, output, is_error } => {
                 let index = self.tool_index(Some(&id), None)?;
@@ -93,6 +150,7 @@ impl Transcript {
                 Some(self.push(Item::Tool(Tool {
                     id: request.tool_call_id.clone().unwrap_or_default(),
                     name: request.tool.clone(),
+                    kind: request.kind,
                     summary: request.summary.clone(),
                     status: ToolStatus::Asking(request),
                     output: None,
@@ -100,15 +158,61 @@ impl Transcript {
             }
             Event::TurnFinished { error } => {
                 self.busy = false;
-                error.map(|error| self.push(Item::Error(error)))
+                error.map(|error| self.push(Item::Error { text: error }))
+            }
+            Event::Models(models) => {
+                self.models = models;
+                None
+            }
+            Event::Settings { model, effort } => {
+                self.model = model.or(self.model.take());
+                self.effort = effort.or(self.effort.take());
+                None
+            }
+            Event::ContextUsage(usage) => {
+                self.context = Some(usage);
+                None
             }
             Event::Exited { error } => {
                 self.busy = false;
                 self.ended = true;
+                self.interrupt();
                 let error = error.unwrap_or_else(|| "The agent has stopped.".to_owned());
-                Some(self.push(Item::Error(error)))
+                Some(self.push(Item::Error { text: error }))
             }
         }
+    }
+
+    /// The model in use among the ones the user can pick.
+    pub fn current_model(&self) -> Option<&ModelOption> {
+        let model = self.model.as_deref()?;
+        self.models.iter().find(|option| option.model.as_deref() == Some(model) || option.id == model)
+    }
+
+    /// What the agent is doing now; `None` when it isn't working.
+    pub fn activity(&self) -> Option<Activity> {
+        if !self.busy {
+            return None;
+        }
+        let tools = self.items.iter().rev().take_while(|item| !matches!(item, Item::User { .. }));
+        let mut running = None;
+        for item in tools {
+            if let Item::Tool(tool) = item {
+                match tool.status {
+                    ToolStatus::Asking(_) => return Some(Activity::Waiting),
+                    ToolStatus::Running if running.is_none() => running = Some(tool.kind),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(kind) = running {
+            return Some(Activity::Tool(kind));
+        }
+        Some(match self.items.last() {
+            Some(Item::User { .. }) | None => Activity::Starting,
+            Some(Item::Agent { .. }) => Activity::Writing,
+            Some(Item::Tool(_) | Item::Error { .. }) => Activity::Thinking,
+        })
     }
 
     /// Records the user's answer to the permission request of the tool at `index`,
@@ -146,28 +250,170 @@ pub fn relative_paths(text: &str, folder: &std::path::Path) -> String {
     text.replace(&prefix, "")
 }
 
+/// A token count the short way: 950, 26k, 386.9k, 1M.
+#[allow(clippy::cast_precision_loss)]
+pub fn tokens_label(tokens: u64) -> String {
+    // Counts stay far below where f64 loses precision.
+    let (value, unit) = match tokens {
+        0..1_000 => return tokens.to_string(),
+        1_000..1_000_000 => (tokens as f64 / 1_000., "k"),
+        _ => (tokens as f64 / 1_000_000., "M"),
+    };
+    format!("{}{unit}", one_decimal(value))
+}
+
+/// `part` out of `whole` as a percentage: 58%, 35.1%, 0%.
+#[allow(clippy::cast_precision_loss)]
+pub fn percent_label(part: u64, whole: u64) -> String {
+    if whole == 0 {
+        return "0%".to_owned();
+    }
+    format!("{}%", one_decimal(part as f64 * 100. / whole as f64))
+}
+
+/// `value` with one decimal, without a trailing `.0`.
+fn one_decimal(value: f64) -> String {
+    let text = format!("{:.1}", (value * 10.).round() / 10.);
+    text.strip_suffix(".0").map_or_else(|| text.clone(), str::to_owned)
+}
+
+/// The files in pasted text, when it is only `file://` URIs, one per line, as
+/// file managers copy files; `None` for any other text.
+pub fn pasted_paths(text: &str) -> Option<Vec<PathBuf>> {
+    let lines: Vec<&str> =
+        text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            let path = line.strip_prefix("file://")?;
+            // Only local files: `file:///path` or `file://localhost/path`.
+            let path = path.strip_prefix("localhost").unwrap_or(path);
+            path.starts_with('/').then(|| PathBuf::from(percent_decode(path)))
+        })
+        .collect()
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(high), Some(low)) =
+                (bytes.get(i + 1).copied().and_then(hex), bytes.get(i + 2).copied().and_then(hex))
+        {
+            decoded.push(u8::try_from(high * 16 + low).unwrap_or(b'?'));
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_tokens_and_percentages() {
+        assert_eq!(tokens_label(950), "950");
+        assert_eq!(tokens_label(26_000), "26k");
+        assert_eq!(tokens_label(386_912), "386.9k");
+        assert_eq!(tokens_label(1_000_000), "1M");
+        assert_eq!(percent_label(580_000, 1_000_000), "58%");
+        assert_eq!(percent_label(351_000, 1_000_000), "35.1%");
+        assert_eq!(percent_label(212, 1_000_000), "0%");
+        assert_eq!(percent_label(1, 0), "0%");
+    }
+
+    #[test]
+    fn pasted_file_uris_become_paths() {
+        assert_eq!(
+            pasted_paths("file:///home/me/My%20Notes.md\r\nfile://localhost/tmp/a.png\n"),
+            Some(vec![PathBuf::from("/home/me/My Notes.md"), PathBuf::from("/tmp/a.png")])
+        );
+        assert_eq!(pasted_paths("copy\nfile:///tmp/a"), None);
+        assert_eq!(pasted_paths("file://server/share/a"), None);
+        assert_eq!(pasted_paths("   "), None);
+    }
 
     fn request(tool_call_id: Option<&str>) -> PermissionRequest {
         PermissionRequest {
             id: "req".into(),
             tool_call_id: tool_call_id.map(str::to_owned),
             tool: "Bash".into(),
+            kind: ToolKind::Run,
             summary: "ls".into(),
             input: "{}".into(),
         }
     }
 
     fn tool_call() -> Event {
-        Event::ToolCall { id: "t1".into(), name: "Bash".into(), summary: "ls".into() }
+        Event::ToolCall { id: "t1".into(), name: "Bash".into(), kind: ToolKind::Run, summary: "ls".into() }
+    }
+
+    #[test]
+    fn restored_and_exited_turns_interrupt_running_tools() {
+        let mut chat = Transcript::default();
+        chat.push_user("hi".into(), Vec::new());
+        chat.apply(tool_call());
+        let restored = Transcript::restore(chat.items.clone());
+        assert!(!restored.busy && !restored.ended);
+        assert!(matches!(&restored.items[1], Item::Tool(Tool { status: ToolStatus::Interrupted, .. })));
+        chat.apply(Event::Exited { error: None });
+        assert!(matches!(&chat.items[1], Item::Tool(Tool { status: ToolStatus::Interrupted, .. })));
+    }
+
+    #[test]
+    fn keeps_the_model_effort_and_context() {
+        let mut chat = Transcript::default();
+        let opus = ModelOption {
+            id: "opus".into(),
+            model: Some("claude-opus-5-5".into()),
+            name: "Opus 5.5".into(),
+            efforts: vec![],
+        };
+        chat.apply(Event::Models(vec![opus.clone()]));
+        chat.apply(Event::Started { id: "s".into(), model: Some("claude-opus-5-5".into()) });
+        assert_eq!(chat.current_model(), Some(&opus));
+        chat.apply(Event::Settings { model: None, effort: Some("high".into()) });
+        assert_eq!((chat.model.as_deref(), chat.effort.as_deref()), (Some("claude-opus-5-5"), Some("high")));
+        chat.apply(Event::Settings { model: Some("claude-sonnet-5-5".into()), effort: None });
+        assert_eq!(chat.current_model(), None);
+        assert_eq!(chat.effort.as_deref(), Some("high"));
+        assert_eq!(chat.items, []);
+    }
+
+    #[test]
+    fn follows_what_the_agent_is_doing() {
+        let mut chat = Transcript::default();
+        assert_eq!(chat.activity(), None);
+        chat.push_user("hi".into(), Vec::new());
+        assert_eq!(chat.activity(), Some(Activity::Starting));
+        chat.apply(tool_call());
+        assert_eq!(chat.activity(), Some(Activity::Tool(ToolKind::Run)));
+        chat.apply(Event::PermissionRequest(request(Some("t1"))));
+        assert_eq!(chat.activity(), Some(Activity::Waiting));
+        chat.answer(1, true);
+        chat.apply(Event::ToolResult { id: "t1".into(), output: String::new(), is_error: false });
+        assert_eq!(chat.activity(), Some(Activity::Thinking));
+        chat.apply(Event::TextStarted);
+        chat.apply(Event::TextDelta("Done".into()));
+        assert_eq!(chat.activity(), Some(Activity::Writing));
+        chat.apply(Event::TurnFinished { error: None });
+        assert_eq!(chat.activity(), None);
     }
 
     #[test]
     fn streams_text_into_one_reply_per_block() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into());
+        chat.push_user("hi".into(), Vec::new());
         assert!(chat.busy);
         chat.apply(Event::TextStarted);
         chat.apply(Event::TextDelta("Hel".into()));
@@ -176,7 +422,14 @@ mod tests {
         chat.apply(Event::TextDelta("Again".into()));
         chat.apply(Event::TurnFinished { error: None });
         assert!(!chat.busy);
-        assert_eq!(chat.items, [Item::User("hi".into()), Item::Agent("Hello".into()), Item::Agent("Again".into())]);
+        assert_eq!(
+            chat.items,
+            [
+                Item::User { text: "hi".into(), attachments: Vec::new() },
+                Item::Agent { text: "Hello".into() },
+                Item::Agent { text: "Again".into() }
+            ]
+        );
     }
 
     #[test]
@@ -220,9 +473,9 @@ mod tests {
     #[test]
     fn ends_with_the_reason_the_agent_stopped() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into());
+        chat.push_user("hi".into(), Vec::new());
         chat.apply(Event::Exited { error: Some("Not logged in".into()) });
         assert!(chat.ended && !chat.busy);
-        assert_eq!(chat.items.last(), Some(&Item::Error("Not logged in".into())));
+        assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into() }));
     }
 }

@@ -1,0 +1,307 @@
+//! The main window once set up: the projects and their threads in a sidebar,
+//! and the open thread beside it.
+//!
+//! Every thread opened keeps its own chat, and with it its agent's session,
+//! so switching threads or projects never stops or mixes conversations.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, Styled as _, Subscription, Window, div,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex};
+
+use crate::core::agent::{AgentKind, DetectedAgent, Event, ModelOption, Session, StartOptions};
+use crate::core::now_millis;
+use crate::core::orbs::OrbSize;
+use crate::core::store::{self, Settings};
+use crate::core::workspace::{ThreadStore, Workspace, new_thread_id};
+use crate::ui::assets::agent_icon;
+use crate::ui::chat::{ChatView, SaveThread, ThreadInit, activity_orb};
+use crate::ui::orb::orb;
+
+/// The models each agent offers and what it uses unless told otherwise,
+/// asked once at startup so a thread can pick before its session starts.
+#[derive(Debug, Default)]
+pub struct Catalog {
+    pub models: HashMap<AgentKind, Vec<ModelOption>>,
+    pub model: HashMap<AgentKind, String>,
+    pub effort: HashMap<AgentKind, String>,
+}
+
+pub struct WorkspaceView {
+    pub(super) agents: Vec<DetectedAgent>,
+    pub(super) workspace: Workspace,
+    store: ThreadStore,
+    settings: Settings,
+    catalog: Entity<Catalog>,
+    /// The chats of the threads opened so far, by thread id.
+    pub(super) chats: HashMap<String, Entity<ChatView>>,
+    /// The thread open in each project.
+    pub(super) open: HashMap<PathBuf, String>,
+    /// What each chat is listened to with, by thread id.
+    subscriptions: HashMap<String, [Subscription; 2]>,
+}
+
+impl WorkspaceView {
+    /// `agents` are the ones the user enabled; `project` is the folder the app
+    /// was opened on, if any.
+    pub fn new(
+        agents: Vec<DetectedAgent>,
+        settings: Settings,
+        project: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut workspace = Workspace::new(settings.projects.clone(), settings.last_project.clone());
+        if let Some(project) = project {
+            workspace.add_project(project);
+        }
+        let catalog = cx.new(|_| Catalog::default());
+        let mut this = Self {
+            agents,
+            workspace,
+            store: ThreadStore::new(store::threads_dir()),
+            settings,
+            catalog,
+            chats: HashMap::new(),
+            open: HashMap::new(),
+            subscriptions: HashMap::new(),
+        };
+        this.ask_models(cx);
+        if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
+            this.show_project(&active, window, cx);
+        }
+        this.save_settings();
+        this
+    }
+
+    /// Starts each agent briefly to learn its models, model and effort.
+    fn ask_models(&self, cx: &mut Context<Self>) {
+        let cwd = self.workspace.active().map_or_default(Path::to_path_buf);
+        for agent in self.agents.clone() {
+            let (catalog, cwd) = (self.catalog.clone(), cwd.clone());
+            cx.spawn(async move |_, cx| {
+                let Ok(session) = Session::start(&agent, &cwd, &StartOptions::default()) else { return };
+                let events = session.events();
+                let (mut models, mut settings) = (None, None);
+                while let Ok(event) = events.recv().await {
+                    match event {
+                        Event::Models(options) => models = Some(options),
+                        Event::Settings { model, effort } => settings = Some((model, effort)),
+                        Event::Exited { .. } => break,
+                        _ => {}
+                    }
+                    if models.is_some() && settings.is_some() {
+                        break;
+                    }
+                }
+                // Dropping the session ends the agent's process.
+                drop(session);
+                catalog.update(cx, |catalog, cx| {
+                    if let Some(models) = models {
+                        catalog.models.insert(agent.kind, models);
+                    }
+                    if let Some((model, effort)) = settings {
+                        if let Some(model) = model {
+                            catalog.model.insert(agent.kind, model);
+                        }
+                        if let Some(effort) = effort {
+                            catalog.effort.insert(agent.kind, effort);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Opens `project`, with the thread last open in it, or a new one.
+    pub(super) fn show_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.select(project);
+        if !self.workspace.has_threads_of(project) {
+            let threads = self.store.list(project);
+            self.workspace.set_threads(project, threads);
+        }
+        if !self.open.contains_key(project) {
+            self.new_thread(project, window, cx);
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Opens a new thread in `project`, unless the open one hasn't started yet.
+    pub(super) fn new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.select(project);
+        if let Some(chat) = self.open_chat(project)
+            && chat.read(cx).meta().is_none()
+        {
+            cx.notify();
+            return;
+        }
+        let init = ThreadInit { id: new_thread_id(now_millis()), meta: None, items: Vec::new() };
+        let chat = self.add_chat(project, init, window, cx);
+        self.open.insert(project.to_path_buf(), chat.read(cx).id().to_owned());
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Opens the thread `id` of `project`, from where it was left.
+    pub(super) fn open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.select(project);
+        if !self.chats.contains_key(id) {
+            let meta = self.workspace.thread(project, id).cloned();
+            let items = self.store.items(project, id);
+            self.add_chat(project, ThreadInit { id: id.to_owned(), meta, items }, window, cx);
+        }
+        self.open.insert(project.to_path_buf(), id.to_owned());
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn add_chat(
+        &mut self,
+        project: &Path,
+        init: ThreadInit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ChatView> {
+        let (agents, catalog, cwd) = (self.agents.clone(), self.catalog.clone(), project.to_path_buf());
+        let chat = cx.new(|cx| ChatView::new(agents, cwd, init, catalog, window, cx));
+        let id = chat.read(cx).id().to_owned();
+        let subscriptions = [
+            cx.subscribe(&chat, |this, chat, _: &SaveThread, cx| this.save_thread(&chat, cx)),
+            // The sidebar shows which threads are working.
+            cx.observe(&chat, |_, _, cx| cx.notify()),
+        ];
+        self.subscriptions.insert(id.clone(), subscriptions);
+        self.chats.insert(id, chat.clone());
+        chat
+    }
+
+    fn save_thread(&mut self, chat: &Entity<ChatView>, cx: &mut Context<Self>) {
+        let chat = chat.read(cx);
+        let Some(meta) = chat.meta() else { return };
+        let project = chat.cwd().to_path_buf();
+        let id = meta.id.clone();
+        self.workspace.save_thread(&project, meta);
+        let saved = self
+            .store
+            .save_list(&project, self.workspace.threads(&project))
+            .and_then(|()| self.store.save_items(&project, &id, chat.items()));
+        if let Err(err) = saved {
+            eprintln!("agent-review: could not save the thread: {err}");
+        }
+        cx.notify();
+    }
+
+    pub(super) fn add_project(window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let path = path.canonicalize().unwrap_or(path);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.workspace.add_project(path.clone());
+                this.show_project(&path, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Takes `project` off the list, ending its threads' sessions; its threads stay saved.
+    pub(super) fn remove_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.remove_project(project);
+        self.open.remove(project);
+        self.chats.retain(|_, chat| chat.read(cx).cwd() != project);
+        self.subscriptions.retain(|id, _| self.chats.contains_key(id));
+        if let Some(active) = self.workspace.active().map(Path::to_path_buf) {
+            self.show_project(&active, window, cx);
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Remembers the projects and the one open.
+    fn save_settings(&mut self) {
+        self.settings.projects = self.workspace.projects().to_vec();
+        self.settings.last_project = self.workspace.active().map(Path::to_path_buf);
+        if let Err(err) = self.settings.save() {
+            eprintln!("agent-review: could not save the settings: {err}");
+        }
+    }
+
+    pub(super) fn open_chat(&self, project: &Path) -> Option<&Entity<ChatView>> {
+        self.open.get(project).and_then(|id| self.chats.get(id))
+    }
+
+    fn active_chat(&self) -> Option<&Entity<ChatView>> {
+        self.workspace.active().and_then(|project| self.open_chat(project))
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let chat = self.active_chat().cloned();
+        let title = chat.as_ref().map_or_else(SharedString::default, |chat| {
+            chat.read(cx).meta().map_or_else(|| "New thread".into(), |meta| meta.title.into())
+        });
+        // The agent of the open thread, or its orb while it works.
+        let agent = chat.as_ref().and_then(|chat| {
+            let chat = chat.read(cx);
+            let kind = chat.agent_kind()?;
+            let mark = match chat.activity() {
+                Some(activity) => {
+                    orb("title-orb", activity_orb(activity).0, OrbSize::Small).tint(theme.primary).into_any_element()
+                }
+                None => agent_icon(kind).small().into_any_element(),
+            };
+            Some(h_flex().gap_1p5().text_color(theme.muted_foreground).child(mark).child(kind.name()))
+        });
+        let title_bar = TitleBar::new().child(
+            h_flex()
+                .w_full()
+                .pr_2()
+                .justify_between()
+                .text_sm()
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(agent),
+        );
+
+        let main = match chat {
+            Some(chat) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
+            None => v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(Icon::new(IconName::FolderOpen).size_6().text_color(theme.muted_foreground))
+                .child(div().text_color(theme.muted_foreground).child("No projects"))
+                .child(
+                    Button::new("add-first-project")
+                        .icon(IconName::Plus)
+                        .label("Add project")
+                        .primary()
+                        .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
+                )
+                .into_any_element(),
+        };
+
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(title_bar)
+            .child(h_flex().flex_1().min_h_0().child(self.render_sidebar(cx)).child(main))
+    }
+}

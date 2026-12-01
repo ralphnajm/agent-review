@@ -1,0 +1,168 @@
+# Design
+
+How Agent Review looks, moves and speaks. Every screen follows this; when code and this
+document disagree, one of them is a bug.
+
+## Feel
+
+**Frosted glass over deep blue.** The window is a pane of tinted glass: the desktop shows
+through, blurred, and everything in the app is a lighter layer of the same glass. Blue is the
+only hue the chrome uses; other colors mean something (success, warning, danger).
+
+**Negative space.** A screen has one focal point and room around it. Space separates groups
+before borders or backgrounds do. When in doubt, remove.
+
+**Quiet text.** Labels name things; they don't explain them. Text appears only when it tells
+the user something they can't see.
+
+**Zed-like precision.** Dense where the user works (conversation, diffs), calm where they
+decide (setup, empty states). Flat, sharp edges, no ornament.
+
+## Color
+
+Dark comes first. All values live in the theme (`themes/agent-review.json`); code never
+hard-codes a color.
+
+### Glass layers
+
+The app is built from four layers, each a step lighter. On glass the layers are white tints
+over the blurred base; without blur they are the same colors, opaque.
+
+| Layer | Use | Glass | Opaque |
+|---|---|---|---|
+| Base | the window | `#0E1420` at 80% | `#111826` |
+| Surface | title bar, panels, sidebar | white 4% | `#1A2130` |
+| Raised | cards, the message box, chips | white 7% | `#1F2737` |
+| Overlay | menus, popovers, dialogs | `#1A2333` at 94% | `#1A2333` |
+
+Hover adds white 4% to a layer; pressed adds 8%. Selected uses the accent at 15%.
+
+### Ink
+
+| Token | Value | Use |
+|---|---|---|
+| Text | `#E6EDF7` | content, names, primary labels |
+| Text muted | `#9AA8BF` | metadata: paths, versions, timestamps |
+| Text faint | `#66748C` | placeholders, disabled labels |
+| Hairline | white 8% | borders between layers |
+| Hairline strong | white 14% | input and card borders |
+
+### Accent and meaning
+
+| Token | Value | Use |
+|---|---|---|
+| Accent | `#5B9CFF` | primary actions, focus ring, selection, links |
+| Accent hover / pressed | `#7AB0FF` / `#4A88EB` | |
+| Accent subtle | `#5B9CFF` at 15% | selected rows and cards |
+| Info | `#5FD0E6` | neutral highlights, running state |
+| Success | `#5CC8A0` | done, added lines |
+| Warning | `#E8C26A` | asks for permission, modified |
+| Danger | `#F07A8A` | failed, removed lines, destructive actions |
+
+Text on the accent is `#0B1220`. Meaning colors are for icons, small text and thin borders;
+never for large fills.
+
+## Glass in GPUI
+
+- The window uses `WindowBackgroundAppearance::Blurred` where the platform blurs behind
+  windows: macOS, Windows 11, and Wayland compositors with `ext-background-effect` or KDE's
+  blur. Elsewhere (X11, compositors without it) it is opaque and uses the opaque column above.
+  A theme or setting can turn glass off.
+- GPUI cannot blur what is behind an element inside the window, so overlays stay nearly
+  opaque (94%) to keep text readable over busy content.
+- Layers are told apart by tint and a hairline border, not by shadow. Only overlays cast a
+  shadow: `0 8px 24px` black at 35%.
+
+## Space
+
+- 4px grid. Steps: 4, 8, 12, 16, 24, 32, 48, 64.
+- Inside a control: 8–12. Between related items: 8. Between groups: 24–32. Around a screen's
+  focal point: 48 or more.
+- Content sits in one column, at most 720px wide, centered. Lines of text stay under ~80
+  characters.
+- Before the first message the window is almost empty: the message box in the middle and the
+  agent's mark above it. Nothing else competes.
+
+## Type
+
+- The system UI font; monospace (the theme's mono font) for paths, commands, branches and code.
+- Sizes: 12 (metadata), 13 (secondary), 14 (body, default), 16 (screen titles), 20 (rare,
+  empty states). Weights: 400, 500 for labels, 600 for titles. Nothing bolder.
+- Sentence case everywhere. No all-caps, no title case.
+
+## Shape and elevation
+
+- Radius: 6 for controls (buttons, inputs, chips), 10 for cards and the message box, 14 for
+  dialogs, full for icon buttons, avatars and agent marks.
+- Borders are 1px hairlines. A focused or selected element gets the accent as its border
+  instead of a thicker one.
+
+## Icons
+
+- Lucide, through gpui-component's `IconName` (more from `gpui_kit_assets::IconName`).
+  16px in controls, 14px inline with small text, 24px as a screen's mark.
+- Agents show their own logo (`assets/icons/agents/`) in their brand's color (`ui::assets::agent_icon`), or the
+  text color when the brand is monochrome. The only colors outside the theme.
+- Every icon-only button has a tooltip naming its action.
+
+## Motion
+
+- Hover and press: 120ms. Things appearing and leaving: 200ms. Layout changes, such as the
+  message box moving from the middle to the bottom: 450ms, ease-out quint.
+- Motion explains a change of place; it never decorates. No bounce, no loops except progress
+  indicators.
+- Nothing moves under the pointer without the user causing it.
+- **Orbs** (`ui::orb`, ported from thinking-orbs) show what an agent is doing, in place of
+  spinners: in the title bar, beside the running tool, and above the message box with one word
+  ("Searching", "Editing", "Waiting for you"). Starting → connecting, thinking → solving,
+  writing → composing, reading and searching → searching, editing → shaping, commands →
+  working, other agents → weaving, waiting for the user → breathing. Tinted with the accent.
+- **The beam** (`ui::beam`, after border-beam) travels around the border of where the agent is
+  at work: the message box during a turn, a tool call waiting for permission. It fades in over
+  0.6s and out over 0.5s.
+
+## Interaction
+
+- **The whole thing is the target.** A card, row or chip responds across its whole area: clicking
+  an agent's card toggles its checkbox, clicking a project row opens it. Controls inside it
+  stop the click from reaching the card.
+- Every interactive element has hover, pressed, focus-visible and disabled states. The pointer
+  becomes a hand over anything clickable that isn't a button.
+- Targets are at least 28px tall; icon buttons are 28×28.
+- Keyboard first: everything is reachable with Tab in reading order; Enter does the primary
+  action, Escape dismisses, Space toggles.
+- Direct manipulation over dialogs: drop and paste files where they're used, remove with one
+  click. Undo instead of confirming; confirm only what can't be undone.
+- A disabled control says why on hover, unless the reason is in plain sight.
+- State lives in one place: the title bar's right side (agent, model, what's running).
+
+## Copy
+
+- Name, don't explain. A label is a noun or a verb: "Agents", "Add project", "Send".
+- Helper text only when it changes a decision, in one line. No step counters, no welcome prose.
+- Errors say what happened and what to do: "Claude Code isn't signed in. Run `claude` to sign
+  in."
+- Address the user as "you" only when needed; never "please", never exclamation marks.
+- Placeholders are short prompts, not instructions.
+
+| Instead of | Write |
+|---|---|
+| "The coding agents installed on this computer. Agent Review runs them with your own login and settings." | — |
+| "Step 1 of 2" | progress dots |
+| "Ask it to inspect code, explain output or make a change." | — |
+| "Ask Claude Code anything; paste or drop files and images" | "Message Claude Code" |
+| "No coding agents found. Install Claude Code, then open Agent Review again." | "No agents found" and an **Install Claude Code** link |
+
+## Components
+
+- **Title bar** (Surface, 36px): project on the left; state and actions on the right. It is
+  the only bar.
+- **Message box** (Raised, radius 10): attachments as chips, the text, then a row with
+  **+** on the left and a round accent **Send** on the right. The project's folder and branch
+  sit below it in muted 12px text.
+- **Selectable card** (Raised): mark, name, one line of muted metadata, and its checkbox; the
+  accent border when selected.
+- **Chip** (Raised, radius 6): icon or thumbnail, a name, and an × that appears on hover.
+- **Buttons**: one primary (accent fill) per view; everything else ghost. Icon buttons are
+  round.
+- **Empty state**: the mark, one line, at most one action.

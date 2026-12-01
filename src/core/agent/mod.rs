@@ -14,26 +14,36 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
 
-/// A coding agent the app knows how to drive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A coding agent the app knows about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum AgentKind {
     Claude,
+    Codex,
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 1] = [Self::Claude];
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
         }
+    }
+
+    /// Whether the app can drive the agent yet; others are only detected.
+    pub fn supported(self) -> bool {
+        self.protocol().is_some()
     }
 
     /// The name of the agent's command.
     fn program(self) -> &'static str {
         match self {
             Self::Claude => "claude",
+            Self::Codex => "codex",
         }
     }
 
@@ -42,12 +52,23 @@ impl AgentKind {
     fn usual_locations(self, home: &Path) -> Vec<PathBuf> {
         match self {
             Self::Claude => vec![home.join(".local/bin"), home.join(".claude/local")],
+            Self::Codex => vec![home.join(".local/bin"), home.join(".npm-global/bin")],
         }
     }
 
-    fn protocol(self) -> Box<dyn Protocol> {
+    /// The folders the user used the agent in, with when they last did
+    /// (Unix seconds, 0 when unknown), from the agent's own records in `home`.
+    pub fn used_folders(self, home: &Path) -> Vec<(PathBuf, u64)> {
         match self {
-            Self::Claude => Box::new(claude::Claude),
+            Self::Claude => claude::used_folders(home),
+            Self::Codex => Vec::new(),
+        }
+    }
+
+    fn protocol(self) -> Option<Box<dyn Protocol>> {
+        match self {
+            Self::Claude => Some(Box::new(claude::Claude)),
+            Self::Codex => None,
         }
     }
 }
@@ -105,6 +126,96 @@ fn version(program: &Path) -> Option<String> {
     (output.status.success() && !line.is_empty()).then(|| line.to_owned())
 }
 
+/// Something the user attaches to a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attachment {
+    /// A file or folder, which the agent reads itself.
+    Path(PathBuf),
+    /// An image, such as a pasted screenshot, sent along with the message.
+    Image(Image),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// Such as `image/png`.
+    pub media_type: &'static str,
+    pub data: Vec<u8>,
+}
+
+impl Image {
+    /// The media types agents accept for images.
+    pub const MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+}
+
+impl Attachment {
+    /// A short name for the attachment, for the user.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Path(path) => {
+                path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+            }
+            Self::Image(_) => "Image".to_owned(),
+        }
+    }
+}
+
+/// What a tool does, whatever the agent calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolKind {
+    /// Reads files or pages.
+    Read,
+    /// Looks for files, text or answers on the web.
+    Search,
+    /// Changes files.
+    Edit,
+    /// Runs commands.
+    Run,
+    /// Hands work to another agent.
+    Delegate,
+    #[default]
+    Other,
+}
+
+/// A model the agent can switch to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelOption {
+    /// What the agent calls it when switching.
+    pub id: String,
+    /// The model it runs, as the agent reports the session's model.
+    pub model: Option<String>,
+    pub name: String,
+    /// The effort levels it takes, lowest first; empty when it has none.
+    pub efforts: Vec<String>,
+}
+
+/// How much of the context window the conversation takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextUsage {
+    /// The tokens counted as used, out of `max`.
+    pub used: u64,
+    pub max: u64,
+    pub categories: Vec<ContextCategory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextCategory {
+    pub name: String,
+    pub tokens: u64,
+    pub kind: ContextKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextKind {
+    /// Counted in the used tokens.
+    Used,
+    /// Kept free so the conversation can be compacted.
+    Buffer,
+    Free,
+    /// Loaded only when needed, so not counted.
+    Deferred,
+}
+
 /// What happened in a session, in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -115,7 +226,7 @@ pub enum Event {
     /// More of the current block of reply text.
     TextDelta(String),
     /// The agent called a tool.
-    ToolCall { id: String, name: String, summary: String },
+    ToolCall { id: String, name: String, kind: ToolKind, summary: String },
     /// A tool call finished.
     ToolResult { id: String, output: String, is_error: bool },
     /// The agent asks whether it may call a tool; answer with [`Session::answer`].
@@ -124,15 +235,22 @@ pub enum Event {
     TurnFinished { error: Option<String> },
     /// The agent's process ended.
     Exited { error: Option<String> },
+    /// The models the user can pick.
+    Models(Vec<ModelOption>),
+    /// The model and effort in use, as far as the agent says.
+    Settings { model: Option<String>, effort: Option<String> },
+    /// How full the context window is; ask with [`Session::request_context_usage`].
+    ContextUsage(ContextUsage),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionRequest {
     /// Identifies the request in the answer.
     pub id: String,
     /// The tool call it is about, when the agent says.
     pub tool_call_id: Option<String>,
     pub tool: String,
+    pub kind: ToolKind,
     pub summary: String,
     /// The tool's input, as the agent sent it.
     pub input: String,
@@ -149,12 +267,25 @@ pub struct Decoded {
 /// Translates between an agent's structured stdin/stdout protocol and [`Event`]s.
 trait Protocol: Send {
     /// The arguments that start the agent in its structured mode.
-    fn args(&self) -> Vec<OsString>;
+    fn args(&self, options: &StartOptions) -> Vec<OsString>;
     /// Lines to write as soon as the agent has started.
     fn handshake(&mut self) -> Vec<String>;
-    fn user_message(&mut self, text: &str) -> Vec<String>;
+    fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String>;
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String>;
+    fn set_model(&mut self, id: &str) -> Vec<String>;
+    fn set_effort(&mut self, effort: &str) -> Vec<String>;
+    fn request_context_usage(&mut self) -> Vec<String>;
     fn decode(&mut self, line: &str) -> Decoded;
+}
+
+/// How to start a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    /// The id of an earlier session to continue.
+    pub resume: Option<String>,
+    /// The model to use, one of the [`ModelOption`] ids.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// A conversation with an agent running in `cwd`. Ends the agent's process when dropped.
@@ -180,11 +311,12 @@ impl Writer {
 }
 
 impl Session {
-    pub fn start(agent: &DetectedAgent, cwd: &Path) -> Result<Self> {
-        let mut protocol = agent.kind.protocol();
+    pub fn start(agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> Result<Self> {
+        let mut protocol =
+            agent.kind.protocol().with_context(|| format!("Agent Review can't run {} yet", agent.kind.name()))?;
         let mut command = Command::new(&agent.path);
         command
-            .args(protocol.args())
+            .args(protocol.args(options))
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -265,9 +397,9 @@ impl Session {
         self.events.clone()
     }
 
-    pub fn send(&self, text: &str) -> Result<()> {
+    pub fn send(&self, text: &str, attachments: &[Attachment]) -> Result<()> {
         let mut writer = self.writer.lock().unwrap();
-        let lines = writer.protocol.user_message(text);
+        let lines = writer.protocol.user_message(text, attachments);
         writer.write(&lines).context("Could not send the message to the agent")
     }
 
@@ -275,6 +407,26 @@ impl Session {
         let mut writer = self.writer.lock().unwrap();
         let lines = writer.protocol.answer(request, allow);
         writer.write(&lines).context("Could not answer the agent")
+    }
+
+    /// Switches to the model `id`, one of the [`Event::Models`].
+    pub fn set_model(&self, id: &str) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.set_model(id);
+        writer.write(&lines).context("Could not switch the model")
+    }
+
+    pub fn set_effort(&self, effort: &str) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.set_effort(effort);
+        writer.write(&lines).context("Could not change the effort")
+    }
+
+    /// Asks how full the context window is; the answer comes as [`Event::ContextUsage`].
+    pub fn request_context_usage(&self) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.request_context_usage();
+        writer.write(&lines).context("Could not ask the agent about its context")
     }
 }
 

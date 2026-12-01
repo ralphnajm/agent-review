@@ -17,6 +17,29 @@ and Windows.
   message starts the agent in the project's folder, with your own login and settings.
 - The agent's replies stream in as it writes them, and each tool it uses shows in the conversation. When it asks to run
   a tool your settings don't already allow, **Allow** or **Deny** it in place.
+- The first time it opens, Agent Review asks which of your installed agents to use, each shown with its logo on a card you click to select (Codex is
+  listed as coming soon),
+  then which projects to work on. It finds your projects from where you used those agents before (Claude Code's
+  history), most recent first and all selected; worktrees and subfolders count as their repository.
+  `agent-review <folder>` adds the folder to the list.
+- The message box starts in the middle of the window, under a welcome from the agent, and slides to the bottom once
+  you send your first message. Attach files and images with **+**, by pasting them (screenshots too) or by dropping
+  them on the box; images go to the agent with your message, files by their path. Below the box are the project's
+  folder and git branch.
+- Animated dotted orbs show what the agent is doing (starting, thinking, writing, searching, editing, running a
+  command, waiting for you) in the title bar, beside the running tool and above the message box, and while setup
+  looks for your projects. A glowing beam travels around the message box while the agent works and around a tool
+  call waiting for your permission.
+- The message box shows the model and effort with the agent's logo; click it to pick another model and the effort.
+  Beside it, a ring shows how full the conversation's context is, with a breakdown on hover. The message box's text
+  matches the conversation's, its buttons are bigger, and what the agent is doing shows where its reply will appear.
+- Projects and threads. A sidebar lists your projects; under the open one, its threads, newest first, each named after
+  its first message. Start a new thread, add a project with its folder picker or take one off the list, all without
+  going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
+  thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
+  shows which ones are working. Agent Review opens on the project you used last.
+- A dark theme in the style of the Zed editor. The whole app is themable: put theme files in
+  `~/.config/agent-review/themes/` and pick one with `"theme"` in `settings.json`; edits to a theme show right away.
 
 ### Removed
 
