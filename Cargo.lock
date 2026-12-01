@@ -267,6 +267,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ar-tasks"
+version = "0.1.0"
+dependencies = [
+ "ar-agents",
+ "ar-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "ar-tools"
 version = "0.1.0"
 dependencies = [

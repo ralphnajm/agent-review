@@ -1,0 +1,711 @@
+//! All the tasks, and every change to them as an [`Op`] that keeps the
+//! status rules: blockers block and unblock, closing a parent's last
+//! subtask finishes it, cancelling a parent cancels its subtasks, completing
+//! asks for review when there's a reviewer, and answering a review moves the
+//! work it reviewed.
+//!
+//! An op is checked whole before anything changes ([`crate::permissions`],
+//! then its own checks), so a refused op changes nothing. What changed comes
+//! back as history [`Entry`]s, per task, for the store to append.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::history::{Cause, Change, Entry, Field};
+use crate::model::{
+    Actor, Assignee, Priority, Review, ReviewAnswer, Status, Task, TaskId, TaskKind, TaskThreads, ThreadRef, Verdict,
+};
+use crate::permissions::{self, Role};
+
+/// A new task, as its creator describes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewTask {
+    pub title: String,
+    pub purpose: String,
+    pub project: Option<PathBuf>,
+    pub kind: TaskKind,
+    pub assignee: Assignee,
+    pub priority: Priority,
+    pub parent: Option<TaskId>,
+    pub blocked_by: Vec<TaskId>,
+    /// Who reviews it; by default whoever the creator and assignee call for
+    /// (see [`default_review`]).
+    pub review: Option<Review>,
+    /// To do rather than backlog.
+    pub ready: bool,
+    pub start_when_unblocked: bool,
+}
+
+/// Changes to a task's own fields; `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Edit {
+    pub title: Option<String>,
+    pub purpose: Option<String>,
+    pub project: Option<Option<PathBuf>>,
+    pub priority: Option<Priority>,
+    pub review: Option<Review>,
+    pub start_when_unblocked: Option<bool>,
+}
+
+/// A change to the tasks. Ops live only while they're applied, so a large
+/// [`Op::Create`] costs nothing worth boxing.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    Create(NewTask),
+    Edit {
+        id: TaskId,
+        edit: Edit,
+    },
+    /// Moves a task; `comment` says why (a reason is needed to block a task
+    /// by hand).
+    SetStatus {
+        id: TaskId,
+        status: Status,
+        comment: Option<String>,
+    },
+    Assign {
+        id: TaskId,
+        assignee: Assignee,
+    },
+    SetParent {
+        id: TaskId,
+        parent: Option<TaskId>,
+    },
+    /// `id` waits for `by`.
+    Block {
+        id: TaskId,
+        by: TaskId,
+    },
+    Unblock {
+        id: TaskId,
+        by: TaskId,
+    },
+    /// Links `thread`, as the one executing the task or for context.
+    Attach {
+        id: TaskId,
+        thread: ThreadRef,
+        executing: bool,
+    },
+    Detach {
+        id: TaskId,
+        thread: ThreadRef,
+    },
+    /// Work on it began in `thread`, which now executes it.
+    Start {
+        id: TaskId,
+        thread: ThreadRef,
+    },
+    Comment {
+        id: TaskId,
+        text: String,
+    },
+    /// The work is finished: done, or in review when someone else reviews it.
+    Complete {
+        id: TaskId,
+        outcome: String,
+    },
+    /// Answers a review task.
+    Answer {
+        id: TaskId,
+        answer: ReviewAnswer,
+    },
+}
+
+impl Op {
+    /// The task the op is about; none for a new one.
+    pub fn task(&self) -> Option<TaskId> {
+        match self {
+            Self::Create(_) => None,
+            Self::Edit { id, .. }
+            | Self::SetStatus { id, .. }
+            | Self::Assign { id, .. }
+            | Self::SetParent { id, .. }
+            | Self::Block { id, .. }
+            | Self::Unblock { id, .. }
+            | Self::Attach { id, .. }
+            | Self::Detach { id, .. }
+            | Self::Start { id, .. }
+            | Self::Comment { id, .. }
+            | Self::Complete { id, .. }
+            | Self::Answer { id, .. } => Some(*id),
+        }
+    }
+}
+
+/// Why an op changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    NotFound(TaskId),
+    NotAllowed(String),
+    Invalid(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(id) => write!(f, "There's no task {id}"),
+            Self::NotAllowed(why) | Self::Invalid(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// What an op changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// The task it made, for [`Op::Create`].
+    pub created: Option<TaskId>,
+    /// The history it added, in order, by task.
+    pub entries: Vec<(TaskId, Entry)>,
+    /// Tasks that were waiting to start by themselves and now can.
+    pub ready: Vec<TaskId>,
+}
+
+impl Applied {
+    /// The tasks that changed, each once, in the order they first changed.
+    pub fn changed(&self) -> Vec<TaskId> {
+        let mut ids = Vec::new();
+        for (id, _) in &self.entries {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        ids
+    }
+}
+
+/// Every task, by id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tasks {
+    tasks: BTreeMap<TaskId, Task>,
+    /// The number the next task gets.
+    next: u64,
+}
+
+impl Default for Tasks {
+    /// No tasks; the first is t1.
+    fn default() -> Self {
+        Self::new([], 1)
+    }
+}
+
+impl Tasks {
+    /// `tasks`, with new ones numbered from `next` (or past the highest there).
+    pub fn new(tasks: impl IntoIterator<Item = Task>, next: u64) -> Self {
+        let tasks: BTreeMap<TaskId, Task> = tasks.into_iter().map(|task| (task.id, task)).collect();
+        let past_highest = tasks.keys().next_back().map_or(1, |id| id.0 + 1);
+        Self { tasks, next: next.max(past_highest) }
+    }
+
+    pub fn get(&self, id: TaskId) -> Option<&Task> {
+        self.tasks.get(&id)
+    }
+
+    /// Every task, oldest first.
+    pub fn all(&self) -> impl Iterator<Item = &Task> {
+        self.tasks.values()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    /// The number the next task gets.
+    pub fn next_number(&self) -> u64 {
+        self.next
+    }
+
+    /// The tasks whose parent is `id`.
+    pub fn children(&self, id: TaskId) -> impl Iterator<Item = &Task> {
+        self.tasks.values().filter(move |task| task.parent == Some(id))
+    }
+
+    /// The tasks `id` waits for that aren't done yet.
+    pub fn open_blockers(&self, id: TaskId) -> Vec<TaskId> {
+        let Some(task) = self.get(id) else { return Vec::new() };
+        task.blocked_by.iter().copied().filter(|by| self.get(*by).is_none_or(|by| by.status != Status::Done)).collect()
+    }
+
+    /// The open task `thread` executes, if any: a thread works on one at a time.
+    pub fn executed_by(&self, thread: &ThreadRef) -> Option<&Task> {
+        self.tasks.values().find(|task| task.is_open() && task.threads.executing.as_ref() == Some(thread))
+    }
+
+    /// The tasks `thread` is attached to for context.
+    pub fn attached_to<'a>(&'a self, thread: &'a ThreadRef) -> impl Iterator<Item = &'a Task> {
+        self.tasks.values().filter(move |task| task.threads.attached.contains(thread))
+    }
+
+    /// Applies `op` for `role` at `now` (Unix seconds), or changes nothing
+    /// and says why.
+    pub fn apply(&mut self, role: &Role, op: Op, now: i64) -> Result<Applied, Refused> {
+        let op = permissions::admit(self, role, op)?;
+        let mut run = Run { tasks: self, actor: role.actor(), now, applied: Applied::default() };
+        run.op(op)?;
+        Ok(run.applied)
+    }
+}
+
+/// Who reviews a new task when its creator doesn't say: work for an agent
+/// is reviewed by the bot that asked for it, or else by the operator; other
+/// work isn't reviewed.
+pub fn default_review(creator: &Actor, task: &NewTask) -> Review {
+    match (&task.kind, &task.assignee, creator) {
+        (TaskKind::Work, Assignee::Agent { .. }, Actor::Bot { id }) => Review::Bot { id: id.clone() },
+        (TaskKind::Work, Assignee::Agent { .. }, _) => Review::Operator,
+        _ => Review::None,
+    }
+}
+
+/// One op being applied.
+struct Run<'a> {
+    tasks: &'a mut Tasks,
+    actor: Actor,
+    now: i64,
+    applied: Applied,
+}
+
+impl Run<'_> {
+    fn op(&mut self, op: Op) -> Result<(), Refused> {
+        match op {
+            Op::Create(new) => self.create(new),
+            Op::Edit { id, edit } => self.edit(id, edit),
+            Op::SetStatus { id, status, comment } => self.set_status(id, status, comment),
+            Op::Assign { id, assignee } => {
+                let from = self.task(id)?.assignee.clone();
+                if from != assignee {
+                    self.task_mut(id).assignee = assignee.clone();
+                    self.set(id, Field::Assignee, &from, &assignee);
+                }
+                Ok(())
+            }
+            Op::SetParent { id, parent } => self.set_parent(id, parent),
+            Op::Block { id, by } => self.block(id, by),
+            Op::Unblock { id, by } => self.unblock(id, by),
+            Op::Attach { id, thread, executing } => {
+                self.task(id)?;
+                if executing {
+                    self.check_free(id, &thread)?;
+                }
+                self.link(id, thread, executing);
+                Ok(())
+            }
+            Op::Detach { id, thread } => {
+                let task = self.task_mut_checked(id)?;
+                let was_executing = task.threads.executing.as_ref() == Some(&thread);
+                if !was_executing && !task.threads.attached.contains(&thread) {
+                    return Err(Refused::Invalid(format!("That thread isn't linked to {id}")));
+                }
+                if was_executing {
+                    task.threads.executing = None;
+                }
+                task.threads.attached.retain(|t| *t != thread);
+                self.record(id, Change::Unlinked { thread });
+                Ok(())
+            }
+            Op::Start { id, thread } => self.start(id, thread),
+            Op::Comment { id, text } => {
+                self.task(id)?;
+                let text = non_empty(&text, "The comment is empty")?;
+                self.record(id, Change::Comment { text });
+                Ok(())
+            }
+            Op::Complete { id, outcome } => self.complete(id, &outcome),
+            Op::Answer { id, answer } => self.answer(id, answer),
+        }
+    }
+
+    fn create(&mut self, new: NewTask) -> Result<(), Refused> {
+        let title = non_empty(&new.title, "A task needs a title")?;
+        if let Some(parent) = new.parent {
+            self.task(parent)?;
+        }
+        for by in &new.blocked_by {
+            self.task(*by)?;
+        }
+        let id = TaskId(self.tasks.next);
+        self.tasks.next += 1;
+        let review = new.review.clone().unwrap_or_else(|| default_review(&self.actor, &new));
+        let mut blocked_by = new.blocked_by;
+        blocked_by.dedup();
+        let task = Task {
+            id,
+            title,
+            purpose: new.purpose,
+            project: new.project,
+            kind: new.kind,
+            assignee: new.assignee,
+            status: if new.ready { Status::ToDo } else { Status::Backlog },
+            priority: new.priority,
+            created_by: self.actor.clone(),
+            parent: new.parent,
+            blocked_by,
+            threads: TaskThreads::default(),
+            review,
+            start_when_unblocked: new.start_when_unblocked,
+            outcome: None,
+            blocked_reason: None,
+            created: self.now,
+            updated: self.now,
+        };
+        self.tasks.tasks.insert(id, task);
+        self.applied.created = Some(id);
+        self.record(id, Change::Created);
+        self.block_if_waiting(id);
+        Ok(())
+    }
+
+    fn edit(&mut self, id: TaskId, edit: Edit) -> Result<(), Refused> {
+        self.task(id)?;
+        if let Some(title) = edit.title {
+            let title = non_empty(&title, "A task needs a title")?;
+            let from = std::mem::replace(&mut self.task_mut(id).title, title.clone());
+            self.set_if_changed(id, Field::Title, &from, &title);
+        }
+        if let Some(purpose) = edit.purpose {
+            let from = std::mem::replace(&mut self.task_mut(id).purpose, purpose.clone());
+            self.set_if_changed(id, Field::Purpose, &from, &purpose);
+        }
+        if let Some(project) = edit.project {
+            let from = std::mem::replace(&mut self.task_mut(id).project, project.clone());
+            self.set_if_changed(id, Field::Project, &from, &project);
+        }
+        if let Some(priority) = edit.priority {
+            let from = std::mem::replace(&mut self.task_mut(id).priority, priority);
+            self.set_if_changed(id, Field::Priority, &from, &priority);
+        }
+        if let Some(review) = edit.review {
+            let from = std::mem::replace(&mut self.task_mut(id).review, review.clone());
+            self.set_if_changed(id, Field::Review, &from, &review);
+        }
+        if let Some(start) = edit.start_when_unblocked {
+            let from = std::mem::replace(&mut self.task_mut(id).start_when_unblocked, start);
+            self.set_if_changed(id, Field::StartWhenUnblocked, &from, &start);
+        }
+        Ok(())
+    }
+
+    fn set_status(&mut self, id: TaskId, status: Status, comment: Option<String>) -> Result<(), Refused> {
+        let task = self.task(id)?;
+        let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let open_blockers = self.tasks.open_blockers(id);
+        if status == Status::Blocked && open_blockers.is_empty() && comment.is_none() {
+            return Err(Refused::Invalid(format!("Say why {id} is blocked")));
+        }
+        if task.status == Status::Blocked
+            && status != Status::Blocked
+            && !open_blockers.is_empty()
+            && !matches!(self.actor, Actor::Operator | Actor::App)
+        {
+            return Err(Refused::Invalid(format!("{id} still waits for {}", list(&open_blockers))));
+        }
+        if status == Status::Blocked && open_blockers.is_empty() {
+            let reason = comment.clone();
+            let from = std::mem::replace(&mut self.task_mut(id).blocked_reason, reason.clone());
+            self.set_if_changed(id, Field::BlockedReason, &from, &reason);
+        } else if let Some(text) = comment {
+            self.record(id, Change::Comment { text });
+        }
+        self.move_to(id, status, None);
+        Ok(())
+    }
+
+    fn set_parent(&mut self, id: TaskId, parent: Option<TaskId>) -> Result<(), Refused> {
+        let from = self.task(id)?.parent;
+        if let Some(parent) = parent {
+            self.task(parent)?;
+            // The new parent can't be the task or one of its own subtasks.
+            let mut up = Some(parent);
+            while let Some(ancestor) = up {
+                if ancestor == id {
+                    return Err(Refused::Invalid(format!("{parent} is part of {id}")));
+                }
+                up = self.tasks.get(ancestor).and_then(|task| task.parent);
+            }
+        }
+        if from != parent {
+            self.task_mut(id).parent = parent;
+            self.set(id, Field::Parent, &from, &parent);
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, id: TaskId, by: TaskId) -> Result<(), Refused> {
+        let from = self.task(id)?.blocked_by.clone();
+        self.task(by)?;
+        if from.contains(&by) {
+            return Ok(());
+        }
+        if self.waits_for(by, id) {
+            return Err(Refused::Invalid(format!("{by} already waits for {id}")));
+        }
+        self.task_mut(id).blocked_by.push(by);
+        let to = self.task_mut(id).blocked_by.clone();
+        self.set(id, Field::BlockedBy, &from, &to);
+        self.block_if_waiting(id);
+        Ok(())
+    }
+
+    fn unblock(&mut self, id: TaskId, by: TaskId) -> Result<(), Refused> {
+        let from = self.task(id)?.blocked_by.clone();
+        if !from.contains(&by) {
+            return Ok(());
+        }
+        self.task_mut(id).blocked_by.retain(|b| *b != by);
+        let to = self.task_mut(id).blocked_by.clone();
+        self.set(id, Field::BlockedBy, &from, &to);
+        self.unblock_if_free(id, by);
+        Ok(())
+    }
+
+    fn start(&mut self, id: TaskId, thread: ThreadRef) -> Result<(), Refused> {
+        let task = self.task(id)?;
+        if !task.is_open() {
+            return Err(Refused::Invalid(format!("{id} is {}; reopen it first", task.status.label().to_lowercase())));
+        }
+        if matches!(task.kind, TaskKind::Review(_)) {
+            return Err(Refused::Invalid(format!("{id} is a review; answer it instead")));
+        }
+        let blockers = self.tasks.open_blockers(id);
+        if !blockers.is_empty() && self.actor != Actor::Operator {
+            return Err(Refused::Invalid(format!("{id} waits for {}", list(&blockers))));
+        }
+        self.check_free(id, &thread)?;
+        self.link(id, thread.clone(), true);
+        self.record(id, Change::Started { thread });
+        self.move_to(id, Status::InProgress, None);
+        Ok(())
+    }
+
+    fn complete(&mut self, id: TaskId, outcome: &str) -> Result<(), Refused> {
+        let task = self.task(id)?;
+        if !task.is_open() {
+            return Err(Refused::Invalid(format!("{id} is already {}", task.status.label().to_lowercase())));
+        }
+        if matches!(task.kind, TaskKind::Review(_)) {
+            return Err(Refused::Invalid(format!("{id} is a review; answer it instead")));
+        }
+        let reviewed_elsewhere = task.review != Review::None && !task.review.is(&self.actor) && !self.is_operator();
+        let outcome = Some(outcome.trim().to_owned()).filter(|o| !o.is_empty());
+        if outcome.is_some() {
+            let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
+            self.set_if_changed(id, Field::Outcome, &from, &outcome);
+        }
+        let to = if reviewed_elsewhere { Status::InReview } else { Status::Done };
+        self.move_to(id, to, Some(Cause::Completed));
+        Ok(())
+    }
+
+    fn answer(&mut self, id: TaskId, answer: ReviewAnswer) -> Result<(), Refused> {
+        let task = self.task(id)?;
+        let TaskKind::Review(request) = &task.kind else {
+            return Err(Refused::Invalid(format!("{id} isn't a review")));
+        };
+        if !task.is_open() {
+            return Err(Refused::Invalid(format!("{id} is already {}", task.status.label().to_lowercase())));
+        }
+        if let Verdict::Chose(choice) = &answer.verdict
+            && !request.choices.contains(choice)
+        {
+            return Err(Refused::Invalid(format!("{choice} isn't one of {id}'s choices")));
+        }
+        let (completes_parent, parent) = (request.completes_parent, task.parent);
+        let verdict = answer.verdict.clone();
+        if let TaskKind::Review(request) = &mut self.task_mut(id).kind {
+            request.answer = Some(answer);
+        }
+        self.record(id, Change::Answered { verdict: verdict.clone() });
+        self.move_to(id, Status::Done, None);
+        // The review of finished work decides where that work goes.
+        let Some(parent) = parent.filter(|_| completes_parent) else { return Ok(()) };
+        let Some(status) = self.tasks.get(parent).map(|task| task.status) else { return Ok(()) };
+        let cause = Some(Cause::Reviewed { review: id });
+        match verdict {
+            Verdict::Approved if status == Status::InReview => self.move_to(parent, Status::Done, cause),
+            Verdict::ChangesRequested if status.is_open() => self.move_to(parent, Status::InProgress, cause),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Refuses `thread` as `id`'s executing thread when it executes another open task.
+    fn check_free(&self, id: TaskId, thread: &ThreadRef) -> Result<(), Refused> {
+        match self.tasks.executed_by(thread) {
+            Some(other) if other.id != id => {
+                Err(Refused::Invalid(format!("That thread already works on {}; finish it first", other.id)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn link(&mut self, id: TaskId, thread: ThreadRef, executing: bool) {
+        let task = self.task_mut(id);
+        if executing {
+            if task.threads.executing.as_ref() == Some(&thread) {
+                return;
+            }
+            task.threads.attached.retain(|t| *t != thread);
+            if let Some(previous) = task.threads.executing.replace(thread.clone()) {
+                task.threads.attached.push(previous);
+            }
+        } else {
+            if task.has_thread(&thread) {
+                return;
+            }
+            task.threads.attached.push(thread.clone());
+        }
+        self.record(id, Change::Linked { thread, executing });
+    }
+
+    /// Moves `id` to `to`, and on to what follows from it.
+    fn move_to(&mut self, id: TaskId, to: Status, cause: Option<Cause>) {
+        let from = self.task_mut(id).status;
+        if from == to {
+            return;
+        }
+        self.task_mut(id).status = to;
+        if from == Status::Blocked {
+            let reason = self.task_mut(id).blocked_reason.take();
+            if reason.is_some() {
+                self.set(id, Field::BlockedReason, &reason, &None::<String>);
+            }
+        }
+        self.record(id, Change::Status { from, to, cause });
+        if !to.is_open() {
+            self.closed(id, to);
+        }
+    }
+
+    /// What follows from `id` being done or cancelled.
+    fn closed(&mut self, id: TaskId, to: Status) {
+        if to == Status::Cancelled {
+            let open: Vec<TaskId> = self.tasks.children(id).filter(|c| c.is_open()).map(|c| c.id).collect();
+            for child in open {
+                self.move_to(child, Status::Cancelled, Some(Cause::ParentCancelled { parent: id }));
+            }
+        }
+        let waiting: Vec<TaskId> =
+            self.tasks.all().filter(|t| t.is_open() && t.blocked_by.contains(&id)).map(|t| t.id).collect();
+        for task in waiting {
+            if to == Status::Done {
+                self.unblock_if_free(task, id);
+            } else if self.task_mut(task).status == Status::Blocked && self.task_mut(task).blocked_reason.is_none() {
+                let reason = Some(format!("{id} was cancelled"));
+                self.task_mut(task).blocked_reason.clone_from(&reason);
+                self.set(task, Field::BlockedReason, &None::<String>, &reason);
+            }
+        }
+        self.finish_parent_of(id);
+    }
+
+    /// Finishes `id`'s parent when it's only a container for its subtasks
+    /// (no thread works on it) and they're all closed, at least one done.
+    fn finish_parent_of(&mut self, id: TaskId) {
+        let Some(parent) = self.tasks.get(id).and_then(|task| task.parent) else { return };
+        let Some(task) = self.tasks.get(parent) else { return };
+        if !task.is_open() || task.threads.executing.is_some() || !matches!(task.kind, TaskKind::Work) {
+            return;
+        }
+        let children: Vec<Status> = self.tasks.children(parent).map(|c| c.status).collect();
+        if children.iter().any(|s| s.is_open()) || !children.contains(&Status::Done) {
+            return;
+        }
+        let to = if task.review == Review::None { Status::Done } else { Status::InReview };
+        if task.status != to {
+            self.move_to(parent, to, Some(Cause::SubtasksClosed));
+        }
+    }
+
+    /// Blocks `id` if it hasn't started and waits for an open task.
+    fn block_if_waiting(&mut self, id: TaskId) {
+        let status = self.task_mut(id).status;
+        if let Some(first) = self.tasks.open_blockers(id).first().copied()
+            && matches!(status, Status::Backlog | Status::ToDo)
+        {
+            self.move_to(id, Status::Blocked, Some(Cause::BlockedBy { task: first }));
+        }
+    }
+
+    /// Unblocks `id`, blocked only by its blockers, once none is open; it
+    /// starts by itself when it should.
+    fn unblock_if_free(&mut self, id: TaskId, by: TaskId) {
+        let task = self.task_mut(id);
+        if task.status != Status::Blocked || task.blocked_reason.is_some() || !self.tasks.open_blockers(id).is_empty() {
+            return;
+        }
+        self.move_to(id, Status::ToDo, Some(Cause::Unblocked { by }));
+        if self.task_mut(id).start_when_unblocked {
+            self.applied.ready.push(id);
+        }
+    }
+
+    /// Whether `from` waits for `to`, directly or through other tasks.
+    fn waits_for(&self, from: TaskId, to: TaskId) -> bool {
+        let mut stack = vec![from];
+        let mut seen = Vec::new();
+        while let Some(id) = stack.pop() {
+            if id == to {
+                return true;
+            }
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            if let Some(task) = self.tasks.get(id) {
+                stack.extend(task.blocked_by.iter().copied());
+            }
+        }
+        false
+    }
+
+    fn is_operator(&self) -> bool {
+        matches!(self.actor, Actor::Operator | Actor::App)
+    }
+
+    fn task(&self, id: TaskId) -> Result<&Task, Refused> {
+        self.tasks.get(id).ok_or(Refused::NotFound(id))
+    }
+
+    fn task_mut_checked(&mut self, id: TaskId) -> Result<&mut Task, Refused> {
+        self.tasks.tasks.get_mut(&id).ok_or(Refused::NotFound(id))
+    }
+
+    /// A task known to be there.
+    fn task_mut(&mut self, id: TaskId) -> &mut Task {
+        self.tasks.tasks.get_mut(&id).expect("the task was checked")
+    }
+
+    fn record(&mut self, id: TaskId, change: Change) {
+        self.task_mut(id).updated = self.now;
+        self.applied.entries.push((id, Entry { at: self.now, actor: self.actor.clone(), change }));
+    }
+
+    fn set<T: Serialize>(&mut self, id: TaskId, field: Field, from: &T, to: &T) {
+        let json = |value: &T| serde_json::to_value(value).unwrap_or(Value::Null);
+        self.record(id, Change::Set { field, from: json(from), to: json(to) });
+    }
+
+    fn set_if_changed<T: Serialize + PartialEq>(&mut self, id: TaskId, field: Field, from: &T, to: &T) {
+        if from != to {
+            self.set(id, field, from, to);
+        }
+    }
+}
+
+fn non_empty(text: &str, error: &str) -> Result<String, Refused> {
+    let text = text.trim().to_owned();
+    if text.is_empty() { Err(Refused::Invalid(error.to_owned())) } else { Ok(text) }
+}
+
+fn list(ids: &[TaskId]) -> String {
+    ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}

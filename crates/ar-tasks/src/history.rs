@@ -1,0 +1,89 @@
+//! What happened to a task, entry by entry: its history, comments included.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::model::{Actor, Status, TaskId, ThreadRef, Verdict};
+
+/// One change to a task: when, by whom, and what.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Unix seconds.
+    pub at: i64,
+    pub actor: Actor,
+    pub change: Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Change {
+    Created,
+    /// A field changed; values as JSON, so the history reads without the task.
+    Set {
+        field: Field,
+        #[serde(default)]
+        from: Value,
+        #[serde(default)]
+        to: Value,
+    },
+    Status {
+        from: Status,
+        to: Status,
+        /// Why it moved, when it moved because of something else.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<Cause>,
+    },
+    Comment {
+        text: String,
+    },
+    Linked {
+        thread: ThreadRef,
+        executing: bool,
+    },
+    Unlinked {
+        thread: ThreadRef,
+    },
+    /// Work on it started in `thread`.
+    Started {
+        thread: ThreadRef,
+    },
+    /// A review was answered.
+    Answered {
+        verdict: Verdict,
+    },
+}
+
+/// The fields a [`Change::Set`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Field {
+    Title,
+    Purpose,
+    Project,
+    Assignee,
+    Priority,
+    Parent,
+    BlockedBy,
+    Review,
+    StartWhenUnblocked,
+    Outcome,
+    BlockedReason,
+}
+
+/// Why a status moved by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Cause {
+    /// A task it waited on is still open.
+    BlockedBy { task: TaskId },
+    /// The last task it waited on is done.
+    Unblocked { by: TaskId },
+    /// All its subtasks are closed.
+    SubtasksClosed,
+    /// Its parent was cancelled.
+    ParentCancelled { parent: TaskId },
+    /// A review of it was answered.
+    Reviewed { review: TaskId },
+    /// Work on it was completed.
+    Completed,
+}

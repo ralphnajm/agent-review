@@ -1,0 +1,119 @@
+//! Finding tasks: by project, assignee, status, parent, creator and text;
+//! the board's tasks; and what waits on the operator.
+
+use std::path::PathBuf;
+
+use ar_agents::AgentKind;
+
+use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, ThreadRef};
+use crate::permissions::Role;
+use crate::tasks::Tasks;
+
+/// How long done and cancelled tasks stay on the board, in seconds.
+pub const BOARD_KEEPS_CLOSED: i64 = 14 * 24 * 60 * 60;
+
+/// Which tasks to list; every field that's set must match.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// `Some(None)` lists the tasks with no project.
+    pub project: Option<Option<PathBuf>>,
+    pub assignee: Option<AssigneeFilter>,
+    /// Any of these; all statuses when empty.
+    pub statuses: Vec<Status>,
+    pub parent: Option<TaskId>,
+    pub created_by: Option<Actor>,
+    /// Words that must all appear in the title or purpose, ignoring case.
+    pub text: Option<String>,
+}
+
+/// Who the listed tasks are for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssigneeFilter {
+    Unassigned,
+    Operator,
+    Bot(String),
+    /// Any model of this agent.
+    Agent(AgentKind),
+}
+
+impl AssigneeFilter {
+    fn matches(&self, assignee: &Assignee) -> bool {
+        match (self, assignee) {
+            (Self::Unassigned, Assignee::Unassigned) | (Self::Operator, Assignee::Operator) => true,
+            (Self::Bot(want), Assignee::Bot { id }) => want == id,
+            (Self::Agent(want), Assignee::Agent { kind, .. }) => want == kind,
+            _ => false,
+        }
+    }
+}
+
+impl Filter {
+    pub fn matches(&self, task: &Task) -> bool {
+        self.project.as_ref().is_none_or(|project| task.project == *project)
+            && self.assignee.as_ref().is_none_or(|assignee| assignee.matches(&task.assignee))
+            && (self.statuses.is_empty() || self.statuses.contains(&task.status))
+            && self.parent.is_none_or(|parent| task.parent == Some(parent))
+            && self.created_by.as_ref().is_none_or(|actor| task.created_by == *actor)
+            && self.text.as_deref().is_none_or(|text| contains_words(task, text))
+    }
+}
+
+fn contains_words(task: &Task, text: &str) -> bool {
+    let haystack = format!("{} {} {}", task.id, task.title, task.purpose).to_lowercase();
+    text.to_lowercase().split_whitespace().all(|word| haystack.contains(word))
+}
+
+impl Tasks {
+    /// The tasks `role` sees that match `filter`: most urgent first, then
+    /// the most recently changed.
+    pub fn list(&self, role: &Role, filter: &Filter) -> Vec<&Task> {
+        let mut tasks: Vec<&Task> = self.all().filter(|task| role.sees(task) && filter.matches(task)).collect();
+        sort(&mut tasks);
+        tasks
+    }
+
+    /// The tasks the board shows at `now`: open ones, and those closed in
+    /// the last two weeks.
+    pub fn on_board<'a>(&'a self, filter: &'a Filter, now: i64) -> Vec<&'a Task> {
+        let mut tasks: Vec<&Task> = self
+            .all()
+            .filter(|task| task.is_open() || now - task.updated <= BOARD_KEEPS_CLOSED)
+            .filter(|task| filter.matches(task))
+            .collect();
+        sort(&mut tasks);
+        tasks
+    }
+
+    /// How many of `id`'s subtasks are done, of those not cancelled.
+    pub fn progress(&self, id: TaskId) -> (usize, usize) {
+        let counted: Vec<Status> =
+            self.children(id).map(|task| task.status).filter(|status| *status != Status::Cancelled).collect();
+        (counted.iter().filter(|status| **status == Status::Done).count(), counted.len())
+    }
+
+    /// What waits on the operator: their own open tasks, work they review,
+    /// tasks blocked by hand that no bot looks after, and tasks whose
+    /// thread needs them (`thread_needs_user`: failed, interrupted).
+    pub fn waiting_on_operator(&self, thread_needs_user: impl Fn(&ThreadRef) -> bool) -> Vec<&Task> {
+        let mut tasks: Vec<&Task> = self
+            .all()
+            .filter(|task| task.is_open())
+            .filter(|task| {
+                let theirs = task.assignee == Assignee::Operator && task.status != Status::Backlog;
+                let to_review = task.status == Status::InReview && task.review == Review::Operator;
+                let stuck = task.status == Status::Blocked
+                    && task.blocked_reason.is_some()
+                    && !matches!(task.created_by, Actor::Bot { .. })
+                    && !matches!(task.assignee, Assignee::Bot { .. });
+                let thread = task.threads.executing.as_ref().is_some_and(&thread_needs_user);
+                theirs || to_review || stuck || thread
+            })
+            .collect();
+        sort(&mut tasks);
+        tasks
+    }
+}
+
+fn sort(tasks: &mut [&Task]) {
+    tasks.sort_by(|a, b| a.priority.cmp(&b.priority).then(b.updated.cmp(&a.updated)).then(b.id.cmp(&a.id)));
+}

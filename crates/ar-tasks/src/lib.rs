@@ -1,0 +1,28 @@
+//! Tasks: things to do for the operator, for bots, or for agents in threads,
+//! tracked by status across threads (a kanban), with their history.
+//!
+//! A task is done by working on it in threads: one executing thread drives
+//! it, others are attached for context. The per-thread plan (`set_plan`)
+//! stays the checklist inside a thread; tasks are the unit across threads.
+//!
+//! - [`model`]: what a task is.
+//! - [`tasks`]: every change as an [`Op`](tasks::Op), keeping the status rules.
+//! - [`permissions`]: who may do what.
+//! - [`query`]: finding tasks, the board, what waits on the operator.
+//! - [`history`]: what happened to a task.
+//! - [`store`]: the tasks on disk.
+
+pub mod history;
+pub mod model;
+pub mod permissions;
+pub mod query;
+pub mod store;
+pub mod tasks;
+
+#[cfg(test)]
+mod tests;
+
+pub use model::{Actor, Assignee, Priority, Review, Status, Task, TaskId, TaskKind, ThreadRef};
+pub use permissions::Role;
+pub use store::{StoreError, TaskStore};
+pub use tasks::{Applied, Edit, NewTask, Op, Refused, Tasks};

@@ -1,0 +1,431 @@
+//! The status rules and permissions, applied to tasks in memory.
+
+use std::path::PathBuf;
+
+use ar_agents::AgentKind;
+
+use crate::history::{Cause, Change};
+use crate::model::{
+    Actor, Assignee, Review, ReviewAnswer, ReviewRequest, Status, TaskId, TaskKind, ThreadRef, Verdict,
+};
+use crate::permissions::Role;
+use crate::query::{AssigneeFilter, BOARD_KEEPS_CLOSED, Filter};
+use crate::tasks::{Edit, NewTask, Op, Refused, Tasks};
+
+fn project() -> PathBuf {
+    PathBuf::from("/work/app")
+}
+
+fn thread(id: &str) -> ThreadRef {
+    ThreadRef { project: project(), id: id.into() }
+}
+
+fn agent() -> Assignee {
+    Assignee::Agent { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }
+}
+
+fn bot() -> Role {
+    Role::Bot { id: "planner".into(), projects: vec![project()] }
+}
+
+fn new(title: &str) -> NewTask {
+    NewTask { title: title.into(), project: Some(project()), ready: true, ..NewTask::default() }
+}
+
+fn create(tasks: &mut Tasks, role: &Role, task: NewTask) -> TaskId {
+    tasks.apply(role, Op::Create(task), 100).unwrap().created.unwrap()
+}
+
+fn status(tasks: &Tasks, id: TaskId) -> Status {
+    tasks.get(id).unwrap().status
+}
+
+fn set(tasks: &mut Tasks, role: &Role, id: TaskId, to: Status) -> Result<(), Refused> {
+    tasks.apply(role, Op::SetStatus { id, status: to, comment: None }, 200).map(|_| ())
+}
+
+#[test]
+fn new_tasks_are_numbered_and_reviewed_by_who_asked_for_them() {
+    let mut tasks = Tasks::default();
+    let by_operator = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("A") });
+    let by_bot = create(&mut tasks, &bot(), NewTask { assignee: agent(), ..new("B") });
+    let for_operator = create(&mut tasks, &bot(), NewTask { assignee: Assignee::Operator, ..new("C") });
+    assert_eq!((by_operator, by_bot, for_operator), (TaskId(1), TaskId(2), TaskId(3)));
+    assert_eq!(tasks.get(by_operator).unwrap().review, Review::Operator);
+    assert_eq!(tasks.get(by_bot).unwrap().review, Review::Bot { id: "planner".into() });
+    assert_eq!(tasks.get(for_operator).unwrap().review, Review::None);
+    assert_eq!(tasks.get(by_bot).unwrap().created_by, Actor::Bot { id: "planner".into() });
+
+    let backlog = create(&mut tasks, &Role::Operator, NewTask { ready: false, ..new("D") });
+    assert_eq!(status(&tasks, backlog), Status::Backlog);
+    let untitled = tasks.apply(&Role::Operator, Op::Create(new("  ")), 100);
+    assert!(matches!(untitled, Err(Refused::Invalid(_))));
+    assert_eq!(tasks.next_number(), 5, "a refused task takes no number");
+}
+
+#[test]
+fn blockers_block_and_their_completion_unblocks_and_starts_a_pipeline() {
+    let mut tasks = Tasks::default();
+    let first = create(&mut tasks, &Role::Operator, new("Schema"));
+    let second = create(
+        &mut tasks,
+        &Role::Operator,
+        NewTask { blocked_by: vec![first], start_when_unblocked: true, ..new("Migration") },
+    );
+    assert_eq!(status(&tasks, second), Status::Blocked);
+    assert_eq!(tasks.open_blockers(second), [first]);
+
+    let applied = tasks.apply(&Role::Operator, Op::Complete { id: first, outcome: "Added".into() }, 300).unwrap();
+    assert_eq!(status(&tasks, first), Status::Done);
+    assert_eq!(status(&tasks, second), Status::ToDo);
+    assert_eq!(applied.ready, [second]);
+    let unblocked = applied.entries.iter().find(|(id, _)| *id == second).unwrap();
+    assert_eq!(
+        unblocked.1.change,
+        Change::Status { from: Status::Blocked, to: Status::ToDo, cause: Some(Cause::Unblocked { by: first }) }
+    );
+}
+
+#[test]
+fn a_cancelled_blocker_leaves_the_task_blocked_with_a_reason() {
+    let mut tasks = Tasks::default();
+    let first = create(&mut tasks, &Role::Operator, new("A"));
+    let second = create(&mut tasks, &Role::Operator, NewTask { blocked_by: vec![first], ..new("B") });
+    set(&mut tasks, &Role::Operator, first, Status::Cancelled).unwrap();
+    assert_eq!(status(&tasks, second), Status::Blocked);
+    assert_eq!(tasks.get(second).unwrap().blocked_reason.as_deref(), Some("t1 was cancelled"));
+    // Moving it on clears the reason.
+    set(&mut tasks, &Role::Operator, second, Status::ToDo).unwrap();
+    assert_eq!(tasks.get(second).unwrap().blocked_reason, None);
+}
+
+#[test]
+fn blocking_by_hand_needs_a_reason_and_waiting_cycles_are_refused() {
+    let mut tasks = Tasks::default();
+    let (a, b) = (create(&mut tasks, &Role::Operator, new("A")), create(&mut tasks, &Role::Operator, new("B")));
+    assert!(matches!(set(&mut tasks, &Role::Operator, a, Status::Blocked), Err(Refused::Invalid(_))));
+    let blocked = Op::SetStatus { id: a, status: Status::Blocked, comment: Some("Needs an API key".into()) };
+    tasks.apply(&Role::Operator, blocked, 1).unwrap();
+    assert_eq!(tasks.get(a).unwrap().blocked_reason.as_deref(), Some("Needs an API key"));
+
+    tasks.apply(&Role::Operator, Op::Block { id: b, by: a }, 1).unwrap();
+    assert_eq!(status(&tasks, b), Status::Blocked);
+    assert!(matches!(tasks.apply(&Role::Operator, Op::Block { id: a, by: b }, 1), Err(Refused::Invalid(_))));
+    assert!(matches!(tasks.apply(&Role::Operator, Op::Block { id: a, by: a }, 1), Err(Refused::Invalid(_))));
+    tasks.apply(&Role::Operator, Op::Unblock { id: b, by: a }, 1).unwrap();
+    assert_eq!(status(&tasks, b), Status::ToDo);
+}
+
+#[test]
+fn parents_cant_loop() {
+    let mut tasks = Tasks::default();
+    let parent = create(&mut tasks, &Role::Operator, new("Parent"));
+    let child = create(&mut tasks, &Role::Operator, NewTask { parent: Some(parent), ..new("Child") });
+    let looped = tasks.apply(&Role::Operator, Op::SetParent { id: parent, parent: Some(child) }, 1);
+    assert!(matches!(looped, Err(Refused::Invalid(_))));
+    let own = tasks.apply(&Role::Operator, Op::SetParent { id: parent, parent: Some(parent) }, 1);
+    assert!(matches!(own, Err(Refused::Invalid(_))));
+}
+
+#[test]
+fn a_plan_finishes_with_its_subtasks_and_cancelling_it_cancels_them() {
+    let mut tasks = Tasks::default();
+    let plan = create(&mut tasks, &bot(), new("Ship search"));
+    let one = create(&mut tasks, &bot(), NewTask { parent: Some(plan), ..new("Index") });
+    let two = create(&mut tasks, &bot(), NewTask { parent: Some(plan), ..new("UI") });
+    let dropped = create(&mut tasks, &bot(), NewTask { parent: Some(plan), ..new("Docs") });
+    set(&mut tasks, &bot(), dropped, Status::Cancelled).unwrap();
+    tasks.apply(&bot(), Op::Complete { id: one, outcome: "Done".into() }, 1).unwrap();
+    assert_eq!(status(&tasks, plan), Status::ToDo);
+    assert_eq!(tasks.progress(plan), (1, 2));
+    tasks.apply(&bot(), Op::Complete { id: two, outcome: "Done".into() }, 1).unwrap();
+    assert_eq!(status(&tasks, plan), Status::Done);
+
+    let other = create(&mut tasks, &Role::Operator, new("Other plan"));
+    let child = create(&mut tasks, &Role::Operator, NewTask { parent: Some(other), ..new("Step") });
+    let grandchild = create(&mut tasks, &Role::Operator, NewTask { parent: Some(child), ..new("Sub-step") });
+    set(&mut tasks, &Role::Operator, other, Status::Cancelled).unwrap();
+    assert_eq!(status(&tasks, child), Status::Cancelled);
+    assert_eq!(status(&tasks, grandchild), Status::Cancelled);
+}
+
+#[test]
+fn a_parent_worked_on_in_a_thread_doesnt_finish_by_itself() {
+    let mut tasks = Tasks::default();
+    let parent = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Refactor") });
+    tasks.apply(&Role::Operator, Op::Start { id: parent, thread: thread("a") }, 1).unwrap();
+    let child = create(&mut tasks, &Role::Agent { thread: thread("a") }, new("Part"));
+    tasks.apply(&Role::Operator, Op::Complete { id: child, outcome: String::new() }, 1).unwrap();
+    assert_eq!(status(&tasks, parent), Status::InProgress);
+}
+
+#[test]
+fn starting_links_the_thread_and_one_thread_works_on_one_task() {
+    let mut tasks = Tasks::default();
+    let first = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("A") });
+    let second = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("B") });
+    let applied = tasks.apply(&Role::Operator, Op::Start { id: first, thread: thread("a") }, 1).unwrap();
+    assert!(applied.entries.iter().any(|(_, e)| e.change == Change::Started { thread: thread("a") }));
+    assert_eq!(status(&tasks, first), Status::InProgress);
+    assert_eq!(tasks.executed_by(&thread("a")).unwrap().id, first);
+    let busy = tasks.apply(&Role::Operator, Op::Start { id: second, thread: thread("a") }, 1);
+    assert!(matches!(busy, Err(Refused::Invalid(_))));
+    // Attached for context is fine.
+    tasks.apply(&Role::Operator, Op::Attach { id: second, thread: thread("a"), executing: false }, 1).unwrap();
+    assert_eq!(tasks.attached_to(&thread("a")).map(|t| t.id).collect::<Vec<_>>(), [second]);
+    // Starting in another thread keeps the first one, attached.
+    tasks.apply(&Role::Operator, Op::Start { id: first, thread: thread("b") }, 1).unwrap();
+    let links = &tasks.get(first).unwrap().threads;
+    assert_eq!(links.executing, Some(thread("b")));
+    assert_eq!(links.attached, [thread("a")]);
+}
+
+#[test]
+fn only_the_operator_starts_a_task_that_still_waits() {
+    let mut tasks = Tasks::default();
+    let first = create(&mut tasks, &bot(), new("A"));
+    let second = create(&mut tasks, &bot(), NewTask { assignee: agent(), blocked_by: vec![first], ..new("B") });
+    let by_bot = tasks.apply(&bot(), Op::Start { id: second, thread: thread("a") }, 1);
+    assert!(matches!(by_bot, Err(Refused::Invalid(_))));
+    tasks.apply(&Role::Operator, Op::Start { id: second, thread: thread("a") }, 1).unwrap();
+    assert_eq!(status(&tasks, second), Status::InProgress);
+}
+
+#[test]
+fn completing_reviewed_work_puts_it_in_review_for_its_reviewer() {
+    let mut tasks = Tasks::default();
+    let agent_role = Role::Agent { thread: thread("a") };
+    let id = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Fix login") });
+    tasks.apply(&Role::Operator, Op::Start { id, thread: thread("a") }, 1).unwrap();
+
+    // The agent can't skip its review.
+    assert!(matches!(set(&mut tasks, &agent_role, id, Status::Done), Err(Refused::NotAllowed(_))));
+    tasks.apply(&agent_role, Op::Complete { id, outcome: "Fixed the redirect".into() }, 2).unwrap();
+    assert_eq!(status(&tasks, id), Status::InReview);
+    assert_eq!(tasks.get(id).unwrap().outcome.as_deref(), Some("Fixed the redirect"));
+    set(&mut tasks, &Role::Operator, id, Status::Done).unwrap();
+    assert_eq!(status(&tasks, id), Status::Done);
+
+    // A bot reviews the work it asked for.
+    let by_bot = create(&mut tasks, &bot(), NewTask { assignee: agent(), ..new("Add search") });
+    tasks.apply(&bot(), Op::Start { id: by_bot, thread: thread("b") }, 1).unwrap();
+    let worker = Role::Agent { thread: thread("b") };
+    tasks.apply(&worker, Op::Complete { id: by_bot, outcome: "Added".into() }, 2).unwrap();
+    assert_eq!(status(&tasks, by_bot), Status::InReview);
+    set(&mut tasks, &bot(), by_bot, Status::Done).unwrap();
+    assert_eq!(status(&tasks, by_bot), Status::Done);
+}
+
+#[test]
+fn answering_a_review_of_finished_work_moves_the_work() {
+    let mut tasks = Tasks::default();
+    let agent_role = Role::Agent { thread: thread("a") };
+    let work = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Fix login") });
+    tasks.apply(&Role::Operator, Op::Start { id: work, thread: thread("a") }, 1).unwrap();
+    tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Fixed".into() }, 2).unwrap();
+    let request = ReviewRequest { summary: "Fixed".into(), completes_parent: true, ..ReviewRequest::default() };
+    let review = NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, ..new("Review t1") };
+    let review = create(&mut tasks, &Role::App, NewTask { parent: Some(work), ..review });
+
+    let changes =
+        ReviewAnswer { verdict: Verdict::ChangesRequested, comment: Some("Test it".into()), line_comments: vec![] };
+    tasks.apply(&Role::Operator, Op::Answer { id: review, answer: changes }, 3).unwrap();
+    assert_eq!(status(&tasks, review), Status::Done);
+    assert_eq!(status(&tasks, work), Status::InProgress);
+
+    tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Tested".into() }, 4).unwrap();
+    let request = ReviewRequest { completes_parent: true, ..ReviewRequest::default() };
+    let again =
+        NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, parent: Some(work), ..new("R") };
+    let again = create(&mut tasks, &Role::App, again);
+    let approved = ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: vec![] };
+    tasks.apply(&Role::Operator, Op::Answer { id: again, answer: approved.clone() }, 5).unwrap();
+    assert_eq!(status(&tasks, work), Status::Done);
+    assert!(tasks.apply(&Role::Operator, Op::Answer { id: again, answer: approved }, 6).is_err());
+}
+
+#[test]
+fn a_question_is_answered_with_one_of_its_choices() {
+    let mut tasks = Tasks::default();
+    let request = ReviewRequest { choices: vec!["Postgres".into(), "SQLite".into()], ..ReviewRequest::default() };
+    let id = create(
+        &mut tasks,
+        &Role::Operator,
+        NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, ..new("Which database?") },
+    );
+    let wrong = ReviewAnswer { verdict: Verdict::Chose("Mongo".into()), comment: None, line_comments: vec![] };
+    assert!(matches!(tasks.apply(&Role::Operator, Op::Answer { id, answer: wrong }, 1), Err(Refused::Invalid(_))));
+    let right = ReviewAnswer { verdict: Verdict::Chose("SQLite".into()), comment: None, line_comments: vec![] };
+    tasks.apply(&Role::Operator, Op::Answer { id, answer: right }, 1).unwrap();
+    let TaskKind::Review(request) = &tasks.get(id).unwrap().kind else { panic!("a review") };
+    assert_eq!(request.answer.as_ref().unwrap().verdict, Verdict::Chose("SQLite".into()));
+}
+
+#[test]
+fn agents_make_subtasks_of_their_own_task_and_file_the_rest_for_triage() {
+    let mut tasks = Tasks::default();
+    let own = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Refactor") });
+    tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
+    let agent_role = Role::Agent { thread: thread("a") };
+    let sub = create(&mut tasks, &agent_role, NewTask { project: None, ..new("Split the module") });
+    let sub = tasks.get(sub).unwrap();
+    assert_eq!(sub.parent, Some(own));
+    assert_eq!(sub.project, Some(project()));
+    assert_eq!(sub.created_by, Actor::Agent { thread: thread("a") });
+
+    let idle = Role::Agent { thread: thread("idle") };
+    let filed = create(&mut tasks, &idle, new("Flaky test in CI"));
+    assert_eq!(status(&tasks, filed), Status::Backlog);
+    assert_eq!(tasks.get(filed).unwrap().parent, None);
+
+    let elsewhere = NewTask { project: Some("/other".into()), ..new("X") };
+    assert!(matches!(tasks.apply(&agent_role, Op::Create(elsewhere), 1), Err(Refused::NotAllowed(_))));
+    let pipeline = NewTask { start_when_unblocked: true, ..new("X") };
+    assert!(matches!(tasks.apply(&agent_role, Op::Create(pipeline), 1), Err(Refused::NotAllowed(_))));
+    let for_bot = NewTask { assignee: Assignee::Bot { id: "planner".into() }, ..new("X") };
+    assert!(matches!(tasks.apply(&agent_role, Op::Create(for_bot), 1), Err(Refused::NotAllowed(_))));
+}
+
+#[test]
+fn agents_dont_assign_start_answer_or_touch_others_work() {
+    let mut tasks = Tasks::default();
+    let own = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Mine") });
+    let other = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Someone else's") });
+    tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
+    let agent_role = Role::Agent { thread: thread("a") };
+    let refused = |tasks: &mut Tasks, op: Op| matches!(tasks.apply(&agent_role, op, 1), Err(Refused::NotAllowed(_)));
+
+    assert!(refused(&mut tasks, Op::Assign { id: own, assignee: Assignee::Operator }));
+    assert!(refused(&mut tasks, Op::Start { id: other, thread: thread("z") }));
+    assert!(refused(&mut tasks, Op::Complete { id: other, outcome: String::new() }));
+    assert!(refused(
+        &mut tasks,
+        Op::Edit { id: other, edit: Edit { title: Some("Mine now".into()), ..Edit::default() } }
+    ));
+    assert!(refused(&mut tasks, Op::Edit { id: own, edit: Edit { review: Some(Review::None), ..Edit::default() } }));
+    assert!(refused(&mut tasks, Op::Attach { id: other, thread: thread("z"), executing: false }));
+    assert!(refused(&mut tasks, Op::Attach { id: other, thread: thread("a"), executing: true }));
+    // What it may do.
+    tasks.apply(&agent_role, Op::Comment { id: other, text: "I touched its module".into() }, 1).unwrap();
+    tasks.apply(&agent_role, Op::Attach { id: other, thread: thread("a"), executing: false }, 1).unwrap();
+    let title = Edit { title: Some("Mine, renamed".into()), ..Edit::default() };
+    tasks.apply(&agent_role, Op::Edit { id: own, edit: title }, 1).unwrap();
+}
+
+#[test]
+fn roles_only_see_their_projects() {
+    let mut tasks = Tasks::default();
+    let here = create(&mut tasks, &Role::Operator, new("Here"));
+    let there = create(&mut tasks, &Role::Operator, NewTask { project: Some("/other".into()), ..new("There") });
+    let everywhere = create(&mut tasks, &Role::Operator, NewTask { project: None, ..new("No project") });
+    let agent_role = Role::Agent { thread: thread("a") };
+
+    let ids = |role: &Role| tasks.list(role, &Filter::default()).iter().map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!(ids(&agent_role), [here]);
+    assert_eq!(ids(&bot()).len(), 2);
+    assert!(!ids(&bot()).contains(&there));
+    assert_eq!(ids(&Role::Operator).len(), 3);
+    let hidden = tasks.apply(&agent_role, Op::Comment { id: there, text: "hi".into() }, 1);
+    assert_eq!(hidden, Err(Refused::NotFound(there)));
+    let not_theirs = tasks.apply(&bot(), Op::Edit { id: everywhere, edit: Edit::default() }, 1);
+    assert!(matches!(not_theirs, Err(Refused::NotAllowed(_))));
+}
+
+#[test]
+fn only_the_operator_reopens_and_unblocks_by_hand() {
+    let mut tasks = Tasks::default();
+    let first = create(&mut tasks, &bot(), new("A"));
+    let second = create(&mut tasks, &bot(), NewTask { blocked_by: vec![first], ..new("B") });
+    assert!(matches!(set(&mut tasks, &bot(), second, Status::ToDo), Err(Refused::Invalid(_))));
+    set(&mut tasks, &Role::Operator, second, Status::ToDo).unwrap();
+
+    let own =
+        create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), review: Some(Review::None), ..new("C") });
+    tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
+    let agent_role = Role::Agent { thread: thread("a") };
+    tasks.apply(&agent_role, Op::Complete { id: own, outcome: "Done".into() }, 1).unwrap();
+    assert_eq!(status(&tasks, own), Status::Done);
+    // Done, it's no longer the thread's own task.
+    assert!(matches!(set(&mut tasks, &agent_role, own, Status::ToDo), Err(Refused::NotAllowed(_))));
+    set(&mut tasks, &Role::Operator, own, Status::ToDo).unwrap();
+}
+
+#[test]
+fn what_waits_on_the_operator() {
+    let mut tasks = Tasks::default();
+    let theirs = create(&mut tasks, &bot(), NewTask { assignee: Assignee::Operator, ..new("Sign the release") });
+    let later =
+        create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::Operator, ready: false, ..new("Someday") });
+    let review = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Fix") });
+    tasks.apply(&Role::Operator, Op::Start { id: review, thread: thread("a") }, 1).unwrap();
+    tasks.apply(&Role::Agent { thread: thread("a") }, Op::Complete { id: review, outcome: String::new() }, 1).unwrap();
+    let bots_review = create(&mut tasks, &bot(), NewTask { assignee: agent(), ..new("Bot's") });
+    tasks.apply(&bot(), Op::Start { id: bots_review, thread: thread("b") }, 1).unwrap();
+    tasks
+        .apply(&Role::Agent { thread: thread("b") }, Op::Complete { id: bots_review, outcome: String::new() }, 1)
+        .unwrap();
+    let failed = create(&mut tasks, &bot(), NewTask { assignee: agent(), ..new("Crashed") });
+    tasks.apply(&bot(), Op::Start { id: failed, thread: thread("c") }, 1).unwrap();
+    let stuck = create(&mut tasks, &Role::Operator, new("Stuck"));
+    let block = Op::SetStatus { id: stuck, status: Status::Blocked, comment: Some("No key".into()) };
+    tasks.apply(&Role::Operator, block, 1).unwrap();
+
+    let waiting: Vec<TaskId> = tasks.waiting_on_operator(|t| *t == thread("c")).iter().map(|t| t.id).collect();
+    assert!(waiting.contains(&theirs) && waiting.contains(&review) && waiting.contains(&failed));
+    assert!(waiting.contains(&stuck));
+    assert!(!waiting.contains(&later) && !waiting.contains(&bots_review));
+}
+
+#[test]
+fn lists_filter_and_sort_by_priority_then_change() {
+    let mut tasks = Tasks::default();
+    let old = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Fix the login page") });
+    let urgent = create(
+        &mut tasks,
+        &Role::Operator,
+        NewTask { priority: crate::model::Priority::Urgent, assignee: Assignee::Operator, ..new("Renew the cert") },
+    );
+    tasks.apply(&Role::Operator, Op::Comment { id: old, text: "bump".into() }, 500).unwrap();
+    let newer = create(&mut tasks, &Role::Operator, new("Login copy"));
+
+    let all: Vec<TaskId> = tasks.list(&Role::Operator, &Filter::default()).iter().map(|t| t.id).collect();
+    assert_eq!(all, [urgent, old, newer]);
+    let login = Filter { text: Some("LOGIN fix".into()), ..Filter::default() };
+    assert_eq!(tasks.list(&Role::Operator, &login).iter().map(|t| t.id).collect::<Vec<_>>(), [old]);
+    let claude = Filter { assignee: Some(AssigneeFilter::Agent(AgentKind::Claude)), ..Filter::default() };
+    assert_eq!(tasks.list(&Role::Operator, &claude).iter().map(|t| t.id).collect::<Vec<_>>(), [old]);
+    let to_do = Filter { statuses: vec![Status::ToDo], project: Some(Some(project())), ..Filter::default() };
+    assert_eq!(tasks.list(&Role::Operator, &to_do).len(), 3);
+}
+
+#[test]
+fn the_board_lets_go_of_closed_tasks_after_two_weeks() {
+    let mut tasks = Tasks::default();
+    let id = create(&mut tasks, &Role::Operator, new("Old"));
+    let open = create(&mut tasks, &Role::Operator, new("Open"));
+    tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Done, comment: None }, 1_000).unwrap();
+    let filter = Filter::default();
+    assert_eq!(tasks.on_board(&filter, 1_000 + BOARD_KEEPS_CLOSED).len(), 2);
+    let later: Vec<TaskId> = tasks.on_board(&filter, 1_001 + BOARD_KEEPS_CLOSED).iter().map(|t| t.id).collect();
+    assert_eq!(later, [open]);
+}
+
+#[test]
+fn history_says_who_changed_what() {
+    let mut tasks = Tasks::default();
+    let id = create(&mut tasks, &Role::Operator, new("Title"));
+    let edit = Edit { title: Some("Better title".into()), purpose: Some(String::new()), ..Edit::default() };
+    let applied = tasks.apply(&bot(), Op::Assign { id, assignee: agent() }, 7);
+    assert!(applied.is_err(), "not the bot's task");
+    let applied = tasks.apply(&Role::Operator, Op::Edit { id, edit }, 7).unwrap();
+    // An unchanged field isn't recorded.
+    assert_eq!(applied.entries.len(), 1);
+    let (_, entry) = &applied.entries[0];
+    assert_eq!(entry.actor, Actor::Operator);
+    assert_eq!(entry.at, 7);
+    assert_eq!(
+        entry.change,
+        Change::Set { field: crate::history::Field::Title, from: "Title".into(), to: "Better title".into() }
+    );
+    assert_eq!(tasks.get(id).unwrap().updated, 7);
+}

@@ -1,0 +1,21 @@
+[package]
+name = "ar-tasks"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Tasks: things to do for the operator, bots and agents, tracked across threads"
+license = "MIT"
+publish = false
+
+[dependencies]
+ar-agents = { path = "../ar-agents" }
+ar-store = { path = "../ar-store" }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
