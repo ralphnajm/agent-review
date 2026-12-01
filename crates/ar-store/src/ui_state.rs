@@ -50,6 +50,8 @@ pub struct UiState {
     pub scroll: BTreeMap<String, Anchor>,
     /// The navigation rail's sidebar.
     pub sidebar: SidebarState,
+    /// What was being written on the board and not sent yet.
+    pub board_drafts: BoardDrafts,
 }
 
 impl Default for UiState {
@@ -64,6 +66,7 @@ impl Default for UiState {
             window: None,
             scroll: BTreeMap::new(),
             sidebar: SidebarState::default(),
+            board_drafts: BoardDrafts::default(),
         }
     }
 }
@@ -180,6 +183,19 @@ pub struct Anchor {
     pub item: usize,
     pub offset: f32,
 }
+
+/// What was being written on the board.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardDrafts {
+    /// A new task's title, and the column it was being added to (as the board names it).
+    pub new_task: Option<(String, String)>,
+    /// The comment being written on each task, by task number.
+    pub comments: BTreeMap<u64, String>,
+}
+
+/// The list view's scroll key.
+pub const TASK_LIST_VIEW: &str = "task-list";
 
 /// The board's scroll key.
 pub const BOARD_VIEW: &str = "board";

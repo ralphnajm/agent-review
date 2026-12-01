@@ -23,6 +23,7 @@ use crate::clock::now;
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
+use crate::ui::places;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
@@ -113,6 +114,9 @@ pub struct Board {
     pub error: Option<String>,
     /// The selected task's title and purpose, while being edited.
     pub editing: Option<Editing>,
+    /// Where the board and the list are scrolled to.
+    pub board_scroll: gpui::ScrollHandle,
+    pub list_scroll: gpui::ScrollHandle,
 }
 
 /// Who made the tasks shown.
@@ -318,10 +322,18 @@ impl WorkspaceView {
         self.board.selected = Some(id);
         self.board.focus.get_or_insert_with(|| cx.focus_handle()).focus(window, cx);
         let comment = cx.new(|cx| InputState::new(window, cx).placeholder("Comment"));
-        cx.subscribe_in(&comment, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
+        // The comment being written on the task last time.
+        let draft = places::store().read(|state| state.board_drafts.comments.get(&id.0).cloned());
+        if let Some(draft) = draft {
+            comment.update(cx, |comment, cx| comment.set_value(draft, window, cx));
+        }
+        cx.subscribe_in(&comment, window, move |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
                 this.add_comment(window, cx);
+                keep_comment(id, "");
             }
+            InputEvent::Change => keep_comment(id, &input.read(cx).value()),
+            _ => {}
         })
         .detach();
         self.board.comment = Some(comment);
@@ -439,10 +451,14 @@ impl WorkspaceView {
     }
 
     /// Opens the box for a new task's title atop `status`'s column.
-    fn open_adding(&mut self, status: Status, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_adding(&mut self, status: Status, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
-        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.add_task(window, cx),
+        cx.subscribe_in(&input, window, move |this, typed, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                this.add_task(window, cx);
+                keep_new_task(status, "");
+            }
+            InputEvent::Change => keep_new_task(status, &typed.read(cx).value()),
             InputEvent::Blur
                 if this.board.adding.as_ref().is_some_and(|(_, input)| input.read(cx).value().trim().is_empty()) =>
             {
@@ -1014,7 +1030,9 @@ impl WorkspaceView {
             .id("board")
             .flex_1()
             .min_h_0()
-            .overflow_x_scrollbar()
+            .overflow_x_scroll()
+            .track_scroll(&self.board.board_scroll)
+            .horizontal_scrollbar(&self.board.board_scroll)
             .child(h_flex().items_start().h_full().p_4().gap_3().children(columns))
             .into_any_element()
     }
@@ -1184,7 +1202,9 @@ impl WorkspaceView {
             .id("task-list")
             .flex_1()
             .min_h_0()
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
+            .track_scroll(&self.board.list_scroll)
+            .vertical_scrollbar(&self.board.list_scroll)
             .child(
                 v_flex()
                     .p_4()
@@ -1354,4 +1374,24 @@ fn review_mark(cx: &App) -> impl IntoElement + use<> {
         .text_color(cx.theme().primary)
         .child(icon(IconName::Eye, IconSize::Sm))
         .child("Review")
+}
+
+/// Keeps the comment being written on task `id`, until it's sent or emptied.
+fn keep_comment(id: TaskId, text: &str) {
+    places::store().update(|state| {
+        if text.trim().is_empty() {
+            state.board_drafts.comments.remove(&id.0);
+        } else {
+            state.board_drafts.comments.insert(id.0, text.to_owned());
+        }
+    });
+}
+
+/// Keeps the title of the task being added to `status`'s column.
+fn keep_new_task(status: Status, text: &str) {
+    let column = serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned));
+    places::store().update(|state| {
+        state.board_drafts.new_task =
+            column.filter(|_| !text.trim().is_empty()).map(|column| (column, text.to_owned()));
+    });
 }

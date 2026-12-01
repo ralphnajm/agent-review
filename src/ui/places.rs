@@ -52,6 +52,12 @@ impl WorkspaceView {
             state.board = board_state(&self.board);
             state.sidebar = sidebar;
         });
+        // Where the board and the list are scrolled to; at the start, nothing is kept.
+        let board = self.board.board_scroll.offset().x;
+        let list = self.board.list_scroll.offset().y;
+        for (key, offset) in [(ui_state::BOARD_VIEW, board), (ui_state::TASK_LIST_VIEW, list)] {
+            store().scrolled(key.to_owned(), ui_state::Anchor { item: 0, offset: -f32::from(offset) });
+        }
     }
 
     /// The thread to open in `project`: the one open when the app last closed, if it's still there.
@@ -102,6 +108,29 @@ impl WorkspaceView {
         }
         if let Some(tab) = state.bot_tab.as_deref().and_then(bot_tab_named) {
             self.bot_tab = tab;
+        }
+        // Where the board and the list were scrolled to.
+        for (key, handle, horizontal) in [
+            (ui_state::BOARD_VIEW, self.board.board_scroll.clone(), true),
+            (ui_state::TASK_LIST_VIEW, self.board.list_scroll.clone(), false),
+        ] {
+            if let Some(anchor) = state.scroll.get(key) {
+                let offset = gpui::px(-anchor.offset);
+                handle.set_offset(if horizontal {
+                    gpui::point(offset, gpui::px(0.))
+                } else {
+                    gpui::point(gpui::px(0.), offset)
+                });
+            }
+        }
+        // The task that was being added, with its title so far.
+        if let Some((column, title)) = state.board_drafts.new_task
+            && let Ok(status) = serde_json::from_value::<ar_tasks::Status>(column.into())
+        {
+            self.open_adding(status, window, cx);
+            if let Some((_, input)) = &self.board.adding {
+                input.update(cx, |input, cx| input.set_value(title, window, cx));
+            }
         }
         cx.notify();
     }
