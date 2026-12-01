@@ -14,9 +14,9 @@ pub mod wire;
 
 use ar_agents::policy::AllowRule;
 use ar_agents::{
-    Adapter, AgentKind, Attachment, Compaction, ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption,
-    PermissionRequest, PlanStep, Protocol, Readiness, Session, StartOptions, StepStatus, ToolCall, ToolKind,
-    parse_version,
+    Adapter, AgentKind, Attachment, Capabilities, Compaction, ContextUsage, Decoded, DetectedAgent, Event, FileEdit,
+    McpServer, McpStatus, ModelOption, PermissionRequest, PlanStep, Protocol, Readiness, Session, SlashCommand, Source,
+    StartOptions, StepStatus, ToolCall, ToolKind, parse_version,
 };
 
 /// The oldest Codex the adapter speaks to; it's tested with the version its
@@ -143,6 +143,9 @@ pub struct Codex {
     started_thinking: HashSet<String>,
     /// Tool calls already reported, by item id.
     calls: HashSet<String>,
+    /// What the session offers, as far as Codex has said.
+    skills: Vec<wire::Skill>,
+    servers: Vec<wire::McpServerStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +154,8 @@ enum Asked {
     Models,
     Thread,
     Turn,
+    Skills,
+    McpStatus,
     Other,
 }
 
@@ -244,7 +249,9 @@ impl Codex {
                 Asked::Thread | Asked::Turn | Asked::Initialize => {
                     decoded.events.push(Event::TurnFinished { error: Some(error.message) });
                 }
-                Asked::Models | Asked::Other => tracing::debug!("Codex refused a request: {}", error.message),
+                Asked::Models | Asked::Skills | Asked::McpStatus | Asked::Other => {
+                    tracing::debug!("Codex refused a request: {}", error.message);
+                }
             }
             return;
         }
@@ -288,14 +295,76 @@ impl Codex {
                 self.thread = Some(opened.thread.id.clone());
                 decoded.events.push(Event::Started { id: opened.thread.id, model: opened.model.clone(), folder });
                 decoded.events.push(Event::Settings { model: opened.model, effort: opened.reasoning_effort });
+                // What the session offers: its skills and MCP servers.
+                let cwds = json!({ "cwds": [self.folder.display().to_string()] });
+                let skills = self.request(Asked::Skills, "skills/list", &cwds);
+                let status = json!({ "threadId": self.thread, "detail": "toolsAndAuthOnly" });
+                let servers = self.request(Asked::McpStatus, "mcpServerStatus/list", &status);
+                decoded.replies.extend([skills, servers]);
                 // The messages that came before the thread was open start their turns now.
                 for input in std::mem::take(&mut self.waiting) {
                     let turn = self.start_turn(&input);
                     decoded.replies.push(turn);
                 }
             }
+            Asked::Skills => {
+                let list: wire::SkillsList = serde_json::from_value(result).unwrap_or_default();
+                // A skill found in two places shows once.
+                let mut seen = HashSet::new();
+                self.skills = list
+                    .data
+                    .into_iter()
+                    .flat_map(|entry| entry.skills)
+                    .filter(|skill| skill.enabled && seen.insert(skill.name.clone()))
+                    .collect();
+                decoded.events.push(Event::Capabilities(self.capabilities()));
+            }
+            Asked::McpStatus => {
+                let list: wire::McpStatusList = serde_json::from_value(result).unwrap_or_default();
+                self.servers = list.data;
+                decoded.events.push(Event::Capabilities(self.capabilities()));
+            }
             Asked::Turn | Asked::Other => {}
         }
+    }
+
+    /// What the session offers: Codex's skills (used with `$name` or the
+    /// picker's `/name`) and its MCP servers, with their status and tools.
+    fn capabilities(&self) -> Capabilities {
+        let commands = self
+            .skills
+            .iter()
+            .map(|skill| SlashCommand {
+                name: skill.name.clone(),
+                description: skill.short_description.clone().unwrap_or_else(|| skill.description.clone()),
+                argument_hint: None,
+                skill: true,
+                source: match skill.scope.as_str() {
+                    "user" => Source::User,
+                    "repo" => Source::Project,
+                    "system" => Source::Builtin,
+                    "admin" => Source::Account,
+                    _ => Source::Unknown,
+                },
+            })
+            .collect();
+        let mcp_servers = self
+            .servers
+            .iter()
+            .map(|server| McpServer {
+                name: server.name.clone(),
+                status: match (server.runtime_status.as_deref(), server.auth_status.as_str()) {
+                    (_, "notLoggedIn") | (Some("authenticationRequired"), _) => McpStatus::NeedsSignIn,
+                    (Some("connected" | "ready"), _) => McpStatus::Connected,
+                    (Some("failed" | "cancelled"), _) => McpStatus::Failed,
+                    (Some("disabled"), _) => McpStatus::Disabled,
+                    _ => McpStatus::Pending,
+                },
+                source: Source::Unknown,
+                tools: server.tools.keys().cloned().collect(),
+            })
+            .collect();
+        Capabilities { commands, subagents: Vec::new(), mcp_servers }
     }
 
     /// The events of a notification.
@@ -387,6 +456,19 @@ impl Codex {
                         categories: Vec::new(),
                     }));
                 }
+            }
+            "mcpServer/startupStatus/updated" => {
+                let startup: wire::McpStartup = serde_json::from_value(params).unwrap_or_default();
+                let status = Some(startup.status.clone());
+                match self.servers.iter_mut().find(|server| server.name == startup.name) {
+                    Some(server) => server.runtime_status = status,
+                    None => self.servers.push(wire::McpServerStatus {
+                        name: startup.name,
+                        runtime_status: status,
+                        ..wire::McpServerStatus::default()
+                    }),
+                }
+                events.push(Event::Capabilities(self.capabilities()));
             }
             "thread/compacted" => {
                 events.push(Event::Compacted(Compaction { manual: false, tokens_before: None, tokens_after: None }));
@@ -535,7 +617,12 @@ impl Protocol for Codex {
     }
 
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String> {
-        let input = input_items(text, attachments);
+        let mut input = input_items(text, attachments);
+        // A message that starts with a skill's /name uses it.
+        let named = text.strip_prefix('/').and_then(|rest| rest.split_whitespace().next());
+        if let Some(skill) = named.and_then(|name| self.skills.iter().find(|skill| skill.name == name)) {
+            input.insert(0, json!({"type": "skill", "name": skill.name, "path": skill.path}));
+        }
         if self.thread.is_none() {
             self.waiting.push(input);
             return Vec::new();

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use ar_agents::{Adapter as _, Event, PermissionRequest, Protocol as _, ToolKind};
+use ar_agents::{Adapter as _, Capabilities, Event, McpStatus, PermissionRequest, Protocol as _, Source, ToolKind};
 use ar_codex::{Codex, CodexAdapter};
 use serde_json::Value;
 
@@ -37,7 +37,7 @@ fn method(line: &str) -> Option<String> {
 
 #[test]
 fn every_recorded_line_is_a_message() {
-    for name in ["reply", "turn", "approval", "edit", "interrupt", "resume", "mcp"] {
+    for name in ["reply", "turn", "approval", "edit", "interrupt", "resume", "mcp", "capabilities"] {
         for (number, line) in lines(name).iter().enumerate() {
             assert!(serde_json::from_str::<ar_codex::wire::Line>(line).is_ok(), "{name}.jsonl:{}", number + 1);
         }
@@ -47,9 +47,20 @@ fn every_recorded_line_is_a_message() {
 #[test]
 fn a_reply_opens_a_thread_streams_and_ends_its_turn() {
     let (_, events, replies) = decode("reply");
-    // The handshake goes on to the models and the thread, and the waiting message becomes a turn.
+    // The handshake goes on to the models, the thread and what it offers, and the waiting message becomes a turn.
     let methods: Vec<String> = replies.iter().filter_map(|line| method(line)).collect();
-    assert_eq!(methods, ["initialize", "initialized", "model/list", "thread/start", "turn/start"]);
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "initialized",
+            "model/list",
+            "thread/start",
+            "skills/list",
+            "mcpServerStatus/list",
+            "turn/start"
+        ]
+    );
     let models = events.iter().find_map(|event| match event {
         Event::Models(models) => Some(models.clone()),
         _ => None,
@@ -150,4 +161,30 @@ fn mcp_tools_show_their_server() {
     assert!(
         events.iter().any(|event| matches!(event, Event::ToolResult { output, is_error: false, .. } if output == "hi"))
     );
+}
+
+#[test]
+fn skills_and_mcp_servers_show_in_the_picker_and_the_status() {
+    let (mut codex, events, _) = decode("capabilities");
+    let offered: Capabilities = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::Capabilities(capabilities) => Some(capabilities.clone()),
+            _ => None,
+        })
+        .expect("capabilities");
+    // The project's skill shows once though Codex found it in two folders.
+    let tidy: Vec<_> = offered.commands.iter().filter(|command| command.name == "tidy").collect();
+    assert_eq!(tidy.len(), 1);
+    assert!(tidy[0].skill && tidy[0].source == Source::Project);
+    assert!(offered.commands.iter().any(|command| command.source == Source::Builtin));
+    let hub = offered.mcp_servers.iter().find(|server| server.name == "agent-hub").expect("Agent Hub's server");
+    assert_eq!(hub.status, McpStatus::Connected);
+    assert!(hub.tools.iter().any(|tool| tool == "set_plan"));
+    // A message starting with a skill's /name hands Codex the skill.
+    let turn: Value = serde_json::from_str(&codex.user_message("/tidy the README", &[])[0]).unwrap();
+    let input = &turn["params"]["input"];
+    assert_eq!((input[0]["type"].as_str(), input[0]["name"].as_str()), (Some("skill"), Some("tidy")));
+    assert_eq!(input[1]["type"].as_str(), Some("text"));
 }

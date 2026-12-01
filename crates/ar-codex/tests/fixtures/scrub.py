@@ -12,7 +12,10 @@ import json, os, re, sys
 
 src, dst, demo = sys.argv[1], sys.argv[2], sys.argv[3]
 home = os.path.expanduser("~")
-ORDER = {"initialize": 1, "model/list": 2, "thread/start": 3, "thread/resume": 3}
+ORDER = {"initialize": 1, "model/list": 2, "thread/start": 3, "thread/resume": 3, "skills/list": 4, "mcpServerStatus/list": 5}
+# The MCP servers and skills a fixture keeps: Agent Hub's and the demo project's, Codex's own.
+SERVERS = {"agent-hub", "demo"}
+SKILL_SCOPES = {"repo", "system"}
 
 def scrub_text(text):
     text = text.replace(demo, "/home/user/demo").replace(home, "/home/user")
@@ -43,6 +46,7 @@ NOTIFIED = {
         "last": pick(p.get("tokenUsage", {}).get("last", {}), ("totalTokens",)),
         "modelContextWindow": p.get("tokenUsage", {}).get("modelContextWindow")}},
     "thread/compacted": lambda p: {},
+    "mcpServer/startupStatus/updated": lambda p: pick(p, ("name", "status")) if p.get("name") in SERVERS else None,
 }
 ASKED = {
     "item/commandExecution/requestApproval": ("itemId", "command", "commandActions", "reason", "proposedExecpolicyAmendment"),
@@ -57,6 +61,13 @@ def answer(kind, result):
         thread = result.get("thread", {})
         return {"thread": {"id": thread.get("id"), "environments": [pick(env, ("cwd",)) for env in thread.get("environments", [])]},
                 **pick(result, ("model", "reasoningEffort"))}
+    if kind == "skills/list":
+        return {"data": [{"skills": [pick(skill, ("name", "description", "shortDescription", "path", "scope", "enabled"))
+                                     for entry in result.get("data", []) for skill in entry.get("skills", [])
+                                     if skill.get("scope") in SKILL_SCOPES]}]}
+    if kind == "mcpServerStatus/list":
+        return {"data": [{**pick(server, ("name", "runtimeStatus", "authStatus")), "tools": {name: {} for name in server.get("tools", {})}}
+                         for server in result.get("data", []) if server.get("name") in SERVERS]}
     return {}
 
 messages = []
@@ -65,7 +76,7 @@ for line in open(src):
     (way, message), = record.items()
     messages.append((way, json.loads(message) if isinstance(message, str) else message))
 
-ids, turns, out = {}, 3, []
+ids, turns, out = {}, 5, []
 for way, message in messages:
     method = message.get("method")
     if way == "to":
@@ -93,7 +104,9 @@ for way, message in messages:
         out.append(line)
         continue
     if method in NOTIFIED:
-        out.append({"jsonrpc": "2.0", "method": method, "params": NOTIFIED[method](message.get("params", {}))})
+        params = NOTIFIED[method](message.get("params", {}))
+        if params is not None:
+            out.append({"jsonrpc": "2.0", "method": method, "params": params})
 
 open(dst, "w").write("\n".join(json.dumps(walk(line), separators=(",", ":")) for line in out) + "\n")
 print(dst, len(out), "lines")

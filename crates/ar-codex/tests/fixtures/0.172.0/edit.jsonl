@@ -1,6 +1,6 @@
 {"jsonrpc":"2.0","id":1,"result":{}}
 {"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"01a23153-20ca-7622-99c1-190886b72a50","environments":[{"cwd":"/home/user/demo"}]},"model":"gpt-6.2-sol","reasoningEffort":"medium"}}
-{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","id":6,"result":{}}
 {"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"01a23153-2100-7193-a302-44d200f1ac11","status":"inProgress"}}}
 {"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"userMessage","id":"01a23153-2aaf-79f3-88c4-c3d5fecaa8d2"}}}
 {"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"userMessage","id":"01a23153-2aaf-79f3-88c4-c3d5fecaa8d2"}}}

@@ -13,6 +13,7 @@ replays them through the adapter.
 | `interrupt.jsonl` | A turn interrupted during a command |
 | `resume.jsonl` | A thread resumed in a new server, asked about its first message |
 | `mcp.jsonl` | A call to a session's own MCP server (`echo_mcp.py`, from the Claude fixtures) |
+| `capabilities.jsonl` | A thread's skills and MCP servers (`skills/list`, `mcpServerStatus/list`), recorded from the app; only the project's and Codex's own skills and Agent Hub's server are kept |
 
 To record, from a scratch git repository (Codex signed in; it only reads `~/.codex`):
 

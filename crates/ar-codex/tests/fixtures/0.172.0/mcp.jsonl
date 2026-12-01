@@ -1,7 +1,10 @@
 {"jsonrpc":"2.0","id":1,"result":{}}
 {"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"01a23157-3766-7a71-b3c5-ffe784576fc3","environments":[{"cwd":"/home/user/demo"}]},"model":"gpt-6.2-sol","reasoningEffort":"medium"}}
-{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","method":"mcpServer/startupStatus/updated","params":{"name":"demo","status":"starting"}}
+{"jsonrpc":"2.0","method":"mcpServer/startupStatus/updated","params":{"name":"demo","status":"ready"}}
+{"jsonrpc":"2.0","id":6,"result":{}}
 {"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"01a23157-37af-7773-921b-7a1b3dfd0f25","status":"inProgress"}}}
+{"jsonrpc":"2.0","method":"mcpServer/startupStatus/updated","params":{"name":"demo","status":"ready"}}
 {"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"userMessage","id":"01a23157-490d-71e1-a30b-4c98b3151ff5"}}}
 {"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"userMessage","id":"01a23157-490d-71e1-a30b-4c98b3151ff5"}}}
 {"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"agentMessage","id":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","text":""}}}

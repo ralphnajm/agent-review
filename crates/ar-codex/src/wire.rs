@@ -263,6 +263,65 @@ pub struct ElicitationMeta {
     pub tool_params: Value,
 }
 
+/// The answer to `skills/list`.
+#[derive(Debug, Default, Deserialize)]
+pub struct SkillsList {
+    #[serde(default)]
+    pub data: Vec<SkillsEntry>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SkillsEntry {
+    #[serde(default)]
+    pub skills: Vec<Skill>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skill {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub short_description: Option<String>,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The answer to `mcpServerStatus/list`.
+#[derive(Debug, Default, Deserialize)]
+pub struct McpStatusList {
+    #[serde(default)]
+    pub data: Vec<McpServerStatus>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerStatus {
+    pub name: String,
+    pub runtime_status: Option<String>,
+    #[serde(default)]
+    pub auth_status: String,
+    #[serde(default)]
+    pub tools: serde_json::Map<String, Value>,
+}
+
+/// `mcpServer/startupStatus/updated`.
+#[derive(Debug, Default, Deserialize)]
+pub struct McpStartup {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+}
+
 /// `thread/compacted`.
 #[derive(Debug, Default, Deserialize)]
 pub struct Compacted {}
