@@ -101,10 +101,7 @@ impl ChatView {
                 header_button("toggle-files", IconName::PanelRight, files_tip)
                     .selected(self.show_panel)
                     .toggled(self.show_panel)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_panel = !this.show_panel;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.set_panel_open(!this.show_panel, cx))),
             )
             .into_any_element()
     }

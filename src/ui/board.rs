@@ -1027,14 +1027,14 @@ impl WorkspaceView {
     }
 
     /// The board or the list, with the selected task's detail beside it.
-    pub(super) fn render_tasks_main(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tasks_main(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let deleted = self.board.scope == Scope::Deleted;
         let tasks = if deleted { Vec::new() } else { self.shown_tasks(TASKS_BOARD, cx) };
         // A task's page, or the new task dialog expanded, takes the board's place.
         let page = self
             .render_new_task_page(cx)
-            .or_else(|| self.task_page_open().and_then(|id| self.render_task_page(id, cx)));
+            .or_else(|| self.task_page_open().and_then(|id| self.render_task_page(id, window, cx)));
         let chips = if deleted || page.is_some() { None } else { self.render_filter_chips(TASKS_BOARD, cx) };
         let selected_is_shown = page.is_none() && tasks.iter().any(|task| self.board.selected == Some(task.id));
         let body = match (page, self.board.layout) {

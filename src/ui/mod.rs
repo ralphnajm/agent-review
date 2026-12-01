@@ -17,6 +17,7 @@ mod new_task;
 mod orb;
 mod places;
 mod project_settings;
+mod resize_handle;
 mod review;
 pub(crate) mod settings;
 mod setup;
@@ -212,6 +213,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         };
         let options = WindowOptions {
             window_bounds: Some(bounds),
+            window_min_size: Some(size(resize_handle::WINDOW_MIN, px(480.))),
             app_id: Some(config::APP_ID.to_owned()),
             ..title_bar::window_options()
         };

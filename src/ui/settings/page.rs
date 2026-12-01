@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ListHorizontalSizingBehavior, ParentElement as _, Render, ScrollHandle, SharedString,
+    ListHorizontalSizingBehavior, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
@@ -22,15 +22,15 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use super::{Change, changes, store};
 use crate::config;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
 use ar_store::settings::schema::{self, Def, Kind, Tab};
+use ar_store::ui_state::Pane;
 
 /// The widest the settings read.
 pub(super) const COLUMN: f32 = 720.;
-/// The width of the tab list.
-const NAV: f32 = 232.;
 
 /// A text field of a text or path setting.
 pub(super) enum Field {
@@ -213,6 +213,9 @@ impl SettingsPage {
             .text(Text::Sm, cx)
             .child(icon(IconName::Settings, IconSize::Sm).text_color(cx.theme().muted_foreground))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Settings"))
+            .child(div().flex_1())
+            .pr_2()
+            .child(pane_toggle(Pane::SettingsTabs, Side::Left, "settings tabs"))
             .into_any_element()
     }
 
@@ -403,7 +406,7 @@ impl SettingsPage {
         cx.open_with_system(&folder);
     }
 
-    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_nav(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let tabs = Tab::shown().into_iter().map(|tab| {
             let selected = self.query.is_empty() && self.tab == tab;
@@ -427,7 +430,7 @@ impl SettingsPage {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_tab(tab, window, cx)))
         });
         v_flex()
-            .w(px(NAV))
+            .w(width)
             .flex_none()
             .h_full()
             .px_3()
@@ -704,12 +707,15 @@ impl Render for SettingsPage {
                 .text_color(theme.danger)
                 .child(SharedString::from(error))
         });
+        let split = Split::settings(workspace_width(window, cx), window, cx);
         h_flex()
+            .relative()
             .size_full()
             .bg(theme.background)
             .text(Text::Sm, cx)
-            .child(self.render_nav(cx))
+            .when(pane_visible(Pane::SettingsTabs), |row| row.child(self.render_nav(split.width, cx)))
             .child(v_flex().flex_1().min_w_0().h_full().children(error).child(div().flex_1().min_h_0().child(content)))
+            .when(pane_visible(Pane::SettingsTabs), |row| row.child(split.handle(window, cx, None)))
     }
 }
 

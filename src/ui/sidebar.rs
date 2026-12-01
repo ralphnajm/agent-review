@@ -3,28 +3,22 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    App, AppContext as _, Context, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use super::board::Rail;
+use super::resize_handle::Split;
 use super::workspace::WorkspaceView;
 use super::{OpenSettings, ToggleSidebar};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{
-    IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SIDEBAR_MAIN_MIN_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-    SIDEBAR_RESIZE_GRIP, SizeExt as _, Text,
-};
+use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, Text};
 use ar_store::ui_state::{SidebarGroup, SidebarState, TASKS_SIDEBAR};
 
 pub(super) const DONE_PAGE_SIZE: usize = 32;
-
-#[derive(Clone)]
-struct SidebarResize;
 
 pub(super) fn search_inputs(
     sidebar: &SidebarState,
@@ -126,18 +120,13 @@ impl WorkspaceView {
         self.sidebar.visible
     }
 
-    fn max_sidebar_width(window: &Window) -> i32 {
-        let available = (window.viewport_size().width - NAV_RAIL_WIDTH - SIDEBAR_MAIN_MIN_WIDTH).round();
-        i32::try_from(u32::from(available)).unwrap_or(SIDEBAR_MAX_WIDTH).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+    pub(super) fn navigation_width(&self, window: &Window, cx: &App) -> Pixels {
+        NAV_RAIL_WIDTH + if self.sidebar_visible() { Split::section(window, cx).width } else { Pixels::ZERO }
     }
 
-    fn sidebar_width(&self, window: &Window) -> Pixels {
-        let width = self.sidebar.width.clamp(SIDEBAR_MIN_WIDTH, Self::max_sidebar_width(window));
-        Pixels::from(width.cast_unsigned())
-    }
-
-    pub(super) fn navigation_width(&self, window: &Window) -> Pixels {
-        NAV_RAIL_WIDTH + if self.sidebar_visible() { self.sidebar_width(window) } else { Pixels::ZERO }
+    pub(super) fn render_sidebar_handle(window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        // The handle is laid out in the workspace row, which also includes the navigation rail.
+        Split::section(window, cx).handle_at(NAV_RAIL_WIDTH, window, cx, Some(Self::toggle_sidebar))
     }
 
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -229,7 +218,7 @@ impl WorkspaceView {
     pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let section = self.rail();
-        let width = self.sidebar_width(window);
+        let width = Split::section(window, cx).width;
         let input = self.sidebar_search[&section].clone();
         let body = match section {
             Rail::Threads => self.render_projects(cx),
@@ -266,39 +255,5 @@ impl WorkspaceView {
                     }),
             )
             .child(v_flex().id("section-scroll").min_h_0().flex_1().w_full().overflow_y_scroll().child(body))
-            .child(
-                div()
-                    .id("sidebar-resize")
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .h_full()
-                    .w(SIDEBAR_RESIZE_GRIP)
-                    .cursor_col_resize()
-                    .hover(|style| style.bg(theme.sidebar_border))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
-                            this.sidebar_resize_origin = Some((event.position.x, width));
-                        }),
-                    )
-                    .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| gpui::Empty {}))
-                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<SidebarResize>, window, cx| {
-                        if let Some((origin, start_width)) = this.sidebar_resize_origin {
-                            let pixels = (start_width + event.event.position.x - origin).round();
-                            let width = i32::try_from(u32::from(pixels)).unwrap_or(SIDEBAR_MAX_WIDTH);
-                            this.sidebar.width = width.clamp(SIDEBAR_MIN_WIDTH, Self::max_sidebar_width(window));
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.finish_sidebar_resize()))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.finish_sidebar_resize())),
-            )
-    }
-
-    fn finish_sidebar_resize(&mut self) {
-        if self.sidebar_resize_origin.take().is_some() {
-            self.save_settings();
-        }
     }
 }

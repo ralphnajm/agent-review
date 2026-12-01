@@ -2,7 +2,7 @@
 //! owns, and the threads working on them), its automations and its memory.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -22,8 +22,6 @@ use gpui::{AppContext as _, Entity, Window};
 use gpui_component::input::{Input, InputState};
 use gpui_component::switch::Switch;
 use jiff::tz::TimeZone;
-
-const WIDTH: f32 = 360.;
 
 /// An automation being added, or changed (`editing`), in the panel.
 pub struct AutomationForm {
@@ -323,7 +321,7 @@ impl WorkspaceView {
         tasks
     }
 
-    pub(super) fn render_bot_panel(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_bot_panel(&self, bot: &Bot, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tab = |id: &'static str, label: &'static str, which: BotTab, cx: &mut Context<Self>| {
             Button::new(id).label(label).ghost().small().selected(self.bot_tab == which).on_click(cx.listener(
@@ -339,7 +337,7 @@ impl WorkspaceView {
             BotTab::Memory => self.render_bot_memory(bot, cx),
         };
         v_flex()
-            .w(px(WIDTH))
+            .w(width)
             .flex_none()
             .h_full()
             .border_l_1()

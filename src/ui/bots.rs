@@ -14,6 +14,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use super::board::{Rail, status_icon};
+use super::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use super::sidebar::{chevron, matches_query, path_name};
 use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
@@ -26,7 +27,7 @@ use ar_agents::transcript::Activity;
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::bots::{Bot, NewBot};
 use ar_store::threads::{new_thread_id, relative_time};
-use ar_store::ui_state::SidebarGroup;
+use ar_store::ui_state::{Pane, SidebarGroup};
 use ar_tasks::{Actor, Status, TaskId, ThreadRef};
 
 /// A bot being made.
@@ -426,7 +427,13 @@ impl WorkspaceView {
         if let Some(chat) = self.open_worker.as_ref().and_then(|thread| self.chats.get(&thread.id)).cloned() {
             let runner = chat.read(cx).runner().clone();
             let task = self.render_task_chip(&runner, cx);
-            return chat.update(cx, |chat, cx| chat.render_header(task, cx));
+            return h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(chat.update(cx, |chat, cx| chat.render_header(task, cx)))
+                .child(pane_toggle(Pane::BotPanel, Side::Right, "bot panel"))
+                .into_any_element();
         }
         let theme = cx.theme().clone();
         let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id));
@@ -459,14 +466,17 @@ impl WorkspaceView {
                         .gap_1p5()
                         .text_color(theme.muted_foreground)
                         .child(agent_icon(bot.agent).size(IconSize::Md.px()))
-                        .child(bot.agent.name()),
+                        .child(bot.agent.name())
+                        .when(self.bot_form.is_none(), |row| {
+                            row.child(pane_toggle(Pane::BotPanel, Side::Right, "bot panel"))
+                        }),
                 )
             })
             .into_any_element()
     }
 
     /// The Bots side's main area: the form, a bot's thread and panel, or a start.
-    pub(super) fn render_bots_main(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_bots_main(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         if let Some(form) = &self.bot_form {
             return self.render_bot_form(form, cx);
@@ -476,13 +486,18 @@ impl WorkspaceView {
             && let Some(chat) =
                 self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id)).cloned()
         {
-            let panel = self.render_bot_panel(&bot, cx);
+            let panel = pane_visible(Pane::BotPanel)
+                .then(|| Split::bot_panel(workspace_width(window, cx), chat.read(cx).panel_open(), window, cx))
+                .flatten();
             return h_flex()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .child(div().flex_1().min_w_0().h_full().child(chat))
-                .child(panel)
+                .when_some(panel, |row, split| {
+                    row.child(self.render_bot_panel(&bot, split.width, cx)).child(split.handle(window, cx, None))
+                })
                 .into_any_element();
         }
         v_flex()

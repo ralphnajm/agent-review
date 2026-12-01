@@ -49,7 +49,6 @@ const COLUMN: f32 = 760.;
 /// How long typing pauses before the message being written is saved.
 const DRAFT_PAUSE: Duration = Duration::from_millis(400);
 /// The width of the file viewer beside the conversation.
-const PANEL_WIDTH: f32 = 420.;
 /// The corner radius of the message box.
 const COMPOSER_RADIUS: f32 = 10.;
 /// The corner radius of a tool call's card.
@@ -336,9 +335,25 @@ impl ChatView {
         self.thread(cx).active()
     }
 
+    pub(super) fn panel_open(&self) -> bool {
+        self.show_panel
+    }
+
+    fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.show_panel != open {
+            self.show_panel = open;
+            // The workspace also lays out the bot panel beside this chat.
+            cx.refresh_windows();
+        }
+    }
+
+    fn hide_panel(&mut self, cx: &mut Context<Self>) {
+        self.set_panel_open(false, cx);
+    }
+
     /// The file viewer's place, while it or a file is shown.
     pub fn files_place(&self, cx: &App) -> Option<ar_store::ui_state::FileViewer> {
-        (self.show_panel || self.file_open).then(|| self.panel.read(cx).place())
+        (self.show_panel || self.file_open).then(|| self.panel.read(cx).place(!self.show_panel))
     }
 
     /// How many messages the agent wrote in the conversation.
@@ -394,21 +409,21 @@ impl ChatView {
 
     /// Shows the file viewer at `place`.
     pub fn show_files_at(&mut self, place: &ar_store::ui_state::FileViewer, cx: &mut Context<Self>) {
-        self.show_panel = true;
+        self.set_panel_open(!place.panel_hidden, cx);
         self.panel.update(cx, |panel, cx| panel.go_to(place, cx));
         cx.notify();
     }
 
     /// Opens `path` in the file viewer, scrolled to `line`.
     pub fn reveal(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
-        self.show_panel = true;
+        self.set_panel_open(true, cx);
         self.panel.update(cx, |panel, cx| panel.reveal(path, line, cx));
         cx.notify();
     }
 
     /// Opens review `id` in the file viewer, on its first item when `first_item`.
     pub fn open_review(&mut self, id: ar_tasks::TaskId, first_item: bool, cx: &mut Context<Self>) {
-        self.show_panel = true;
+        self.set_panel_open(true, cx);
         self.panel.update(cx, |panel, cx| panel.open_review(id, first_item, cx));
         cx.notify();
     }
@@ -608,13 +623,31 @@ impl Render for ChatView {
                 .into_any_element()
         };
 
-        let panel = self.show_panel.then(|| div().w(px(PANEL_WIDTH)).flex_none().h_full().child(self.panel.clone()));
+        let split = self.show_panel.then(|| {
+            use crate::ui::resize_handle::{Split, pane_visible, workspace_width};
+            use ar_store::ui_state::{Pane, SidebarSection};
+
+            let mut available = workspace_width(window, cx);
+            let bots = crate::ui::places::store().read(|state| state.sidebar.section == SidebarSection::Bots);
+            if bots && pane_visible(Pane::BotPanel) {
+                available -=
+                    Split::bot_panel(available, true, window, cx).map_or(gpui::Pixels::ZERO, |split| split.width);
+            }
+            Split::panel(Pane::ChatPanel, px(420.), available, window, cx)
+        });
         v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
             h_flex()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(body))
-                .children(panel),
+                .when_some(split, |row, split| {
+                    row.child(div().w(split.width).flex_none().h_full().child(self.panel.clone())).child(split.handle(
+                        window,
+                        cx,
+                        Some(Self::hide_panel),
+                    ))
+                }),
         )
     }
 }

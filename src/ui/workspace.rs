@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Pixels, Render, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Render, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
@@ -101,7 +101,6 @@ pub struct WorkspaceView {
     /// The sidebar's state, kept with the UI state.
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
-    pub(super) sidebar_resize_origin: Option<(Pixels, Pixels)>,
     pub(super) done_limit: usize,
     pub(super) catalog: Entity<Catalog>,
     /// The threads at work or opened so far, by thread id.
@@ -194,7 +193,6 @@ impl WorkspaceView {
             settings,
             sidebar,
             sidebar_search,
-            sidebar_resize_origin: None,
             done_limit: sidebar::DONE_PAGE_SIZE,
             catalog,
             runners: HashMap::new(),
@@ -939,7 +937,7 @@ impl Render for WorkspaceView {
                 chat.update(cx, |chat, cx| chat.render_header(task, cx))
             }),
         };
-        let leading = title_bar::leading(self.navigation_width(window), cx)
+        let leading = title_bar::leading(self.navigation_width(window, cx), cx)
             .when(!self.sidebar_visible(), |bar| bar.justify_center().px_0())
             .child(if self.sidebar_visible() {
                 title_bar::brand(cx).into_any_element()
@@ -951,7 +949,7 @@ impl Render for WorkspaceView {
         let main = match (settings, chat) {
             _ if app_settings.is_some() => div().flex_1().min_w_0().h_full().children(app_settings).into_any_element(),
             _ if tasks => self.render_tasks_main(window, cx),
-            _ if bots => self.render_bots_main(cx),
+            _ if bots => self.render_bots_main(window, cx),
             (Some(settings), _) => div().flex_1().min_w_0().h_full().child(settings).into_any_element(),
             (None, Some(chat)) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
             (None, None) => v_flex()
@@ -1018,11 +1016,13 @@ impl Render for WorkspaceView {
             .child(title_bar)
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .child(self.render_rail(cx))
                     .when(self.sidebar_visible(), |row| row.child(self.render_sidebar(window, cx)))
-                    .child(main),
+                    .child(main)
+                    .when(self.sidebar_visible(), |row| row.child(Self::render_sidebar_handle(window, cx))),
             )
             .child(self.status_bar.clone())
             .children(new_task)

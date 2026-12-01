@@ -11,6 +11,10 @@ Agent Review is now Agent Hub, and it changes direction: instead of a review too
 the app you work with your agents in. It runs on GPUI, the UI framework of the Zed editor, instead of GTK, to look the
 same on Linux, macOS and Windows.
 
+### Changed
+- Drag the edges of the section sidebar, side panels, task properties and Settings tabs to resize them. Double-click an edge to restore its default. Drag a pane past its minimum to hide it, then use its toggle to reopen at the previous width. Pane widths are remembered separately for compact, regular and wide windows.
+
+
 ### Added
 - Faces across the app: your messages in a thread show your name and GitHub picture (from git and the GitHub CLI; your initials until it loads or when offline), messages Agent Hub sends for you (a task, a worker's report) say so, and a task's activity shows who did each thing. The changes panel lists the commits made since the base branch, each with its author's GitHub picture and name, looked up in the background.
 - Usage limits: a bar along the bottom of the window shows how much of each agent's plan is used (its tightest window, in the warning color from 80% and the error color when full or limited), with a tooltip of each window (5-hour, weekly…), when it resets and until when an agent is limited; click an agent for its detail in Settings > Agents, or refresh. Agent Hub reads the usage from the agents themselves (Claude Code and Codex) every few minutes and after each turn, and keeps it locally.

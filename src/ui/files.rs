@@ -459,7 +459,7 @@ impl FilesPanel {
     }
 
     /// Where the viewer is, to open it there again: its tab, and the open file and how it shows.
-    pub fn place(&self) -> ar_store::ui_state::FileViewer {
+    pub fn place(&self, panel_hidden: bool) -> ar_store::ui_state::FileViewer {
         ar_store::ui_state::FileViewer {
             tab: if self.tab == Tab::Files { "files" } else { "changes" }.to_owned(),
             path: self.open.as_ref().map(|open| open.path.clone()),
@@ -478,6 +478,7 @@ impl FilesPanel {
                 0
             },
             layout: self.layout.map_or_default(|layout| layout.name().to_owned()),
+            panel_hidden,
         }
     }
 

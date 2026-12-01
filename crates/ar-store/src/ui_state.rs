@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::durable::{self, Debounced};
 
-const VERSION: u64 = 5;
+const VERSION: u64 = 6;
 
 /// Turns each version of the file into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [durable::Migration; 5] = [
+const MIGRATIONS: [durable::Migration; 6] = [
     |mut value| {
         value["version"] = 1.into();
         value
@@ -43,6 +43,23 @@ const MIGRATIONS: [durable::Migration; 5] = [
     // Version 5 added the file viewer's layout, chosen by its width until picked.
     |mut value| {
         value["version"] = 5.into();
+        value
+    },
+    // Version 6 remembers each pane width separately for each window size.
+    |mut value| {
+        if let Some(width) = value
+            .get_mut("sidebar")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|sidebar| sidebar.remove("width"))
+            .filter(serde_json::Value::is_number)
+        {
+            value["pane_widths"] = serde_json::json!({
+                "compact": { "section_sidebar": width },
+                "regular": { "section_sidebar": width },
+                "wide": { "section_sidebar": width },
+            });
+        }
+        value["version"] = 6.into();
         value
     },
 ];
@@ -103,6 +120,8 @@ pub struct UiState {
     pub scroll: BTreeMap<String, Anchor>,
     /// The navigation rail's sidebar.
     pub sidebar: SidebarState,
+    pub pane_widths: BTreeMap<WindowSizeClass, BTreeMap<Pane, f32>>,
+    pub hidden_panes: BTreeSet<Pane>,
     /// What was being written on the board and not sent yet.
     pub board_drafts: BoardDrafts,
     /// Each list's filters, by view: see [`TASKS_SIDEBAR`] and [`TASKS_BOARD`].
@@ -123,6 +142,8 @@ impl Default for UiState {
             window: None,
             scroll: BTreeMap::new(),
             sidebar: SidebarState::default(),
+            pane_widths: BTreeMap::new(),
+            hidden_panes: BTreeSet::new(),
             board_drafts: BoardDrafts::default(),
             filters: BTreeMap::new(),
             quick_filters: BTreeMap::new(),
@@ -286,6 +307,25 @@ pub enum SidebarGroup {
     QuickFilters(SidebarSection),
 }
 
+/// The window-width ranges that have independent pane preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowSizeClass {
+    Compact,
+    Regular,
+    Wide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pane {
+    SectionSidebar,
+    ChatPanel,
+    BotPanel,
+    TaskProperties,
+    SettingsTabs,
+}
+
 /// The sidebar's state: the section it shows, how it's laid out, what's open in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -293,8 +333,6 @@ pub struct SidebarState {
     pub section: SidebarSection,
     /// Whether the section sidebar shows beside the rail.
     pub visible: bool,
-    /// Its width, in pixels.
-    pub width: i32,
     /// Each section's search.
     pub searches: BTreeMap<SidebarSection, String>,
     pub collapsed: BTreeSet<SidebarGroup>,
@@ -309,7 +347,6 @@ impl Default for SidebarState {
         Self {
             section: SidebarSection::default(),
             visible: true,
-            width: 320,
             searches: BTreeMap::new(),
             collapsed: BTreeSet::new(),
             done_open: false,
@@ -345,6 +382,8 @@ pub struct FileViewer {
     /// How a diff lays out its two versions, if the user picked: `unified`
     /// or `split` (side by side); empty for the default, by the view's width.
     pub layout: String,
+    /// Whether the panel is hidden while a file is open in the main area.
+    pub panel_hidden: bool,
 }
 
 /// The Tasks board's choices; its filters are under [`TASKS_BOARD`].
@@ -540,7 +579,6 @@ mod tests {
         let sidebar = SidebarState {
             section: SidebarSection::Tasks,
             visible: false,
-            width: 360,
             searches: [(SidebarSection::Tasks, "export".into())].into(),
             collapsed: [SidebarGroup::Workspace {
                 project: project.clone(),
@@ -555,6 +593,30 @@ mod tests {
         store.update(|state| state.sidebar = sidebar.clone());
         store.flush().unwrap();
         assert_eq!(UiStore::open(path, Duration::from_millis(10)).get().sidebar, sidebar);
+    }
+
+    #[test]
+    fn pane_widths_are_independent_across_window_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        std::fs::write(&path, r#"{"version":5,"sidebar":{"visible":false,"width":325}}"#).unwrap();
+        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        let state = store.get();
+        assert!(!state.sidebar.visible);
+        for class in [WindowSizeClass::Compact, WindowSizeClass::Regular, WindowSizeClass::Wide] {
+            assert_eq!(state.pane_widths[&class][&Pane::SectionSidebar], 325.);
+        }
+
+        store.update(|state| {
+            let wide = state.pane_widths.get_mut(&WindowSizeClass::Wide).unwrap();
+            wide.insert(Pane::SectionSidebar, 450.);
+            wide.insert(Pane::ChatPanel, 475.);
+        });
+        store.flush().unwrap();
+        let saved = UiStore::open(path, Duration::from_millis(10)).get().pane_widths;
+        assert_eq!(saved[&WindowSizeClass::Regular][&Pane::SectionSidebar], 325.);
+        assert_eq!(saved[&WindowSizeClass::Wide][&Pane::SectionSidebar], 450.);
+        assert_eq!(saved[&WindowSizeClass::Wide][&Pane::ChatPanel], 475.);
     }
 
     #[test]

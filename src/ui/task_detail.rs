@@ -29,15 +29,15 @@ use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::{agent_icon, app_mark};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, show_pane, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::threads::relative_time;
+use ar_store::ui_state::Pane;
 use ar_tasks::history::{Change, Entry};
 use ar_tasks::{Actor, Assignee, Edit, NewTask, Op, Role, Status, Task, TaskId, TaskKind, ThreadRef};
 
 /// The page's text column, at most this wide.
 const TEXT_WIDTH: f32 = 760.;
-/// The properties column.
-const PROPERTIES_WIDTH: f32 = 280.;
 
 impl WorkspaceView {
     /// Opens the operator's delete confirmation from any task surface.
@@ -359,6 +359,7 @@ impl WorkspaceView {
             }
             _ => return false,
         };
+        show_pane(Pane::TaskProperties);
         self.open_picker(field, Target::Task(id), window, cx);
         true
     }
@@ -436,6 +437,7 @@ impl WorkspaceView {
                         .disabled(!self.tasks.is_writable())
                         .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, window, cx))),
                 )
+                .child(pane_toggle(Pane::TaskProperties, Side::Right, "task properties"))
                 .into_any_element(),
         )
     }
@@ -482,7 +484,7 @@ impl WorkspaceView {
     }
 
     /// Task `id`'s page: its text and activity, and its properties beside them.
-    pub(super) fn render_task_page(&self, id: TaskId, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_task_page(&self, id: TaskId, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let task = self.tasks.tasks().get(id)?.clone();
         let theme = cx.theme().clone();
         let editing = self.board.editing.as_ref().filter(|editing| editing.id == id);
@@ -625,24 +627,29 @@ impl WorkspaceView {
             .child(div().h(px(1.)).bg(theme.border))
             .child(activity);
 
+        let split = Split::panel(Pane::TaskProperties, px(280.), workspace_width(window, cx), window, cx);
         Some(
             h_flex()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .items_start()
                 .child(div().id("task-page").flex_1().min_w_0().h_full().overflow_y_scrollbar().child(text))
-                .child(
-                    div()
-                        .id("task-properties")
-                        .w(px(PROPERTIES_WIDTH))
-                        .flex_none()
-                        .h_full()
-                        .border_l_1()
-                        .border_color(theme.border)
-                        .overflow_y_scrollbar()
-                        .child(self.render_properties(&task, cx)),
-                )
+                .when(pane_visible(Pane::TaskProperties), |row| {
+                    row.child(
+                        div()
+                            .id("task-properties")
+                            .w(split.width)
+                            .flex_none()
+                            .h_full()
+                            .border_l_1()
+                            .border_color(theme.border)
+                            .overflow_y_scrollbar()
+                            .child(self.render_properties(&task, cx)),
+                    )
+                    .child(split.handle(window, cx, None))
+                })
                 .into_any_element(),
         )
     }
