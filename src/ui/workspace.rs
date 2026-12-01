@@ -185,6 +185,10 @@ impl WorkspaceView {
                 }
                 None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
+            ipc::Request::Task { thread, tool, arguments } => match self.task_tool(&thread, &tool, &arguments, cx) {
+                Ok(text) => ipc::Response::Text { text },
+                Err(message) => ipc::Response::Error { message },
+            },
             ipc::Request::Reveal { thread, path, line } => match self.chats.get(&thread).cloned() {
                 Some(chat) => {
                     chat.update(cx, |chat, cx| chat.reveal(path, line, cx));

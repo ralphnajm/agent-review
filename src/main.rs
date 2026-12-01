@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     // `agent-hub --mcp-tools …` is the tool server the app gives each agent session; no window.
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp-tools") {
         let served = ar_tools::mcp::parse_args(std::env::args_os().skip(2))
-            .and_then(|(workspace, host)| ar_tools::mcp::serve(workspace, host, config::VERSION));
+            .and_then(|(workspace, role, host)| ar_tools::mcp::serve(workspace, role, host, config::VERSION));
         return match served {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

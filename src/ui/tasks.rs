@@ -15,6 +15,7 @@ use ar_agents::delivery::Origin;
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, ThreadEvent};
 use ar_tasks::{Actor, Applied, Assignee, Op, Role, Status, StoreError, TaskId, ThreadRef};
+use ar_tools::tasks::{self as task_tools, Call};
 
 /// Where a task starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -153,6 +154,65 @@ impl WorkspaceView {
         };
         runner.update(cx, |runner, cx| runner.deliver(message, Origin::Task, cx));
         Ok(Some(thread))
+    }
+
+    /// Carries out the task tool `tool` called with `arguments` by the agent
+    /// of thread `thread`, as that agent's role allows; what the tool answers.
+    pub(crate) fn task_tool(
+        &mut self,
+        thread: &str,
+        tool: &str,
+        arguments: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let runner = self.runners.get(thread).ok_or("This conversation isn't running in Agent Hub")?;
+        let caller = ThreadRef { project: runner.read(cx).cwd().to_path_buf(), id: thread.to_owned() };
+        // Bots come later; every session is an agent's for now.
+        let role = Role::Agent { thread: caller.clone() };
+        let call = task_tools::parse(tool, arguments).map_err(|err| format!("{err:#}"))?;
+        let own = self.tasks.tasks().executed_by(&caller).map(|task| task.id);
+        let resolve =
+            |id: Option<TaskId>| id.or(own).ok_or_else(|| "You have no task here; give the task's id".to_owned());
+        let failed = |err: StoreError| err.to_string();
+        match call {
+            Call::Get(id) => {
+                let id = resolve(id)?;
+                let tasks = self.tasks.tasks();
+                let task = tasks.get(id).filter(|task| role.sees(task)).ok_or(format!("There's no task {id}"))?;
+                Ok(task_tools::full(tasks, task, &self.tasks.history(id)))
+            }
+            Call::List { mut filter, mine } => {
+                if mine {
+                    filter.created_by = Some(role.actor());
+                }
+                Ok(task_tools::lines(&self.tasks.tasks().list(&role, &filter)))
+            }
+            Call::Create(new) => {
+                let applied = self.apply_task(&role, Op::Create(new), cx).map_err(failed)?;
+                let task = applied.created.and_then(|id| self.tasks.tasks().get(id)).ok_or("The task wasn't made")?;
+                Ok(format!("Made {}", task_tools::line(task)))
+            }
+            Call::Change { id, changes } => {
+                let id = resolve(id)?;
+                let project = self.tasks.tasks().get(id).and_then(|task| task.project.clone());
+                let project = project.unwrap_or_else(|| caller.project.clone());
+                for change in changes {
+                    let op = change.op(id, &project, Some(&caller)).map_err(|err| format!("{err:#}"))?;
+                    self.apply_task(&role, op, cx).map_err(failed)?;
+                }
+                let task = self.tasks.tasks().get(id).ok_or(format!("There's no task {id}"))?;
+                Ok(task_tools::line(task))
+            }
+            Call::Start { id, thread, worktree } => {
+                let project = self.tasks.tasks().get(id).and_then(|task| task.project.clone());
+                let thread =
+                    thread.map(|id| ThreadRef { project: project.unwrap_or_else(|| caller.project.clone()), id });
+                match self.start_task(&role, id, &StartTask { thread, worktree }, cx)? {
+                    Some(thread) => Ok(format!("Started {id} in thread {}", thread.id)),
+                    None => Ok(format!("{id} is in progress")),
+                }
+            }
+        }
     }
 
     /// Marks thread `id` of `project`, which isn't running, done in its saved record.

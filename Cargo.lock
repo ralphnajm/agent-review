@@ -286,6 +286,7 @@ dependencies = [
  "anyhow",
  "ar-agents",
  "ar-repo",
+ "ar-tasks",
  "async-channel",
  "serde",
  "serde_json",

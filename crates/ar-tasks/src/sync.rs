@@ -188,8 +188,7 @@ pub fn task_message(tasks: &Tasks, id: TaskId) -> Option<String> {
             let _ = write!(text, "\n- {} {}{outcome}", task.id, task.title);
         }
     }
-    // How to complete it comes with the task tools.
-    text.push_str("\n\nWhen it's finished, end with a short summary of the outcome.");
+    text.push_str("\n\nWhen it's finished, call task_complete with a short summary of the outcome.");
     Some(text)
 }
 
@@ -365,6 +364,6 @@ mod tests {
         let text = task_message(&tasks, id).unwrap();
         assert!(text.starts_with("Task t3: Search UI\n\nWire the query to the box.\n\nIt's part of t1: Ship search."));
         assert!(text.contains("- t2 Schema: Added the index"));
-        assert!(text.ends_with("summary of the outcome."));
+        assert!(text.ends_with("call task_complete with a short summary of the outcome."));
     }
 }

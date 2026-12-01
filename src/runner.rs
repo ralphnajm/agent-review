@@ -25,6 +25,7 @@ use ar_store::policy::PolicyStore;
 use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
+use ar_tools::tasks::ToolRole;
 
 /// What every thread shares: the agents, their models, where the app
 /// listens for the tool server it gives them, and where threads and the
@@ -479,7 +480,7 @@ impl ThreadRunner {
         // The app's tools for the agent: the workspace, its changes, and showing files.
         let tools = std::env::current_exe().ok().map(|program| {
             let folder = self.folder.read(cx).path().to_path_buf();
-            mcp::server_command(&program, &folder, &self.id, self.app_socket.as_deref())
+            mcp::server_command(&program, &folder, &self.id, ToolRole::Agent, self.app_socket.as_deref())
         });
         // The scratch pad is the thread's own, outside the repository.
         let scratch = self.store.scratch_dir(&self.cwd, &self.id);
@@ -489,7 +490,10 @@ impl ThreadRunner {
             model: self.model_choice.clone(),
             effort: self.effort_choice.clone(),
             mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
-            allowed_tools: mcp::TOOLS.iter().map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME)).collect(),
+            allowed_tools: mcp::tool_names(ToolRole::Agent)
+                .iter()
+                .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
+                .collect(),
             system_prompt: Some(mcp::session_prompt(&self.folder.read(cx).info, &scratch)),
             extra_dirs: vec![scratch],
             worktree: (self.in_worktree && self.transcript.session_id.is_none())

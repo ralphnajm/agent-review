@@ -1,6 +1,7 @@
 //! The tools the app gives each agent session, as a Model Context Protocol
 //! server run with `agent-hub --mcp-tools`: what the thread's workspace is,
-//! what changed in it, a file's diff, and showing a file to the user.
+//! what changed in it, a file's diff, showing a file to the user, the plan,
+//! and the tasks (see [`crate::tasks`]), which only the app can answer.
 //!
 //! The agent starts the server and talks to it over stdio, one JSON-RPC
 //! message per line. The server asks the running app which folder the thread
@@ -15,13 +16,19 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use crate::ipc::{self, Request, Response};
+use crate::tasks::{self as task_tools, ToolRole};
 use ar_agents::{PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
 
 /// The name the agent knows the server by; its tools are `mcp__agent-hub__<tool>`.
 pub const SERVER_NAME: &str = "agent-hub";
-/// The tools, all read-only apart from showing a file to the user.
+/// The workspace tools, all read-only apart from showing a file to the user.
 pub const TOOLS: [&str; 5] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_plan"];
+
+/// Every tool a session of `role` gets, by name: the workspace's and the tasks'.
+pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
+    TOOLS.iter().chain(role.tools()).copied().collect()
+}
 
 /// How the app shows a call of one of its own tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +47,15 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     let shown = |title, file| Some(Described::Shown { title, file });
     match tool {
         "set_plan" => Some(Described::Hidden),
+        "task_get" => shown("Read a task", None),
+        "task_list" => shown("Listed the tasks", None),
+        "task_create" => shown("Made a task", None),
+        "task_update" => shown("Updated a task", None),
+        "task_comment" => shown("Commented on a task", None),
+        "task_complete" => shown("Completed a task", None),
+        "task_attach" => shown("Linked a task", None),
+        "task_assign" => shown("Assigned a task", None),
+        "task_start" => shown("Started a task", None),
         "workspace_info" => shown("Looked at the workspace", None),
         "changed_files" => shown("Listed the changes", None),
         "file_diff" => shown("Read the changes to", path),
@@ -94,6 +110,8 @@ pub trait Host {
     fn workspace(&self) -> Option<PathBuf>;
     fn reveal(&self, path: &str, line: Option<u32>) -> Result<()>;
     fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()>;
+    /// Carries out a task tool's call; what it answers.
+    fn task(&self, tool: &str, arguments: Value) -> Result<String>;
 }
 
 /// The running app, over its socket.
@@ -112,27 +130,34 @@ impl Host for AppHost {
     }
 
     fn reveal(&self, path: &str, line: Option<u32>) -> Result<()> {
-        self.ask(&Request::Reveal { thread: self.thread.clone(), path: path.to_owned(), line })
+        self.ask(&Request::Reveal { thread: self.thread.clone(), path: path.to_owned(), line }).map(drop)
     }
 
     fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()> {
-        self.ask(&Request::Plan { thread: self.thread.clone(), steps })
+        self.ask(&Request::Plan { thread: self.thread.clone(), steps }).map(drop)
+    }
+
+    fn task(&self, tool: &str, arguments: Value) -> Result<String> {
+        let request = Request::Task { thread: self.thread.clone(), tool: tool.to_owned(), arguments };
+        self.ask(&request).map(Option::unwrap_or_default)
     }
 }
 
 impl AppHost {
-    fn ask(&self, request: &Request) -> Result<()> {
+    /// Asks the app; its text answer, if it gave one.
+    fn ask(&self, request: &Request) -> Result<Option<String>> {
         let socket = self.socket.as_deref().context("Agent Hub isn't running")?;
         match ipc::ask(socket, request).context("Agent Hub isn't reachable")? {
-            Response::Done | Response::Workspace { .. } => Ok(()),
+            Response::Done | Response::Workspace { .. } => Ok(None),
+            Response::Text { text } => Ok(Some(text)),
             Response::Error { message } => bail!(message),
         }
     }
 }
 
 /// Serves requests from stdin until it closes, as version `version` of the app.
-pub fn serve(workspace: PathBuf, host: impl Host, version: &str) -> Result<()> {
-    let server = Server { workspace, host, version: version.to_owned() };
+pub fn serve(workspace: PathBuf, role: ToolRole, host: impl Host, version: &str) -> Result<()> {
+    let server = Server { workspace, role, host, version: version.to_owned() };
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         if let Some(response) = server.handle(&line?) {
@@ -144,9 +169,9 @@ pub fn serve(workspace: PathBuf, host: impl Host, version: &str) -> Result<()> {
 }
 
 /// The arguments `agent-hub --mcp-tools` takes: `--workspace <folder>
-/// --thread <id> [--app <socket>]`.
-pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(PathBuf, AppHost)> {
-    let (mut workspace, mut thread, mut socket) = (None, None, None);
+/// --thread <id> [--role agent|bot] [--app <socket>]`.
+pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(PathBuf, ToolRole, AppHost)> {
+    let (mut workspace, mut thread, mut socket, mut role) = (None, None, None, ToolRole::Agent);
     let mut args = args;
     while let Some(arg) = args.next() {
         let value = || anyhow!("{} needs a value", arg.to_string_lossy());
@@ -154,21 +179,28 @@ pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(Pat
             Some("--workspace") => workspace = Some(PathBuf::from(args.next().ok_or_else(value)?)),
             Some("--thread") => thread = Some(args.next().ok_or_else(value)?.to_string_lossy().into_owned()),
             Some("--app") => socket = Some(PathBuf::from(args.next().ok_or_else(value)?)),
+            Some("--role") => {
+                let name = args.next().ok_or_else(value)?;
+                role = ToolRole::parse(&name.to_string_lossy()).context("--role is agent or bot")?;
+            }
             _ => bail!("Unknown argument {}", arg.to_string_lossy()),
         }
     }
     let workspace = workspace.context("--workspace is missing")?;
-    Ok((workspace, AppHost { socket, thread: thread.unwrap_or_default() }))
+    Ok((workspace, role, AppHost { socket, thread: thread.unwrap_or_default() }))
 }
 
-/// The server's entry in the agent's MCP configuration: run this app again as the tool server.
-pub fn server_command(program: &Path, workspace: &Path, thread: &str, socket: Option<&Path>) -> Value {
+/// The server's entry in the agent's MCP configuration: run this app again as
+/// the tool server, with the tools of `role`.
+pub fn server_command(program: &Path, workspace: &Path, thread: &str, role: ToolRole, socket: Option<&Path>) -> Value {
     let mut args = vec![
         "--mcp-tools".to_owned(),
         "--workspace".to_owned(),
         workspace.display().to_string(),
         "--thread".to_owned(),
         thread.to_owned(),
+        "--role".to_owned(),
+        role.name().to_owned(),
     ];
     if let Some(socket) = socket {
         args.extend(["--app".to_owned(), socket.display().to_string()]);
@@ -179,6 +211,8 @@ pub fn server_command(program: &Path, workspace: &Path, thread: &str, socket: Op
 struct Server<H> {
     /// The folder the thread started in.
     workspace: PathBuf,
+    /// Which task tools it lists.
+    role: ToolRole,
     host: H,
     /// The app's version, for the agent.
     version: String,
@@ -198,7 +232,13 @@ impl<H: Host> Server<H> {
         let result = match message.get("method").and_then(Value::as_str) {
             Some("initialize") => initialize(&params, &self.version),
             Some("ping") => json!({}),
-            Some("tools/list") => json!({ "tools": tools() }),
+            Some("tools/list") => {
+                let mut tools = tools();
+                if let Value::Array(list) = &mut tools {
+                    list.extend(task_tools::definitions(self.role));
+                }
+                json!({ "tools": tools })
+            }
             Some("tools/call") => self.call_tool(&params),
             Some(method) => return Some(error(&id, -32601, &format!("Unknown method {method}")).to_string()),
             None => return Some(error(&id, -32600, "Invalid request").to_string()),
@@ -225,6 +265,7 @@ impl<H: Host> Server<H> {
                 self.host.set_plan(steps)?;
                 Ok(format!("The plan has {count} steps; the user sees it in the conversation."))
             }),
+            Some(tool) if self.role.tools().contains(&tool) => self.host.task(tool, arguments.clone()),
             other => Err(anyhow!("Unknown tool {}", other.unwrap_or("(none)"))),
         };
         match outcome {
@@ -419,7 +460,7 @@ mod tests {
         assert_eq!(describe("changed_files", "{}"), Some(Described::Shown { title: "Listed the changes", file: None }));
         assert_eq!(describe("other", "{}"), None);
         // Every tool the app gives has its words.
-        assert!(TOOLS.iter().all(|tool| describe(tool, "{}").is_some()));
+        assert!(tool_names(ToolRole::Bot).iter().all(|tool| describe(tool, "{}").is_some()));
     }
 
     #[derive(Default)]
@@ -442,6 +483,10 @@ mod tests {
         fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()> {
             self.plans.borrow_mut().push(steps);
             Ok(())
+        }
+
+        fn task(&self, tool: &str, arguments: Value) -> Result<String> {
+            Ok(format!("{tool} {arguments}"))
         }
     }
 
@@ -467,7 +512,12 @@ mod tests {
 
     #[test]
     fn speaks_the_protocol_and_lists_its_tools() {
-        let server = Server { workspace: PathBuf::from("/"), host: FakeHost::default(), version: "1.0".into() };
+        let server = Server {
+            workspace: PathBuf::from("/"),
+            role: ToolRole::Agent,
+            host: FakeHost::default(),
+            version: "1.0".into(),
+        };
         let init = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#;
         let response: Value = serde_json::from_str(&server.handle(init).unwrap()).unwrap();
         assert_eq!(response["result"]["protocolVersion"], "2025-03-26");
@@ -476,7 +526,10 @@ mod tests {
             serde_json::from_str(&server.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap()).unwrap();
         let names: Vec<_> =
             list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, TOOLS);
+        assert_eq!(names, tool_names(ToolRole::Agent));
+        // The app answers the task tools of the server's role; others aren't there.
+        assert_eq!(call(&server, "task_get", &json!({"id": "t1"})), (r#"task_get {"id":"t1"}"#.to_owned(), false));
+        assert!(call(&server, "task_start", &json!({"id": "t1"})).1);
     }
 
     #[test]
@@ -491,6 +544,7 @@ mod tests {
         // The app says where the thread works now.
         let server = Server {
             version: "1.0".into(),
+            role: ToolRole::Agent,
             workspace: PathBuf::from("/nowhere"),
             host: FakeHost { folder: Some(root.clone()), ..FakeHost::default() },
         };
@@ -542,14 +596,15 @@ mod tests {
 
     #[test]
     fn reads_its_arguments_and_makes_its_command() {
-        let args = ["--workspace", "/w", "--thread", "t1", "--app", "/run/a.sock"].map(std::ffi::OsString::from);
-        let (workspace, host) = parse_args(args.into_iter()).unwrap();
+        let args = ["--workspace", "/w", "--thread", "t1", "--role", "bot", "--app", "/run/a.sock"]
+            .map(std::ffi::OsString::from);
+        let (workspace, role, host) = parse_args(args.into_iter()).unwrap();
         assert_eq!(
-            (workspace, host.thread, host.socket),
-            (PathBuf::from("/w"), "t1".into(), Some(PathBuf::from("/run/a.sock")))
+            (workspace, role, host.thread, host.socket),
+            (PathBuf::from("/w"), ToolRole::Bot, "t1".into(), Some(PathBuf::from("/run/a.sock")))
         );
         assert!(parse_args(["--thread", "t"].map(std::ffi::OsString::from).into_iter()).is_err());
-        let command = server_command(Path::new("/bin/ar"), Path::new("/w"), "t1", None);
-        assert_eq!(command["args"], json!(["--mcp-tools", "--workspace", "/w", "--thread", "t1"]));
+        let command = server_command(Path::new("/bin/ar"), Path::new("/w"), "t1", ToolRole::Agent, None);
+        assert_eq!(command["args"], json!(["--mcp-tools", "--workspace", "/w", "--thread", "t1", "--role", "agent"]));
     }
 }

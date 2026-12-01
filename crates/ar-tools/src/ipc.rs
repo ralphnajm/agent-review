@@ -20,14 +20,24 @@ pub enum Request {
     Reveal { thread: String, path: String, line: Option<u32> },
     /// The thread's plan, whole, as the agent set it.
     Plan { thread: String, steps: Vec<ar_agents::PlanStep> },
+    /// A call of a task tool (see [`crate::tasks`]), by the agent of `thread`.
+    Task { thread: String, tool: String, arguments: serde_json::Value },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Response {
-    Workspace { folder: PathBuf },
+    Workspace {
+        folder: PathBuf,
+    },
     Done,
-    Error { message: String },
+    /// What a tool answers.
+    Text {
+        text: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 /// Where this app process listens.
@@ -128,6 +138,7 @@ mod tests {
                         Response::Workspace { folder: PathBuf::from(format!("/w/{thread}")) }
                     }
                     Request::Reveal { .. } | Request::Plan { .. } => Response::Done,
+                    Request::Task { tool, .. } => Response::Text { text: tool },
                 };
                 answer.send_blocking(response).unwrap();
             }

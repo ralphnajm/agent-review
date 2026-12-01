@@ -1,0 +1,686 @@
+//! The task tools: what agents and bots see of the tasks, the calls they
+//! make read into [`Call`]s for the app to carry out, and the tasks written
+//! back as text.
+//!
+//! Agents get the tools for their own task (update it, comment, complete it,
+//! make subtasks, read the project's tasks); bots also assign and start
+//! tasks. The server lists the tools of its role; the app checks every call
+//! against the caller's role itself (`ar_tasks::permissions`), whatever the
+//! server lists.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde_json::{Value, json};
+
+use ar_agents::AgentKind;
+use ar_tasks::history::{Change as Changed, Entry};
+use ar_tasks::query::{AssigneeFilter, Filter};
+use ar_tasks::{Actor, Assignee, Edit, NewTask, Op, Priority, Review, Status, Task, TaskId, Tasks, ThreadRef};
+
+/// Who the tool server serves, for which tools it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolRole {
+    /// An agent working in a thread.
+    Agent,
+    /// A bot, which plans as tasks and hands them to agents.
+    Bot,
+}
+
+impl ToolRole {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Bot => "bot",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "agent" => Some(Self::Agent),
+            "bot" => Some(Self::Bot),
+            _ => None,
+        }
+    }
+
+    /// The task tools of this role.
+    pub fn tools(self) -> &'static [&'static str] {
+        match self {
+            Self::Agent => &AGENT_TOOLS,
+            Self::Bot => &BOT_TOOLS,
+        }
+    }
+}
+
+const AGENT_TOOLS: [&str; 7] =
+    ["task_get", "task_list", "task_create", "task_update", "task_comment", "task_complete", "task_attach"];
+const BOT_TOOLS: [&str; 9] = [
+    "task_get",
+    "task_list",
+    "task_create",
+    "task_update",
+    "task_comment",
+    "task_complete",
+    "task_attach",
+    "task_assign",
+    "task_start",
+];
+
+/// A task tool's call, read; `None` ids mean the caller's own task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    Get(Option<TaskId>),
+    List {
+        filter: Filter,
+        mine: bool,
+    },
+    Create(NewTask),
+    /// Changes to one task, applied in order.
+    Change {
+        id: Option<TaskId>,
+        changes: Vec<Change>,
+    },
+    /// Start work on the task in a new thread, or in `thread`.
+    Start {
+        id: TaskId,
+        thread: Option<String>,
+        worktree: Option<bool>,
+    },
+}
+
+/// One change a call makes to a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Edit(Edit),
+    Status {
+        status: Status,
+        comment: Option<String>,
+    },
+    Assign(Assignee),
+    Parent(Option<TaskId>),
+    Block(TaskId),
+    Unblock(TaskId),
+    /// Link a thread, the caller's when `None`.
+    Attach {
+        thread: Option<String>,
+        executing: bool,
+    },
+    Detach {
+        thread: Option<String>,
+    },
+    Comment(String),
+    Complete(String),
+}
+
+impl Change {
+    /// The op for task `id`; threads are in `project`, the caller's thread
+    /// is `caller`.
+    pub fn op(self, id: TaskId, project: &Path, caller: Option<&ThreadRef>) -> Result<Op> {
+        let thread = |thread: Option<String>| -> Result<ThreadRef> {
+            match thread {
+                Some(id) => Ok(ThreadRef { project: project.to_path_buf(), id }),
+                None => caller.cloned().context("Say which thread"),
+            }
+        };
+        Ok(match self {
+            Self::Edit(edit) => Op::Edit { id, edit },
+            Self::Status { status, comment } => Op::SetStatus { id, status, comment },
+            Self::Assign(assignee) => Op::Assign { id, assignee },
+            Self::Parent(parent) => Op::SetParent { id, parent },
+            Self::Block(by) => Op::Block { id, by },
+            Self::Unblock(by) => Op::Unblock { id, by },
+            Self::Attach { thread: linked, executing } => Op::Attach { id, thread: thread(linked)?, executing },
+            Self::Detach { thread: linked } => Op::Detach { id, thread: thread(linked)? },
+            Self::Comment(text) => Op::Comment { id, text },
+            Self::Complete(outcome) => Op::Complete { id, outcome },
+        })
+    }
+}
+
+/// Reads the call of task tool `tool` with `arguments`.
+pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
+    let args = Args(arguments);
+    let id = args.task("id")?;
+    Ok(match tool {
+        "task_get" => Call::Get(id),
+        "task_list" => {
+            let statuses = match arguments.get("status") {
+                Some(Value::Array(statuses)) => statuses.iter().map(status).collect::<Result<_>>()?,
+                Some(one @ Value::String(_)) => vec![status(one)?],
+                _ => Vec::new(),
+            };
+            let filter = Filter {
+                project: args.text("project").map(|project| Some(PathBuf::from(project))),
+                assignee: args.text("assignee").map(assignee_filter).transpose()?,
+                statuses,
+                parent: args.task("parent")?,
+                created_by: None,
+                text: args.text("text").map(str::to_owned),
+            };
+            Call::List { filter, mine: args.flag("mine").unwrap_or(false) }
+        }
+        "task_create" => Call::Create(NewTask {
+            title: args.text("title").context("title is missing")?.to_owned(),
+            purpose: args.text("purpose").unwrap_or_default().to_owned(),
+            project: args.text("project").map(PathBuf::from),
+            assignee: args.text("assignee").map_or(Ok(Assignee::Unassigned), assignee)?,
+            priority: args.text("priority").map_or(Ok(Priority::Normal), priority)?,
+            parent: args.task("parent")?,
+            blocked_by: args.tasks("blocked_by")?,
+            review: args.text("review").map(review).transpose()?,
+            ready: args.flag("ready").unwrap_or(true),
+            start_when_unblocked: args.flag("start_when_unblocked").unwrap_or(false),
+            ..NewTask::default()
+        }),
+        "task_update" => {
+            let mut changes = Vec::new();
+            let edit = Edit {
+                title: args.text("title").map(str::to_owned),
+                purpose: arguments.get("purpose").and_then(Value::as_str).map(str::to_owned),
+                priority: args.text("priority").map(priority).transpose()?,
+                outcome: arguments.get("outcome").and_then(Value::as_str).map(|o| Some(o.to_owned())),
+                ..Edit::default()
+            };
+            if edit != Edit::default() {
+                changes.push(Change::Edit(edit));
+            }
+            if arguments.get("parent").is_some() {
+                changes.push(Change::Parent(args.task("parent")?));
+            }
+            changes.extend(args.tasks("add_blocked_by")?.into_iter().map(Change::Block));
+            changes.extend(args.tasks("remove_blocked_by")?.into_iter().map(Change::Unblock));
+            let comment = args.text("comment").map(str::to_owned);
+            match arguments.get("status") {
+                Some(value) => changes.push(Change::Status { status: status(value)?, comment }),
+                None => changes.extend(comment.map(Change::Comment)),
+            }
+            if changes.is_empty() {
+                bail!("Nothing to change: give a field to set");
+            }
+            Call::Change { id, changes }
+        }
+        "task_assign" => {
+            let assignee = assignee(args.text("assignee").context("assignee is missing")?)?;
+            Call::Change { id: Some(id.context("id is missing")?), changes: vec![Change::Assign(assignee)] }
+        }
+        "task_attach" => {
+            let thread = args.text("thread").map(str::to_owned);
+            let change = if args.flag("detach").unwrap_or(false) {
+                Change::Detach { thread }
+            } else {
+                Change::Attach { thread, executing: args.flag("executing").unwrap_or(false) }
+            };
+            Call::Change { id: Some(id.context("id is missing")?), changes: vec![change] }
+        }
+        "task_start" => Call::Start {
+            id: id.context("id is missing")?,
+            thread: args.text("thread").map(str::to_owned),
+            worktree: args.flag("worktree"),
+        },
+        "task_comment" => {
+            let text = args.text("text").context("text is missing")?.to_owned();
+            Call::Change { id, changes: vec![Change::Comment(text)] }
+        }
+        "task_complete" => {
+            let outcome = args.text("outcome").context("outcome is missing")?.to_owned();
+            Call::Change { id, changes: vec![Change::Complete(outcome)] }
+        }
+        other => bail!("Unknown tool {other}"),
+    })
+}
+
+/// The arguments of a call.
+struct Args<'a>(&'a Value);
+
+impl Args<'_> {
+    fn text(&self, key: &str) -> Option<&str> {
+        self.0.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+    }
+
+    fn flag(&self, key: &str) -> Option<bool> {
+        self.0.get(key).and_then(Value::as_bool)
+    }
+
+    fn task(&self, key: &str) -> Result<Option<TaskId>> {
+        self.text(key).map(|id| id.parse().map_err(|err: String| anyhow!(err))).transpose()
+    }
+
+    fn tasks(&self, key: &str) -> Result<Vec<TaskId>> {
+        match self.0.get(key) {
+            Some(Value::Array(ids)) => ids
+                .iter()
+                .map(|id| {
+                    id.as_str().context("task ids are strings, such as t42")?.parse().map_err(|e: String| anyhow!(e))
+                })
+                .collect(),
+            Some(Value::String(id)) => Ok(vec![id.parse().map_err(|e: String| anyhow!(e))?]),
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+fn status(value: &Value) -> Result<Status> {
+    let name = value.as_str().context("a status is a string")?;
+    Status::ALL
+        .into_iter()
+        .find(|status| status_name(*status) == name)
+        .with_context(|| format!("{name} isn't a status: use {}", Status::ALL.map(status_name).join(", ")))
+}
+
+fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::Backlog => "backlog",
+        Status::ToDo => "to_do",
+        Status::InProgress => "in_progress",
+        Status::InReview => "in_review",
+        Status::Blocked => "blocked",
+        Status::Done => "done",
+        Status::Cancelled => "cancelled",
+    }
+}
+
+fn priority(name: &str) -> Result<Priority> {
+    Ok(match name {
+        "urgent" => Priority::Urgent,
+        "high" => Priority::High,
+        "normal" => Priority::Normal,
+        "low" => Priority::Low,
+        other => bail!("{other} isn't a priority: use urgent, high, normal or low"),
+    })
+}
+
+fn agent_kind(name: &str) -> Result<AgentKind> {
+    AgentKind::ALL
+        .into_iter()
+        .find(|kind| {
+            serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some(name)
+        })
+        .with_context(|| format!("{name} isn't an agent: use claude or codex"))
+}
+
+/// `operator`, `unassigned`, `bot:<name>`, or an agent: `claude`,
+/// `claude:<model>`, `claude:<model>:<effort>`.
+fn assignee(text: &str) -> Result<Assignee> {
+    Ok(match text {
+        "operator" => Assignee::Operator,
+        "unassigned" => Assignee::Unassigned,
+        _ => {
+            if let Some(bot) = text.strip_prefix("bot:") {
+                return Ok(Assignee::Bot { id: bot.to_owned() });
+            }
+            let mut parts = text.splitn(3, ':');
+            let kind = agent_kind(parts.next().unwrap_or_default())?;
+            let part = |part: Option<&str>| part.filter(|p| !p.is_empty()).map(str::to_owned);
+            Assignee::Agent { kind, model: part(parts.next()), effort: part(parts.next()) }
+        }
+    })
+}
+
+fn assignee_filter(text: &str) -> Result<AssigneeFilter> {
+    Ok(match assignee(text)? {
+        Assignee::Operator => AssigneeFilter::Operator,
+        Assignee::Unassigned => AssigneeFilter::Unassigned,
+        Assignee::Bot { id } => AssigneeFilter::Bot(id),
+        Assignee::Agent { kind, .. } => AssigneeFilter::Agent(kind),
+    })
+}
+
+fn review(text: &str) -> Result<Review> {
+    Ok(match text {
+        "none" => Review::None,
+        "operator" => Review::Operator,
+        _ => {
+            Review::Bot { id: text.strip_prefix("bot:").context("review is none, operator or bot:<name>")?.to_owned() }
+        }
+    })
+}
+
+/// A task in a line: id, status, priority when not normal, title, assignee.
+pub fn line(task: &Task) -> String {
+    let priority = match task.priority {
+        Priority::Normal => String::new(),
+        other => format!(", {}", priority_name(other)),
+    };
+    format!("{} [{}{priority}] {} ({})", task.id, status_name(task.status), task.title, assignee_name(&task.assignee))
+}
+
+/// Tasks, a line each.
+pub fn lines(tasks: &[&Task]) -> String {
+    if tasks.is_empty() {
+        return "No tasks.".to_owned();
+    }
+    tasks.iter().map(|task| line(task)).collect::<Vec<_>>().join("\n")
+}
+
+/// A task in full, with its last `history` entries.
+pub fn full(tasks: &Tasks, task: &Task, history: &[Entry]) -> String {
+    let mut text = line(task);
+    let project = task.project.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
+    let _ = write!(text, "\nProject: {project}\nCreated by: {}", actor_name(&task.created_by));
+    if task.review != Review::None {
+        let _ = write!(text, "\nReviewed by: {}", review_name(&task.review));
+    }
+    if let Some(parent) = task.parent.and_then(|id| tasks.get(id)) {
+        let _ = write!(text, "\nPart of: {}", line(parent));
+    }
+    for by in task.blocked_by.iter().filter_map(|id| tasks.get(*id)) {
+        let _ = write!(text, "\nWaits for: {}", line(by));
+    }
+    let children: Vec<&Task> = tasks.children(task.id).collect();
+    if !children.is_empty() {
+        text.push_str("\nSubtasks:");
+        for child in children {
+            let _ = write!(text, "\n- {}", line(child));
+        }
+    }
+    if let Some(thread) = &task.threads.executing {
+        let _ = write!(text, "\nWorked on in thread {}", thread.id);
+    }
+    for thread in &task.threads.attached {
+        let _ = write!(text, "\nAttached thread {}", thread.id);
+    }
+    if task.start_when_unblocked {
+        text.push_str("\nStarts by itself once what it waits for is done.");
+    }
+    if let Some(reason) = &task.blocked_reason {
+        let _ = write!(text, "\nBlocked: {reason}");
+    }
+    if !task.purpose.trim().is_empty() {
+        let _ = write!(text, "\n\n{}", task.purpose.trim());
+    }
+    if let Some(outcome) = &task.outcome {
+        let _ = write!(text, "\n\nOutcome: {outcome}");
+    }
+    let shown: Vec<String> = history.iter().rev().take(20).rev().filter_map(entry_line).collect();
+    if !shown.is_empty() {
+        let _ = write!(text, "\n\nHistory:\n{}", shown.join("\n"));
+    }
+    text
+}
+
+fn entry_line(entry: &Entry) -> Option<String> {
+    let who = actor_name(&entry.actor);
+    let what = match &entry.change {
+        Changed::Created => "created it".to_owned(),
+        Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
+        Changed::Comment { text } => format!("commented: {text}"),
+        Changed::Started { thread } => format!("started it in thread {}", thread.id),
+        Changed::Set { field, to, .. } => {
+            format!("set {} to {to}", serde_json::to_string(field).ok()?.trim_matches('"'))
+        }
+        Changed::Linked { thread, .. } => format!("linked thread {}", thread.id),
+        Changed::Unlinked { thread } => format!("unlinked thread {}", thread.id),
+        Changed::Answered { verdict } => format!("answered: {verdict:?}"),
+    };
+    Some(format!("- {who} {what}"))
+}
+
+fn priority_name(priority: Priority) -> &'static str {
+    match priority {
+        Priority::Urgent => "urgent",
+        Priority::High => "high",
+        Priority::Normal => "normal",
+        Priority::Low => "low",
+    }
+}
+
+fn assignee_name(assignee: &Assignee) -> String {
+    match assignee {
+        Assignee::Unassigned => "unassigned".into(),
+        Assignee::Operator => "the operator".into(),
+        Assignee::Bot { id } => format!("bot:{id}"),
+        Assignee::Agent { kind, model, effort } => {
+            let mut name = kind.name().to_owned();
+            for part in [model, effort].into_iter().flatten() {
+                let _ = write!(name, ", {part}");
+            }
+            name
+        }
+    }
+}
+
+fn review_name(review: &Review) -> String {
+    match review {
+        Review::None => "nobody".into(),
+        Review::Operator => "the operator".into(),
+        Review::Bot { id } => format!("bot:{id}"),
+    }
+}
+
+fn actor_name(actor: &Actor) -> String {
+    match actor {
+        Actor::Operator => "the operator".into(),
+        Actor::Bot { id } => format!("bot:{id}"),
+        Actor::Agent { thread } => format!("the agent of thread {}", thread.id),
+        Actor::App => "Agent Hub".into(),
+    }
+}
+
+/// The definitions of `role`'s task tools, for `tools/list`.
+pub fn definitions(role: ToolRole) -> Vec<Value> {
+    let id = |what: &str| json!({ "type": "string", "description": what });
+    let own = "The task's id, such as t42; your own task (the one this conversation works on) when left out.";
+    let assignee = "Who does it: operator (the person using Agent Hub), unassigned, bot:<name>, or an agent as claude, claude:<model> or claude:<model>:<effort>.";
+    let statuses = Status::ALL.map(status_name);
+    let mut tools = vec![
+        json!({
+            "name": "task_get",
+            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, outcome and recent history with comments. Use it to read your own task again, or a task someone mentions by id.",
+            "inputSchema": { "type": "object", "properties": { "id": id(own) } },
+            "annotations": { "readOnlyHint": true },
+        }),
+        json!({
+            "name": "task_list",
+            "description": "Lists the tasks the operator and the agents track in Agent Hub, a line each, most urgent first. Use it to see what's planned or already being done before you start something or make a task, so work isn't done twice.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "array", "items": { "type": "string", "enum": statuses }, "description": "Only these statuses." },
+                    "assignee": id(assignee),
+                    "parent": id("Only the subtasks of this task."),
+                    "text": id("Words that must all appear in the title or purpose."),
+                    "project": id("Only this project's tasks, by its folder."),
+                    "mine": { "type": "boolean", "description": "Only the tasks you created." },
+                },
+            },
+            "annotations": { "readOnlyHint": true },
+        }),
+        json!({
+            "name": "task_create",
+            "description": match role {
+                ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
+                ToolRole::Bot => "Makes a task: one piece of work for the operator, an agent or a bot, with what to do and why. Use it to plan: a goal as a parent task with subtasks, each saying what it waits for with blocked_by; start_when_unblocked makes a pipeline start each task once the ones before it are done.",
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": id("What to do, in a few words."),
+                    "purpose": id("What to do and why, and when it's done (markdown). The agent that does it reads only this, so say everything it needs."),
+                    "assignee": id(assignee),
+                    "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
+                    "parent": id("The task it's part of."),
+                    "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks that must be done first, such as [\"t3\"]." },
+                    "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
+                    "project": id("The project's folder; your own project by default."),
+                    "review": id("Who reviews the result: operator, none or bot:<name>; by default whoever asked for an agent's work."),
+                    "start_when_unblocked": { "type": "boolean", "description": "Starts by itself once the tasks it waits for are done." },
+                },
+                "required": ["title"],
+            },
+        }),
+        json!({
+            "name": "task_update",
+            "description": "Changes a task: its title, purpose, priority, outcome, parent or what it waits for, or moves it to another status with a comment saying why (blocked needs a reason, such as what you need from the operator). Use it to keep your task's status true as your work goes; finish it with task_complete instead of setting done.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": id(own),
+                    "status": { "type": "string", "enum": statuses },
+                    "comment": id("Why it changed, or a note on it."),
+                    "title": id("A new title."),
+                    "purpose": id("A new purpose."),
+                    "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
+                    "outcome": id("What the work ended with so far."),
+                    "parent": id("The task it's part of."),
+                    "add_blocked_by": { "type": "array", "items": { "type": "string" } },
+                    "remove_blocked_by": { "type": "array", "items": { "type": "string" } },
+                },
+            },
+        }),
+        json!({
+            "name": "task_comment",
+            "description": "Adds a comment to a task's history, which whoever works on it receives as a message. Use it to pass on something a task's worker or the operator should know: a finding, a question, a change of plan.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": id(own), "text": id("The comment.") },
+                "required": ["text"],
+            },
+        }),
+        json!({
+            "name": "task_complete",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then done, or in review when someone reviews it. Use it when the work of your task is finished, as the last thing you do.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": id(own), "outcome": id("What came of it, in a few sentences.") },
+                "required": ["outcome"],
+            },
+        }),
+        json!({
+            "name": "task_attach",
+            "description": match role {
+                ToolRole::Agent => "Links this conversation to a task for context, or unlinks it with detach. Use it when your work here matters to another task, so whoever looks at that task finds this conversation.",
+                ToolRole::Bot => "Links a thread to a task: for context, or as the thread that works on it (executing); detach unlinks it. Use it to hand a task to a thread that already has the context.",
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": id("The task's id, such as t42."),
+                    "thread": id("The thread's id; this conversation's when left out."),
+                    "executing": { "type": "boolean", "description": "The thread works on the task (bots only)." },
+                    "detach": { "type": "boolean", "description": "Unlinks the thread instead." },
+                },
+                "required": ["id"],
+            },
+        }),
+    ];
+    if role == ToolRole::Bot {
+        tools.push(json!({
+            "name": "task_assign",
+            "description": "Gives a task to someone: the operator, a bot, or an agent with its model and effort. Use it when you decide who does a task, before starting it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": id("The task's id."), "assignee": id(assignee) },
+                "required": ["id", "assignee"],
+            },
+        }));
+        tools.push(json!({
+            "name": "task_start",
+            "description": "Starts a task assigned to an agent: a new thread in its project, in a worktree of its own unless worktree is false, gets the task as its first message; or the thread given works on it. You hear when it's done, in review, blocked or failed. Use it once the task says everything its agent needs and nothing it waits for is open.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": id("The task's id."),
+                    "thread": id("A thread that already has the context, to work in instead of a new one."),
+                    "worktree": { "type": "boolean", "description": "Whether a new thread works in a git worktree of its own." },
+                },
+                "required": ["id"],
+            },
+        }));
+    }
+    tools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_calls() {
+        let call = parse(
+            "task_create",
+            &json!({"title": "Split the module", "assignee": "claude:opus", "blocked_by": ["t2"], "priority": "high"}),
+        )
+        .unwrap();
+        let Call::Create(new) = call else { panic!("a new task") };
+        assert_eq!(new.title, "Split the module");
+        assert_eq!(new.assignee, Assignee::Agent { kind: AgentKind::Claude, model: Some("opus".into()), effort: None });
+        assert_eq!((new.blocked_by, new.priority, new.ready), (vec![TaskId(2)], Priority::High, true));
+
+        let call = parse("task_update", &json!({"status": "blocked", "comment": "Needs a key"})).unwrap();
+        assert_eq!(
+            call,
+            Call::Change {
+                id: None,
+                changes: vec![Change::Status { status: Status::Blocked, comment: Some("Needs a key".into()) }]
+            }
+        );
+        let call = parse("task_complete", &json!({"id": "t4", "outcome": "Done on fix-login"})).unwrap();
+        assert_eq!(
+            call,
+            Call::Change { id: Some(TaskId(4)), changes: vec![Change::Complete("Done on fix-login".into())] }
+        );
+        assert_eq!(parse("task_get", &json!({})).unwrap(), Call::Get(None));
+        let Call::List { filter, .. } =
+            parse("task_list", &json!({"status": ["to_do"], "assignee": "operator"})).unwrap()
+        else {
+            panic!("a list")
+        };
+        assert_eq!((filter.statuses, filter.assignee), (vec![Status::ToDo], Some(AssigneeFilter::Operator)));
+
+        assert!(parse("task_update", &json!({})).is_err());
+        assert!(
+            parse("task_update", &json!({"status": "finished"})).unwrap_err().to_string().contains("isn't a status")
+        );
+        assert!(parse("task_create", &json!({"title": "x", "assignee": "gpt"})).is_err());
+        assert!(parse("task_start", &json!({})).is_err());
+    }
+
+    #[test]
+    fn changes_become_ops_in_the_callers_project() {
+        let caller = ThreadRef { project: "/p".into(), id: "a".into() };
+        let op =
+            Change::Attach { thread: None, executing: false }.op(TaskId(3), Path::new("/p"), Some(&caller)).unwrap();
+        assert_eq!(op, Op::Attach { id: TaskId(3), thread: caller.clone(), executing: false });
+        let op = Change::Detach { thread: Some("b".into()) }.op(TaskId(3), Path::new("/p"), None).unwrap();
+        assert_eq!(op, Op::Detach { id: TaskId(3), thread: ThreadRef { project: "/p".into(), id: "b".into() } });
+    }
+
+    #[test]
+    fn each_role_lists_its_tools_and_says_when_to_use_them() {
+        for role in [ToolRole::Agent, ToolRole::Bot] {
+            let names: Vec<String> =
+                definitions(role).iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
+            let mut expected: Vec<&str> = role.tools().to_vec();
+            expected.sort_unstable();
+            let mut listed: Vec<&str> = names.iter().map(String::as_str).collect();
+            listed.sort_unstable();
+            assert_eq!(listed, expected);
+            for tool in definitions(role) {
+                assert!(tool["description"].as_str().unwrap().contains("Use it"), "{}", tool["name"]);
+            }
+        }
+        assert!(!ToolRole::Agent.tools().contains(&"task_start"));
+        assert_eq!(ToolRole::parse("bot"), Some(ToolRole::Bot));
+    }
+
+    #[test]
+    fn writes_tasks_as_text() {
+        let mut tasks = Tasks::default();
+        let role = ar_tasks::Role::Operator;
+        let new = |title: &str| NewTask { title: title.into(), ready: true, ..NewTask::default() };
+        let parent = tasks.apply(&role, Op::Create(new("Ship search")), 1).unwrap().created.unwrap();
+        let child =
+            NewTask { parent: Some(parent), priority: Priority::High, purpose: "Wire it up.".into(), ..new("UI") };
+        let child = tasks.apply(&role, Op::Create(child), 1).unwrap().created.unwrap();
+        let applied = tasks.apply(&role, Op::Comment { id: child, text: "Use the box".into() }, 2).unwrap();
+        let history: Vec<Entry> = applied.entries.into_iter().map(|(_, entry)| entry).collect();
+        let text = full(&tasks, tasks.get(child).unwrap(), &history);
+        assert!(text.starts_with("t2 [to_do, high] UI (unassigned)"), "{text}");
+        assert!(text.contains("Part of: t1 [to_do] Ship search"), "{text}");
+        assert!(text.contains("Wire it up.") && text.contains("- the operator commented: Use the box"), "{text}");
+        let all: Vec<&Task> = tasks.all().collect();
+        assert_eq!(lines(&all).lines().count(), 2);
+        assert_eq!(lines(&[]), "No tasks.");
+    }
+}
