@@ -96,6 +96,8 @@ check-cross:
 	for target in x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin; do \
 		if ! echo "$$installed" | grep -Fxq "$$target"; then \
 			echo "Skipping $$target (Rust target not installed)"; \
+		elif [ "$$target" = x86_64-pc-windows-gnu ] && ! command -v x86_64-w64-mingw32-gcc >/dev/null; then \
+			echo "Skipping $$target (MinGW tools not on PATH)"; \
 		elif [ "$$target" = x86_64-pc-windows-gnu ]; then \
 			$(NO_DISPLAY) $(CARGO) clippy --workspace --all-targets --locked --target "$$target" -- -D warnings; \
 		elif ! xcrun --sdk macosx --find metal >/dev/null 2>&1 || ! xcrun --sdk macosx --find metallib >/dev/null 2>&1; then \
