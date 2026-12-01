@@ -72,6 +72,17 @@ impl Adapter for ClaudeAdapter {
         used_folders(home)
     }
 
+    fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<ar_agents::Session> {
+        // Claude Code makes its worktrees inside the project; keep them out of its git status.
+        if options.worktree.is_some()
+            && options.resume.is_none()
+            && let Err(err) = exclude_worktrees(cwd)
+        {
+            tracing::warn!("Couldn't keep Claude Code's worktrees out of git status: {err:#}");
+        }
+        ar_agents::Session::start(agent, self.protocol(), cwd, options)
+    }
+
     fn hint(&self, error: &str) -> Option<String> {
         let error = error.to_lowercase();
         let hint = if error.contains("/login") || error.contains("invalid api key") || error.contains("not logged in") {
@@ -306,6 +317,38 @@ impl Claude {
 }
 
 /// The folders Claude Code was used in, with when it was last used there
+/// Where Claude Code makes its worktrees, as a git exclude pattern.
+const WORKTREES_PATTERN: &str = ".claude/worktrees/";
+
+/// Adds Claude Code's worktree folder to the local excludes of the repository
+/// at `cwd` (`.git/info/exclude`, never committed), if it isn't there yet.
+fn exclude_worktrees(cwd: &Path) -> std::io::Result<()> {
+    let output = std::process::Command::new("git")
+        .args(["--no-optional-locks", "rev-parse", "--git-common-dir"])
+        .current_dir(cwd)
+        .output()?;
+    if !output.status.success() {
+        // Not a repository: Claude Code makes no worktree there either.
+        return Ok(());
+    }
+    let git_dir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    add_exclude(&cwd.join(git_dir).join("info/exclude"), WORKTREES_PATTERN)
+}
+
+/// Adds the line `pattern` to the exclude file `path`, unless it has it.
+fn add_exclude(path: &Path, pattern: &str) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let has = |line: &str| line.trim().trim_start_matches('/') == pattern;
+    if text.lines().any(has) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    std::fs::write(path, format!("{text}{separator}{pattern}\n"))
+}
+
 /// (Unix seconds, 0 when unknown): those it keeps settings for in
 /// `~/.claude.json`, and those of the sessions in `~/.claude/projects`.
 pub fn used_folders(home: &Path) -> Vec<(PathBuf, u64)> {
@@ -760,6 +803,22 @@ mod tests {
         let image_only = [Attachment::Image(ar_agents::Image { media_type: "image/png", data: vec![1] })];
         let line: Value = serde_json::from_str(&Claude::default().user_message("", &image_only)[0]).unwrap();
         assert_eq!(line["message"]["content"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn worktrees_are_excluded_once_and_other_excludes_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).status().unwrap();
+        assert!(ok.success());
+        let exclude = dir.path().join(".git/info/exclude");
+        std::fs::write(&exclude, "# mine\n*.log").unwrap();
+        exclude_worktrees(dir.path()).unwrap();
+        exclude_worktrees(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&exclude).unwrap(), "# mine\n*.log\n.claude/worktrees/\n");
+        // Outside a repository there's nothing to do.
+        let plain = tempfile::tempdir().unwrap();
+        exclude_worktrees(plain.path()).unwrap();
+        assert!(!plain.path().join(".git").exists());
     }
 
     #[test]

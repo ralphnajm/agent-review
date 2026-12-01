@@ -12,7 +12,7 @@ your agents in. It runs on GPUI, the UI framework of the Zed editor, instead of 
 and Windows.
 
 ### Added
-- A new thread can work in a git worktree of its own: turn on Worktree in the message box before the first message. The agent makes the worktree and its branch, the thread moves there, and it goes back there when resumed.
+- A new thread can work in a git worktree of its own: turn on Worktree in the message box before the first message. The agent makes the worktree and its branch, the thread moves there, and it goes back there when resumed. Claude Code's worktree folder is kept out of the project's git status, in the repository's local excludes.
 
 - Agent Review finds the coding agents installed on your machine (Claude Code for now) and opens on a chat: your first
   message starts the agent in the project's folder, with your own login and settings.

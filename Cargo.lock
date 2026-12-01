@@ -229,6 +229,7 @@ dependencies = [
 name = "ar-claude"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "ar-agents",
  "base64 0.22.1",
  "serde",
