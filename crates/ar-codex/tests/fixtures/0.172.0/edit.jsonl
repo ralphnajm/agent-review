@@ -1,0 +1,39 @@
+{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"01a23153-20ca-7622-99c1-190886b72a50","environments":[{"cwd":"/home/user/demo"}]},"model":"gpt-6.2-sol","reasoningEffort":"medium"}}
+{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"01a23153-2100-7193-a302-44d200f1ac11","status":"inProgress"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"userMessage","id":"01a23153-2aaf-79f3-88c4-c3d5fecaa8d2"}}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"userMessage","id":"01a23153-2aaf-79f3-88c4-c3d5fecaa8d2"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"agentMessage","id":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","text":""}}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":"I"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":"\u2019ll"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":" make"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":" the"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":" two"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":"-step"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":" plan"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":","}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":" then"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":" create"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":" `"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":"notes"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":".txt"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","delta":"`."}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_0d4aa110bd3dbc96016b0eacd88fd087d28851ec86250158a2","text":"I\u2019ll make the two-step plan, then create `notes.txt`."}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":20931},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"reasoning","id":"rs_0d4aa110bd3dbc96016b0eacdb624c87d2a450f68dbb23bc8b"}}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"reasoning","id":"rs_0d4aa110bd3dbc96016b0eacdb624c87d2a450f68dbb23bc8b"}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":21049},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"fileChange","id":"exec-621b6cd1-cf30-459f-bb66-075ec825dc0c","status":"inProgress","changes":[{"path":"/home/user/demo/notes.txt","kind":{"type":"add"},"diff":"hello\n"}]}}}
+{"jsonrpc":"2.0","id":0,"method":"item/fileChange/requestApproval","params":{"itemId":"exec-621b6cd1-cf30-459f-bb66-075ec825dc0c","reason":null}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"fileChange","id":"exec-621b6cd1-cf30-459f-bb66-075ec825dc0c","status":"completed","changes":[{"path":"/home/user/demo/notes.txt","kind":{"type":"add"},"diff":"hello\n"}]}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":21128},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"commandExecution","id":"exec-e817790b-49ca-4637-883a-4cf6dbd59c61","command":"/bin/bash -lc 'cat -- notes.txt'","status":"inProgress","exitCode":null,"aggregatedOutput":null}}}
+{"jsonrpc":"2.0","id":1,"method":"item/commandExecution/requestApproval","params":{"itemId":"exec-e817790b-49ca-4637-883a-4cf6dbd59c61","command":"/bin/bash -lc 'cat -- notes.txt'","commandActions":[{"type":"read","command":"cat -- notes.txt","name":"notes.txt","path":"/home/user/demo/notes.txt"}],"proposedExecpolicyAmendment":["cat","--","notes.txt"]}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-e817790b-49ca-4637-883a-4cf6dbd59c61","command":"/bin/bash -lc 'cat -- notes.txt'","status":"completed","exitCode":0,"aggregatedOutput":"hello\n"}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":21187},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"agentMessage","id":"msg_0d4aa110bd3dbc96016b0eace2c8bc87d288087d2628a819ff","text":""}}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_0d4aa110bd3dbc96016b0eace2c8bc87d288087d2628a819ff","delta":"DONE"}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_0d4aa110bd3dbc96016b0eace2c8bc87d288087d2628a819ff","text":"DONE"}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":21251},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"01a23153-2100-7193-a302-44d200f1ac11","status":"completed","error":null}}}

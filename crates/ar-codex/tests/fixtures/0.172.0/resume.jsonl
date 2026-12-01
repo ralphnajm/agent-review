@@ -1,0 +1,19 @@
+{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"01a23152-d8be-7b10-ac21-59398aa649b8","environments":[{"cwd":"/home/user/demo"}]},"model":"gpt-6.2-sol","reasoningEffort":"medium"}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":23947},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"01a23156-3e35-77d2-b26e-947ee9eba705","status":"inProgress"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"userMessage","id":"01a23156-45a5-75e2-9d2f-2d693d0098c8"}}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"userMessage","id":"01a23156-45a5-75e2-9d2f-2d693d0098c8"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"reasoning","id":"rs_007a6c5c7658404c016b0eada5988487d288c1fd369a5b01b5"}}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"reasoning","id":"rs_007a6c5c7658404c016b0eada5988487d288c1fd369a5b01b5"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"agentMessage","id":"msg_007a6c5c7658404c016b0eada5988087d295035e72b52b48fc","text":""}}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_007a6c5c7658404c016b0eada5988087d295035e72b52b48fc","delta":">"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_007a6c5c7658404c016b0eada5988087d295035e72b52b48fc","delta":" Reply"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_007a6c5c7658404c016b0eada5988087d295035e72b52b48fc","delta":" with"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_007a6c5c7658404c016b0eada5988087d295035e72b52b48fc","delta":" just"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_007a6c5c7658404c016b0eada5988087d295035e72b52b48fc","delta":":"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_007a6c5c7658404c016b0eada5988087d295035e72b52b48fc","delta":" OK"}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_007a6c5c7658404c016b0eada5988087d295035e72b52b48fc","text":"> Reply with just: OK"}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":24000},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"01a23156-3e35-77d2-b26e-947ee9eba705","status":"completed","error":null}}}

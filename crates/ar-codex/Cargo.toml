@@ -1,0 +1,21 @@
+[package]
+name = "ar-codex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "The Codex adapter: codex app-server over JSON-RPC"
+license = "MIT"
+publish = false
+
+[dependencies]
+ar-agents = { path = "../ar-agents" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

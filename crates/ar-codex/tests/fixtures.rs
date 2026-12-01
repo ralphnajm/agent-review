@@ -1,0 +1,153 @@
+//! The adapter against real `codex app-server` output, recorded from the
+//! version each fixture folder is named after (personal data removed, see
+//! `tests/fixtures/README.md`).
+
+use std::path::PathBuf;
+
+use ar_agents::{Adapter as _, Event, PermissionRequest, Protocol as _, ToolKind};
+use ar_codex::{Codex, CodexAdapter};
+use serde_json::Value;
+
+const VERSION: &str = "0.172.0";
+
+fn lines(name: &str) -> Vec<String> {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(VERSION).join(format!("{name}.jsonl"));
+    std::fs::read_to_string(&path).unwrap().lines().map(str::to_owned).collect()
+}
+
+/// The events a session's lines decode to, and the lines the adapter wrote
+/// back, after its own handshake and first message.
+fn decode(name: &str) -> (Codex, Vec<Event>, Vec<String>) {
+    let mut codex = Codex::default();
+    let mut replies = codex.handshake();
+    replies.extend(codex.user_message("hi", &[]));
+    let mut events = Vec::new();
+    for line in lines(name) {
+        let decoded = codex.decode(&line);
+        events.extend(decoded.events);
+        replies.extend(decoded.replies);
+    }
+    (codex, events, replies)
+}
+
+fn method(line: &str) -> Option<String> {
+    serde_json::from_str::<Value>(line).ok()?.get("method")?.as_str().map(str::to_owned)
+}
+
+#[test]
+fn every_recorded_line_is_a_message() {
+    for name in ["reply", "turn", "approval", "edit", "interrupt", "resume", "mcp"] {
+        for (number, line) in lines(name).iter().enumerate() {
+            assert!(serde_json::from_str::<ar_codex::wire::Line>(line).is_ok(), "{name}.jsonl:{}", number + 1);
+        }
+    }
+}
+
+#[test]
+fn a_reply_opens_a_thread_streams_and_ends_its_turn() {
+    let (_, events, replies) = decode("reply");
+    // The handshake goes on to the models and the thread, and the waiting message becomes a turn.
+    let methods: Vec<String> = replies.iter().filter_map(|line| method(line)).collect();
+    assert_eq!(methods, ["initialize", "initialized", "model/list", "thread/start", "turn/start"]);
+    let models = events.iter().find_map(|event| match event {
+        Event::Models(models) => Some(models.clone()),
+        _ => None,
+    });
+    assert!(models.is_some_and(|models| models.iter().any(|model| model.efforts.contains(&"high".to_owned()))));
+    assert!(events.iter().any(|event| matches!(event, Event::Started { id, folder: Some(_), .. } if !id.is_empty())));
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::TextDelta(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text.trim(), "OK");
+    assert!(events.iter().any(|event| matches!(event, Event::ContextUsage(usage) if usage.max > 0 && usage.used > 0)));
+    assert_eq!(events.last(), Some(&Event::TurnFinished { error: None }));
+}
+
+#[test]
+fn commands_edits_and_plans_show_as_calls_diffs_and_steps() {
+    let (_, events, _) = decode("turn");
+    let calls: Vec<&ar_agents::ToolCall> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect();
+    let shell = calls.iter().find(|call| call.kind == ToolKind::Run).expect("a command");
+    assert!(!shell.summary.starts_with("/bin/bash"), "{}", shell.summary);
+    let edit = calls.iter().find(|call| call.kind == ToolKind::Edit).expect("an edit");
+    let edits = CodexAdapter.edits(&edit.name, &edit.input);
+    assert!(edits.iter().any(|edit| edit.old.contains("hello") && edit.new.contains("\"hi\"")), "{edits:?}");
+    // Codex planned with Agent Hub's own tool, through the app's MCP server.
+    assert!(calls.iter().any(|call| call.server.as_deref() == Some("agent-hub") && call.label == "set_plan"));
+    // A command that failed shows it.
+    assert!(events.iter().any(|event| matches!(event, Event::ToolResult { is_error: true, .. })));
+}
+
+#[test]
+fn approvals_ask_the_user_and_carry_codexs_rule() {
+    let (mut codex, events, _) = decode("approval");
+    let asked: PermissionRequest = events
+        .iter()
+        .find_map(|event| match event {
+            Event::PermissionRequest(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("an approval");
+    assert_eq!(
+        (asked.tool.as_str(), asked.kind, asked.summary.as_str()),
+        ("Shell", ToolKind::Run, "echo hi > probe.txt")
+    );
+    let always = asked.always.as_deref().expect("Codex's suggested rule");
+    assert_eq!(always.content.as_deref(), Some("echo hi > probe.txt"));
+    let reply: Value = serde_json::from_str(&codex.answer(&asked, true)[0]).unwrap();
+    assert_eq!((reply["id"].as_u64(), reply["result"]["decision"].as_str()), (Some(0), Some("accept")));
+    // An answered request isn't answered twice.
+    assert_eq!(codex.answer(&asked, false), Vec::<String>::new());
+
+    let (_, events, _) = decode("edit");
+    assert!(events.iter().any(|event| matches!(event, Event::PermissionRequest(request) if request.tool == "Edit")));
+}
+
+#[test]
+fn an_interrupted_turn_ends_with_its_reason() {
+    let (mut codex, events, _) = decode("interrupt");
+    assert!(events.contains(&Event::TurnFinished { error: Some("Interrupted".into()) }));
+    // Once the turn is over there's nothing to interrupt.
+    assert_eq!(codex.interrupt(), Vec::<String>::new());
+}
+
+#[test]
+fn a_resumed_thread_remembers_the_conversation() {
+    let (_, events, _) = decode("resume");
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::TextDelta(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("Reply with just: OK"), "{text}");
+}
+
+#[test]
+fn mcp_tools_show_their_server() {
+    let (_, events, _) = decode("mcp");
+    let call = events.iter().find_map(|event| match event {
+        Event::ToolCall(call) if call.server.is_some() => Some(call.clone()),
+        _ => None,
+    });
+    let call = call.expect("an MCP call");
+    assert_eq!(
+        (call.label.as_str(), call.server.as_deref(), call.name.as_str()),
+        ("echo", Some("demo"), "mcp__demo__echo")
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, Event::ToolResult { output, is_error: false, .. } if output == "hi"))
+    );
+}

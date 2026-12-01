@@ -116,6 +116,7 @@ dependencies = [
  "anyhow",
  "ar-agents",
  "ar-claude",
+ "ar-codex",
  "ar-orbs",
  "ar-repo",
  "ar-store",
@@ -234,6 +235,18 @@ dependencies = [
  "anyhow",
  "ar-agents",
  "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "ar-codex"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ar-agents",
  "serde",
  "serde_json",
  "tempfile",

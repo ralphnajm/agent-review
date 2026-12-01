@@ -1,0 +1,37 @@
+{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"01a23157-3766-7a71-b3c5-ffe784576fc3","environments":[{"cwd":"/home/user/demo"}]},"model":"gpt-6.2-sol","reasoningEffort":"medium"}}
+{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"01a23157-37af-7773-921b-7a1b3dfd0f25","status":"inProgress"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"userMessage","id":"01a23157-490d-71e1-a30b-4c98b3151ff5"}}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"userMessage","id":"01a23157-490d-71e1-a30b-4c98b3151ff5"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"agentMessage","id":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","text":""}}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":"I"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":"\u2019ll"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" call"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" the"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" demo"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" echo"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" tool"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" and"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" save"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" its"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" result"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" to"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" the"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" requested"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":" file"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","delta":"."}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_071f3df82ff97f72016b0eade7253087d299b268d48e423f71","text":"I\u2019ll call the demo echo tool and save its result to the requested file."}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":21079},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"mcpToolCall","id":"exec-524ef312-ef2c-427a-82d5-1a176856d548","status":"inProgress","server":"demo","tool":"echo","arguments":{"text":"hi"},"result":null,"error":null}}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"exec-524ef312-ef2c-427a-82d5-1a176856d548","status":"completed","server":"demo","tool":"echo","arguments":{"text":"hi"},"result":{"content":[{"type":"text","text":"hi"}],"structuredContent":null,"_meta":null},"error":null}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":21186},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"commandExecution","id":"exec-91349a1c-6d92-45b1-9ffe-43a31811c159","command":"/bin/bash -lc \"printf '%s' 'hi' > /tmp/ar-codex-scratch/echo.txt && test \\\"\"'$(cat /tmp/ar-codex-scratch/echo.txt)\" = '\"'hi'\"","status":"inProgress","exitCode":null,"aggregatedOutput":null}}}
+{"jsonrpc":"2.0","id":0,"method":"item/commandExecution/requestApproval","params":{"itemId":"exec-91349a1c-6d92-45b1-9ffe-43a31811c159","command":"/bin/bash -lc \"printf '%s' 'hi' > /tmp/ar-codex-scratch/echo.txt && test \\\"\"'$(cat /tmp/ar-codex-scratch/echo.txt)\" = '\"'hi'\"","commandActions":[{"type":"unknown","command":"printf '%s' 'hi' > /tmp/ar-codex-scratch/echo.txt && test \"$(cat /tmp/ar-codex-scratch/echo.txt)\" = 'hi'"}],"proposedExecpolicyAmendment":["/bin/bash","-lc","printf '%s' 'hi' > /tmp/ar-codex-scratch/echo.txt && test \"$(cat /tmp/ar-codex-scratch/echo.txt)\" = 'hi'"]}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-91349a1c-6d92-45b1-9ffe-43a31811c159","command":"/bin/bash -lc \"printf '%s' 'hi' > /tmp/ar-codex-scratch/echo.txt && test \\\"\"'$(cat /tmp/ar-codex-scratch/echo.txt)\" = '\"'hi'\"","status":"completed","exitCode":0,"aggregatedOutput":null}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":21283},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"agentMessage","id":"msg_071f3df82ff97f72016b0eadeeb08c87d29307dada0ef9759f","text":""}}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_071f3df82ff97f72016b0eadeeb08c87d29307dada0ef9759f","delta":"DONE"}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_071f3df82ff97f72016b0eadeeb08c87d29307dada0ef9759f","text":"DONE"}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":21345},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"01a23157-37af-7773-921b-7a1b3dfd0f25","status":"completed","error":null}}}

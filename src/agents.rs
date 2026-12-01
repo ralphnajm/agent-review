@@ -4,12 +4,14 @@
 use ar_agents::{Adapter, AgentKind};
 
 static CLAUDE: ar_claude::ClaudeAdapter = ar_claude::ClaudeAdapter;
+static CODEX: ar_codex::CodexAdapter = ar_codex::CodexAdapter;
 
 /// The adapter for `kind`; `None` for an agent the app can detect but not drive yet.
+#[expect(clippy::unnecessary_wraps, reason = "agents the app detects but can't drive yet have no adapter")]
 pub fn adapter(kind: AgentKind) -> Option<&'static dyn Adapter> {
     match kind {
         AgentKind::Claude => Some(&CLAUDE),
-        AgentKind::Codex => None,
+        AgentKind::Codex => Some(&CODEX),
     }
 }
 

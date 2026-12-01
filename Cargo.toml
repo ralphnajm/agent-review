@@ -16,6 +16,7 @@ jiff.workspace = true
 anyhow.workspace = true
 ar-agents = { path = "crates/ar-agents" }
 ar-claude = { path = "crates/ar-claude" }
+ar-codex = { path = "crates/ar-codex" }
 ar-orbs = { path = "crates/ar-orbs" }
 ar-repo = { path = "crates/ar-repo" }
 ar-store = { path = "crates/ar-store" }

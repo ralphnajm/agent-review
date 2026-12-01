@@ -1,0 +1,856 @@
+//! Codex's app server: `codex app-server` speaks JSON-RPC 2.0 on
+//! stdin/stdout, one message a line. The app starts one server per
+//! session, opens (or resumes) a thread in it, and starts a turn for each
+//! message; the server streams the turn's items and asks before commands,
+//! edits and MCP tools run.
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+pub mod wire;
+
+use ar_agents::policy::AllowRule;
+use ar_agents::{
+    Adapter, AgentKind, Attachment, Compaction, ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption,
+    PermissionRequest, PlanStep, Protocol, Readiness, Session, StartOptions, StepStatus, ToolCall, ToolKind,
+    parse_version,
+};
+
+/// The oldest Codex the adapter speaks to; it's tested with the version its
+/// fixtures were recorded from (`tests/fixtures/`).
+pub const MINIMUM_VERSION: (u32, u32, u32) = (0, 172, 0);
+
+/// How Codex works unless a rule says otherwise: freely inside the
+/// workspace, asking for anything outside it or for the network.
+const APPROVAL_POLICY: &str = "on-request";
+const SANDBOX: &str = "workspace-write";
+
+/// The names the adapter gives Codex's own tools in tool calls and rules.
+const SHELL: &str = "Shell";
+const EDIT: &str = "Edit";
+
+/// Codex, as the app drives it.
+#[derive(Debug, Default)]
+pub struct CodexAdapter;
+
+impl Adapter for CodexAdapter {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Codex
+    }
+
+    fn worktrees(&self) -> bool {
+        true
+    }
+
+    fn protocol(&self) -> Box<dyn Protocol> {
+        Box::new(Codex::default())
+    }
+
+    fn check(&self, agent: &DetectedAgent) -> Readiness {
+        let version = agent.version.as_deref().unwrap_or_default();
+        match parse_version(version) {
+            Some(found) if found < MINIMUM_VERSION => {
+                let (major, minor, patch) = MINIMUM_VERSION;
+                return Readiness::Unsupported {
+                    version: version.to_owned(),
+                    minimum: format!("{major}.{minor}.{patch}"),
+                };
+            }
+            Some(_) => {}
+            None => return Readiness::Unknown(format!("Couldn't read the version of {}", agent.path.display())),
+        }
+        let output = std::process::Command::new(&agent.path)
+            .args(["login", "status"])
+            .stdin(std::process::Stdio::null())
+            .output();
+        let Ok(output) = output else {
+            return Readiness::Unknown("Couldn't ask Codex whether it's signed in".to_owned());
+        };
+        // `codex login status` writes where its version does.
+        let said = String::from_utf8_lossy(&output.stdout).to_string() + &String::from_utf8_lossy(&output.stderr);
+        if output.status.success() && said.contains("Logged in") {
+            Readiness::Ready
+        } else {
+            Readiness::SignedOut { command: "codex login".to_owned() }
+        }
+    }
+
+    fn used_folders(&self, home: &Path) -> Vec<(PathBuf, u64)> {
+        used_folders(home)
+    }
+
+    fn hint(&self, error: &str) -> Option<String> {
+        let error = error.to_lowercase();
+        let hint = if error.contains("usage limit") || error.contains("rate limit") {
+            "You've reached Codex's usage limit for now; it resets later, or use another agent meanwhile."
+        } else if error.contains("not logged in") || error.contains("unauthorized") || error.contains("sign in") {
+            "Sign in to Codex with `codex login` in a terminal, then send your message again."
+        } else if error.contains("model") && (error.contains("not found") || error.contains("not supported")) {
+            "Pick another model from the model menu, then send your message again."
+        } else {
+            return None;
+        };
+        Some(hint.to_owned())
+    }
+
+    fn edits(&self, name: &str, input: &str) -> Vec<FileEdit> {
+        if name != EDIT {
+            return Vec::new();
+        }
+        let changes: Vec<wire::Change> = serde_json::from_str::<Value>(input)
+            .ok()
+            .and_then(|input| serde_json::from_value(input["changes"].clone()).ok())
+            .unwrap_or_default();
+        changes.iter().map(edit_of).collect()
+    }
+
+    fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<Session> {
+        // A new session in a worktree of its own: the app makes it, since Codex doesn't.
+        let mut folder = cwd.to_path_buf();
+        if let (Some(name), None) = (&options.worktree, &options.resume) {
+            match add_worktree(cwd, name) {
+                Ok(worktree) => folder = worktree,
+                Err(err) => tracing::warn!("Couldn't make a worktree for Codex, so it works in the project: {err:#}"),
+            }
+        }
+        Session::start(agent, Box::new(Codex::new(options.clone(), folder)), cwd, options)
+    }
+}
+
+/// The JSON-RPC protocol of one session.
+#[derive(Debug, Default)]
+pub struct Codex {
+    options: StartOptions,
+    /// Where the thread works: the project, or a worktree made for it.
+    folder: PathBuf,
+    next_id: u64,
+    /// What the app's requests waiting for an answer were, by id.
+    pending: HashMap<u64, Asked>,
+    thread: Option<String>,
+    /// The turn running, to interrupt it.
+    turn: Option<String>,
+    /// Messages sent before the thread was open, to start turns with once it is.
+    waiting: Vec<Value>,
+    model: Option<String>,
+    effort: Option<String>,
+    /// The server's requests the user answers, by their id as text.
+    asks: HashMap<String, Ask>,
+    /// Items whose text has started, so each starts a block once.
+    started_text: HashSet<String>,
+    started_thinking: HashSet<String>,
+    /// Tool calls already reported, by item id.
+    calls: HashSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Initialize,
+    Models,
+    Thread,
+    Turn,
+    Other,
+}
+
+/// A request of the server's, waiting for the user's answer.
+#[derive(Debug, Clone)]
+struct Ask {
+    /// Its JSON-RPC id, as the server sent it.
+    id: Value,
+    /// An MCP tool's approval comes as an elicitation, answered differently.
+    elicitation: bool,
+}
+
+impl Codex {
+    pub fn new(options: StartOptions, folder: PathBuf) -> Self {
+        let (model, effort) = (options.model.clone(), options.effort.clone());
+        Self { options, folder, model, effort, ..Self::default() }
+    }
+
+    fn request(&mut self, asked: Asked, method: &str, params: &Value) -> String {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, asked);
+        json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}).to_string()
+    }
+
+    /// Opens the session's thread: a new one, or the one it resumes.
+    fn open_thread(&mut self) -> String {
+        let mut config = serde_json::Map::new();
+        // The app's tools, allowed without asking: they only look, and show.
+        let servers: serde_json::Map<String, Value> = self
+            .options
+            .mcp_servers
+            .iter()
+            .map(|(name, server)| {
+                let mut server = server.clone();
+                if let Some(server) = server.as_object_mut() {
+                    server.remove("type");
+                    server.insert("default_tools_approval_mode".into(), json!("approve"));
+                }
+                (name.clone(), server)
+            })
+            .collect();
+        if !servers.is_empty() {
+            config.insert("mcp_servers".into(), Value::Object(servers));
+        }
+        // Folders beside the workspace, such as the thread's scratch pad, are the agent's to write.
+        if !self.options.extra_dirs.is_empty() {
+            let roots: Vec<String> = self.options.extra_dirs.iter().map(|dir| dir.display().to_string()).collect();
+            config.insert("sandbox_workspace_write".into(), json!({ "writable_roots": roots }));
+        }
+        let mut params = json!({
+            "cwd": self.folder.display().to_string(),
+            "approvalPolicy": APPROVAL_POLICY,
+            "sandbox": SANDBOX,
+            "config": config,
+        });
+        if let Some(instructions) = &self.options.system_prompt {
+            params["developerInstructions"] = json!(instructions);
+        }
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        match self.options.resume.clone() {
+            Some(thread) => {
+                params["threadId"] = json!(thread);
+                // A resumed thread keeps the folder it worked in.
+                if let Some(params) = params.as_object_mut() {
+                    params.remove("cwd");
+                }
+                self.request(Asked::Thread, "thread/resume", &params)
+            }
+            None => self.request(Asked::Thread, "thread/start", &params),
+        }
+    }
+
+    fn start_turn(&mut self, input: &[Value]) -> String {
+        let mut params = json!({ "threadId": self.thread, "input": input });
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &self.effort {
+            params["effort"] = json!(effort);
+        }
+        self.request(Asked::Turn, "turn/start", &params)
+    }
+
+    /// The events and replies of the answer to the app's request `id`.
+    fn answered(&mut self, id: u64, line: wire::Line, decoded: &mut Decoded) {
+        let asked = self.pending.remove(&id).unwrap_or(Asked::Other);
+        if let Some(error) = line.error {
+            match asked {
+                Asked::Thread | Asked::Turn | Asked::Initialize => {
+                    decoded.events.push(Event::TurnFinished { error: Some(error.message) });
+                }
+                Asked::Models | Asked::Other => tracing::debug!("Codex refused a request: {}", error.message),
+            }
+            return;
+        }
+        let result = line.result.unwrap_or_default();
+        match asked {
+            Asked::Initialize => {
+                decoded.replies.push(json!({"jsonrpc": "2.0", "method": "initialized"}).to_string());
+                let models = self.request(Asked::Models, "model/list", &json!({}));
+                let thread = self.open_thread();
+                decoded.replies.extend([models, thread]);
+            }
+            Asked::Models => {
+                let models: wire::Models = serde_json::from_value(result).unwrap_or_default();
+                decoded.events.push(Event::Models(
+                    models
+                        .data
+                        .into_iter()
+                        .filter(|model| !model.hidden)
+                        .map(|model| ModelOption {
+                            name: model.display_name.unwrap_or_else(|| model.id.clone()),
+                            model: model.model.or_else(|| Some(model.id.clone())),
+                            efforts: model
+                                .supported_reasoning_efforts
+                                .into_iter()
+                                .map(|effort| effort.reasoning_effort)
+                                .collect(),
+                            id: model.id,
+                        })
+                        .collect(),
+                ));
+            }
+            Asked::Thread => {
+                let opened: wire::ThreadOpened = serde_json::from_value(result).unwrap_or_default();
+                let folder = opened
+                    .thread
+                    .environments
+                    .first()
+                    .and_then(|environment| environment.cwd.clone())
+                    .or(opened.cwd)
+                    .map(PathBuf::from);
+                self.thread = Some(opened.thread.id.clone());
+                decoded.events.push(Event::Started { id: opened.thread.id, model: opened.model.clone(), folder });
+                decoded.events.push(Event::Settings { model: opened.model, effort: opened.reasoning_effort });
+                // The messages that came before the thread was open start their turns now.
+                for input in std::mem::take(&mut self.waiting) {
+                    let turn = self.start_turn(&[input]);
+                    decoded.replies.push(turn);
+                }
+            }
+            Asked::Turn | Asked::Other => {}
+        }
+    }
+
+    /// The events of a notification.
+    fn notified(&mut self, method: &str, params: Value, decoded: &mut Decoded) {
+        let events = &mut decoded.events;
+        match method {
+            "turn/started" => {
+                let started: wire::TurnEvent = serde_json::from_value(params).unwrap_or_default();
+                self.turn = Some(started.turn.id);
+            }
+            "turn/completed" => {
+                let completed: wire::TurnEvent = serde_json::from_value(params).unwrap_or_default();
+                self.turn = None;
+                let error = match completed.turn.status.as_str() {
+                    "failed" => {
+                        Some(completed.turn.error.map_or_else(|| "The turn failed".to_owned(), |error| error.message))
+                    }
+                    "interrupted" => Some("Interrupted".to_owned()),
+                    _ => None,
+                };
+                events.push(Event::TurnFinished { error });
+            }
+            "item/agentMessage/delta" => {
+                let delta: wire::Delta = serde_json::from_value(params).unwrap_or_default();
+                if self.started_text.insert(delta.item_id) {
+                    events.push(Event::TextStarted);
+                }
+                events.push(Event::TextDelta(delta.delta));
+            }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                let delta: wire::Delta = serde_json::from_value(params).unwrap_or_default();
+                if self.started_thinking.insert(delta.item_id) {
+                    events.push(Event::ThinkingStarted);
+                }
+                events.push(Event::ThinkingDelta(delta.delta));
+            }
+            "item/started" => {
+                let started: wire::ItemEvent = serde_json::from_value(params).unwrap_or_default();
+                if let Ok(item) = serde_json::from_value::<wire::Item>(started.item) {
+                    match &item {
+                        wire::Item::Reasoning { id } => {
+                            if self.started_thinking.insert(id.clone()) {
+                                events.push(Event::ThinkingStarted);
+                            }
+                        }
+                        _ => events.extend(self.call(&item)),
+                    }
+                }
+            }
+            "item/completed" => {
+                let completed: wire::ItemEvent = serde_json::from_value(params).unwrap_or_default();
+                if let Ok(item) = serde_json::from_value::<wire::Item>(completed.item) {
+                    // A message streamed nothing when it came whole.
+                    if let wire::Item::AgentMessage { id, text } = &item
+                        && !self.started_text.contains(id)
+                        && !text.is_empty()
+                    {
+                        self.started_text.insert(id.clone());
+                        events.extend([Event::TextStarted, Event::TextDelta(text.clone())]);
+                    }
+                    // A call that started and ended between two lines still gets its card.
+                    events.extend(self.call(&item));
+                    events.extend(result_of(&item));
+                }
+            }
+            "turn/plan/updated" => {
+                let updated: wire::PlanUpdated = serde_json::from_value(params).unwrap_or_default();
+                events.push(Event::Plan(
+                    updated
+                        .plan
+                        .into_iter()
+                        .map(|step| PlanStep {
+                            text: step.step,
+                            status: match step.status.as_str() {
+                                "completed" => StepStatus::Done,
+                                "inProgress" | "in_progress" => StepStatus::InProgress,
+                                _ => StepStatus::Pending,
+                            },
+                        })
+                        .collect(),
+                ));
+            }
+            "thread/tokenUsage/updated" => {
+                let usage: wire::TokenUsage = serde_json::from_value(params).unwrap_or_default();
+                if let Some(max) = usage.token_usage.model_context_window {
+                    events.push(Event::ContextUsage(ContextUsage {
+                        used: usage.token_usage.last.total_tokens,
+                        max,
+                        categories: Vec::new(),
+                    }));
+                }
+            }
+            "thread/compacted" => {
+                events.push(Event::Compacted(Compaction { manual: false, tokens_before: None, tokens_after: None }));
+            }
+            _ => {}
+        }
+    }
+
+    /// The tool call an item makes, the first time it's seen.
+    fn call(&mut self, item: &wire::Item) -> Option<Event> {
+        let call = match item {
+            wire::Item::CommandExecution { id, command, .. } => {
+                let command = unwrap_shell(command);
+                ToolCall {
+                    id: id.clone(),
+                    name: SHELL.into(),
+                    label: SHELL.into(),
+                    server: None,
+                    kind: ToolKind::Run,
+                    summary: first_line(&command),
+                    input: json!({ "command": command }).to_string(),
+                }
+            }
+            wire::Item::FileChange { id, changes, .. } => ToolCall {
+                id: id.clone(),
+                name: EDIT.into(),
+                label: EDIT.into(),
+                server: None,
+                kind: ToolKind::Edit,
+                summary: changes.iter().map(|change| change.path.as_str()).collect::<Vec<_>>().join(", "),
+                input: json!({ "changes": changes }).to_string(),
+            },
+            wire::Item::McpToolCall { id, server, tool, arguments, .. } => ToolCall {
+                id: id.clone(),
+                name: format!("mcp__{server}__{tool}"),
+                label: tool.clone(),
+                server: Some(server.clone()),
+                kind: ToolKind::Other,
+                summary: first_line(&compact(arguments)),
+                input: arguments.to_string(),
+            },
+            wire::Item::WebSearch { id, query } => ToolCall {
+                id: id.clone(),
+                name: "WebSearch".into(),
+                label: "WebSearch".into(),
+                server: None,
+                kind: ToolKind::Search,
+                summary: query.clone(),
+                input: json!({ "query": query }).to_string(),
+            },
+            _ => return None,
+        };
+        self.calls.insert(call.id.clone()).then_some(Event::ToolCall(call))
+    }
+
+    /// The permission request in one of the server's requests, or the reply
+    /// to one the app doesn't handle.
+    fn asked(&mut self, id: Value, method: &str, params: Value, decoded: &mut Decoded) {
+        let key = id.to_string();
+        let (tool, kind, summary, input, tool_call_id, always, elicitation) = match method {
+            "item/commandExecution/requestApproval" | "execCommandApproval" => {
+                let asked: wire::CommandApproval = serde_json::from_value(params.clone()).unwrap_or_default();
+                let actions = params
+                    .get("commandActions")
+                    .and_then(Value::as_array)
+                    .and_then(|actions| actions.first())
+                    .and_then(|action| action.get("command"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let command = actions.or_else(|| asked.command.as_deref().map(unwrap_shell)).unwrap_or_default();
+                let always = asked
+                    .proposed_execpolicy_amendment
+                    .map(|argv| AllowRule { tool: SHELL.into(), content: Some(unwrap_shell(&argv.join(" "))) });
+                (
+                    SHELL.to_owned(),
+                    ToolKind::Run,
+                    first_line(&command),
+                    json!({ "command": command, "reason": asked.reason }).to_string(),
+                    Some(asked.item_id),
+                    always,
+                    false,
+                )
+            }
+            "item/fileChange/requestApproval" | "applyPatchApproval" => {
+                let asked: wire::FileApproval = serde_json::from_value(params).unwrap_or_default();
+                (
+                    EDIT.to_owned(),
+                    ToolKind::Edit,
+                    asked.reason.unwrap_or_default(),
+                    "{}".to_owned(),
+                    Some(asked.item_id),
+                    Some(AllowRule { tool: EDIT.into(), content: None }),
+                    false,
+                )
+            }
+            "mcpServer/elicitation/request" => {
+                let asked: wire::Elicitation = serde_json::from_value(params).unwrap_or_default();
+                if asked.meta.codex_approval_kind != "mcp_tool_call" {
+                    // A server asking the user for input the app can't show yet: decline it.
+                    decoded.replies.push(answer_line(&id, &json!({"action": "decline"})));
+                    return;
+                }
+                let name = format!("mcp__{}__{}", asked.server_name, asked.meta.tool_name);
+                let always = Some(AllowRule { tool: name.clone(), content: None });
+                (
+                    name,
+                    ToolKind::Other,
+                    first_line(&compact(&asked.meta.tool_params)),
+                    asked.meta.tool_params.to_string(),
+                    None,
+                    always,
+                    true,
+                )
+            }
+            _ => {
+                decoded.replies.push(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Not supported by Agent Hub"}}).to_string());
+                return;
+            }
+        };
+        self.asks.insert(key.clone(), Ask { id, elicitation });
+        decoded.events.push(Event::PermissionRequest(PermissionRequest {
+            id: key,
+            tool_call_id,
+            tool,
+            kind,
+            summary,
+            input,
+            always: always.map(Box::new),
+            prompt: None,
+        }));
+    }
+}
+
+impl Protocol for Codex {
+    fn args(&self, _options: &StartOptions) -> Vec<OsString> {
+        vec!["app-server".into()]
+    }
+
+    fn handshake(&mut self) -> Vec<String> {
+        let version = env!("CARGO_PKG_VERSION");
+        vec![self.request(
+            Asked::Initialize,
+            "initialize",
+            &json!({"clientInfo": {"name": "agent-hub", "version": version}}),
+        )]
+    }
+
+    fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String> {
+        let mut text = text.to_owned();
+        let paths: Vec<String> = attachments
+            .iter()
+            .filter_map(|attachment| match attachment {
+                Attachment::Path(path) => Some(path.display().to_string()),
+                Attachment::Image(_) => None,
+            })
+            .collect();
+        if !paths.is_empty() {
+            text.push_str("\n\nAttached files:\n");
+            text.push_str(&paths.join("\n"));
+        }
+        let input = json!({"type": "text", "text": text});
+        if self.thread.is_none() {
+            self.waiting.push(input);
+            return Vec::new();
+        }
+        vec![self.start_turn(&[input])]
+    }
+
+    fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String> {
+        let Some(ask) = self.asks.remove(&request.id) else { return Vec::new() };
+        let result = if ask.elicitation {
+            json!({"action": if allow { "accept" } else { "decline" }})
+        } else {
+            json!({"decision": if allow { "accept" } else { "decline" }})
+        };
+        vec![answer_line(&ask.id, &result)]
+    }
+
+    fn allows(&self, rule: &AllowRule, request: &PermissionRequest) -> bool {
+        if rule.tool != request.tool {
+            return false;
+        }
+        let Some(content) = &rule.content else { return true };
+        // A shell rule allows its command, and the commands it begins.
+        let command = serde_json::from_str::<Value>(&request.input)
+            .ok()
+            .and_then(|input| input.get("command").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        let command = command.trim();
+        command == content
+            || command.strip_prefix(content.as_str()).is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    }
+
+    fn set_model(&mut self, id: &str) -> Vec<String> {
+        // Codex takes the model with each turn.
+        self.model = Some(id.to_owned());
+        Vec::new()
+    }
+
+    fn set_effort(&mut self, effort: &str) -> Vec<String> {
+        self.effort = Some(effort.to_owned());
+        Vec::new()
+    }
+
+    fn request_context_usage(&mut self) -> Vec<String> {
+        // Codex reports it after every turn by itself.
+        Vec::new()
+    }
+
+    fn interrupt(&mut self) -> Vec<String> {
+        let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return Vec::new() };
+        vec![self.request(Asked::Other, "turn/interrupt", &json!({"threadId": thread, "turnId": turn}))]
+    }
+
+    fn decode(&mut self, line: &str) -> Decoded {
+        let mut decoded = Decoded::default();
+        let Ok(message) = serde_json::from_str::<wire::Line>(line) else {
+            tracing::debug!(line, "Codex wrote a line the adapter can't read");
+            return decoded;
+        };
+        match (message.id.clone(), message.method.clone()) {
+            (Some(id), Some(method)) => self.asked(id, &method, message.params, &mut decoded),
+            (Some(id), None) => {
+                if let Some(id) = id.as_u64() {
+                    self.answered(id, message, &mut decoded);
+                }
+            }
+            (None, Some(method)) => self.notified(&method, message.params, &mut decoded),
+            (None, None) => {}
+        }
+        decoded
+    }
+}
+
+fn answer_line(id: &Value, result: &Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+}
+
+/// The result a finished item reports.
+fn result_of(item: &wire::Item) -> Option<Event> {
+    match item {
+        wire::Item::CommandExecution { id, status, exit_code, aggregated_output, .. } => Some(Event::ToolResult {
+            id: id.clone(),
+            output: aggregated_output.clone().unwrap_or_default(),
+            is_error: status == "failed" || status == "declined" || exit_code.is_some_and(|code| code != 0),
+        }),
+        wire::Item::FileChange { id, status, .. } => Some(Event::ToolResult {
+            id: id.clone(),
+            output: String::new(),
+            is_error: status == "failed" || status == "declined",
+        }),
+        wire::Item::McpToolCall { id, status, result, error, .. } => Some(Event::ToolResult {
+            id: id.clone(),
+            output: if error.is_null() { result_text(result) } else { compact(error) },
+            is_error: status == "failed" || !error.is_null(),
+        }),
+        wire::Item::WebSearch { id, .. } => {
+            Some(Event::ToolResult { id: id.clone(), output: String::new(), is_error: false })
+        }
+        _ => None,
+    }
+}
+
+/// An MCP result's text: its text blocks, or the whole thing.
+fn result_text(result: &Value) -> String {
+    let blocks = result.get("content").and_then(Value::as_array);
+    blocks.map_or_else(
+        || compact(result),
+        |blocks| {
+            blocks.iter().filter_map(|block| block.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
+        },
+    )
+}
+
+/// A file change as the text it replaces and the text it puts in, read
+/// from its diff: an added file is all new, an update its hunks' lines.
+fn edit_of(change: &wire::Change) -> FileEdit {
+    let kind = change.kind.get("type").and_then(Value::as_str).unwrap_or_default();
+    let path = PathBuf::from(&change.path);
+    if kind == "add" {
+        return FileEdit { path, old: String::new(), new: change.diff.clone() };
+    }
+    let (mut old, mut new) = (String::new(), String::new());
+    for line in change.diff.lines() {
+        if line.starts_with("@@") || line.starts_with("---") || line.starts_with("+++") {
+            continue;
+        }
+        if let Some(removed) = line.strip_prefix('-') {
+            old.push_str(removed);
+            old.push('\n');
+        } else if let Some(added) = line.strip_prefix('+') {
+            new.push_str(added);
+            new.push('\n');
+        } else {
+            let same = line.strip_prefix(' ').unwrap_or(line);
+            for text in [&mut old, &mut new] {
+                text.push_str(same);
+                text.push('\n');
+            }
+        }
+    }
+    if kind == "delete" {
+        return FileEdit { path, old: change.diff.clone(), new: String::new() };
+    }
+    FileEdit { path, old, new }
+}
+
+/// A shell command without the `bash -lc '…'` Codex wraps it in.
+fn unwrap_shell(command: &str) -> String {
+    for shell in ["/bin/bash -lc ", "bash -lc ", "/bin/sh -c ", "sh -c "] {
+        if let Some(inner) = command.strip_prefix(shell) {
+            let inner = inner.trim();
+            let quoted =
+                (inner.starts_with('\'') && inner.ends_with('\'')) || (inner.starts_with('"') && inner.ends_with('"'));
+            return if quoted && inner.len() >= 2 { inner[1..inner.len() - 1].to_owned() } else { inner.to_owned() };
+        }
+    }
+    command.to_owned()
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    if line.chars().count() > 200 || text.lines().nth(1).is_some() {
+        format!("{}…", line.chars().take(200).collect::<String>())
+    } else {
+        line.to_owned()
+    }
+}
+
+fn compact(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Object(map) if map.is_empty() => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Makes a git worktree named `name` for a new Codex session in the
+/// repository at `project`, on a branch of its own, kept out of git status.
+fn add_worktree(project: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    let folder = project.join(".codex/worktrees").join(name);
+    let branch = format!("codex-{name}");
+    let output = std::process::Command::new("git")
+        .args(["worktree", "add", "-b", &branch])
+        .arg(&folder)
+        .current_dir(project)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    exclude(project, ".codex/worktrees/");
+    Ok(folder)
+}
+
+/// Adds `pattern` to the repository's local excludes, unless it's there.
+fn exclude(project: &Path, pattern: &str) {
+    let git_dir = std::process::Command::new("git")
+        .args(["--no-optional-locks", "rev-parse", "--git-common-dir"])
+        .current_dir(project)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| project.join(String::from_utf8_lossy(&output.stdout).trim()));
+    let Some(git_dir) = git_dir else { return };
+    let path = git_dir.join("info/exclude");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.lines().any(|line| line.trim().trim_start_matches('/') == pattern) {
+        return;
+    }
+    let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    let _ = std::fs::create_dir_all(git_dir.join("info"));
+    let _ = std::fs::write(&path, format!("{text}{separator}{pattern}\n"));
+}
+
+/// The folders Codex was used in, with when (Unix seconds), from the start
+/// of each session it recorded in `~/.codex/sessions`.
+pub fn used_folders(home: &Path) -> Vec<(PathBuf, u64)> {
+    let mut folders: HashMap<PathBuf, u64> = HashMap::new();
+    let mut stack = vec![home.join(".codex/sessions")];
+    let mut seen = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "jsonl") || seen > 2000 {
+                continue;
+            }
+            seen += 1;
+            let Ok(file) = std::fs::File::open(&path) else { continue };
+            let mut first = String::new();
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(file), &mut first);
+            let Ok(meta) = serde_json::from_str::<Value>(&first) else { continue };
+            let Some(cwd) = meta.pointer("/payload/cwd").and_then(Value::as_str) else { continue };
+            let when = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_secs());
+            let known = folders.entry(PathBuf::from(cwd)).or_default();
+            *known = (*known).max(when);
+        }
+    }
+    folders.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codexs_own_plan_becomes_the_threads_plan() {
+        let mut codex = Codex::default();
+        let line = json!({"jsonrpc": "2.0", "method": "turn/plan/updated", "params": {"threadId": "t", "turnId": "u", "plan": [
+            {"step": "Read", "status": "completed"}, {"step": "Fix", "status": "inProgress"}, {"step": "Test", "status": "pending"}
+        ]}});
+        let events = codex.decode(&line.to_string()).events;
+        let statuses: Vec<StepStatus> = match &events[..] {
+            [Event::Plan(plan)] => plan.iter().map(|step| step.status).collect(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(statuses, [StepStatus::Done, StepStatus::InProgress, StepStatus::Pending]);
+    }
+
+    #[test]
+    fn shell_commands_lose_their_wrapper() {
+        assert_eq!(unwrap_shell("/bin/bash -lc 'echo hi > probe.txt'"), "echo hi > probe.txt");
+        assert_eq!(unwrap_shell("ls -a"), "ls -a");
+    }
+
+    #[test]
+    fn a_diff_becomes_an_edit() {
+        let change = wire::Change {
+            path: "/p/a.txt".into(),
+            kind: json!({"type": "update"}),
+            diff: "@@ -1,2 +1,2 @@\n hello\n-world\n+there\n".into(),
+        };
+        let edit = edit_of(&change);
+        assert_eq!((edit.old.as_str(), edit.new.as_str()), ("hello\nworld\n", "hello\nthere\n"));
+        let added = wire::Change { path: "/p/n.txt".into(), kind: json!({"type": "add"}), diff: "hi\n".into() };
+        assert_eq!(edit_of(&added).new, "hi\n");
+    }
+
+    #[test]
+    fn a_shell_rule_allows_its_command_and_longer_ones() {
+        let codex = Codex::default();
+        let request = |command: &str| PermissionRequest {
+            id: "1".into(),
+            tool_call_id: None,
+            tool: SHELL.into(),
+            kind: ToolKind::Run,
+            summary: String::new(),
+            input: json!({ "command": command }).to_string(),
+            always: None,
+            prompt: None,
+        };
+        let rule = AllowRule { tool: SHELL.into(), content: Some("cargo test".into()) };
+        assert!(codex.allows(&rule, &request("cargo test")));
+        assert!(codex.allows(&rule, &request("cargo test -p a")));
+        assert!(!codex.allows(&rule, &request("cargo testify")));
+    }
+}

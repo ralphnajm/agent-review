@@ -1,7 +1,7 @@
 # Agent Hub architecture
 
-Agent Hub is a Cargo workspace with a native GPUI app and seven GPUI-free libraries.
-The app runs the user's installed agent CLI. Claude Code is the only wired adapter.
+Agent Hub is a Cargo workspace with a native GPUI app and eight GPUI-free libraries.
+The app runs the user's installed agent CLIs: Claude Code and Codex.
 
 ## Workspace crates
 
@@ -12,11 +12,12 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, filesystem watching, and worktree inspection and removal. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, and message delivery. | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, Claude configuration and MCP settings, typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
+| [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions and argument parsing, and local IPC for requests the app handles. | `ar-agents`, `ar-repo`, `ar-tasks` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries, history and persistence. Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | All seven libraries |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | All eight libraries |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.

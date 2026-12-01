@@ -1,0 +1,26 @@
+{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"01a23153-02ac-7aa2-823e-19e8cd3ab1b4","environments":[{"cwd":"/home/user/demo"}]},"model":"gpt-6.2-sol","reasoningEffort":"medium"}}
+{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"01a23153-02e7-7190-99a5-bb6902976571","status":"inProgress"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"userMessage","id":"01a23153-0c73-7b93-929c-f8ae052d3b37"}}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"userMessage","id":"01a23153-0c73-7b93-929c-f8ae052d3b37"}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"agentMessage","id":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","text":""}}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":"I"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":"\u2019ll"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":" run"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":" the"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":" command"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":" in"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":" the"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":" workspace"}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","delta":"."}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_08532c14978954f2016b0eacd1a91887d297c5ce1343af88fe","text":"I\u2019ll run the command in the workspace."}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"commandExecution","id":"exec-e1b2b6e5-a23c-4df8-8e6d-c0e00f119932","command":"/bin/bash -lc 'echo hi > probe.txt'","status":"inProgress","exitCode":null,"aggregatedOutput":null}}}
+{"jsonrpc":"2.0","id":0,"method":"item/commandExecution/requestApproval","params":{"itemId":"exec-e1b2b6e5-a23c-4df8-8e6d-c0e00f119932","command":"/bin/bash -lc 'echo hi > probe.txt'","commandActions":[{"type":"unknown","command":"echo hi > probe.txt"}],"proposedExecpolicyAmendment":["/bin/bash","-lc","echo hi > probe.txt"]}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-e1b2b6e5-a23c-4df8-8e6d-c0e00f119932","command":"/bin/bash -lc 'echo hi > probe.txt'","status":"completed","exitCode":0,"aggregatedOutput":null}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":20922},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"item/started","params":{"item":{"type":"agentMessage","id":"msg_08532c14978954f2016b0eacd3dccc87d2974913c9f54766da","text":""}}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"itemId":"msg_08532c14978954f2016b0eacd3dccc87d2974913c9f54766da","delta":"DONE"}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_08532c14978954f2016b0eacd3dccc87d2974913c9f54766da","text":"DONE"}}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":20986},"modelContextWindow":475000}}}
+{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"01a23153-02e7-7190-99a5-bb6902976571","status":"completed","error":null}}}
