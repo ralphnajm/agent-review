@@ -298,6 +298,17 @@ impl Repo {
         Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
     }
 
+    /// The tracked files and the untracked ones git doesn't ignore, in the
+    /// opened folder, relative to the top-level folder.
+    pub fn files(&self) -> Result<Vec<String>> {
+        let output = self.run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])?;
+        Ok(output
+            .split(|b| *b == 0)
+            .filter(|file| !file.is_empty())
+            .map(|file| String::from_utf8_lossy(file).into_owned())
+            .collect())
+    }
+
     /// Directories containing tracked or non-ignored files, for the file watcher.
     pub fn watched_dirs(&self) -> Result<BTreeSet<PathBuf>> {
         let output = self.run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;

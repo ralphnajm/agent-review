@@ -154,6 +154,80 @@ pub fn list(folder: &Path, relative: &str) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// The most entries [`index`] returns, so a huge folder can't stall a picker.
+pub const MAX_INDEX: usize = 100_000;
+
+/// Every file and folder in `folder`, for finding them by name: in a
+/// repository, the files git tracks or doesn't ignore and the folders holding
+/// them; elsewhere, everything but `.git`. Folders first, then by path, at most
+/// [`MAX_INDEX`] entries.
+pub fn index(folder: &Path) -> Result<Vec<Entry>> {
+    let files = match Repo::discover(folder) {
+        Ok(repo) => {
+            // Paths from git are relative to the repository's top level.
+            let prefix =
+                folder.canonicalize()?.strip_prefix(&repo.root).map_or_else(|_| PathBuf::new(), Path::to_path_buf);
+            let prefix = prefix.to_string_lossy().replace('\\', "/");
+            let prefix = if prefix.is_empty() { prefix } else { format!("{prefix}/") };
+            repo.files()?
+                .into_iter()
+                .filter_map(|path| path.strip_prefix(&prefix).map(str::to_owned))
+                // Tracked files deleted from the folder are still in the index.
+                .filter(|path| folder.join(path).symlink_metadata().is_ok())
+                .take(MAX_INDEX)
+                .collect()
+        }
+        Err(_) => walk(folder),
+    };
+    let mut dirs = std::collections::BTreeSet::new();
+    for file in &files {
+        let mut path = file.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            if !dirs.insert(parent.to_owned()) {
+                break;
+            }
+            path = parent;
+        }
+    }
+    let entry = |path: String, is_dir: bool| Entry {
+        name: path.rsplit('/').next().unwrap_or_default().to_owned(),
+        path,
+        is_dir,
+    };
+    let mut files: Vec<Entry> = files.into_iter().map(|path| entry(path, false)).collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut entries: Vec<Entry> = dirs.into_iter().map(|path| entry(path, true)).collect();
+    entries.extend(files);
+    entries.truncate(MAX_INDEX);
+    Ok(entries)
+}
+
+/// The files under `folder`, without `.git`, relative to it, stopping at [`MAX_INDEX`].
+fn walk(folder: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut pending = vec![String::new()];
+    while let Some(relative) = pending.pop() {
+        let Ok(read) = std::fs::read_dir(folder.join(&relative)) else { continue };
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == ".git" {
+                continue;
+            }
+            let path = if relative.is_empty() { name } else { format!("{relative}/{name}") };
+            // Not following links into folders keeps loops out.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(path);
+            } else {
+                files.push(path);
+                if files.len() >= MAX_INDEX {
+                    return files;
+                }
+            }
+        }
+    }
+    files
+}
+
 /// What a file holds, as the viewer shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Contents {
@@ -276,6 +350,44 @@ mod tests {
         assert_eq!(names, [("src".into(), true), (".gitignore".into(), false), ("a.txt".into(), false)]);
         assert_eq!(list(&root, "src").unwrap()[0].path, "src/main.rs");
         assert!(list(&root, "../").is_err());
+    }
+
+    fn paths(entries: &[Entry]) -> Vec<(&str, bool)> {
+        entries.iter().map(|entry| (entry.path.as_str(), entry.is_dir)).collect()
+    }
+
+    #[test]
+    fn indexes_what_git_tracks_or_doesnt_ignore() {
+        let (_dir, root) = repo();
+        std::fs::create_dir_all(root.join("src/ui")).unwrap();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::write(root.join("src/ui/chat.rs"), "").unwrap();
+        std::fs::write(root.join("target/debug/app"), "").unwrap();
+        git(&root, &["add", "src"]);
+        std::fs::write(root.join("src/new.rs"), "").unwrap();
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        let entries = index(&root).unwrap();
+        assert_eq!(
+            paths(&entries),
+            [("src", true), ("src/ui", true), (".gitignore", false), ("src/new.rs", false), ("src/ui/chat.rs", false)]
+        );
+        assert_eq!(entries[4].name, "chat.rs");
+        // A folder inside the repository is indexed relative to itself.
+        assert_eq!(paths(&index(&root.join("src")).unwrap()), [("ui", true), ("new.rs", false), ("ui/chat.rs", false)]);
+    }
+
+    #[test]
+    fn indexes_a_folder_outside_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("notes/old")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("notes/old/a.md"), "").unwrap();
+        std::fs::write(root.join("todo.txt"), "").unwrap();
+        assert_eq!(
+            paths(&index(root).unwrap()),
+            [("notes", true), ("notes/old", true), ("notes/old/a.md", false), ("todo.txt", false)]
+        );
     }
 
     #[test]
