@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use ar_agents::usage::{UsageStatus, UsageUpdate};
 use ar_agents::{Adapter as _, Capabilities, Event, McpStatus, PermissionRequest, Protocol as _, Source, ToolKind};
 use ar_codex::{Codex, CodexAdapter};
 use serde_json::Value;
@@ -37,7 +38,9 @@ fn method(line: &str) -> Option<String> {
 
 #[test]
 fn every_recorded_line_is_a_message() {
-    for name in ["reply", "turn", "approval", "edit", "interrupt", "resume", "mcp", "capabilities"] {
+    for name in
+        ["reply", "turn", "approval", "edit", "interrupt", "resume", "mcp", "capabilities", "limit", "rate-limits"]
+    {
         for (number, line) in lines(name).iter().enumerate() {
             assert!(serde_json::from_str::<ar_codex::wire::Line>(line).is_ok(), "{name}.jsonl:{}", number + 1);
         }
@@ -187,4 +190,60 @@ fn skills_and_mcp_servers_show_in_the_picker_and_the_status() {
     let input = &turn["params"]["input"];
     assert_eq!((input[0]["type"].as_str(), input[0]["name"].as_str()), (Some("skill"), Some("tidy")));
     assert_eq!(input[1]["type"].as_str(), Some("text"));
+}
+
+fn usage_updates(events: &[Event]) -> Vec<UsageUpdate> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Usage(update) => Some(update.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_probe_reads_the_accounts_windows() {
+    let mut probe = ar_codex::usage::UsageProbe;
+    let mut replies = probe.handshake();
+    let mut events = Vec::new();
+    for line in lines("rate-limits") {
+        let decoded = probe.decode(&line);
+        replies.extend(decoded.replies);
+        events.extend(decoded.events);
+    }
+    let methods: Vec<String> = replies.iter().filter_map(|line| method(line)).collect();
+    assert_eq!(methods, ["initialize", "initialized", "account/rateLimits/read"]);
+    let [update] = usage_updates(&events).try_into().unwrap();
+    assert!(update.complete);
+    assert_eq!(update.plan.as_deref(), Some("team"));
+    let used: Vec<(&str, &str, f64, Option<i64>)> = update
+        .windows
+        .iter()
+        .map(|window| (window.id.as_str(), window.label.as_str(), window.used_percent, window.resets_at))
+        .collect();
+    assert_eq!(
+        used,
+        [("primary", "5-hour", 100.0, Some(1_796_132_308)), ("secondary", "Weekly", 26.0, Some(1_796_135_555))]
+    );
+    // Ordinary usage isn't allowed and there are no credits: limited until the full window resets.
+    assert_eq!(update.limited, Some(true));
+    let status = UsageStatus::from_update(ar_agents::AgentKind::Codex, update, 1_796_131_652);
+    assert_eq!(status.limited_until(1_796_131_652), Some(1_796_132_308));
+}
+
+#[test]
+fn a_turn_the_limit_refused_pauses_with_codexs_words() {
+    let (_, events, _) = decode("limit");
+    let updates = usage_updates(&events);
+    let refused = updates.iter().find(|update| update.is_limited()).expect("the limit");
+    assert_eq!(
+        refused.reason.as_deref(),
+        Some("Your workspace is out of credits. Ask your workspace owner to refill in order to continue.")
+    );
+    // Another limit's update (no windows) changes nothing the app shows.
+    assert!(updates.iter().all(|update| update.windows.is_empty() && !update.complete));
+    assert!(
+        matches!(events.last(), Some(Event::TurnFinished { error: Some(error) }) if error.contains("out of credits"))
+    );
 }

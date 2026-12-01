@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use ar_agents::usage::{UsageStatus, UsageUpdate};
 use ar_agents::{Capabilities, ContextKind, Event, McpStatus, Prompt, PromptAnswer, Protocol as _, Source, ToolKind};
 use ar_claude::Claude;
 use ar_claude::wire::Message;
@@ -29,7 +30,8 @@ fn decode(name: &str) -> (Vec<Event>, Vec<String>) {
 
 #[test]
 fn every_recorded_line_is_a_message() {
-    for name in ["reply", "tool", "error", "thinking", "subagent", "compact", "mcp-edit", "question"] {
+    for name in ["reply", "tool", "error", "thinking", "subagent", "compact", "mcp-edit", "question", "usage", "limit"]
+    {
         for (number, line) in lines(name).iter().enumerate() {
             let parsed = serde_json::from_str::<Message>(line);
             assert!(parsed.is_ok(), "{name}.jsonl:{}: {}", number + 1, parsed.unwrap_err());
@@ -234,4 +236,76 @@ fn a_question_is_asked_and_answered_the_way_claude_code_takes_it() {
         _ => None,
     });
     assert!(result.is_some_and(|output| output.contains(&answered)), "{result:?}");
+}
+
+/// The usage updates among `events`.
+fn usage_updates(events: &[Event]) -> Vec<UsageUpdate> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Usage(update) => Some(update.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_turn_reports_the_plans_windows() {
+    let (events, _) = decode("reply");
+    let update = usage_updates(&events).pop().expect("a rate_limit_event");
+    assert!(!update.complete);
+    assert_eq!(update.limited, Some(false));
+    let used: Vec<(&str, &str, String)> = update
+        .windows
+        .iter()
+        .map(|window| (window.id.as_str(), window.label.as_str(), format!("{:.0}", window.used_percent)))
+        .collect();
+    assert_eq!(used, [("five_hour", "5-hour", "41".to_owned()), ("seven_day", "Weekly", "29".to_owned())]);
+    assert_eq!(update.windows[0].resets_at, Some(1_796_127_000));
+}
+
+#[test]
+fn get_usage_answers_every_window_and_the_credits() {
+    let mut probe = ar_claude::usage::UsageProbe;
+    let handshake = probe.handshake();
+    assert!(handshake[0].contains(r#""subtype":"get_usage""#) && handshake[0].contains(r#""skip_behaviors":true"#));
+    let events: Vec<Event> = lines("usage").iter().flat_map(|line| probe.decode(line).events).collect();
+    let [update] = usage_updates(&events).try_into().unwrap();
+    assert!(update.complete);
+    assert_eq!(update.plan.as_deref(), Some("team"));
+    let used: Vec<(&str, &str, f64)> =
+        update.windows.iter().map(|window| (window.id.as_str(), window.label.as_str(), window.used_percent)).collect();
+    assert_eq!(
+        used,
+        [("five_hour", "5-hour", 34.0), ("seven_day", "Weekly", 45.0), ("model:Fable", "Weekly Fable", 22.0)]
+    );
+    // 2026-12-01T17:20:00.018610+00:00
+    assert_eq!(update.windows[0].resets_at, Some(1_796_145_600));
+    let credits = update.credits.unwrap();
+    assert!(credits.enabled);
+    assert_eq!((credits.used, credits.limit, credits.currency.as_deref()), (Some(10.97), Some(20.0), Some("USD")));
+    assert_eq!(update.limited, Some(false));
+}
+
+#[test]
+fn a_turn_the_limit_refused_says_until_when() {
+    let (events, _) = decode("limit");
+    let updates = usage_updates(&events);
+    let refused = updates.iter().find(|update| update.reason.is_some()).expect("the API error's update");
+    assert_eq!(refused.limited, Some(true));
+    assert_eq!(refused.limited_until, Some(1_796_144_400));
+    assert_eq!(refused.reason.as_deref(), Some("You've hit your session limit · resets 4:20pm"));
+    // The turn still ends with the error, after the limit is known.
+    let at = |pred: &dyn Fn(&Event) -> bool| events.iter().position(pred).unwrap();
+    assert!(
+        at(&|e| matches!(e, Event::Usage(u) if u.reason.is_some()))
+            < at(&|e| matches!(e, Event::TurnFinished { error: Some(_) }))
+    );
+    let mut status = UsageStatus::new(ar_agents::AgentKind::Claude);
+    for update in updates {
+        status.apply(update, 1_796_130_000);
+    }
+    assert!(status.is_limited(1_796_130_000));
+    assert_eq!(status.limited_until(1_796_130_000), Some(1_796_144_400));
+    assert_eq!(status.used_percent(1_796_130_000), Some(100.0));
 }

@@ -18,8 +18,88 @@ pub enum Message {
     Result(TurnResult),
     ControlRequest(ControlRequest),
     ControlResponse(ControlResponse),
+    RateLimitEvent(RateLimitEvent),
     #[serde(other)]
     Other,
+}
+
+/// The plan's rate limits changed, as the API's answers said.
+#[derive(Debug, Deserialize)]
+pub struct RateLimitEvent {
+    pub rate_limit_info: RateLimitInfo,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitInfo {
+    /// `allowed`, `allowed_warning`, or `rejected` while requests are refused.
+    #[serde(default)]
+    pub status: String,
+    /// When the window that limits now resets, in Unix seconds.
+    pub resets_at: Option<i64>,
+    pub rate_limit_type: Option<String>,
+    /// Each window, by name (`five_hour`, `seven_day`).
+    #[serde(default)]
+    pub unified_windows: std::collections::BTreeMap<String, UnifiedWindow>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedWindow {
+    /// The share used, as a fraction: 1 is all of it.
+    pub utilization: f64,
+    pub resets_at: Option<i64>,
+}
+
+/// The answer to `get_usage`: the plan's rate limits, as claude.ai counts them.
+#[derive(Debug, Default, Deserialize)]
+pub struct Usage {
+    pub subscription_type: Option<String>,
+    #[serde(default)]
+    pub rate_limits_available: bool,
+    pub rate_limits: Option<RateLimits>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RateLimits {
+    pub five_hour: Option<UsageWindow>,
+    pub seven_day: Option<UsageWindow>,
+    pub seven_day_opus: Option<UsageWindow>,
+    pub seven_day_sonnet: Option<UsageWindow>,
+    pub seven_day_oauth_apps: Option<UsageWindow>,
+    /// Weekly windows of single models.
+    #[serde(default)]
+    pub model_scoped: Vec<ModelWindow>,
+    pub extra_usage: Option<ExtraUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UsageWindow {
+    /// Percent used, 0 to 100.
+    pub utilization: Option<f64>,
+    /// ISO 8601.
+    pub resets_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ModelWindow {
+    pub display_name: String,
+    pub utilization: Option<f64>,
+    pub resets_at: Option<String>,
+}
+
+/// Usage credits past the plan's limits, in minor units of `currency`.
+#[derive(Debug, Deserialize)]
+pub struct ExtraUsage {
+    #[serde(default)]
+    pub is_enabled: bool,
+    pub monthly_limit: Option<f64>,
+    pub used_credits: Option<f64>,
+    pub utilization: Option<f64>,
+    pub currency: Option<String>,
+    pub decimal_places: Option<i32>,
+    #[serde(default)]
+    pub spend_limit_reached: bool,
 }
 
 /// A message about the session rather than the conversation; what it holds
@@ -144,6 +224,15 @@ pub struct Turn {
     /// The message's id in the session, which `--resume-session-at` takes.
     #[serde(default)]
     pub uuid: Option<String>,
+    /// The kind of API error the message stands for, such as `usage_limit_reached`.
+    pub api_error: Option<String>,
+    pub api_error_params: Option<ApiErrorParams>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApiErrorParams {
+    /// With `usage_limit_reached`: which limit, and when it resets.
+    pub rate_limit_info: Option<RateLimitInfo>,
 }
 
 #[derive(Debug, Deserialize)]

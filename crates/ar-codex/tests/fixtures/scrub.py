@@ -1,18 +1,25 @@
 """Makes a fixture from a recorded `codex app-server` session: only the server's lines
 the decoder reads, with only the fields it reads, and no personal data.
 
-    scrub.py RECORDED.jsonl FIXTURE.jsonl DEMO_FOLDER
+    scrub.py RECORDED.jsonl FIXTURE.jsonl DEMO_FOLDER [--usage]
 
 RECORDED is an Agent Hub trace (AGENT_HUB_TRACE=1, lines {"to": "<json>"} and
 {"from": "<json>"}) or a recording with objects in place of the strings. Request ids
 are renumbered to the adapter's own order (initialize 1, model/list 2, the thread 3,
-then turns), so a fixture replays through the decoder whatever made it.
+then turns), so a fixture replays through the decoder whatever made it. With
+--usage it keeps only what the usage probe reads: the answers to initialize (1)
+and account/rateLimits/read (2).
 """
 import json, os, re, sys
 
 src, dst, demo = sys.argv[1], sys.argv[2], sys.argv[3]
+usage = "--usage" in sys.argv[4:]
 home = os.path.expanduser("~")
 ORDER = {"initialize": 1, "model/list": 2, "thread/start": 3, "thread/resume": 3, "skills/list": 4, "mcpServerStatus/list": 5}
+# The usage probe's own request, left out of a session's fixture.
+SKIPPED = {"account/rateLimits/read"}
+if usage:
+    ORDER, SKIPPED = {"initialize": 1, "account/rateLimits/read": 2}, set()
 # The MCP servers and skills a fixture keeps: Agent Hub's and the demo project's, Codex's own.
 SERVERS = {"agent-hub", "demo"}
 SKILL_SCOPES = {"repo", "system"}
@@ -31,6 +38,7 @@ def walk(value):
 def pick(value, keys):
     return {key: value[key] for key in keys if isinstance(value, dict) and key in value}
 
+LIMITS = ("limitId", "limitName", "primary", "secondary", "credits", "planType")
 ITEM = ("type", "id", "text", "command", "status", "exitCode", "aggregatedOutput", "changes", "server", "tool",
         "arguments", "result", "error", "query")
 NOTIFIED = {
@@ -47,7 +55,10 @@ NOTIFIED = {
         "modelContextWindow": p.get("tokenUsage", {}).get("modelContextWindow")}},
     "thread/compacted": lambda p: {},
     "mcpServer/startupStatus/updated": lambda p: pick(p, ("name", "status")) if p.get("name") in SERVERS else None,
+    "account/rateLimits/updated": lambda p: {"rateLimits": pick(p.get("rateLimits", {}), LIMITS)},
 }
+if usage:
+    NOTIFIED = {}
 ASKED = {
     "item/commandExecution/requestApproval": ("itemId", "command", "commandActions", "reason", "proposedExecpolicyAmendment"),
     "item/fileChange/requestApproval": ("itemId", "reason"),
@@ -68,6 +79,9 @@ def answer(kind, result):
     if kind == "mcpServerStatus/list":
         return {"data": [{**pick(server, ("name", "runtimeStatus", "authStatus")), "tools": {name: {} for name in server.get("tools", {})}}
                          for server in result.get("data", []) if server.get("name") in SERVERS]}
+    if kind == "account/rateLimits/read":
+        return {**pick(result, ("ordinaryUsageAllowed",)), "rateLimits": pick(result.get("rateLimits", {}), LIMITS),
+                "rateLimitsByLimitId": {key: pick(limits, LIMITS) for key, limits in result.get("rateLimitsByLimitId", {}).items()}}
     return {}
 
 messages = []
@@ -81,13 +95,19 @@ for way, message in messages:
     method = message.get("method")
     if way == "to":
         if "id" in message and method:
+            if method in SKIPPED:
+                continue
             if method in ORDER:
                 ids[message["id"]] = (ORDER[method], method)
+            elif usage:
+                continue
             else:
                 turns += 1
                 ids[message["id"]] = (turns, method)
         continue
     if "id" in message and method:
+        if usage:
+            continue
         if method in ASKED:
             out.append({"jsonrpc": "2.0", "id": message["id"], "method": method, "params": pick(message.get("params", {}), ASKED[method])})
         elif method == "mcpServer/elicitation/request":

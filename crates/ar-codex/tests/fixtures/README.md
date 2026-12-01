@@ -13,6 +13,8 @@ replays them through the adapter.
 | `interrupt.jsonl` | A turn interrupted during a command |
 | `resume.jsonl` | A thread resumed in a new server, asked about its first message |
 | `mcp.jsonl` | A call to a session's own MCP server (`echo_mcp.py`, from the Claude fixtures) |
+| `limit.jsonl` | A turn the plan's limit refused (`codexErrorInfo: usageLimitExceeded`), after an `account/rateLimits/updated` of another limit; cut from a `reply` recording made while the account was limited |
+| `rate-limits.jsonl` | The answers the usage probe reads: `initialize`, then `account/rateLimits/read` (`scrub.py … --usage`, from the same recording) |
 | `capabilities.jsonl` | A thread's skills and MCP servers (`skills/list`, `mcpServerStatus/list`), recorded from the app; only the project's and Codex's own skills and Agent Hub's server are kept |
 
 To record, from a scratch git repository (Codex signed in; it only reads `~/.codex`):
@@ -22,6 +24,7 @@ F=<this folder>
 python3 $F/record.py /tmp/reply.jsonl reply "$PWD"       # likewise approval, edit, interrupt, mcp
 python3 $F/record.py /tmp/resume.jsonl resume "$PWD" <the reply's thread id>
 python3 $F/scrub.py /tmp/reply.jsonl $F/<version>/reply.jsonl "$PWD"   # and so on for each
+python3 $F/scrub.py /tmp/reply.jsonl $F/<version>/rate-limits.jsonl "$PWD" --usage
 ```
 
 An app trace (`$XDG_STATE_HOME/agent-hub/traces/*.jsonl`) scrubs the same way.

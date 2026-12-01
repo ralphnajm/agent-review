@@ -11,6 +11,7 @@ pub mod delivery;
 pub mod policy;
 pub mod supervisor;
 pub mod transcript;
+pub mod usage;
 
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -136,6 +137,13 @@ pub trait Adapter: Send + Sync {
     /// until they have, so call it off the UI thread.
     fn sign_in_mcp(&self, agent: &DetectedAgent, _project: &Path, _name: &str) -> Result<()> {
         anyhow::bail!("{} can't sign in to MCP servers here", agent.kind.name())
+    }
+
+    /// The signed-in account's usage of its plan's limits, read from the
+    /// CLI, whole; `None` when the agent has no such limits (an API key).
+    /// Starts the CLI, so call it off the UI thread.
+    fn usage(&self, _agent: &DetectedAgent) -> Result<Option<usage::UsageUpdate>> {
+        Ok(None)
     }
 
     /// Starts a session with `agent` in `cwd`.
@@ -367,6 +375,9 @@ pub enum Event {
     /// Something a subagent did (its text, tool calls and results), under the
     /// tool call that started it.
     Subagent { tool_call_id: String, event: Box<Event> },
+    /// What the agent said about its plan's usage limits: the windows it
+    /// reported, and whether it refuses work until one resets.
+    Usage(usage::UsageUpdate),
     /// The agent wrote a message the conversation can later be rewound to,
     /// dropping what came after it; `id` names it ([`StartOptions::resume_at`]).
     Checkpoint { id: String },

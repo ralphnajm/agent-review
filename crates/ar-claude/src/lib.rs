@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use base64::Engine as _;
 
 pub mod config;
+pub mod usage;
 pub mod wire;
 
 use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
@@ -139,6 +140,17 @@ impl Adapter for ClaudeAdapter {
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
+    }
+
+    fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<ar_agents::usage::UsageUpdate>> {
+        // Out of any project, so none of its settings or hooks apply.
+        let update = ar_agents::usage::read_usage(
+            agent,
+            Box::new(usage::UsageProbe),
+            &std::env::temp_dir(),
+            std::time::Duration::from_secs(30),
+        )?;
+        Ok(update.filter(|update| !update.windows.is_empty() || update.limited.is_some()))
     }
 
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<ar_agents::Session> {
@@ -345,6 +357,8 @@ impl Protocol for Claude {
                 decoded.events.extend(under(stream.parent_tool_use_id, event));
             }
             Message::Assistant(turn) => {
+                // A turn the plan's limit refused says which limit, and when it resets.
+                decoded.events.extend(usage::from_api_error(&turn).map(Event::Usage));
                 let parent = turn.parent_tool_use_id;
                 let mut events = Vec::new();
                 for block in turn.message.blocks() {
@@ -427,6 +441,9 @@ impl Protocol for Claude {
                         .to_string(),
                 ),
             },
+            Message::RateLimitEvent(event) => {
+                decoded.events.push(Event::Usage(usage::from_rate_limit(&event.rate_limit_info)));
+            }
             Message::Other => {}
         }
         decoded
@@ -875,6 +892,7 @@ fn decode_response(response: wire::Response) -> Option<Event> {
             let set: wire::ModelSet = read(response.response);
             Some(Event::Settings { model: named(set.model), effort: None })
         }
+        usage::USAGE => usage::from_get_usage(read(response.response)).map(Event::Usage),
         CONTEXT => {
             let context: wire::Context = read(response.response);
             Some(Event::ContextUsage(ContextUsage {

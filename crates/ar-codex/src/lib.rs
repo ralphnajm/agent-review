@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 mod config;
+pub mod usage;
 pub mod wire;
 
 use ar_agents::policy::AllowRule;
@@ -143,6 +144,16 @@ impl Adapter for CodexAdapter {
             .and_then(|input| serde_json::from_value(input["changes"].clone()).ok())
             .unwrap_or_default();
         changes.iter().map(edit_of).collect()
+    }
+
+    fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<ar_agents::usage::UsageUpdate>> {
+        let update = ar_agents::usage::read_usage(
+            agent,
+            Box::new(usage::UsageProbe),
+            &std::env::temp_dir(),
+            std::time::Duration::from_secs(30),
+        )?;
+        Ok(update.filter(|update| !update.windows.is_empty() || update.limited.is_some()))
     }
 
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<Session> {
@@ -417,6 +428,10 @@ impl Codex {
             "turn/completed" => {
                 let completed: wire::TurnEvent = serde_json::from_value(params).unwrap_or_default();
                 self.turn = None;
+                // A turn the plan's limit refused: the app pauses the thread until it resets.
+                if let Some(limit) = completed.turn.error.as_ref().and_then(usage::from_turn_error) {
+                    events.push(Event::Usage(limit));
+                }
                 let error = match completed.turn.status.as_str() {
                     "failed" => {
                         Some(completed.turn.error.map_or_else(|| "The turn failed".to_owned(), |error| error.message))
@@ -508,6 +523,10 @@ impl Codex {
                     }),
                 }
                 events.push(Event::Capabilities(self.capabilities()));
+            }
+            "account/rateLimits/updated" => {
+                let updated: wire::RateLimitsUpdated = serde_json::from_value(params).unwrap_or_default();
+                events.push(Event::Usage(usage::from_updated(&updated)));
             }
             "thread/compacted" => {
                 events.push(Event::Compacted(Compaction { manual: false, tokens_before: None, tokens_after: None }));

@@ -13,6 +13,11 @@ personal data removed. `tests/fixtures.rs` decodes them.
 | `compact.jsonl` | A reply, then `/compact` |
 | `mcp-edit.jsonl` | A call to the demo MCP server's tool, then an Edit |
 | `question.jsonl` | An AskUserQuestion, answered with its first option the way Agent Hub answers |
+| `usage.jsonl` | The answer to `get_usage` (with `skip_behaviors`), as the usage probe asks it in a session of its own |
+| `limit.jsonl` | A turn the plan's limit refused: `rate_limit_event` rejected, the API error message (`api_error: usage_limit_reached`) and the error result. Not recorded: a limit can't be reached on demand, so it's written from the stream-json schema in 2.1.332's binary, with the shapes of the recorded `rate_limit_event`s and of `error.jsonl` |
+
+Every session's turns write `rate_limit_event`s too (`reply.jsonl` has one): the
+5-hour and weekly windows as fractions, and the status of the one that limits.
 
 To record a new version, use a Claude Code config of its own, so your own
 skills, plugins and MCP servers stay out, in a demo project at a neutral path:
@@ -30,6 +35,8 @@ python3 $F/record.py /tmp/subagent.jsonl "Use the Agent tool with the general-pu
 python3 $F/record.py /tmp/compact.jsonl "Remember the word kiwi. Reply with just OK." "/compact" -- --model haiku
 python3 $F/record.py /tmp/question.jsonl "Use the AskUserQuestion tool once to ask me which color I prefer, with the options red and blue. Then reply with just the color I picked." -- --model haiku
 python3 $F/record.py /tmp/mcp-edit.jsonl "Call the echo tool of the demo MCP server with the text hi. Then use the Edit tool to change world to there in notes.txt. Then reply with just DONE." -- --model haiku
+# usage.jsonl: initialize, then {"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}};
+# keep only the answer to "usage" (the answer to initialize names the account)
 rm -rf "$CLAUDE_CONFIG_DIR"
 python3 $F/scrub.py /tmp/reply.jsonl $F/<version>/reply.jsonl /tmp/ar-demo   # and so on for each
 ```

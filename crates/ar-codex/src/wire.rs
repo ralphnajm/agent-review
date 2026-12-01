@@ -97,9 +97,77 @@ pub struct Turn {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TurnError {
     #[serde(default)]
     pub message: String,
+    /// What kind of error, such as `usageLimitExceeded`: a name, or an object named by its one key.
+    #[serde(default)]
+    pub codex_error_info: Value,
+}
+
+impl TurnError {
+    /// Whether the plan's usage limit refused the turn.
+    pub fn is_usage_limit(&self) -> bool {
+        match &self.codex_error_info {
+            Value::String(kind) => kind == "usageLimitExceeded",
+            Value::Object(kinds) => kinds.contains_key("usageLimitExceeded"),
+            _ => false,
+        }
+    }
+}
+
+/// The answer to `account/rateLimits/read`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitsRead {
+    /// Whether the plan's own usage is allowed now, credits aside.
+    pub ordinary_usage_allowed: Option<bool>,
+    pub rate_limits: Option<RateLimits>,
+    /// Each limit, such as `codex`, by its id.
+    #[serde(default)]
+    pub rate_limits_by_limit_id: std::collections::BTreeMap<String, RateLimits>,
+}
+
+/// `account/rateLimits/updated`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitsUpdated {
+    #[serde(default)]
+    pub rate_limits: RateLimits,
+}
+
+/// One of the account's limits, with its two windows.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimits {
+    pub limit_id: Option<String>,
+    pub limit_name: Option<String>,
+    pub primary: Option<RateWindow>,
+    pub secondary: Option<RateWindow>,
+    pub credits: Option<CreditsSnapshot>,
+    pub plan_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateWindow {
+    /// 0 to 100.
+    pub used_percent: f64,
+    pub window_duration_mins: Option<u64>,
+    /// Unix seconds.
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditsSnapshot {
+    #[serde(default)]
+    pub has_credits: bool,
+    #[serde(default)]
+    pub unlimited: bool,
+    /// A decimal number, as text.
+    pub balance: Option<String>,
 }
 
 /// `item/started` and `item/completed`.
