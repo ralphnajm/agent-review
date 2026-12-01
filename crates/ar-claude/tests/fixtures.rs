@@ -47,7 +47,9 @@ fn a_reply_streams_its_text_and_reports_the_session() {
     });
     assert!(models.is_some_and(|models| models.iter().any(|m| m.id == "opus" && !m.efforts.is_empty())));
     assert!(events.iter().any(|e| matches!(e, Event::Settings { model: Some(_), .. })));
-    assert!(events.iter().any(|e| matches!(e, Event::Started { id, model: Some(_) } if !id.is_empty())));
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Started { id, model: Some(_), folder: Some(_) } if !id.is_empty()))
+    );
     let text: String = events
         .iter()
         .filter_map(|e| match e {

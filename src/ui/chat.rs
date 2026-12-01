@@ -38,7 +38,7 @@ use ar_agents::{
     Session, StartOptions, StepStatus, ToolKind,
 };
 use ar_orbs::{OrbSize, OrbState};
-use ar_store::threads::{ThreadMeta, ThreadState, title_from};
+use ar_store::threads::{ThreadMeta, ThreadState, title_from, worktree_name};
 use ar_tools::mcp;
 
 /// The width of the conversation and the message box.
@@ -113,6 +113,8 @@ pub struct ChatView {
     stopping: bool,
     /// Whether the thread is marked done; a new message reopens it.
     done: bool,
+    /// Whether a new thread starts in a new git worktree, which its agent makes.
+    in_worktree: bool,
     /// The first item changed since the thread was last saved.
     unsaved_from: Option<usize>,
     scratch: PathBuf,
@@ -180,6 +182,7 @@ impl ChatView {
             plan_folded: false,
             stopping: false,
             done: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Done),
+            in_worktree: false,
             unsaved_from: None,
             scratch: thread.scratch,
             attachments: Vec::new(),
@@ -294,6 +297,18 @@ impl ChatView {
     }
 
     /// Follows the thread to the workspace `folder`.
+    /// Moves the thread to `folder`, where its session says it works, if it's
+    /// not there yet.
+    fn follow_folder(&self, folder: &Path, cx: &mut Context<Self>) {
+        let same =
+            |a: &Path, b: &Path| a == b || a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
+        if same(folder, self.folder.read(cx).path()) {
+            return;
+        }
+        let project = same(folder, &self.cwd);
+        cx.emit(MoveWorkspace((!project).then(|| folder.to_path_buf())));
+    }
+
     pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.set_folder(folder.clone(), cx));
         self.folder = folder;
@@ -343,7 +358,7 @@ impl ChatView {
         let text = self.input.read(cx).value().trim().to_owned();
         // A new message reopens a thread marked done.
         self.done = false;
-        if self.session.is_none() && !self.start_session(cx) {
+        if self.session.is_none() && !self.start_session(&text, cx) {
             return;
         }
         let Some(session) = &self.session else { return };
@@ -362,7 +377,9 @@ impl ChatView {
 
     /// Starts the session with the thread's agent, continuing the thread's
     /// earlier session if it has one; reports why it couldn't.
-    fn start_session(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Starts the thread's session, or resumes it; `message` is the one it
+    /// starts with.
+    fn start_session(&mut self, message: &str, cx: &mut Context<Self>) -> bool {
         let Some(agent) = self.agents.get(self.active) else { return false };
         // The app's tools for the agent: the workspace, its changes, and showing files.
         let tools = std::env::current_exe().ok().map(|program| {
@@ -379,6 +396,8 @@ impl ChatView {
             allowed_tools: mcp::TOOLS.iter().map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME)).collect(),
             system_prompt: Some(mcp::session_prompt(&self.folder.read(cx).info, &self.scratch)),
             extra_dirs: vec![self.scratch.clone()],
+            worktree: (self.in_worktree && self.transcript.session_id.is_none())
+                .then(|| worktree_name(&self.id, message)),
         };
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Review can't run {} yet", agent.kind.name()));
@@ -395,6 +414,10 @@ impl ChatView {
                             // The agent answers about its context once it's ready, and after each turn.
                             if let Event::WorkspaceChanged { folder } = &event {
                                 cx.emit(MoveWorkspace(folder.clone()));
+                            }
+                            // A session started in a worktree, or resumed in one, works there.
+                            if let Event::Started { folder: Some(folder), .. } = &event {
+                                this.follow_folder(folder, cx);
                             }
                             // The agent's process ended; the next message resumes its session.
                             let exited = matches!(event, Event::Exited { .. });
@@ -876,15 +899,37 @@ impl ChatView {
                     .child(remove)
             }));
 
+        // Before its first message, a thread can start in a worktree of its own.
+        let can_branch = self.transcript.items.is_empty()
+            && self.transcript.session_id.is_none()
+            && self.agent_kind().and_then(agents::adapter).is_some_and(ar_agents::Adapter::worktrees);
+        let worktree = can_branch.then(|| {
+            Button::new("worktree")
+                .icon(icon(IconName::GitBranch, IconSize::Md))
+                .label("Worktree")
+                .ghost()
+                .rounded_full()
+                .selected(self.in_worktree)
+                .tooltip(if self.in_worktree { "Works in a new worktree" } else { "Work in a new worktree" })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.in_worktree = !this.in_worktree;
+                    cx.notify();
+                }))
+        });
         let toolbar = h_flex()
             .justify_between()
             .child(
-                Button::new("attach")
-                    .icon(icon(IconName::Plus, IconSize::Lg))
-                    .ghost()
-                    .rounded_full()
-                    .tooltip("Attach files")
-                    .on_click(cx.listener(|_, _, _, cx| Self::pick_files(cx))),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("attach")
+                            .icon(icon(IconName::Plus, IconSize::Lg))
+                            .ghost()
+                            .rounded_full()
+                            .tooltip("Attach files")
+                            .on_click(cx.listener(|_, _, _, cx| Self::pick_files(cx))),
+                    )
+                    .children(worktree),
             )
             .child(h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
                 // While the agent works, the send button stops it.

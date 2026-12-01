@@ -94,6 +94,12 @@ pub trait Adapter: Send + Sync {
         None
     }
 
+    /// Whether the agent can start a session in a new git worktree of its
+    /// own ([`StartOptions::worktree`]).
+    fn worktrees(&self) -> bool {
+        false
+    }
+
     /// Starts a session with `agent` in `cwd`.
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> Result<Session> {
         Session::start(agent, self.protocol(), cwd, options)
@@ -273,8 +279,10 @@ pub enum StepStatus {
 /// What happened in a session, in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// The agent is ready; `id` resumes the conversation later.
-    Started { id: String, model: Option<String> },
+    /// The agent is ready; `id` resumes the conversation later. `folder` is
+    /// where it works, when it says: another than it was started in when it
+    /// made a worktree for the session, or went back to the one it made.
+    Started { id: String, model: Option<String>, folder: Option<PathBuf> },
     /// The agent began a new block of reply text.
     TextStarted,
     /// More of the current block of reply text.
@@ -356,6 +364,10 @@ pub struct StartOptions {
     /// Folders outside the working folder the agent may use too, such as the
     /// thread's scratch pad.
     pub extra_dirs: Vec<PathBuf>,
+    /// Start a new session in a new git worktree of this name, which the
+    /// agent makes (where its adapter [`Adapter::worktrees`]). A resumed
+    /// session goes back to its own worktree by itself.
+    pub worktree: Option<String>,
 }
 
 /// A conversation with an agent running in `cwd`. Ends the agent's process when dropped.

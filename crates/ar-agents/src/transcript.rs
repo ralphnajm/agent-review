@@ -115,7 +115,7 @@ impl Transcript {
     /// Records `event`; returns the index of the first item it changed, if any.
     pub fn apply(&mut self, event: Event) -> Option<usize> {
         match event {
-            Event::Started { id, model } => {
+            Event::Started { id, model, .. } => {
                 self.session_id = Some(id);
                 self.model = model;
                 None
@@ -412,7 +412,7 @@ mod tests {
             efforts: vec![],
         };
         chat.apply(Event::Models(vec![opus.clone()]));
-        chat.apply(Event::Started { id: "s".into(), model: Some("claude-opus-5-5".into()) });
+        chat.apply(Event::Started { id: "s".into(), model: Some("claude-opus-5-5".into()), folder: None });
         assert_eq!(chat.current_model(), Some(&opus));
         chat.apply(Event::Settings { model: None, effort: Some("high".into()) });
         assert_eq!((chat.model.as_deref(), chat.effort.as_deref()), (Some("claude-opus-5-5"), Some("high")));

@@ -29,6 +29,8 @@ pub struct System {
     #[serde(default)]
     pub session_id: String,
     pub model: Option<String>,
+    /// The folder the session works in.
+    pub cwd: Option<String>,
 }
 
 /// A piece of a message as the model streams it.

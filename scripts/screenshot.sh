@@ -13,6 +13,9 @@
 #   TOOLBOX=name    run the app inside this toolbox (its build dependencies)
 #   BIN=path        the app to run (default target/debug/agent-review)
 #
+# AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
+# reach the app, in a toolbox too.
+#
 # Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
 # ImageMagick's import.
 set -euo pipefail
@@ -58,8 +61,11 @@ auth=$(ls -t "${XDG_RUNTIME_DIR:-/tmp}"/.mutter-Xwaylandauth.* | head -1)
 x() { env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" "$@"; }
 
 # The app, on that display only.
+forwarded=()
+while IFS= read -r variable; do forwarded+=("$variable=${!variable}"); done \
+    < <(compgen -e | grep -E '^(AGENT_REVIEW_|AR_TEST_)' || true)
 launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSION_BUS_ADDRESS="$bus_address"
-    XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" "$bin" "$@")
+    XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" "${forwarded[@]}" "$bin" "$@")
 [ -n "${TOOLBOX:-}" ] && launch=(toolbox run -c "$TOOLBOX" "${launch[@]}")
 before=$(pgrep -x agent-review | sort || true)
 "${launch[@]}" > "$out/$name.log" 2>&1 &

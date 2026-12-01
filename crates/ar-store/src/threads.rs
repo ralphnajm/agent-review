@@ -162,6 +162,30 @@ pub fn new_thread_id(now_millis: u128) -> String {
     format!("{now_millis:x}-{:x}-{count:x}", std::process::id())
 }
 
+/// A name for the git worktree of the thread `id`, from its first message:
+/// a few of its words and a part of the id, so it reads well as a folder and
+/// a branch and doesn't clash with another thread's.
+pub fn worktree_name(id: &str, message: &str) -> String {
+    const MAX: usize = 32;
+    let mut name = String::new();
+    for word in message.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()) {
+        if name.len() + word.len() + 1 > MAX {
+            break;
+        }
+        if !name.is_empty() {
+            name.push('-');
+        }
+        name.push_str(&word.to_ascii_lowercase());
+    }
+    if name.is_empty() {
+        name.push_str("thread");
+    }
+    // The end of the id's time part changes with every thread.
+    let time = id.split('-').next().unwrap_or(id);
+    let tail = &time[time.len().saturating_sub(6)..];
+    format!("{name}-{tail}")
+}
+
 /// A thread's title from its first message: the first line, cut at a word
 /// within 60 characters.
 pub fn title_from(message: &str) -> String {
@@ -383,6 +407,15 @@ fn write_log(path: &Path, meta: Option<&ThreadMeta>, items: &[Item]) -> std::io:
 mod tests {
     use super::*;
     use ar_agents::transcript::{Tool, ToolStatus};
+
+    #[test]
+    fn worktree_names_are_short_safe_and_distinct() {
+        let id = "18d3f2a9b1c-1f-0";
+        assert_eq!(worktree_name(id, "Fix the login page's error (again)!"), "fix-the-login-page-s-error-again-2a9b1c");
+        assert_eq!(worktree_name(id, "日本 ✨"), "thread-2a9b1c");
+        let long = worktree_name(id, "Refactor the whole settings storage layer into versioned files");
+        assert_eq!(long, "refactor-the-whole-settings-2a9b1c");
+    }
 
     fn meta(id: &str, updated: i64) -> ThreadMeta {
         ThreadMeta {

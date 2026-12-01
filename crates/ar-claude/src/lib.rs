@@ -35,6 +35,10 @@ impl Adapter for ClaudeAdapter {
         AgentKind::Claude
     }
 
+    fn worktrees(&self) -> bool {
+        true
+    }
+
     fn protocol(&self) -> Box<dyn Protocol> {
         Box::new(Claude::default())
     }
@@ -125,6 +129,11 @@ impl Protocol for Claude {
         for dir in &options.extra_dirs {
             args.extend([OsString::from("--add-dir"), dir.clone().into_os_string()]);
         }
+        // Claude Code makes .claude/worktrees/<name> on a branch worktree-<name>; a
+        // resumed session goes back into its worktree by itself.
+        if let (Some(name), None) = (&options.worktree, &options.resume) {
+            args.extend([OsString::from("--worktree"), OsString::from(name)]);
+        }
         // Added to the user's own MCP servers, which stay.
         if !options.mcp_servers.is_empty() {
             let servers: serde_json::Map<String, Value> = options.mcp_servers.iter().cloned().collect();
@@ -193,7 +202,11 @@ impl Protocol for Claude {
         let mut decoded = Decoded::default();
         match message {
             Message::System(system) if system.subtype == "init" => {
-                decoded.events.push(Event::Started { id: system.session_id, model: system.model });
+                decoded.events.push(Event::Started {
+                    id: system.session_id,
+                    model: system.model,
+                    folder: system.cwd.map(PathBuf::from),
+                });
             }
             // Messages of subagents carry the tool call that started them; the chat shows the top level.
             Message::StreamEvent(stream) if stream.parent_tool_use_id.is_none() => match stream.event {
@@ -632,6 +645,7 @@ mod tests {
             allowed_tools: vec!["mcp__tools__a".into(), "mcp__tools__b".into()],
             system_prompt: Some("You're in Agent Review.".into()),
             extra_dirs: vec![PathBuf::from("/scratch/t1")],
+            worktree: None,
         });
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
@@ -749,10 +763,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_session_can_start_in_a_worktree_and_a_resumed_one_goes_back() {
+        let args = |options: &StartOptions| -> Vec<String> {
+            Claude::default().args(options).iter().map(|arg| arg.to_string_lossy().into_owned()).collect()
+        };
+        let new = StartOptions { worktree: Some("fix-login".into()), ..StartOptions::default() };
+        assert!(args(&new).windows(2).any(|pair| pair == ["--worktree", "fix-login"]));
+        let resumed = StartOptions { resume: Some("abc".into()), ..new };
+        assert!(!args(&resumed).iter().any(|arg| arg == "--worktree"));
+    }
+
+    #[test]
     fn starts_with_the_session_id_and_model() {
-        let decoded =
-            decode(&json!({"type": "system", "subtype": "init", "session_id": "abc", "model": "claude-opus-5-5"}));
-        assert_eq!(decoded.events, [Event::Started { id: "abc".into(), model: Some("claude-opus-5-5".into()) }]);
+        let decoded = decode(
+            &json!({"type": "system", "subtype": "init", "session_id": "abc", "model": "claude-opus-5-5", "cwd": "/repo/.claude/worktrees/w"}),
+        );
+        assert_eq!(
+            decoded.events,
+            [Event::Started {
+                id: "abc".into(),
+                model: Some("claude-opus-5-5".into()),
+                folder: Some(PathBuf::from("/repo/.claude/worktrees/w")),
+            }]
+        );
     }
 
     #[test]
