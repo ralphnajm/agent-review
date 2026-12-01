@@ -323,6 +323,11 @@ impl Settings {
     }
 
     /// What new threads with `kind` start with.
+    /// Whether the user has `kind` on.
+    pub fn agent_enabled(&self, kind: AgentKind) -> bool {
+        self.agents.contains(&kind)
+    }
+
     pub fn agent_defaults(&self, kind: AgentKind) -> AgentDefaults {
         self.agent_defaults.get(&kind).cloned().unwrap_or_default()
     }

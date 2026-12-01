@@ -296,6 +296,17 @@ impl ThreadRunner {
         self.active
     }
 
+    /// Offers `agents` instead, while the thread hasn't started: its choice stays if it's still there.
+    pub fn set_agents_if_new(&mut self, agents: Vec<DetectedAgent>, cx: &mut Context<Self>) {
+        if !self.transcript.items.is_empty() || self.session.is_some() {
+            return;
+        }
+        let kind = self.agent_kind();
+        self.active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
+        self.agents = agents;
+        cx.notify();
+    }
+
     pub fn agent_kind(&self) -> Option<AgentKind> {
         self.agents.get(self.active).map(|agent| agent.kind)
     }
@@ -940,6 +951,13 @@ impl ThreadRunner {
     /// starts with. Reports why it couldn't.
     fn start_session(&mut self, message: &str, cx: &mut Context<Self>) -> bool {
         let Some(agent) = self.agents.get(self.active).cloned() else { return false };
+        // An agent the user turned off doesn't start: what's for it waits.
+        if !settings::store::global().read(|settings| settings.agent_enabled(agent.kind)) {
+            let changed =
+                self.push_error(format!("{} is disabled. Enable it in Settings > Agents.", agent.kind.name()));
+            self.changed(changed, cx);
+            return false;
+        }
         // A bot's sessions get the bot's tools, and start knowing who it is.
         let role = if self.bot.is_some() { ToolRole::Bot } else { ToolRole::Agent };
         let bot_prompt = self.bot.as_ref().and_then(BotLink::prompt);

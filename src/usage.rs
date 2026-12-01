@@ -119,6 +119,16 @@ impl UsageBook {
         .detach();
     }
 
+    /// Keeps the usage of `agents` only: the ones the user has on.
+    pub fn set_agents(&mut self, agents: Vec<DetectedAgent>, cx: &mut Context<Self>) {
+        let added = agents.iter().any(|agent| !self.agents.iter().any(|known| known.kind == agent.kind));
+        self.agents = agents;
+        if added {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
     /// Reads every agent's usage again, in the background (the user asked).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.read(true, cx);

@@ -592,8 +592,16 @@ impl WorkspaceView {
     ) -> Entity<ThreadRunner> {
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
         let folder = self.folder(workspace.as_deref().unwrap_or(project), cx);
+        // A thread on an agent the user turned off stays on it, readable; it takes no messages.
+        let mut agents = self.agents.clone();
+        if let Some(kind) = init.meta.as_ref().map(|meta| meta.agent)
+            && !agents.iter().any(|agent| agent.kind == kind)
+            && let Some(agent) = self.detected.iter().find(|agent| agent.kind == kind)
+        {
+            agents.push(agent.clone());
+        }
         let app = SharedContext {
-            agents: self.agents.clone(),
+            agents,
             catalog: self.catalog.clone(),
             app_socket: self.app_socket.as_ref().map(|(path, _)| path.clone()),
             store: self.store.clone(),
@@ -839,6 +847,7 @@ impl WorkspaceView {
 
     /// Follows the settings that change how the workspace works.
     fn settings_changed(&mut self, change: &Change, cx: &mut Context<Self>) {
+        self.follow_enabled_agents(cx);
         let Change::Setting(id) = change else { return };
         if !(id.starts_with("agent_defaults.") && id.rsplit('.').next() == Some("path")) {
             return;
@@ -872,6 +881,36 @@ impl WorkspaceView {
             });
         })
         .detach();
+    }
+
+    /// Follows the agents the user has on: those turned off leave the
+    /// pickers, new threads and the usage reads; those turned on are asked
+    /// what they offer.
+    fn follow_enabled_agents(&mut self, cx: &mut Context<Self>) {
+        let enabled_now = enabled(&self.detected, &app_settings::store().settings());
+        let kinds = |agents: &[DetectedAgent]| agents.iter().map(|agent| agent.kind).collect::<Vec<_>>();
+        if kinds(&enabled_now) == kinds(&self.agents) {
+            return;
+        }
+        let added: Vec<DetectedAgent> = enabled_now
+            .iter()
+            .filter(|agent| !self.agents.iter().any(|known| known.kind == agent.kind))
+            .cloned()
+            .collect();
+        self.agents = enabled_now;
+        if let Some(book) = UsageBook::global(cx) {
+            let agents = self.agents.clone();
+            book.update(cx, |book, cx| book.set_agents(agents, cx));
+        }
+        // Threads not started yet offer only the agents on.
+        for runner in self.runners.values() {
+            let agents = self.agents.clone();
+            runner.update(cx, |runner, cx| runner.set_agents_if_new(agents, cx));
+        }
+        for agent in added {
+            self.ask_models_of(agent, cx);
+        }
+        cx.notify();
     }
 
     /// Opens the settings of `project` in place of its thread, or closes them.

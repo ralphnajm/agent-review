@@ -132,6 +132,9 @@ pub enum Kind {
     },
     /// A value the app works out, such as a version.
     Info,
+    /// Whether the agent is on: in the enabled agents' list, which the app
+    /// changes as a whole, so it's no field of its own.
+    AgentSwitch(AgentKind),
 }
 
 /// A setting.
@@ -174,7 +177,7 @@ impl Def {
 
     /// Whether the settings file keeps it, rather than the app working it out.
     pub fn stored(&self) -> bool {
-        !matches!(self.kind, Kind::Action { .. } | Kind::Info) && !self.fixed_shortcut()
+        !matches!(self.kind, Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_)) && !self.fixed_shortcut()
     }
 
     fn fixed_shortcut(&self) -> bool {
@@ -387,6 +390,8 @@ fn build() -> Vec<Def> {
         );
         defs.extend(
             [
+                Def::new(format!("agents.{key}.enabled"), Agents, "Enabled", Kind::AgentSwitch(kind))
+                    .describe(format!("Use {name} in Agent Hub")),
                 Def::new(id("path"), Agents, "Command", Kind::Path { placeholder: "Found on PATH" })
                     .describe(format!("The {name} CLI the app runs")),
                 Def::new(format!("agents.{key}.version"), Agents, "Version", Kind::Info),
@@ -539,6 +544,16 @@ mod tests {
         }
         for refused in ["a", "enter", "backspace", "shift-a", "escape", "f", "-", ""] {
             assert!(!pickable_keys(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn each_agent_has_a_switch_the_app_keeps_as_the_enabled_list() {
+        for kind in AgentKind::ALL {
+            let key = serde_json::to_value(kind).unwrap();
+            let switch = def(&format!("agents.{}.enabled", key.as_str().unwrap())).unwrap();
+            assert_eq!(switch.kind, Kind::AgentSwitch(kind));
+            assert!(!switch.stored(), "the enabled agents are one list, not a field each");
         }
     }
 

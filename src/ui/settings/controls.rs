@@ -2,15 +2,18 @@
 //! on the left, the control and a reset button on the right.
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, IntoElement, Keystroke, ParentElement as _, PathPromptOptions, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
+    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, Textarea};
 use gpui_component::kbd::Kbd;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex,
+};
 use serde_json::Value;
 
 use super::page::{Conflict, Field, SettingsPage, size_label};
@@ -265,6 +268,38 @@ impl SettingsPage {
                 .text_color(theme.muted_foreground)
                 .child(SharedString::from(self.info(&def.id, cx).unwrap_or_default()))
                 .into_any_element(),
+            Kind::AgentSwitch(kind) => {
+                let kind = *kind;
+                let (on, enabled) = store().read(|settings| (settings.agent_enabled(kind), settings.agents.len()));
+                let installed = self.detected.iter().any(|agent| agent.kind == kind);
+                // The last agent on stays on: the app needs one.
+                let last = on && enabled <= 1;
+                let switch = Switch::new(id("agent-switch"))
+                    .checked(on)
+                    .disabled(last || (!on && !installed))
+                    .on_click(move |checked, _, _| {
+                        let checked = *checked;
+                        store().update(|settings| {
+                            if checked && !settings.agents.contains(&kind) {
+                                settings.agents.push(kind);
+                            } else if !checked && settings.agents.len() > 1 {
+                                settings.agents.retain(|agent| *agent != kind);
+                            }
+                        });
+                    });
+                let tip = if last {
+                    Some("At least one agent stays on")
+                } else if !on && !installed {
+                    Some("Install it first")
+                } else {
+                    None
+                };
+                div()
+                    .id(id("agent-switch-wrap"))
+                    .when_some(tip, |this, tip| this.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)))
+                    .child(switch)
+                    .into_any_element()
+            }
         }
     }
 
@@ -470,6 +505,9 @@ impl SettingsPage {
             Kind::List => value.as_array().map(|items| format!("{}", items.len())),
             Kind::Info => self.info(&def.id, cx),
             Kind::Action { .. } => None,
+            Kind::AgentSwitch(kind) => {
+                Some(if store().read(|settings| settings.agent_enabled(*kind)) { "On" } else { "Off" }.to_owned())
+            }
         }
     }
 }

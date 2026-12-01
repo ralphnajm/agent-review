@@ -109,6 +109,29 @@ impl ChatView {
     fn render_readiness(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let agent = self.agents.get(self.active(cx))?;
         let name = agent.kind.name();
+        if !self.agent_enabled(cx) {
+            let theme = cx.theme();
+            return Some(
+                h_flex()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(TOOL_RADIUS))
+                    .border_1()
+                    .border_color(theme.warning)
+                    .text(Text::Sm, cx)
+                    .child(icon(IconName::TriangleAlert, IconSize::Md).text_color(theme.warning))
+                    .child(div().flex_1().child(SharedString::from(format!("{name} is disabled."))))
+                    .child(
+                        Button::new("enable-agent")
+                            .label("Enable it in Settings")
+                            .small()
+                            .outline()
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ui::OpenSettings), cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
         let message = match self.catalog.read(cx).readiness.get(&agent.kind)? {
             Readiness::Ready | Readiness::Unknown(_) => return None,
             Readiness::SignedOut { command } => {
@@ -131,7 +154,8 @@ impl ChatView {
                 .border_color(theme.warning)
                 .text(Text::Sm, cx)
                 .child(icon(IconName::TriangleAlert, IconSize::Md).text_color(theme.warning))
-                .child(SharedString::from(message)),
+                .child(SharedString::from(message))
+                .into_any_element(),
         )
     }
 

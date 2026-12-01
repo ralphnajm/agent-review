@@ -463,7 +463,14 @@ impl ChatView {
 
     fn can_send(&self, cx: &App) -> bool {
         let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
-        !empty && !self.agents.is_empty()
+        !empty && !self.agents.is_empty() && self.agent_enabled(cx)
+    }
+
+    /// Whether the thread's agent is on; one the user turned off keeps its threads readable but takes no messages.
+    pub(super) fn agent_enabled(&self, cx: &App) -> bool {
+        self.agents
+            .get(self.active(cx))
+            .is_none_or(|agent| crate::ui::settings::store().read(|settings| settings.agent_enabled(agent.kind)))
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
