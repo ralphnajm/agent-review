@@ -6,6 +6,7 @@
 //! and its protocol, so adding an agent means adding a protocol, in its own
 //! adapter crate. Nothing here knows a particular agent's protocol.
 
+pub mod delivery;
 pub mod supervisor;
 pub mod transcript;
 

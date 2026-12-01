@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use ar_agents::delivery::Queued;
 use ar_agents::transcript::Item;
 use ar_agents::{AgentKind, PlanStep};
 use ar_repo::hash;
@@ -226,9 +227,17 @@ pub struct ThreadStore {
     dir: PathBuf,
 }
 
-/// The current versions of the index and of thread logs.
+/// The current versions of the index, of thread logs and of their queues.
 const INDEX_VERSION: u64 = 1;
 const LOG_VERSION: u64 = 1;
+const QUEUE_VERSION: u64 = 1;
+
+/// A thread's waiting messages on disk.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct QueueFile {
+    version: u64,
+    items: Vec<Queued>,
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Index {
@@ -330,6 +339,35 @@ impl ThreadStore {
         durable::append_lines(&log, &lines)
     }
 
+    /// The messages waiting to reach the thread's agent, saved by
+    /// [`Self::save_queue`]; none when there's no file or it can't be read.
+    pub fn queue(&self, project: &Path, id: &str) -> Vec<Queued> {
+        durable::read_versioned::<QueueFile>(&self.queue_file(project, id), &[]).or_default().items
+    }
+
+    /// Saves the messages waiting for the thread's agent; with none, removes the file.
+    pub fn save_queue<'a>(
+        &self,
+        project: &Path,
+        id: &str,
+        items: impl IntoIterator<Item = &'a Queued>,
+    ) -> std::io::Result<()> {
+        let path = self.queue_file(project, id);
+        let items: Vec<Queued> = items.into_iter().cloned().collect();
+        if items.is_empty() {
+            return match std::fs::remove_file(&path) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            };
+        }
+        let json = serde_json::to_vec(&QueueFile { version: QUEUE_VERSION, items }).map_err(std::io::Error::other)?;
+        durable::write_atomic(&path, &json)
+    }
+
+    fn queue_file(&self, project: &Path, id: &str) -> PathBuf {
+        self.project_dir(project).join(format!("{}.queue.json", safe_id(id)))
+    }
+
     /// The thread's private folder for notes, drafts and intermediate files.
     pub fn scratch_dir(&self, project: &Path, id: &str) -> PathBuf {
         self.project_dir(project).join(format!("{}.scratch", safe_id(id)))
@@ -415,6 +453,26 @@ mod tests {
         assert_eq!(worktree_name(id, "日本 ✨"), "thread-2a9b1c");
         let long = worktree_name(id, "Refactor the whole settings storage layer into versioned files");
         assert_eq!(long, "refactor-the-whole-settings-2a9b1c");
+    }
+
+    #[test]
+    fn waiting_messages_survive_a_restart() {
+        use ar_agents::delivery::{Delivery, Origin, Step};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path().to_path_buf());
+        let project = Path::new("/p");
+        let message = |id: &str| Queued { id: id.into(), text: id.into(), attachments: vec![], origin: Origin::Worker };
+        let mut delivery = Delivery::default();
+        delivery.deliver(message("a"));
+        delivery.deliver(message("b"));
+        store.save_queue(project, "t1", delivery.pending()).unwrap();
+        // The app restarts: the thread's delivery picks up where it was.
+        let mut restored = Delivery::restore(store.queue(project, "t1"));
+        assert_eq!(restored.release(), [Step::Start, Step::Send(message("b"))]);
+        store.save_queue(project, "t1", restored.pending()).unwrap();
+        assert_eq!(store.queue(project, "t1"), []);
+        assert!(!store.queue_file(project, "t1").exists());
+        assert_eq!(store.queue(project, "other"), []);
     }
 
     fn meta(id: &str, updated: i64) -> ThreadMeta {
