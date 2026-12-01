@@ -137,7 +137,8 @@ fn creator_name(creator: Creator) -> &'static str {
 fn board_state(board: &super::board::Board) -> BoardState {
     BoardState {
         scope: match &board.scope {
-            Scope::Waiting => BoardScope::Waiting,
+            // The board opens on what waits rather than on deleted tasks.
+            Scope::Waiting | Scope::Deleted => BoardScope::Waiting,
             Scope::All => BoardScope::All,
             Scope::Project(project) => BoardScope::Project(project.clone()),
         },
@@ -177,15 +178,13 @@ mod tests {
 
     #[test]
     fn the_board_comes_back_as_it_was() {
-        let mut board = Board {
-            scope: Scope::Project("/work/demo".into()),
-            layout: Layout::List,
-            who: Who::Agents,
-            creator: Creator::Bots,
-            priority: Some(Priority::High),
-            show_cancelled: true,
-            ..Board::default()
-        };
+        let mut board = Board::default();
+        board.scope = Scope::Project("/work/demo".into());
+        board.layout = Layout::List;
+        board.who = Who::Agents;
+        board.creator = Creator::Bots;
+        board.priority = Some(Priority::High);
+        board.show_cancelled = true;
         let saved = board_state(&board);
         let mut again = Board::default();
         apply_board(&mut again, &saved);
