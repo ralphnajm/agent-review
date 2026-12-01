@@ -7,6 +7,8 @@ Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CL
 - `make check`: fmt check, clippy `-D warnings` (pedantic), tests, desktop/AppStream validation. Run before finishing any change.
 - `cargo run -- <project path>`: run in a project.
 - `make dev ARGS=<project path>`: rebuild and restart on every saved change (needs `watchexec`). `make hot ARGS=…` hot-patches changes into the running app instead (needs `dx`, the Dioxus CLI).
+- `make screenshot NAME=<name> ARGS=<project path>`: run the built app on a private headless display (headless mutter, its own session bus, settings and threads under `target/headless/xdg`), save `target/headless/<name>.png` and stop it again. Options in `scripts/screenshot.sh` (`WAIT`, `SIZE`, `TOOLBOX`, `HEADLESS_XDG`).
+- Never show a test or verification instance of the app on the user's screen: run it with `make screenshot` (or another headless display with `DISPLAY` and `WAYLAND_DISPLAY` pointed at it), never in the desktop session. `make dev` and `make hot` are for the user's own testing; don't start them yourself. Stop only the processes you started, never every `agent-review`.
 - If the build dependencies live in a toolbox, run commands through `toolbox run -c <toolbox> …`.
 
 ## Changelog and releases

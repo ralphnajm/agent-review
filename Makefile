@@ -2,6 +2,7 @@
 #
 #   make dev ARGS=path/to/project      run, and rebuild and restart on every saved change (needs watchexec)
 #   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
+#   make screenshot NAME=x ARGS=…      run the built app on a headless display and screenshot it
 #   make check                         format, lint, test, validate data files and release notes
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
 #   sudo make install                  install system-wide into /usr/local
@@ -16,7 +17,7 @@ CARGO    ?= cargo
 BINDIR   := $(DESTDIR)$(PREFIX)/bin
 DATADIR  := $(DESTDIR)$(PREFIX)/share
 
-.PHONY: all build release run dev hot test fmt fmt-check lint validate check-version check install uninstall rpm deb clean
+.PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version check install uninstall rpm deb clean
 
 all: release
 
@@ -39,6 +40,12 @@ dev:
 hot:
 	@command -v dx > /dev/null || { echo "make hot needs the Dioxus CLI: cargo install --locked dioxus-cli"; exit 1; }
 	dx serve --hot-patch --features hot-reload --args "$(ARGS)"
+
+# Run the built app on a private headless display, never the desktop's, screenshot it into
+# target/headless/$(NAME).png and stop it. Build it first; TOOLBOX=name runs it in a toolbox.
+NAME ?= app
+screenshot:
+	scripts/screenshot.sh $(NAME) $(ARGS)
 
 test:
 	$(CARGO) test --workspace --locked

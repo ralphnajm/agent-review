@@ -1,0 +1,78 @@
+#!/bin/bash
+# Runs the app on a private headless display, never the desktop's, and
+# screenshots its window; then stops the app and the display.
+#
+#   scripts/screenshot.sh NAME [ARG...]
+#
+# NAME.png and NAME.log land in $OUT (default target/headless). ARGs go to
+# the app. The app keeps its settings and threads under $OUT/xdg, apart
+# from the user's own; set HEADLESS_XDG to use other ones.
+#
+#   WAIT=8          seconds to wait after the window shows, before the shot
+#   SIZE=1300x900   the virtual monitor
+#   TOOLBOX=name    run the app inside this toolbox (its build dependencies)
+#   BIN=path        the app to run (default target/debug/agent-review)
+#
+# Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
+# ImageMagick's import.
+set -euo pipefail
+
+name=${1:?usage: scripts/screenshot.sh NAME [ARG...]}
+shift
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=${OUT:-$root/target/headless}
+xdg=${HEADLESS_XDG:-$out/xdg}
+bin=${BIN:-$root/target/debug/agent-review}
+mkdir -p "$out" "$xdg/config" "$xdg/data" "$xdg/state"
+run=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-review-headless.XXXXXX")
+socket="$(basename "$run")-wayland"
+
+bus=""
+compositor=""
+app=""
+cleanup() {
+    [ -n "$app" ] && kill $app 2> /dev/null || true
+    [ -n "$compositor" ] && kill "$compositor" 2> /dev/null || true
+    [ -n "$bus" ] && kill "$bus" 2> /dev/null || true
+    [ -n "${KEEP:-}" ] || rm -rf "$run"
+}
+trap cleanup EXIT
+
+# A session bus of its own, so nothing reaches the desktop's.
+bus_address="unix:path=$run/bus"
+bus=$(dbus-daemon --session --address="$bus_address" --fork --print-pid)
+
+# The display: headless mutter with a virtual monitor, and Xwayland in it.
+env -u DISPLAY -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS="$bus_address" \
+    mutter --headless --wayland --wayland-display="$socket" --virtual-monitor "${SIZE:-1300x900}" \
+    > "$run/mutter.log" 2>&1 &
+compositor=$!
+display=""
+for _ in $(seq 50); do
+    display=$(grep -aoE "public X11 display :[0-9]+" "$run/mutter.log" | grep -oE ":[0-9]+" || true)
+    [ -n "$display" ] && break
+    sleep 0.2
+done
+[ -n "$display" ] || { echo "The headless display didn't start:" >&2; cat "$run/mutter.log" >&2; exit 1; }
+auth=$(ls -t "${XDG_RUNTIME_DIR:-/tmp}"/.mutter-Xwaylandauth.* | head -1)
+x() { env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" "$@"; }
+
+# The app, on that display only.
+launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSION_BUS_ADDRESS="$bus_address"
+    XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" "$bin" "$@")
+[ -n "${TOOLBOX:-}" ] && launch=(toolbox run -c "$TOOLBOX" "${launch[@]}")
+before=$(pgrep -x agent-review | sort || true)
+"${launch[@]}" > "$out/$name.log" 2>&1 &
+
+window=""
+for _ in $(seq 100); do
+    window=$(x xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -oE '0x[0-9a-f]+' | head -1 || true)
+    [ -n "$window" ] && break
+    sleep 0.2
+done
+# Only the app this script started is stopped, never another one.
+app=$(comm -13 <(echo "$before") <(pgrep -x agent-review | sort) || true)
+[ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
+sleep "${WAIT:-8}"
+x import -window "$window" "$out/$name.png"
+echo "$out/$name.png"
