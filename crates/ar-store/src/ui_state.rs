@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::durable::{self, Debounced};
 
-const VERSION: u64 = 4;
+const VERSION: u64 = 5;
 
 /// Turns each version of the file into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [durable::Migration; 4] = [
+const MIGRATIONS: [durable::Migration; 5] = [
     |mut value| {
         value["version"] = 1.into();
         value
@@ -38,6 +38,11 @@ const MIGRATIONS: [durable::Migration; 4] = [
             value["board_drafts"]["new_task"] = draft;
         }
         value["version"] = 4.into();
+        value
+    },
+    // Version 5 added the file viewer's layout, chosen by its width until picked.
+    |mut value| {
+        value["version"] = 5.into();
         value
     },
 ];
@@ -337,6 +342,9 @@ pub struct FileViewer {
     pub mode: String,
     /// The row at the top of the view, when scrolled.
     pub top: usize,
+    /// How a diff lays out its two versions, if the user picked: `unified`
+    /// or `split` (side by side); empty for the default, by the view's width.
+    pub layout: String,
 }
 
 /// The Tasks board's choices; its filters are under [`TASKS_BOARD`].

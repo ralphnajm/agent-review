@@ -21,12 +21,17 @@ mod tests {
 
     /// `CircleX` as its file name, `circle-x`.
     fn file_name(name: &str) -> String {
+        // Words and numbers apart, as Lucide names its files: `Columns2` is `columns-2`.
         let mut file = String::new();
-        for (index, c) in name.chars().enumerate() {
-            if c.is_ascii_uppercase() && index > 0 {
+        let mut previous: Option<char> = None;
+        for c in name.chars() {
+            let starts_word =
+                c.is_ascii_uppercase() || (c.is_ascii_digit() && !previous.is_some_and(|p| p.is_ascii_digit()));
+            if starts_word && previous.is_some() {
                 file.push('-');
             }
             file.push(c.to_ascii_lowercase());
+            previous = Some(c);
         }
         file
     }

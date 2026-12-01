@@ -773,6 +773,13 @@ impl ThreadRunner {
         }
     }
 
+    /// A test hook for screenshots (debug builds): a turn running.
+    #[cfg(debug_assertions)]
+    pub fn test_busy(&mut self, cx: &mut Context<Self>) {
+        self.transcript.busy = true;
+        cx.notify();
+    }
+
     /// Pauses the thread as a usage limit would, for screenshots.
     #[cfg(debug_assertions)]
     pub fn test_pause(&mut self, cx: &mut Context<Self>) {

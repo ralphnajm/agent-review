@@ -27,8 +27,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, ImageSource, IntoElement,
-    ParentElement as _, Render, StyleRefinement, Styled as _, Subscription, Task, Window, div, ease_out_quint, px,
+    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, ImageSource,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, Task, Window, div, ease_out_quint, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -36,7 +37,8 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::runner::{ItemsChanged, ThreadRunner};
 use crate::ui::files::{FilesPanel, Folder};
-use crate::ui::sizes::{SizeExt as _, Text};
+use crate::ui::icons::{IconName, icon};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::transcript::Transcript;
 use ar_agents::{Attachment, DetectedAgent, ModelOption};
@@ -76,6 +78,12 @@ pub struct ChatView {
     folder: Entity<Folder>,
     panel: Entity<FilesPanel>,
     show_panel: bool,
+    /// Whether a file shows in the conversation's place, and how many of the
+    /// agent's messages there were when it opened, to tell how many came since.
+    file_open: bool,
+    seen_messages: usize,
+    /// The message box takes the keys again once drawn, after a file closed.
+    refocus_input: bool,
     /// Whether the plan above the message box is folded away.
     plan_folded: bool,
     attachments: Vec<Pending>,
@@ -180,6 +188,11 @@ impl ChatView {
         if std::env::var_os("AR_TEST_PAUSED").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_pause);
         }
+        // And for a turn running, as seen from a file open in the conversation's place.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("AR_TEST_BUSY").is_some() && !empty {
+            runner.update(cx, ThreadRunner::test_busy);
+        }
         // And for what the agent asks: a question and a plan.
         #[cfg(debug_assertions)]
         if std::env::var_os("AR_TEST_PROMPT").is_some() && !empty {
@@ -187,6 +200,18 @@ impl ChatView {
         }
         let (project, reviews) = (cwd.clone(), runner.read(cx).reviews.clone());
         let panel = cx.new(|cx| FilesPanel::new(folder.clone(), project, reviews, cx));
+        subscriptions.push(cx.observe(&panel, |this: &mut Self, panel, cx| {
+            let open = panel.read(cx).has_open();
+            if open != this.file_open {
+                this.file_open = open;
+                if open {
+                    this.seen_messages = this.agent_messages(cx);
+                } else {
+                    this.refocus_input = true;
+                }
+            }
+            cx.notify();
+        }));
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
         let folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
@@ -207,6 +232,9 @@ impl ChatView {
             folder,
             panel,
             show_panel: false,
+            file_open: false,
+            seen_messages: 0,
+            refocus_input: false,
             plan_folded: false,
             attachments: Vec::new(),
             input,
@@ -308,9 +336,60 @@ impl ChatView {
         self.thread(cx).active()
     }
 
-    /// The file viewer's place, while it's shown.
+    /// The file viewer's place, while it or a file is shown.
     pub fn files_place(&self, cx: &App) -> Option<ar_store::ui_state::FileViewer> {
-        self.show_panel.then(|| self.panel.read(cx).place())
+        (self.show_panel || self.file_open).then(|| self.panel.read(cx).place())
+    }
+
+    /// How many messages the agent wrote in the conversation.
+    fn agent_messages(&self, cx: &App) -> usize {
+        self.transcript(cx)
+            .items
+            .iter()
+            .filter(|item| matches!(item, ar_agents::transcript::Item::Agent { .. }))
+            .count()
+    }
+
+    /// What happens in the conversation while a file shows in its place, as
+    /// a pill that goes back to it: the agent working, or its new messages.
+    fn render_chat_pill(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = cx.theme().clone();
+        let busy = self.transcript(cx).busy;
+        let new = self.agent_messages(cx).saturating_sub(self.seen_messages);
+        let (glyph, label) = if busy {
+            (None, "Agent is working".to_owned())
+        } else if new > 0 {
+            let label = if new == 1 { "1 new message".to_owned() } else { format!("{new} new messages") };
+            (Some(IconName::MessageSquare), label)
+        } else {
+            return None;
+        };
+        let panel = self.panel.clone();
+        Some(
+            h_flex()
+                .id("chat-pill")
+                .flex_none()
+                .h_7()
+                .px_2p5()
+                .gap_1p5()
+                .rounded_full()
+                .cursor_pointer()
+                .bg(theme.primary.opacity(0.15))
+                .hover(|style| style.bg(theme.primary.opacity(0.25)))
+                .text_color(theme.primary)
+                .text(Text::Sm, cx)
+                .on_click(move |_, _, cx| panel.update(cx, FilesPanel::close))
+                .map(|pill| match glyph {
+                    Some(glyph) => pill.child(icon(glyph, IconSize::Sm)),
+                    None => pill.child(div().size(px(8.)).rounded_full().bg(theme.primary).with_animation(
+                        "chat-pill-working",
+                        Animation::new(Duration::from_millis(1200)).repeat(),
+                        |dot, delta| dot.opacity(0.35 + 0.65 * (1. - (delta * 2. - 1.).abs())),
+                    )),
+                })
+                .child(SharedString::from(label))
+                .into_any_element(),
+        )
     }
 
     /// Shows the file viewer at `place`.
@@ -461,9 +540,19 @@ impl ChatView {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let body = if self.agents.is_empty() {
+        if std::mem::take(&mut self.refocus_input) {
+            self.input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        // A file opened from the viewer shows in the conversation's place; the
+        // conversation, its scroll and the message being written stay as they are.
+        let pill = if self.file_open { self.render_chat_pill(cx) } else { None };
+        let file =
+            if self.file_open { self.panel.update(cx, |panel, cx| panel.render_file(pill, window, cx)) } else { None };
+        let body = if let Some(file) = file {
+            file
+        } else if self.agents.is_empty() {
             v_flex()
                 .flex_1()
                 .items_center()

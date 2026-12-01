@@ -23,7 +23,8 @@
 #   AR_TEST_CHIPS=1        ... with its @path words as chips
 #   AR_TEST_THREAD=id      the project's thread id opens (debug builds)
 #   AR_TEST_DRAFT=text     the open thread's message box has text in it, saved as its draft (debug builds)
-#   AR_TEST_FILE=path      the open thread's file viewer shows path (debug builds)
+#   AR_TEST_FILE=path      the open thread shows path in the conversation's place (debug builds)
+#   AR_TEST_BUSY=1         ... with a turn running, as the file view's pill tells
 #   AR_TEST_HELD=1         ... with two messages held, as after a stopped turn
 #   AR_TEST_PROMPT=1       ... with a question and a plan the agent asks about
 #   AR_TEST_PAUSED=1       ... paused by its agent's usage limit
