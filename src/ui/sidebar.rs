@@ -19,7 +19,7 @@ use ar_agents::StepStatus;
 use ar_orbs::OrbSize;
 use ar_store::threads::{ThreadMeta, ThreadState, relative_time};
 
-const WIDTH: f32 = 248.;
+pub(super) const WIDTH: f32 = 248.;
 
 impl WorkspaceView {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {

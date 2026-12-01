@@ -1148,35 +1148,59 @@ fn context_breakdown(usage: &ContextUsage, percent: f32, cx: &App) -> impl IntoE
 
 impl ChatView {
     /// The thread's workspace and branch, and the file viewer's toggle.
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The thread's part of the window's top bar: its title, where it works,
+    /// its agent and model, and its actions.
+    pub fn render_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let folder = self.folder.read(cx);
         let info = folder.info.clone();
         let changed = folder.changes.files.len();
         let worktree_of =
             info.worktree_of.as_ref().and_then(|main| main.file_name()).map(|name| name.to_string_lossy().into_owned());
+        let title: SharedString = self.meta(cx).map_or_else(|| "New thread".into(), |meta| meta.title.into());
+        // The agent, or its orb while it works, and the model.
+        let agent = self.agent_kind().map(|kind| {
+            let mark = match self.activity() {
+                Some(activity) => {
+                    orb("header-orb", activity_orb(activity).0, OrbSize::Small).tint(theme.primary).into_any_element()
+                }
+                None => agent_icon(kind).size(IconSize::Md.px()).into_any_element(),
+            };
+            let model =
+                self.current_model(cx).map_or_else(|| SharedString::from(kind.name()), |model| model.name.into());
+            h_flex().flex_none().gap_1p5().child(mark).child(model)
+        });
         h_flex()
-            .h_10()
-            .flex_none()
-            .px_4()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pl_4()
+            .pr_2()
             .gap_3()
             .text(Text::Sm, cx)
             .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(theme.border)
+            .child(
+                div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title),
+            )
             .child(
                 h_flex()
+                    .flex_none()
                     .gap_1p5()
                     .child(icon(IconName::Folder, IconSize::Sm))
-                    .child(div().text_color(theme.foreground).child(SharedString::from(info.name())))
+                    .child(SharedString::from(info.name()))
                     .when_some(worktree_of, |this, main| this.child(SharedString::from(format!("worktree of {main}")))),
             )
             .when_some(info.branch.clone(), |this, branch| {
                 this.child(
-                    h_flex().gap_1p5().child(icon(IconName::GitBranch, IconSize::Sm)).child(SharedString::from(branch)),
+                    h_flex()
+                        .flex_none()
+                        .gap_1p5()
+                        .child(icon(IconName::GitBranch, IconSize::Sm))
+                        .child(SharedString::from(branch)),
                 )
             })
             .child(div().flex_1())
+            .children(agent)
             .when(self.done, |this| {
                 this.child(
                     h_flex()
@@ -1208,6 +1232,7 @@ impl ChatView {
                         cx.notify();
                     })),
             )
+            .into_any_element()
     }
 }
 
@@ -1329,7 +1354,7 @@ impl Render for ChatView {
         };
 
         let panel = self.show_panel.then(|| div().w(px(PANEL_WIDTH)).flex_none().h_full().child(self.panel.clone()));
-        v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(self.render_header(cx)).child(
+        v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
             h_flex()
                 .flex_1()
                 .min_h_0()

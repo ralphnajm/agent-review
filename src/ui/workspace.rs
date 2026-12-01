@@ -9,21 +9,21 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Styled as _, Subscription, Window, div,
+    Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::clock::now_millis;
-use crate::ui::assets::agent_icon;
-use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, ThreadInit, activity_orb};
+use crate::config;
+use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, ThreadInit};
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::orb::orb;
+use crate::ui::sidebar;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::title_bar::{self, TitleBar};
 use ar_agents::{AgentKind, DetectedAgent, Event, ModelOption, Readiness, StartOptions};
-use ar_orbs::OrbSize;
 use ar_store::settings::{self, Settings};
 use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_tools::ipc;
@@ -387,30 +387,15 @@ impl Render for WorkspaceView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let chat = self.active_chat().cloned();
-        let title = chat.as_ref().map_or_else(SharedString::default, |chat| {
-            chat.read(cx).meta(cx).map_or_else(|| "New thread".into(), |meta| meta.title.into())
-        });
-        // The agent of the open thread, or its orb while it works.
-        let agent = chat.as_ref().and_then(|chat| {
-            let chat = chat.read(cx);
-            let kind = chat.agent_kind()?;
-            let mark = match chat.activity() {
-                Some(activity) => {
-                    orb("title-orb", activity_orb(activity).0, OrbSize::Small).tint(theme.primary).into_any_element()
-                }
-                None => agent_icon(kind).size(IconSize::Md.px()).into_any_element(),
-            };
-            Some(h_flex().gap_1p5().text_color(theme.muted_foreground).child(mark).child(kind.name()))
-        });
-        let title_bar = TitleBar::new().child(
-            h_flex()
-                .w_full()
-                .pr_2()
-                .justify_between()
-                .text(Text::Sm, cx)
-                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-                .children(agent),
-        );
+        let header = chat.as_ref().map(|chat| chat.update(cx, |chat, cx| chat.render_header(cx)));
+        let title_bar = TitleBar::new()
+            .child(
+                title_bar::leading(px(sidebar::WIDTH), cx)
+                    .text(Text::Sm, cx)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(config::APP_NAME),
+            )
+            .children(header);
 
         let main = match chat {
             Some(chat) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),

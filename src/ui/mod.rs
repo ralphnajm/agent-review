@@ -13,6 +13,7 @@ mod setup;
 mod sidebar;
 mod sizes;
 mod theme;
+mod title_bar;
 mod workspace;
 
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, KeyBinding, Render, Subscription, Window, WindowBounds,
     WindowOptions, actions, px, size,
 };
-use gpui_component::{Root, TitleBar};
+use gpui_component::Root;
 
 use ar_agents::supervisor;
 
@@ -83,7 +84,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         let options = WindowOptions {
             window_bounds: Some(bounds),
             app_id: Some(config::APP_ID.to_owned()),
-            ..TitleBar::window_options()
+            ..title_bar::window_options()
         };
         let opened = cx.open_window(options, |window, cx| {
             window.set_window_title(config::APP_NAME);

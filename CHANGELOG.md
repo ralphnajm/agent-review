@@ -60,6 +60,10 @@ and Windows.
   the agent's own system prompt.
 - Agent Review opens maximized and remembers its size and whether it's maximized; F11 (Ctrl+Cmd+F on macOS)
   toggles full screen.
+- One title bar across the window, drawn by Agent Review on every platform: the open thread's title, folder, branch,
+  agent and model sit in it, beside the file viewer's toggle, so there's no second bar under it. Drag it to move the
+  window, double-click it to maximize or restore, right-click it for the window menu. On the right: minimize, full
+  screen (or back) and close.
 - The agent sees what you see: each session gets Agent Review's tools to learn the folder and branch it works in,
   list what changed, read a file's diff, and open a file or its diff in your file viewer to point you at something.
   They only read, so the agent uses them without asking.

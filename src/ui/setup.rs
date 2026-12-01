@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::tag::Tag;
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::config;
@@ -20,6 +20,7 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::title_bar::TitleBar;
 use ar_agents::{AgentKind, DetectedAgent};
 use ar_orbs::{OrbSize, OrbState};
 
@@ -329,7 +330,8 @@ impl Render for SetupView {
         let title_bar = TitleBar::new().child(
             h_flex()
                 .w_full()
-                .pr_2()
+                .h_full()
+                .px_3()
                 .justify_between()
                 .text(Text::Sm, cx)
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(config::APP_NAME))
