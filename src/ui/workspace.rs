@@ -295,9 +295,14 @@ impl WorkspaceView {
 
     /// Remembers the projects and the one open.
     fn save_settings(&mut self) {
-        self.settings.projects = self.workspace.projects().to_vec();
-        self.settings.last_project = self.workspace.active().map(Path::to_path_buf);
-        if let Err(err) = self.settings.save() {
+        let (projects, last) = (self.workspace.projects().to_vec(), self.workspace.active().map(Path::to_path_buf));
+        self.settings.projects.clone_from(&projects);
+        self.settings.last_project.clone_from(&last);
+        let saved = Settings::update(|settings| {
+            settings.projects = projects;
+            settings.last_project = last;
+        });
+        if let Err(err) = saved {
             eprintln!("agent-review: could not save the settings: {err}");
         }
     }

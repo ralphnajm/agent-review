@@ -54,6 +54,10 @@ pub struct Settings {
     pub show_sidebar: bool,
     pub sidebar_width: i32,
     pub window: WindowGeometry,
+    /// The main window's size and whether it's maximized; `None` until it
+    /// first changes, when the window opens maximized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_window: Option<WindowGeometry>,
     /// The releases Check for Updates offers; `None` until the user picks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<Channel>,
@@ -72,6 +76,7 @@ impl Default for Settings {
             show_sidebar: true,
             sidebar_width: 320,
             window: WindowGeometry::default(),
+            main_window: None,
             channel: None,
         }
     }
@@ -84,6 +89,14 @@ impl Settings {
 
     pub fn save(&self) -> std::io::Result<()> {
         write_json(&config_dir().join("settings.json"), self)
+    }
+
+    /// Changes the saved settings with `change`, keeping what other parts of
+    /// the app saved since this one loaded them.
+    pub fn update(change: impl FnOnce(&mut Self)) -> std::io::Result<()> {
+        let mut settings = Self::load();
+        change(&mut settings);
+        settings.save()
     }
 
     /// Moves `path` to the top of the recent projects.

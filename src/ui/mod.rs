@@ -16,23 +16,54 @@ mod workspace;
 use std::path::PathBuf;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, IntoElement, Render, Subscription, Window, WindowBounds,
-    WindowOptions, px, size,
+    App, AppContext as _, Bounds, Context, Entity, IntoElement, KeyBinding, Render, Subscription, Window, WindowBounds,
+    WindowOptions, actions, px, size,
 };
 use gpui_component::{Root, TitleBar};
 
 use crate::config;
 use crate::core::agent::DetectedAgent;
-use crate::core::store::{self, Settings};
+use crate::core::store::{self, Settings, WindowGeometry};
+
+actions!(
+    agent_review,
+    [
+        /// Shows the window full screen, or back.
+        ToggleFullScreen
+    ]
+);
 
 /// `project` is the folder the app was opened on, if any.
 pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
         theme::init(Settings::load().theme, store::themes_dir(), cx);
-        let bounds = Bounds::centered(None, size(px(1100.), px(800.)), cx);
+        cx.bind_keys([
+            KeyBinding::new("f11", ToggleFullScreen, None),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        ]);
+        cx.on_action(|_: &ToggleFullScreen, cx| {
+            if let Some(window) = cx.active_window() {
+                let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
+            }
+        });
+        // The window opens maximized, unless the user last left it smaller.
+        let geometry = Settings::load().main_window;
+        let restore = geometry.map_or_else(
+            || size(px(1280.), px(820.)),
+            |geometry| {
+                let side = |value: i32, least: u16| f32::from(u16::try_from(value).unwrap_or(least).max(least));
+                size(px(side(geometry.width, 640)), px(side(geometry.height, 480)))
+            },
+        );
+        let restore = Bounds::centered(None, restore, cx);
+        let bounds = match geometry {
+            Some(geometry) if !geometry.maximized => WindowBounds::Windowed(restore),
+            _ => WindowBounds::Maximized(restore),
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(bounds),
             app_id: Some(config::APP_ID.to_owned()),
             ..TitleBar::window_options()
         };
@@ -60,6 +91,9 @@ struct MainView {
     project: Option<PathBuf>,
     settings: Settings,
     screen: Screen,
+    /// The window's size and state as last saved.
+    geometry: Option<WindowGeometry>,
+    _bounds: Subscription,
 }
 
 impl MainView {
@@ -86,7 +120,28 @@ impl MainView {
             });
             Screen::Setup { view, _subscription: subscription }
         };
-        Self { installed, project, settings, screen }
+        // Remember the window's size and whether it's maximized or full screen.
+        let bounds = cx.observe_window_bounds(window, |this, window, _| this.save_geometry(window));
+        let geometry = settings.main_window;
+        Self { installed, project, settings, screen, geometry, _bounds: bounds }
+    }
+
+    fn save_geometry(&mut self, window: &Window) {
+        let bounds = window.window_bounds();
+        let restore = bounds.get_bounds().size;
+        #[allow(clippy::cast_possible_truncation)]
+        let geometry = WindowGeometry {
+            width: f32::from(restore.width).round() as i32,
+            height: f32::from(restore.height).round() as i32,
+            maximized: !matches!(bounds, WindowBounds::Windowed(_)),
+        };
+        if self.geometry == Some(geometry) {
+            return;
+        }
+        self.geometry = Some(geometry);
+        if let Err(err) = Settings::update(|settings| settings.main_window = Some(geometry)) {
+            eprintln!("agent-review: could not save the window's size: {err}");
+        }
     }
 
     fn finish_setup(&mut self, done: setup::SetupDone, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,7 +151,13 @@ impl MainView {
         for project in done.projects {
             self.settings.add_project(project);
         }
-        if let Err(err) = self.settings.save() {
+        let (agents, projects) = (self.settings.agents.clone(), self.settings.projects.clone());
+        let saved = Settings::update(|settings| {
+            settings.setup_done = true;
+            settings.agents = agents;
+            settings.projects = projects;
+        });
+        if let Err(err) = saved {
             eprintln!("agent-review: could not save the settings: {err}");
         }
         let workspace = Self::workspace(&self.installed, self.settings.clone(), self.project.clone(), window, cx);

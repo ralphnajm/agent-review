@@ -38,6 +38,8 @@ and Windows.
   going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
   thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
   shows which ones are working. Agent Review opens on the project you used last.
+- Agent Review opens maximized and remembers its size and whether it's maximized; F11 (Ctrl+Cmd+F on macOS)
+  toggles full screen.
 - The agent sees what you see: each session gets Agent Review's tools to learn the folder and branch it works in,
   list what changed, read a file's diff, and open a file or its diff in your file viewer to point you at something.
   They only read, so the agent uses them without asking.
