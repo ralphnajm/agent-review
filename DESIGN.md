@@ -104,7 +104,10 @@ never for large fills.
 
 ## Icons
 
-- Lucide, through gpui-component's `IconName` (more from `gpui_kit_assets::IconName`).
+- **One set: Lucide**, every icon drawn alike (24px view box, 2px stroke). Name icons with
+  `ui::icons::IconName` and draw them with `icon(name, IconSize::…)`; an icon gpui-component
+  doesn't bundle is added to `ui/assets.rs`. No hand-drawn SVGs, emoji or text glyphs as icons.
+  A test fails on an icon outside the set, or not drawn like it.
   **Never smaller than 14px.** The scale (`ui::sizes::IconSize`): 14 (`Sm`) beside small text
   and in compact buttons, 16 (`Md`) beside body text, 20 (`Lg`) leading a row, 24 (`Xl`) as a
   screen's mark. Size icons with `.size(IconSize::….px())`; buttons no smaller than `.small()`,

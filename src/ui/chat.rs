@@ -19,16 +19,14 @@ use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::popover::Popover;
 use gpui_component::progress::{Progress, ProgressCircle};
 use gpui_component::text::TextView;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
-};
-use gpui_kit_assets::IconName as Lucide;
+use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::clock::now;
 use crate::ui::assets::agent_icon;
 use crate::ui::beam::beam;
 use crate::ui::files::{FilesPanel, Folder};
+use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
@@ -506,7 +504,7 @@ fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
                                     .border_color(theme.border)
                                     .text(Text::Sm, cx)
                                     .text_color(theme.muted_foreground)
-                                    .child(Icon::new(Lucide::Paperclip).size(IconSize::Sm.px()))
+                                    .child(icon(IconName::Paperclip, IconSize::Sm))
                                     .child(SharedString::from(label.clone()))
                             },
                         )))
@@ -537,7 +535,7 @@ fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
 
 fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> impl IntoElement {
     let theme = cx.theme();
-    let (icon, status, color) = match &tool.status {
+    let (glyph, status, color) = match &tool.status {
         ToolStatus::Asking(_) => (IconName::TriangleAlert, "Asks to run", theme.warning),
         ToolStatus::Running => (IconName::Check, "Running", theme.muted_foreground),
         ToolStatus::Done => (IconName::Check, "Ran", theme.muted_foreground),
@@ -551,7 +549,7 @@ fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
             .tint(theme.primary)
             .into_any_element()
     } else {
-        Icon::new(icon).size(IconSize::Md.px()).text_color(color).into_any_element()
+        icon(glyph, IconSize::Md).text_color(color).into_any_element()
     };
     v_flex()
         .relative()
@@ -653,7 +651,7 @@ impl ChatView {
                 .border_1()
                 .border_color(theme.warning)
                 .text(Text::Sm, cx)
-                .child(Icon::new(IconName::TriangleAlert).size(IconSize::Md.px()).text_color(theme.warning))
+                .child(icon(IconName::TriangleAlert, IconSize::Md).text_color(theme.warning))
                 .child(SharedString::from(message)),
         )
     }
@@ -665,7 +663,7 @@ impl ChatView {
         let attachments =
             h_flex().flex_wrap().gap_2().children(self.attachments.iter().enumerate().map(|(index, pending)| {
                 let remove = Button::new(("remove-attachment", index))
-                    .icon(IconName::Close)
+                    .icon(icon(IconName::X, IconSize::Sm))
                     .ghost()
                     .small()
                     .tooltip("Remove")
@@ -675,10 +673,7 @@ impl ChatView {
                     }));
                 let thumbnail = match &pending.preview {
                     Some(preview) => img(preview.clone()).size_8().rounded_sm().into_any_element(),
-                    None => Icon::new(IconName::File)
-                        .size(IconSize::Md.px())
-                        .text_color(theme.muted_foreground)
-                        .into_any_element(),
+                    None => icon(IconName::File, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
                 };
                 h_flex()
                     .gap_1p5()
@@ -700,7 +695,7 @@ impl ChatView {
             .justify_between()
             .child(
                 Button::new("attach")
-                    .icon(Icon::new(IconName::Plus).size(IconSize::Lg.px()))
+                    .icon(icon(IconName::Plus, IconSize::Lg))
                     .ghost()
                     .rounded_full()
                     .tooltip("Attach files")
@@ -710,7 +705,7 @@ impl ChatView {
             .child(
                 h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
                     Button::new("send")
-                        .icon(Icon::new(IconName::ArrowUp).size(IconSize::Lg.px()))
+                        .icon(icon(IconName::ArrowUp, IconSize::Lg))
                         .primary()
                         .rounded_full()
                         .tooltip("Send")
@@ -758,7 +753,7 @@ impl ChatView {
                 .when_some(effort, |this, effort| {
                     this.child(div().text_color(theme.muted_foreground).child(effort_label(&effort)))
                 })
-                .child(Icon::new(IconName::ChevronDown).size(IconSize::Sm.px()).text_color(theme.muted_foreground)),
+                .child(icon(IconName::ChevronDown, IconSize::Sm).text_color(theme.muted_foreground)),
         );
         let view = cx.entity();
         Some(Popover::new("model-picker").anchor(gpui::Anchor::BottomRight).trigger(trigger).content(
@@ -805,9 +800,7 @@ impl ChatView {
                                     .w_full()
                                     .justify_between()
                                     .child(SharedString::from(option.name.clone()))
-                                    .when(selected, |this| {
-                                        this.child(Icon::new(IconName::Check).size(IconSize::Md.px()))
-                                    }),
+                                    .when(selected, |this| this.child(icon(IconName::Check, IconSize::Md))),
                             )
                             .on_click(move |_, _, cx| view.update(cx, |this, cx| this.set_model(&id, cx)))
                     }),
@@ -928,22 +921,19 @@ impl ChatView {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .child(Icon::new(IconName::Folder).size(IconSize::Sm.px()))
+                    .child(icon(IconName::Folder, IconSize::Sm))
                     .child(div().text_color(theme.foreground).child(SharedString::from(info.name())))
                     .when_some(worktree_of, |this, main| this.child(SharedString::from(format!("worktree of {main}")))),
             )
             .when_some(info.branch.clone(), |this, branch| {
                 this.child(
-                    h_flex()
-                        .gap_1p5()
-                        .child(Icon::new(Lucide::GitBranch).size(IconSize::Sm.px()))
-                        .child(SharedString::from(branch)),
+                    h_flex().gap_1p5().child(icon(IconName::GitBranch, IconSize::Sm)).child(SharedString::from(branch)),
                 )
             })
             .child(div().flex_1())
             .child(
                 Button::new("toggle-files")
-                    .icon(Icon::new(IconName::PanelRight).size(IconSize::Md.px()))
+                    .icon(icon(IconName::PanelRight, IconSize::Md))
                     .when(changed > 0, |this| this.label(SharedString::from(changed.to_string())))
                     .ghost()
                     .small()

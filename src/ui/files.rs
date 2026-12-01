@@ -15,8 +15,9 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
+use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::changes::ChangeKind;
 use ar_repo::diff::LineKind;
@@ -292,7 +293,7 @@ impl FilesPanel {
             let holds_changes =
                 entry.is_dir && changes.files.iter().any(|file| file.path.starts_with(&format!("{}/", entry.path)));
             let path = entry.path.clone();
-            let icon = match (entry.is_dir, expanded) {
+            let glyph = match (entry.is_dir, expanded) {
                 (true, true) => IconName::ChevronDown,
                 (true, false) => IconName::ChevronRight,
                 (false, _) => IconName::File,
@@ -315,7 +316,7 @@ impl FilesPanel {
                         this.reveal(path.clone(), None, cx);
                     }
                 }))
-                .child(Icon::new(icon).size(IconSize::Sm.px()).text_color(theme.muted_foreground))
+                .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
                 .child(
                     div()
                         .flex_1()
@@ -337,12 +338,17 @@ impl FilesPanel {
         let rows = open.rows.clone();
         let header = h_flex()
             .gap_1()
-            .child(Button::new("back").icon(IconName::ArrowLeft).ghost().small().tooltip("Back").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.open = None;
-                    cx.notify();
-                },
-            )))
+            .child(
+                Button::new("back")
+                    .icon(icon(IconName::ArrowLeft, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .tooltip("Back")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open = None;
+                        cx.notify();
+                    })),
+            )
             .child(
                 h_flex()
                     .flex_1()

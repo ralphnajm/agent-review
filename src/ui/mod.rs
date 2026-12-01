@@ -4,6 +4,7 @@ mod assets;
 mod beam;
 mod chat;
 mod files;
+mod icons;
 // Keeps the port's options (speed, pause) that nothing sets yet.
 #[allow(dead_code)]
 mod orb;

@@ -12,13 +12,14 @@ use gpui::{
     SharedString, Styled as _, Subscription, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Icon, IconName, TitleBar, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 
 use crate::agents;
 use crate::clock::now_millis;
 use crate::ui::assets::agent_icon;
 use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, ThreadInit, activity_orb};
 use crate::ui::files::Folder;
+use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{AgentKind, DetectedAgent, Event, ModelOption, Readiness, StartOptions};
@@ -371,11 +372,11 @@ impl Render for WorkspaceView {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(Icon::new(IconName::FolderOpen).size(IconSize::Xl.px()).text_color(theme.muted_foreground))
+                .child(icon(IconName::FolderOpen, IconSize::Xl).text_color(theme.muted_foreground))
                 .child(div().text_color(theme.muted_foreground).child("No projects"))
                 .child(
                     Button::new("add-first-project")
-                        .icon(IconName::Plus)
+                        .icon(icon(IconName::Plus, IconSize::Sm))
                         .label("Add project")
                         .primary()
                         .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),

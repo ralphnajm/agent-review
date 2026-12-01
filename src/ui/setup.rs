@@ -11,12 +11,13 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::tag::Tag;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, TitleBar, h_flex, v_flex};
 
 use crate::agents;
 use crate::config;
 use crate::projects;
-use crate::ui::assets::{agent_icon, agent_logo};
+use crate::ui::assets::agent_icon;
+use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{AgentKind, DetectedAgent};
@@ -149,11 +150,11 @@ impl SetupView {
                         this.toggle_agent(kind, *checked, cx);
                     }),
                 ))
-                .child(if supported {
-                    agent_icon(kind).size(IconSize::Lg.px())
-                } else {
-                    Icon::empty().path(agent_logo(kind)).size(IconSize::Lg.px()).text_color(theme.muted_foreground)
-                })
+                .child(
+                    agent_icon(kind)
+                        .size(IconSize::Lg.px())
+                        .when(!supported, |logo| logo.text_color(theme.muted_foreground)),
+                )
                 .child(
                     v_flex()
                         .flex_1()
@@ -224,7 +225,7 @@ impl SetupView {
                             cx.notify();
                         },
                     )))
-                    .child(Icon::new(IconName::Folder).size(IconSize::Lg.px()).text_color(theme.muted_foreground))
+                    .child(icon(IconName::Folder, IconSize::Lg).text_color(theme.muted_foreground))
                     .child(
                         v_flex()
                             .flex_1()
@@ -261,7 +262,7 @@ impl SetupView {
             v_flex().gap_3().when(!self.projects.is_empty(), |this| this.child(list)).child(
                 h_flex().child(
                     Button::new("add")
-                        .icon(IconName::Plus)
+                        .icon(icon(IconName::Plus, IconSize::Sm))
                         .label("Add Projects…")
                         .outline()
                         .on_click(cx.listener(|_, _, _, cx| Self::add_projects(cx))),

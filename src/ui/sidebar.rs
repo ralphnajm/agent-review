@@ -7,11 +7,11 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit_assets::IconName as Lucide;
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use crate::clock::now;
 use crate::ui::chat::activity_orb;
+use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::WorkspaceView;
@@ -46,8 +46,7 @@ impl WorkspaceView {
                     .hover(|style| style.bg(theme.sidebar_accent))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_project(&open_project, window, cx)))
                     .child(
-                        Icon::new(if is_active { IconName::FolderOpen } else { IconName::Folder })
-                            .size(IconSize::Md.px())
+                        icon(if is_active { IconName::FolderOpen } else { IconName::Folder }, IconSize::Md)
                             .text_color(theme.muted_foreground),
                     )
                     .child(
@@ -60,7 +59,7 @@ impl WorkspaceView {
                     )
                     .child(
                         Button::new(("new-thread", index))
-                            .icon(Lucide::SquarePen)
+                            .icon(icon(IconName::SquarePen, IconSize::Sm))
                             .ghost()
                             .small()
                             .tooltip("New thread")
@@ -71,7 +70,7 @@ impl WorkspaceView {
                     )
                     .child(
                         Button::new(("remove-project", index))
-                            .icon(IconName::Close)
+                            .icon(icon(IconName::X, IconSize::Sm))
                             .ghost()
                             .small()
                             .tooltip("Remove from the list")
@@ -103,7 +102,7 @@ impl WorkspaceView {
                     .child(div().text(Text::Sm, cx).text_color(theme.muted_foreground).child("Projects"))
                     .child(
                         Button::new("add-project")
-                            .icon(Lucide::FolderPlus)
+                            .icon(icon(IconName::FolderPlus, IconSize::Sm))
                             .ghost()
                             .small()
                             .tooltip("Add project")
@@ -148,7 +147,7 @@ impl WorkspaceView {
                             .gap_0p5()
                             .text(Text::Xs, cx)
                             .text_color(theme.muted_foreground)
-                            .child(Icon::new(Lucide::GitBranch).size(IconSize::Sm.px()))
+                            .child(icon(IconName::GitBranch, IconSize::Sm))
                             .child(div().truncate().child(SharedString::from(branch))),
                     )
                 })
