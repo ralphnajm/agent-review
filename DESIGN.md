@@ -176,4 +176,8 @@ never for large fills.
 - **Chip** (Raised, radius 6): icon or thumbnail, a name, and an × that appears on hover.
 - **Buttons**: one primary (accent fill) per view; everything else ghost. Icon buttons are
   round.
-- **Empty state**: the mark, one line, at most one action.
+- **Empty state** (`ui::empty::empty_state`): centred, a muted 24px icon, what's missing (16px),
+  one line on what will show up there (14px), and the branch where it matters; at most one action.
+  No section headers above an empty section.
+- **Panel tabs**: icon tabs (16px Lucide) with tooltips naming them, and a small count badge when
+  there's something to count.

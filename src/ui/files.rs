@@ -17,6 +17,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
+use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::changes::ChangeKind;
@@ -238,9 +239,14 @@ impl FilesPanel {
         }
     }
 
-    fn render_changes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_changes(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let changes = self.folder.read(cx).changes.clone();
+        if changes.files.is_empty() {
+            let branch = self.folder.read(cx).info.branch.clone();
+            let hint = "Files the agent edits in this workspace show up here.";
+            return empty_state(IconName::GitCompareArrows, "No changes", hint, branch, cx).into_any_element();
+        }
         let base = if changes.base == "HEAD" { "Uncommitted".to_owned() } else { format!("Since {}", changes.base) };
         let rows = changes.files.iter().enumerate().map(|(index, file)| {
             let (dir, name) = split_path(&file.path);
@@ -275,16 +281,18 @@ impl FilesPanel {
             .size_full()
             .gap_1()
             .child(div().px_2().text_color(theme.muted_foreground).child(SharedString::from(base)))
-            .when(changes.files.is_empty(), |this| {
-                this.child(div().px_2().pt_4().text_color(theme.muted_foreground).child("No changes"))
-            })
             .child(v_flex().id("changes").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .into_any_element()
     }
 
-    fn render_files(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_files(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let mut rows = Vec::new();
         self.tree("", 0, &mut rows, cx);
+        if rows.is_empty() {
+            let hint = "The workspace folder has no files yet.";
+            return empty_state(IconName::FolderTree, "No files", hint, None, cx).into_any_element();
+        }
         let changes = self.folder.read(cx).changes.clone();
         let items = rows.into_iter().enumerate().map(|(index, (depth, entry))| {
             let expanded = self.expanded.contains(&entry.path);
@@ -328,7 +336,7 @@ impl FilesPanel {
                 )
                 .when_some(kind, |this, kind| this.child(kind_badge(kind, cx)))
         });
-        v_flex().id("tree").size_full().overflow_y_scroll().children(items.collect::<Vec<_>>())
+        v_flex().id("tree").size_full().overflow_y_scroll().children(items.collect::<Vec<_>>()).into_any_element()
     }
 
     fn render_open(&self, open: &OpenFile, cx: &mut Context<Self>) -> impl IntoElement {
@@ -419,6 +427,15 @@ impl Render for FilesPanel {
             self.open = Some(open);
             element
         } else {
+            let badge = (count > 0).then(|| {
+                div()
+                    .px_1p5()
+                    .rounded_full()
+                    .bg(theme.primary.opacity(0.2))
+                    .text_color(theme.primary)
+                    .text(Text::Xs, cx)
+                    .child(SharedString::from(count.to_string()))
+            });
             let tabs = h_flex()
                 .gap_1()
                 .child(
@@ -426,23 +443,24 @@ impl Render for FilesPanel {
                         .ghost()
                         .small()
                         .selected(self.tab == Tab::Changes)
-                        .label(SharedString::from(if count > 0 {
-                            format!("Changes {count}")
-                        } else {
-                            "Changes".into()
-                        }))
+                        .tooltip("Changes")
+                        .child(h_flex().gap_1().child(icon(IconName::GitCompareArrows, IconSize::Md)).children(badge))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.tab = Tab::Changes;
                             cx.notify();
                         })),
                 )
                 .child(
-                    Button::new("tab-files").ghost().small().selected(self.tab == Tab::Files).label("Files").on_click(
-                        cx.listener(|this, _, _, cx| {
+                    Button::new("tab-files")
+                        .ghost()
+                        .small()
+                        .selected(self.tab == Tab::Files)
+                        .tooltip("Files")
+                        .child(icon(IconName::FolderTree, IconSize::Md))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.tab = Tab::Files;
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 );
             let content = match self.tab {
                 Tab::Changes => self.render_changes(cx).into_any_element(),

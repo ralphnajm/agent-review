@@ -3,6 +3,7 @@
 mod assets;
 mod beam;
 mod chat;
+mod empty;
 mod files;
 mod icons;
 // Keeps the port's options (speed, pause) that nothing sets yet.
