@@ -23,6 +23,34 @@ pub const SERVER_NAME: &str = "agent-hub";
 /// The tools, all read-only apart from showing a file to the user.
 pub const TOOLS: [&str; 5] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_plan"];
 
+/// How the app shows a call of one of its own tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Described {
+    /// Shown elsewhere already (the plan has a card of its own).
+    Hidden,
+    /// A few words, and the file it's about, if any (`path` or `path:line`).
+    Shown { title: &'static str, file: Option<String> },
+}
+
+/// How to show the call of the app's tool `tool` with `input` (the input's
+/// JSON); `None` for a tool the app doesn't have.
+pub fn describe(tool: &str, input: &str) -> Option<Described> {
+    let input: Value = serde_json::from_str(input).unwrap_or_default();
+    let path = input.get("path").and_then(Value::as_str).map(str::to_owned);
+    let shown = |title, file| Some(Described::Shown { title, file });
+    match tool {
+        "set_plan" => Some(Described::Hidden),
+        "workspace_info" => shown("Looked at the workspace", None),
+        "changed_files" => shown("Listed the changes", None),
+        "file_diff" => shown("Read the changes to", path),
+        "reveal_file" => {
+            let line = input.get("line").and_then(Value::as_u64);
+            shown("Showed", path.map(|path| line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"))))
+        }
+        _ => None,
+    }
+}
+
 /// How the agent shows the server to the user.
 const TITLE: &str = "Agent Hub";
 
@@ -380,6 +408,19 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+
+    #[test]
+    fn the_apps_own_calls_read_as_words() {
+        assert_eq!(describe("set_plan", r#"{"steps":[]}"#), Some(Described::Hidden));
+        assert_eq!(
+            describe("reveal_file", r#"{"path":"src/a.rs","line":12}"#),
+            Some(Described::Shown { title: "Showed", file: Some("src/a.rs:12".into()) })
+        );
+        assert_eq!(describe("changed_files", "{}"), Some(Described::Shown { title: "Listed the changes", file: None }));
+        assert_eq!(describe("other", "{}"), None);
+        // Every tool the app gives has its words.
+        assert!(TOOLS.iter().all(|tool| describe(tool, "{}").is_some()));
+    }
 
     #[derive(Default)]
     struct FakeHost {

@@ -33,6 +33,7 @@ gpui_kit_assets::icon_assets!(
         Image,
         ListChecks,
         Paperclip,
+        Sparkles,
         SquarePen,
         X
     ]

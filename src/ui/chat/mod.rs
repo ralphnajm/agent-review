@@ -126,6 +126,8 @@ pub struct ChatView {
     /// The items the user opened or closed, against how they start (see
     /// [`ChatView::is_open`]), such as a tool call's card.
     toggled: std::collections::HashSet<usize>,
+    /// The tool calls whose whole output the user asked to see.
+    full_output: std::collections::HashSet<usize>,
     folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
     events_task: Option<Task<()>>,
@@ -210,6 +212,7 @@ impl ChatView {
             mention: None,
             mention_dismissed: None,
             toggled: std::collections::HashSet::new(),
+            full_output: std::collections::HashSet::new(),
             folder_observer,
             scroller,
             events_task: None,
@@ -670,6 +673,16 @@ impl ChatView {
             self.toggled.insert(index);
         }
         self.remeasure(index, cx);
+    }
+
+    /// Shows the whole output of the tool call at `index`.
+    pub(super) fn show_full_output(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.full_output.insert(index);
+        self.remeasure(index, cx);
+    }
+
+    pub(super) fn shows_full_output(&self, index: usize) -> bool {
+        self.full_output.contains(&index)
     }
 
     /// Redraws the item at `index`, whose height changed but not its content.

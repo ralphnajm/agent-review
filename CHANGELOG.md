@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- Tool calls open to what they did: a command in full and its output (the first 20 lines, then Show all), a failed call to its error right away. An MCP server's tool shows the server's name, and Agent Hub's own tools read as words ("Showed src/lib.rs:2") instead of their input; its plan updates show only in the plan card.
 - The conversation shows when the agent thought, and for how long (open it to read its thinking when the agent shares it), and where the conversation was compacted, with the context before and after.
 - Paths to the workspace's files in the conversation are links: in the agent's replies (`src/main.rs:12`, `src/main.rs#L12`, in code spans too, not in code blocks), in your messages and in what each tool call is about. Click one to open the file in the file viewer at that line.
 - Type **@** in the message box to pick a file or folder of the thread's workspace by a few letters of its path: the picker lists files, then folders, the letters that matched marked, and before you type it offers the files that changed. Up and Down move, Enter or Tab picks, Escape closes it. The pick becomes a chip in your message, and the agent gets it as `@path`; click a file's chip to open it in the file viewer.
