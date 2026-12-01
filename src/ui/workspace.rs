@@ -32,6 +32,8 @@ use ar_agents::{
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
 use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
+use ar_tasks::TaskStore;
+use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
 
 /// The models each agent offers and what it uses unless told otherwise,
@@ -67,7 +69,9 @@ fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents
 pub struct WorkspaceView {
     pub(super) agents: Vec<DetectedAgent>,
     pub(super) workspace: Workspace,
-    store: ThreadStore,
+    pub(super) store: ThreadStore,
+    /// Every task, for every project.
+    pub(super) tasks: TaskStore,
     settings: Settings,
     catalog: Entity<Catalog>,
     /// The threads at work or opened so far, by thread id.
@@ -110,6 +114,7 @@ impl WorkspaceView {
             agents,
             workspace,
             store: ThreadStore::new(settings::threads_dir()),
+            tasks: TaskStore::open(settings::tasks_dir()),
             settings,
             catalog,
             runners: HashMap::new(),
@@ -133,6 +138,8 @@ impl WorkspaceView {
             if let Ok(id) = std::env::var("AR_TEST_THREAD") {
                 this.open_thread(&active, &id, window, cx);
             }
+            #[cfg(debug_assertions)]
+            this.test_task(window, cx);
         }
         this.save_settings();
         this
@@ -297,18 +304,9 @@ impl WorkspaceView {
         if let Some(runner) = self.runners.get(id).cloned() {
             runner.update(cx, ThreadRunner::mark_done);
         } else {
-            {
-                let Some(mut meta) = self.workspace.thread(project, id).cloned() else { return };
-                meta.state = ThreadState::Done;
-                self.workspace.save_thread(project, meta.clone());
-                let saved = self
-                    .store
-                    .append(project, &meta, &[])
-                    .and_then(|()| self.store.save_list(project, self.workspace.threads(project)));
-                if let Err(err) = saved {
-                    tracing::error!("Could not save the thread: {err}");
-                }
-            }
+            self.mark_meta_done(project, id);
+            let thread = ar_tasks::ThreadRef { project: project.to_path_buf(), id: id.to_owned() };
+            self.follow_thread(&thread, &ThreadEvent::MarkedDone, cx);
         }
         if self.open.get(project).map(String::as_str) == Some(id) {
             self.open.remove(project);
@@ -387,6 +385,8 @@ impl WorkspaceView {
                 }
                 this.save_thread(&runner, cx);
             }),
+            // Its task follows it.
+            cx.subscribe(&runner, |this, runner, event: &ThreadEvent, cx| this.thread_event(&runner, event, cx)),
             // The sidebar shows which threads are working.
             cx.observe(&runner, |_, _, cx| cx.notify()),
         ];
@@ -396,7 +396,12 @@ impl WorkspaceView {
     }
 
     /// Shows thread `id`, whose runner is there.
-    fn add_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<ChatView>> {
+    pub(super) fn add_chat(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ChatView>> {
         let runner = self.runners.get(id)?.clone();
         let chat = cx.new(|cx| ChatView::new(runner, window, cx));
         let subscription =

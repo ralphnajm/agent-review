@@ -13,6 +13,7 @@ mod project_settings;
 mod setup;
 mod sidebar;
 mod sizes;
+mod tasks;
 mod theme;
 mod title_bar;
 pub(crate) mod workspace;

@@ -184,6 +184,11 @@ impl ThreadRunner {
         self.session.is_some()
     }
 
+    /// Whether the agent is working on a turn.
+    pub fn is_busy(&self) -> bool {
+        self.transcript.busy
+    }
+
     /// The thread as its project's list shows it; `None` before its first message.
     pub fn meta(&self, cx: &App) -> Option<ThreadMeta> {
         let first = self.transcript.items.iter().find_map(|item| match item {
@@ -318,6 +323,13 @@ impl ThreadRunner {
             steps.extend(self.delivery.deliver(queued));
         }
         self.run_with(steps, attachments, cx)
+    }
+
+    /// Sends a message from the app (a task, a comment, a review answer) as
+    /// soon as the agent can take it.
+    pub fn deliver(&mut self, text: String, origin: Origin, cx: &mut Context<Self>) {
+        let steps = self.delivery.deliver(Queued { id: message_id(), text, attachments: Vec::new(), origin });
+        self.run(steps, cx);
     }
 
     fn run(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
@@ -593,6 +605,19 @@ impl ThreadRunner {
             self.transcript.effort = Some(effort.to_owned());
         }
         cx.notify();
+    }
+
+    /// Switches the thread to the agent `kind` with `model` and `effort`,
+    /// before its first message, as a task asks.
+    pub fn choose(&mut self, kind: AgentKind, model: Option<String>, effort: Option<String>) -> bool {
+        let Some(index) = self.agents.iter().position(|agent| agent.kind == kind) else { return false };
+        if !self.transcript.items.is_empty() || self.session.is_some() {
+            return index == self.active;
+        }
+        self.active = index;
+        self.model_choice = model;
+        self.effort_choice = effort;
+        true
     }
 
     /// Switches the thread to another of the agents, before its first message.

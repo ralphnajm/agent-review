@@ -210,6 +210,11 @@ pub fn policies_dir() -> PathBuf {
     data_dir().join("policies")
 }
 
+/// Where the tasks are kept: one store for every project.
+pub fn tasks_dir() -> PathBuf {
+    data_dir().join("tasks")
+}
+
 /// Where the projects' threads are kept.
 pub fn threads_dir() -> PathBuf {
     data_dir().join("threads")
