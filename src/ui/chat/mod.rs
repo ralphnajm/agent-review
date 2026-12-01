@@ -9,6 +9,7 @@ mod links;
 mod marks;
 mod mention;
 mod picker;
+mod subagent;
 mod tool;
 mod tool_diff;
 

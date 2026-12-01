@@ -4,8 +4,8 @@
 
 use super::items::activity_orb;
 use super::links::{self, linked_text};
-use super::tool_diff;
 use super::{ChatView, TOOL_RADIUS};
+use super::{subagent, tool_diff};
 use std::path::Path;
 
 use gpui::{
@@ -62,7 +62,11 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         .and_then(agents::adapter)
         .map_or_default(|adapter| adapter.edits(&tool.name, &tool.input));
     let failed = tool.status == ToolStatus::Failed;
-    let body = if !edits.is_empty() && !failed {
+    let run = tool.subagent.as_ref();
+    let body = if let Some(run) = run {
+        // A subagent's calls, then its answer.
+        Some(subagent::render_run(run, body(tool, index, cx, view), cx).into_any_element())
+    } else if !edits.is_empty() && !failed {
         Some(tool_diff::render_edits(&edits, cx).into_any_element())
     } else if described.is_none() || failed {
         // The app's own calls say all there is in their row, unless they failed.
@@ -84,9 +88,10 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
             .gap_2()
             .min_w_0()
             .child(div().flex_none().text_color(color).child(status))
-            .child(
-                div().flex_none().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(tool.label().to_owned())),
-            )
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(
+                // A subagent goes by its own name.
+                run.and_then(|run| run.kind.clone()).unwrap_or_else(|| tool.label().to_owned()),
+            )))
             .when_some(tool.server.clone(), |this, server| this.child(badge(server, cx)))
             .child(mono(summary(tool, index, cwd, cx, view), cx))
             .into_any_element(),
@@ -112,6 +117,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
                 .child(mark)
                 .child(div().flex_1().min_w_0().child(what))
                 .when(!edits.is_empty(), |this| this.child(tool_diff::render_counts(&edits, cx)))
+                .when_some(run, |this, run| this.child(subagent::render_count(run, cx)))
                 .when(has_body, |this| {
                     this.child(
                         icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm)
@@ -119,6 +125,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
                     )
                 }),
         )
+        .when(!open, |this| this.children(run.and_then(|run| subagent::render_progress(run, cx))))
         .children(body.filter(|_| open || asking))
         .when(asking, |this| {
             let (allow_view, deny_view) = (view.clone(), view.clone());
