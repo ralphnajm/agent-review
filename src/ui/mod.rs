@@ -12,6 +12,7 @@ mod icons;
 // Keeps the port's options (speed, pause) that nothing sets yet.
 #[allow(dead_code)]
 mod orb;
+mod places;
 mod project_settings;
 mod review;
 pub(crate) mod settings;
@@ -28,7 +29,7 @@ use std::path::PathBuf;
 
 use gpui::{
     Action, App, AppContext as _, Bounds, Context, Entity, IntoElement, KeyBinding, Render, Subscription, Window,
-    WindowBounds, WindowOptions, actions, px, size,
+    WindowBounds, WindowOptions, actions, point, px, size,
 };
 use gpui_component::Root;
 
@@ -163,6 +164,9 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
             if let Err(err) = settings::store().flush() {
                 tracing::error!("Could not save the settings: {err}");
             }
+            if let Err(err) = places::store().flush() {
+                tracing::error!("Could not save where the app was left: {err}");
+            }
             async {}
         })
         .detach();
@@ -182,7 +186,16 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
                 size(px(side(geometry.width, 640)), px(side(geometry.height, 480)))
             },
         );
-        let restore = Bounds::centered(None, restore, cx);
+        // Where the window was, on screens that let apps place windows; centered otherwise.
+        let saved = places::store().read(|state| state.window).map(|at| {
+            let coordinate = |value: i32| px(f32::from(i16::try_from(value).unwrap_or(0)));
+            point(coordinate(at.x), coordinate(at.y))
+        });
+        // Only where a screen still is: one unplugged since would hide the window.
+        let restore = match saved.filter(|at| cx.displays().iter().any(|display| display.bounds().contains(at))) {
+            Some(at) => Bounds::new(at, restore),
+            None => Bounds::centered(None, restore, cx),
+        };
         let bounds = match geometry {
             Some(geometry) if !geometry.maximized => WindowBounds::Windowed(restore),
             _ => WindowBounds::Maximized(restore),
@@ -256,6 +269,13 @@ impl MainView {
 
     fn save_geometry(&mut self, window: &Window) {
         let bounds = window.window_bounds();
+        let origin = bounds.get_bounds().origin;
+        #[allow(clippy::cast_possible_truncation)]
+        let position = ar_store::ui_state::Position {
+            x: f32::from(origin.x).round() as i32,
+            y: f32::from(origin.y).round() as i32,
+        };
+        places::store().update(|state| state.window = Some(position));
         let restore = bounds.get_bounds().size;
         #[allow(clippy::cast_possible_truncation)]
         let geometry = WindowGeometry {

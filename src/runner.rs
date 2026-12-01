@@ -27,7 +27,7 @@ use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, AgentDefaults};
-use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
+use ar_store::threads::{Draft, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
 use ar_tools::tasks::ToolRole;
@@ -228,6 +228,21 @@ impl ThreadRunner {
     /// The project folder the thread works in.
     pub fn cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    /// The message being written in the thread: its own once it has
+    /// started (`started`), the project's new thread's before.
+    pub fn draft(&self, started: bool) -> Option<Draft> {
+        self.store.draft(&self.cwd, started.then_some(self.id.as_str()))
+    }
+
+    /// Saves the message being written; once the thread has started, the
+    /// new thread's draft it began as is done with.
+    pub fn save_draft(&self, started: bool, draft: &Draft) -> std::io::Result<()> {
+        if started {
+            self.store.save_draft(&self.cwd, None, &Draft::default())?;
+        }
+        self.store.save_draft(&self.cwd, started.then_some(self.id.as_str()), draft)
     }
 
     /// The thread's private folder for notes, drafts and intermediate files.

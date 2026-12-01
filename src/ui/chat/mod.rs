@@ -40,9 +40,12 @@ use crate::ui::sizes::{SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::transcript::Transcript;
 use ar_agents::{Attachment, DetectedAgent, ModelOption};
+use ar_store::threads::Draft;
 
 /// The width of the conversation and the message box.
 const COLUMN: f32 = 760.;
+/// How long typing pauses before the message being written is saved.
+const DRAFT_PAUSE: Duration = Duration::from_millis(400);
 /// The width of the file viewer beside the conversation.
 const PANEL_WIDTH: f32 = 420.;
 /// The corner radius of the message box.
@@ -101,6 +104,8 @@ pub struct ChatView {
     picks: std::collections::HashMap<usize, Vec<Vec<usize>>>,
     folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
+    /// Saves the message being written once typing pauses.
+    draft_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -133,6 +138,7 @@ impl ChatView {
                 // The send button follows whether there's something to send.
                 InputEvent::Change => {
                     this.update_mention(cx);
+                    this.draft_changed(cx);
                     cx.notify();
                 }
                 _ => {}
@@ -148,6 +154,8 @@ impl ChatView {
             cx.notify();
         }));
         input.update(cx, |input, cx| input.focus(window, cx));
+        // The message being written when the thread was last open.
+        cx.defer_in(window, |this: &mut Self, window, cx| this.restore_draft(window, cx));
         // A test hook for screenshots, which can't type.
         #[cfg(debug_assertions)]
         if let Ok(message) = std::env::var("AR_TEST_MESSAGE")
@@ -200,7 +208,47 @@ impl ChatView {
             picks: std::collections::HashMap::new(),
             folder_observer,
             scroller,
+            draft_save: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Puts back the message being written when the thread was last open.
+    pub(super) fn restore_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let started = self.thread(cx).meta(cx).is_some();
+        let Some(draft) = self.thread(cx).draft(started) else { return };
+        if !self.box_is_empty(cx) {
+            return;
+        }
+        // Typed in, as the chips need.
+        self.input.update(cx, |input, cx| input.insert(draft.text, window, cx));
+        let images = draft.images.into_iter().filter(|path| path.exists());
+        self.attach_paths(draft.attachments.into_iter().chain(images), cx);
+        self.chip_paths(window, cx);
+    }
+
+    /// Writes `text` in the message box, as typing would (a test hook).
+    #[cfg(debug_assertions)]
+    pub(super) fn test_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+        self.draft_changed(cx);
+    }
+
+    /// Saves the message being written, once typing pauses.
+    pub(super) fn draft_changed(&mut self, cx: &mut Context<Self>) {
+        self.draft_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAFT_PAUSE).await;
+            let _ = this.update(cx, Self::save_draft);
+        }));
+    }
+
+    fn save_draft(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let Some((attachments, images)) = self.message_files(cx) else { return };
+        let draft = Draft { text, attachments, images, ..Draft::default() };
+        let started = self.thread(cx).meta(cx).is_some();
+        if let Err(err) = self.thread(cx).save_draft(started, &draft) {
+            tracing::error!("Could not keep the message being written: {err}");
         }
     }
 
@@ -225,6 +273,18 @@ impl ChatView {
     /// The agent of the thread, among `agents`.
     fn active(&self, cx: &App) -> usize {
         self.thread(cx).active()
+    }
+
+    /// The file viewer's place, while it's shown.
+    pub fn files_place(&self, cx: &App) -> Option<ar_store::ui_state::FileViewer> {
+        self.show_panel.then(|| self.panel.read(cx).place())
+    }
+
+    /// Shows the file viewer at `place`.
+    pub fn show_files_at(&mut self, place: &ar_store::ui_state::FileViewer, cx: &mut Context<Self>) {
+        self.show_panel = true;
+        self.panel.update(cx, |panel, cx| panel.go_to(place, cx));
+        cx.notify();
     }
 
     /// Opens `path` in the file viewer, scrolled to `line`.

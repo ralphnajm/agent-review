@@ -148,6 +148,7 @@ impl ChatView {
                     .tooltip("Remove")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.attachments.remove(index);
+                        this.draft_changed(cx);
                         cx.notify();
                     }));
                 let thumbnail = match &pending.preview {
@@ -295,6 +296,7 @@ impl ChatView {
             let preview = is_image.then(|| ImageSource::from(path.clone()));
             self.attachments.push(Pending { attachment: Attachment::Path(path), preview });
         }
+        self.draft_changed(cx);
         cx.notify();
     }
 

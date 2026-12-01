@@ -309,6 +309,29 @@ impl FilesPanel {
         cx.notify();
     }
 
+    /// Where the viewer is, to open it there again: its tab, and the open file and how it shows.
+    pub fn place(&self) -> ar_store::ui_state::FileViewer {
+        ar_store::ui_state::FileViewer {
+            tab: if self.tab == Tab::Files { "files" } else { "changes" }.to_owned(),
+            path: self.open.as_ref().map(|open| open.path.clone()),
+            mode: match self.open.as_ref().map(|open| &open.mode) {
+                Some(Mode::Diff) | None => "diff",
+                Some(Mode::File | Mode::Since(_)) => "file",
+            }
+            .to_owned(),
+        }
+    }
+
+    /// Opens the viewer at `place`, as [`Self::place`] gave it.
+    pub fn go_to(&mut self, place: &ar_store::ui_state::FileViewer, cx: &mut Context<Self>) {
+        self.tab = if place.tab == "files" { Tab::Files } else { Tab::Changes };
+        if let Some(path) = &place.path {
+            let requested = (place.mode == "file").then_some(Mode::File);
+            self.show(path.clone(), requested, None, cx);
+        }
+        cx.notify();
+    }
+
     /// Opens `path`, on its diff if it changed, scrolled to `line`.
     pub fn reveal(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         self.show(path, None, line, cx);

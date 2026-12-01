@@ -68,6 +68,8 @@ pub struct ProjectState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileViewer {
+    /// The viewer's tab, as it names them (such as `changes`).
+    pub tab: String,
     /// The file shown, relative to the project; none for the list of changes.
     pub path: Option<String>,
     /// How it's shown, as the viewer names its modes (such as `diff`).

@@ -510,12 +510,21 @@ impl ChatView {
     /// in the workspace become chips.
     #[cfg(debug_assertions)]
     pub(super) fn test_message(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.insert(message.to_owned(), window, cx));
+        if std::env::var_os("AR_TEST_CHIPS").is_some() {
+            self.chip_paths(window, cx);
+        }
+        self.update_mention(cx);
+        cx.notify();
+    }
+
+    /// Turns the box's `@path` words that name a file or folder into chips,
+    /// as when a message is put back in the box.
+    pub(super) fn chip_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.folder.read(cx).path().to_path_buf();
         self.input.update(cx, |input, cx| {
-            input.insert(message.to_owned(), window, cx);
-            if std::env::var_os("AR_TEST_CHIPS").is_none() {
-                return;
-            }
+            let message = input.value().to_string();
+            let tokens: Vec<Range<usize>> = input.tokens().iter().map(InlineTokenSpan::range).collect();
             // From the end, so the earlier ranges stay put.
             let words: Vec<(usize, &str)> = message
                 .split(' ')
@@ -526,7 +535,13 @@ impl ChatView {
                 })
                 .collect();
             for (start, word) in words.into_iter().rev() {
+                if tokens.iter().any(|token| token.contains(&start)) {
+                    continue;
+                }
                 let Some(path) = word.strip_prefix('@').map(|path| path.trim_end_matches('/')) else { continue };
+                if path.is_empty() {
+                    continue;
+                }
                 let Ok(meta) = std::fs::metadata(folder.join(path)) else { continue };
                 let kind = if meta.is_dir() { Kind::Folder } else { Kind::File };
                 let chip = Suggestion::new(kind, path).chip();

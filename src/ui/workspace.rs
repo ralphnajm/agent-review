@@ -188,6 +188,7 @@ impl WorkspaceView {
         this.resume_waiting(cx);
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
             this.show_project(&active, window, cx);
+            this.restore_places(cx);
             // A test hook for screenshots, which can't click: open the thread `AR_TEST_THREAD`.
             #[cfg(debug_assertions)]
             if let Ok(id) = std::env::var("AR_TEST_THREAD") {
@@ -197,6 +198,8 @@ impl WorkspaceView {
             this.test_task(window, cx);
             #[cfg(debug_assertions)]
             this.test_review(window, cx);
+            #[cfg(debug_assertions)]
+            this.test_places(&active, window, cx);
         }
         // A test hook for screenshots: open the settings on the tab `AR_TEST_SETTINGS`.
         #[cfg(debug_assertions)]
@@ -339,7 +342,14 @@ impl WorkspaceView {
             self.workspace.set_threads(project, threads);
         }
         if !self.open.contains_key(project) {
-            self.new_thread(project, window, cx);
+            // The thread open when the app last closed, or a new one.
+            if let Some(id) = self.saved_thread(project) {
+                self.open_thread(project, &id, window, cx);
+            }
+            if !self.open.contains_key(project) {
+                self.new_thread(project, window, cx);
+            }
+            self.restore_files(project, cx);
         }
         self.save_settings();
         cx.notify();
@@ -710,6 +720,7 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_places(cx);
         let theme = cx.theme().clone();
         let app_settings = self.app_settings.clone();
         let tasks = app_settings.is_none() && self.board.rail == Rail::Tasks;
