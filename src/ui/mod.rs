@@ -22,6 +22,8 @@ use gpui::{
 };
 use gpui_component::{Root, TitleBar};
 
+use ar_agents::supervisor;
+
 use crate::agents;
 use crate::config;
 use ar_agents::DetectedAgent;
@@ -40,6 +42,19 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
         theme::init(Settings::load().theme, settings::themes_dir(), cx);
+        // Stop the agents an earlier run left behind, record ours, and end them when the app quits.
+        let record = settings::state_dir().join("agents.json");
+        let reaped = supervisor::reap_orphans(&record);
+        if !reaped.is_empty() {
+            let agents = if reaped.len() == 1 { "agent" } else { "agents" };
+            eprintln!("agent-review: stopped {} {agents} an earlier run left running", reaped.len());
+        }
+        supervisor::record_in(record);
+        cx.on_app_quit(|_| {
+            supervisor::shutdown_all(std::time::Duration::from_secs(2));
+            async {}
+        })
+        .detach();
         cx.bind_keys([
             KeyBinding::new("f11", ToggleFullScreen, None),
             #[cfg(target_os = "macos")]

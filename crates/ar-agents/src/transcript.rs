@@ -18,6 +18,10 @@ pub enum Item {
         text: String,
     },
     Tool(Tool),
+    /// Something that happened to the conversation, such as the user stopping a turn.
+    Notice {
+        text: String,
+    },
     Error {
         text: String,
     },
@@ -66,8 +70,6 @@ pub struct Transcript {
     pub items: Vec<Item>,
     /// Whether the agent is working on a turn.
     pub busy: bool,
-    /// Whether the agent's process has ended; nothing more can be sent.
-    pub ended: bool,
     pub session_id: Option<String>,
     /// The model in use, as the agent names it.
     pub model: Option<String>,
@@ -177,7 +179,6 @@ impl Transcript {
             Event::WorkspaceChanged { .. } => None,
             Event::Exited { error } => {
                 self.busy = false;
-                self.ended = true;
                 self.interrupt();
                 let error = error.unwrap_or_else(|| "The agent has stopped.".to_owned());
                 Some(self.push(Item::Error { text: error }))
@@ -213,8 +214,16 @@ impl Transcript {
         Some(match self.items.last() {
             Some(Item::User { .. }) | None => Activity::Starting,
             Some(Item::Agent { .. }) => Activity::Writing,
-            Some(Item::Tool(_) | Item::Error { .. }) => Activity::Thinking,
+            Some(Item::Tool(_) | Item::Error { .. } | Item::Notice { .. }) => Activity::Thinking,
         })
+    }
+
+    /// Ends the turn the user stopped: whatever the agent reports for it is
+    /// replaced by a notice, and what was still running is interrupted.
+    pub fn stopped(&mut self) -> usize {
+        self.busy = false;
+        self.interrupt();
+        self.push(Item::Notice { text: "Stopped".into() })
     }
 
     /// Records the user's answer to the permission request of the tool at `index`,
@@ -361,12 +370,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_turn_ends_with_a_notice() {
+        let mut chat = Transcript::default();
+        chat.push_user("hi".into(), Vec::new());
+        chat.apply(tool_call());
+        let notice = chat.stopped();
+        assert!(!chat.busy);
+        assert_eq!(chat.items[notice], Item::Notice { text: "Stopped".into() });
+        assert!(matches!(&chat.items[1], Item::Tool(Tool { status: ToolStatus::Interrupted, .. })));
+        assert_eq!(chat.activity(), None);
+    }
+
+    #[test]
     fn restored_and_exited_turns_interrupt_running_tools() {
         let mut chat = Transcript::default();
         chat.push_user("hi".into(), Vec::new());
         chat.apply(tool_call());
         let restored = Transcript::restore(chat.items.clone());
-        assert!(!restored.busy && !restored.ended);
+        assert!(!restored.busy);
         assert!(matches!(&restored.items[1], Item::Tool(Tool { status: ToolStatus::Interrupted, .. })));
         chat.apply(Event::Exited { error: None });
         assert!(matches!(&chat.items[1], Item::Tool(Tool { status: ToolStatus::Interrupted, .. })));
@@ -477,7 +498,7 @@ mod tests {
         let mut chat = Transcript::default();
         chat.push_user("hi".into(), Vec::new());
         chat.apply(Event::Exited { error: Some("Not logged in".into()) });
-        assert!(chat.ended && !chat.busy);
+        assert!(!chat.busy);
         assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into() }));
     }
 }

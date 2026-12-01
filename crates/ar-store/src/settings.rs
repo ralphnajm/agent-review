@@ -203,6 +203,11 @@ fn config_dir() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", ".config").join(APP_DIR)
 }
 
+/// Where the app records what's running, such as its agents' processes.
+pub fn state_dir() -> PathBuf {
+    xdg_dir("XDG_STATE_HOME", ".local/state").join(APP_DIR)
+}
+
 fn data_dir() -> PathBuf {
     xdg_dir("XDG_DATA_HOME", ".local/share").join(APP_DIR)
 }

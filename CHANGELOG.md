@@ -38,6 +38,10 @@ and Windows.
   going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
   thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
   shows which ones are working. Agent Review opens on the project you used last.
+- Stop the agent: while it works, the send button stops its turn, and the thread notes it stopped.
+- Agents never outlive Agent Review: quitting ends every session, along with what the agent started (such as its
+  tools), and if the app crashed, the next start stops the agents it left running. If an agent stops on its own, the
+  thread keeps going: your next message resumes its session.
 - A thread tells you when its agent can't be used yet, and what to do: Claude Code isn't signed in (and the command
   that signs it in), or is older than Agent Review supports.
 - Every session is told it runs in Agent Review, where it works (folder and branch) and about the app's tools, after

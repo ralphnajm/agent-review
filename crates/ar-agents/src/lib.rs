@@ -6,12 +6,14 @@
 //! and its protocol, so adding an agent means adding a protocol, in its own
 //! adapter crate. Nothing here knows a particular agent's protocol.
 
+pub mod supervisor;
 pub mod transcript;
 
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
@@ -332,22 +334,25 @@ pub struct StartOptions {
 /// A conversation with an agent running in `cwd`. Ends the agent's process when dropped.
 pub struct Session {
     kind: AgentKind,
+    pid: u32,
     child: Arc<Mutex<Child>>,
     writer: Arc<Mutex<Writer>>,
     events: async_channel::Receiver<Event>,
 }
 
 struct Writer {
-    stdin: ChildStdin,
+    /// `None` once closed, which asks the agent to finish.
+    stdin: Option<ChildStdin>,
     protocol: Box<dyn Protocol>,
 }
 
 impl Writer {
     fn write(&mut self, lines: &[String]) -> std::io::Result<()> {
+        let stdin = self.stdin.as_mut().ok_or_else(|| std::io::Error::other("The agent's input is closed"))?;
         for line in lines {
-            writeln!(self.stdin, "{line}")?;
+            writeln!(stdin, "{line}")?;
         }
-        self.stdin.flush()
+        stdin.flush()
     }
 }
 
@@ -366,17 +371,33 @@ impl Session {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // A group of its own, so stopping the agent stops what it starts too.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().with_context(|| format!("Could not start {}", agent.path.display()))?;
         let stdout = child.stdout.take().context("The agent has no output")?;
         let stderr = child.stderr.take().context("The agent has no error output")?;
         let stdin = child.stdin.take().context("The agent has no input")?;
 
         let handshake = protocol.handshake();
-        let mut writer = Writer { stdin, protocol };
+        let mut writer = Writer { stdin: Some(stdin), protocol };
         writer.write(&handshake).context("Could not talk to the agent")?;
 
+        let pid = child.id();
         let child = Arc::new(Mutex::new(child));
         let writer = Arc::new(Mutex::new(writer));
+        let exited = Arc::new(AtomicBool::new(false));
+        let closing = Arc::downgrade(&writer);
+        supervisor::follow(
+            pid,
+            &agent.path,
+            Arc::clone(&exited),
+            Box::new(move || {
+                if let Some(writer) = closing.upgrade() {
+                    writer.lock().unwrap().stdin = None;
+                }
+            }),
+        );
         let (sender, events) = async_channel::unbounded();
 
         // Keep the end of the error output to explain an unexpected exit.
@@ -400,6 +421,7 @@ impl Session {
             .context("Could not read the agent's error output")?;
 
         let reader_child = Arc::clone(&child);
+        let reader_exited = Arc::clone(&exited);
         let reader_writer = Arc::clone(&writer);
         std::thread::Builder::new()
             .name("agent-stdout".into())
@@ -417,6 +439,8 @@ impl Session {
                     }
                 }
                 let status = reader_child.lock().unwrap().wait();
+                reader_exited.store(true, Ordering::Relaxed);
+                supervisor::forget(pid);
                 let error = match status {
                     Ok(status) if status.success() => None,
                     Ok(status) => {
@@ -434,7 +458,7 @@ impl Session {
             })
             .context("Could not read the agent's output")?;
 
-        Ok(Self { kind: agent.kind, child, writer, events })
+        Ok(Self { kind: agent.kind, pid, child, writer, events })
     }
 
     /// The session's events; each is received once, by whoever asks first.
@@ -484,7 +508,11 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.child.lock().unwrap().kill();
+        supervisor::kill_group(self.pid);
+        if let Ok(mut child) = self.child.try_lock() {
+            let _ = child.kill();
+        }
+        supervisor::forget(self.pid);
     }
 }
 

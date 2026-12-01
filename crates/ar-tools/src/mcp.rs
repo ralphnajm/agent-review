@@ -27,33 +27,29 @@ const TITLE: &str = "Agent Review";
 
 const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
-const INSTRUCTIONS: &str = "Agent Review is the desktop app the user is talking to you in. Beside the conversation \
-it shows the user a file viewer of the folder you work in: what changed there and the files. Use workspace_info to \
-learn the folder, branch and what changes are measured from; changed_files and file_diff to see the work so far as \
-the user sees it; and reveal_file to open a file, or its diff, in the user's viewer when you want them to look at \
-something, such as a change you made or a line you're asking about.";
-
-/// What the app adds to every session's system prompt: where the agent
-/// works and the app's tools, in a few lines. Each agent keeps its own prompt.
+/// What the app adds to every session's system prompt: context only (where
+/// the agent works and the app's conventions), never the tools, which
+/// describe themselves. Each agent keeps its own prompt.
 pub fn session_prompt(info: &WorkspaceInfo) -> String {
     let mut text = String::from(
         "You're running inside Agent Review, a desktop app where the user chats with you and sees a file viewer \
-         of the folder you work in, beside the conversation.",
+         of the folder you work in beside the conversation.",
     );
     let _ = write!(text, "\nYou work in {}", info.folder.display());
-    if let Some(branch) = &info.branch {
-        let _ = write!(text, ", on the branch {branch}");
-    }
     if let Some(main) = &info.worktree_of {
         let _ = write!(text, ", a git worktree of {}", main.display());
     }
+    if let Some(branch) = &info.branch {
+        let _ = write!(text, ", on the branch {branch}");
+    }
     text.push('.');
-    let _ = write!(
-        text,
-        "\nThe {SERVER_NAME} tools show you what the user sees: workspace_info, changed_files and file_diff report the \
-         folder, its branch and the work so far; call reveal_file to open a file or its diff in the user's viewer \
-         when you want them to look at something."
-    );
+    match (&info.branch, &info.base_branch) {
+        (Some(branch), Some(base)) if branch != base => {
+            let _ = write!(text, "\nThe user reviews your work as the changes since this branch left {base}.");
+        }
+        (_, Some(_)) => text.push_str("\nThe user reviews your work as the changes not committed yet."),
+        _ => {}
+    }
     text
 }
 
@@ -267,7 +263,6 @@ fn initialize(params: &Value, app_version: &str) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": SERVER_NAME, "title": TITLE, "version": app_version },
-        "instructions": INSTRUCTIONS,
     })
 }
 
@@ -277,19 +272,19 @@ fn tools() -> Value {
     json!([
         {
             "name": "workspace_info",
-            "description": "The folder you work in, as the user's file viewer shows it: its repository, whether it's a worktree, the branch, the main branch, what changes are measured from and how many files changed.",
+            "description": "The folder you work in, as the user's file viewer in Agent Review shows it beside your conversation: its repository, whether it's a worktree, the branch, the main branch, what the user's review measures changes from, and how many files changed. Use it when you need to know where your work lands.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
         {
             "name": "changed_files",
-            "description": "The files changed in the folder you work in, as the user's file viewer lists them: on the main branch, what isn't committed; on another branch, everything since it left the main branch, committed or not. Each with its status (A added, M modified, D deleted, R renamed) and lines added and removed.",
+            "description": "The files changed in the folder you work in, exactly as the user's file viewer lists them for review: on the main branch, what isn't committed; on another branch, everything since it left the main branch, committed or not. Each with its status (A added, M modified, D deleted, R renamed) and lines added and removed. Use it to check your work as the user will see it, for example before telling them you're done.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
         {
             "name": "file_diff",
-            "description": "The diff of one changed file, measured as changed_files measures it, as a unified diff.",
+            "description": "The diff of one changed file as the user's file viewer shows it for review (measured as changed_files measures it), as a unified diff. Use it to check exactly what the user will review in a file.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "path": path("The file's path, relative to the folder you work in.") },
@@ -299,7 +294,7 @@ fn tools() -> Value {
         },
         {
             "name": "reveal_file",
-            "description": "Opens a file in the user's file viewer beside the conversation: its diff if it changed, else its contents, scrolled to a line if you give one. Use it to point the user at something you want them to look at.",
+            "description": "Opens a file in the user's file viewer, beside your conversation in Agent Review: its diff if it changed, else its contents, scrolled to the line you give. Use it whenever you want the user to look at something specific, such as a change you made, code you're asking about, or the line an error points to, instead of quoting it at length.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -408,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn tells_every_session_where_it_works_and_about_the_tools() {
+    fn tells_every_session_where_it_works() {
         let info = WorkspaceInfo {
             folder: PathBuf::from("/p/app-fix"),
             root: Some(PathBuf::from("/p/app-fix")),
@@ -417,8 +412,10 @@ mod tests {
             base_branch: Some("main".into()),
         };
         let prompt = session_prompt(&info);
-        assert!(prompt.contains("You work in /p/app-fix, on the branch fix, a git worktree of /p/app."), "{prompt}");
-        assert!(prompt.contains("reveal_file"));
+        assert!(prompt.contains("You work in /p/app-fix, a git worktree of /p/app, on the branch fix."), "{prompt}");
+        assert!(prompt.contains("since this branch left main"), "{prompt}");
+        // Context only: the tools describe themselves.
+        assert!(!prompt.contains("reveal_file") && !prompt.contains(SERVER_NAME), "{prompt}");
         assert!(prompt.lines().count() <= 4);
     }
 

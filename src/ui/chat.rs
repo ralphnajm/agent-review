@@ -105,6 +105,8 @@ pub struct ChatView {
     folder: Entity<Folder>,
     panel: Entity<FilesPanel>,
     show_panel: bool,
+    /// Whether the user asked to stop the turn, which then ends as stopped.
+    stopping: bool,
     attachments: Vec<Pending>,
     session: Option<Session>,
     transcript: Transcript,
@@ -165,6 +167,7 @@ impl ChatView {
             folder,
             panel,
             show_panel: false,
+            stopping: false,
             attachments: Vec::new(),
             session: None,
             transcript,
@@ -275,7 +278,7 @@ impl ChatView {
 
     fn can_send(&self, cx: &App) -> bool {
         let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
-        !empty && !self.transcript.busy && !self.transcript.ended && !self.agents.is_empty()
+        !empty && !self.transcript.busy && !self.agents.is_empty()
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,12 +336,19 @@ impl ChatView {
                             if let Event::WorkspaceChanged { folder } = &event {
                                 cx.emit(MoveWorkspace(folder.clone()));
                             }
+                            // The agent's process ended; the next message resumes its session.
+                            let exited = matches!(event, Event::Exited { .. });
                             let ready = matches!(event, Event::Models(_) | Event::TurnFinished { .. });
                             let save = matches!(
                                 event,
                                 Event::Started { .. } | Event::TurnFinished { .. } | Event::Exited { .. }
                             );
-                            let changed = this.transcript.apply(event);
+                            let changed = match event {
+                                Event::TurnFinished { .. } if std::mem::take(&mut this.stopping) => {
+                                    Some(this.transcript.stopped())
+                                }
+                                event => this.transcript.apply(event),
+                            };
                             // What the agent is doing comes after the items, and changes with every event.
                             this.changed(changed.unwrap_or(this.transcript.items.len()), cx);
                             if ready && let Some(session) = &this.session {
@@ -346,6 +356,9 @@ impl ChatView {
                             }
                             if save {
                                 cx.emit(SaveThread);
+                            }
+                            if exited {
+                                this.session = None;
                             }
                         });
                         if updated.is_err() {
@@ -432,6 +445,19 @@ impl ChatView {
             self.changed(changed, cx);
         }
         self.changed(index, cx);
+    }
+
+    /// Stops the agent's turn. The agent ends it with an error, which the
+    /// thread shows as stopped instead.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        match session.interrupt() {
+            Ok(()) => self.stopping = true,
+            Err(err) => {
+                let changed = self.push_error(format!("{err:#}"));
+                self.changed(changed, cx);
+            }
+        }
     }
 
     fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -527,6 +553,16 @@ fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
             row.child(TextView::markdown(("agent", index), SharedString::from(text.clone()))).into_any_element()
         }
         Item::Tool(tool) => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
+        Item::Notice { text } => row
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text(Text::Sm, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(icon(IconName::Square, IconSize::Sm))
+                    .child(SharedString::from(text.clone())),
+            )
+            .into_any_element(),
         Item::Error { text: error } => row
             .child(div().text(Text::Sm, cx).text_color(theme.danger).child(SharedString::from(error.clone())))
             .into_any_element(),
@@ -699,20 +735,27 @@ impl ChatView {
                     .ghost()
                     .rounded_full()
                     .tooltip("Attach files")
-                    .disabled(self.transcript.ended)
                     .on_click(cx.listener(|_, _, _, cx| Self::pick_files(cx))),
             )
-            .child(
-                h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
+            .child(h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
+                // While the agent works, the send button stops it.
+                if self.transcript.busy && self.session.is_some() {
+                    Button::new("stop")
+                        .icon(icon(IconName::Square, IconSize::Md))
+                        .primary()
+                        .rounded_full()
+                        .tooltip("Stop")
+                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                } else {
                     Button::new("send")
                         .icon(icon(IconName::ArrowUp, IconSize::Lg))
                         .primary()
                         .rounded_full()
                         .tooltip("Send")
                         .disabled(!self.can_send(cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                ),
-            );
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                },
+            ));
 
         v_flex().w_full().max_w(px(COLUMN)).mx_auto().px_4().pb_3().gap_1p5().children(self.render_readiness(cx)).child(
             v_flex()
@@ -730,7 +773,7 @@ impl ChatView {
                     this.attach_paths(paths.paths().to_vec(), cx);
                 }))
                 .when(!self.attachments.is_empty(), |this| this.child(attachments))
-                .child(Textarea::new(&self.input).appearance(false).large().disabled(self.transcript.ended))
+                .child(Textarea::new(&self.input).appearance(false).large())
                 .child(toolbar)
                 // The beam runs around the box while the agent works.
                 .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript.busy)),
