@@ -38,6 +38,7 @@ use ar_agents::policy::ToolPolicy;
 use ar_agents::{
     AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
 };
+use ar_store::agent_cache;
 use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::reviewed::ReviewedStore;
@@ -272,6 +273,24 @@ impl WorkspaceView {
     fn ask_models(&self, cx: &mut Context<Self>) {
         let cwd = self.workspace.active().map_or_default(Path::to_path_buf);
         for agent in self.agents.clone() {
+            // What the agent said last time shows at once, until it answers again.
+            let version = agent.version.clone().unwrap_or_default();
+            let cached = agent_cache::load(&agent_cache::dir(), agent.kind, &version);
+            self.catalog.update(cx, |catalog, cx| {
+                if !cached.models.is_empty() {
+                    catalog.models.insert(agent.kind, cached.models);
+                }
+                if let Some(model) = cached.model {
+                    catalog.model.insert(agent.kind, model);
+                }
+                if let Some(effort) = cached.effort {
+                    catalog.effort.insert(agent.kind, effort);
+                }
+                for (project, offered) in cached.capabilities {
+                    catalog.capabilities.insert((agent.kind, project), offered);
+                }
+                cx.notify();
+            });
             let (catalog, cwd) = (self.catalog.clone(), cwd.clone());
             cx.spawn(async move |_, cx| {
                 let Some(adapter) = agents::adapter(agent.kind) else { return };
@@ -313,6 +332,27 @@ impl WorkspaceView {
                     let files = cx.background_spawn(async move { adapter.project_config(&project, &home) }).await;
                     with_files(offered, files.commands, files.subagents);
                 }
+                // Kept for the next start.
+                let (kept_models, kept_settings, kept_offer, project) =
+                    (models.clone(), settings.clone(), capabilities.clone(), cwd.clone());
+                cx.background_spawn(async move {
+                    let saved = agent_cache::update(&agent_cache::dir(), agent.kind, &version, |cache| {
+                        if let Some(models) = kept_models {
+                            cache.models = models;
+                        }
+                        if let Some((model, effort)) = kept_settings {
+                            cache.model = model.or(cache.model.take());
+                            cache.effort = effort.or(cache.effort.take());
+                        }
+                        if let Some(offered) = kept_offer {
+                            cache.capabilities.insert(project, offered);
+                        }
+                    });
+                    if let Err(err) = saved {
+                        tracing::warn!("Could not keep what the agent offers: {err}");
+                    }
+                })
+                .detach();
                 catalog.update(cx, |catalog, cx| {
                     if let Some(models) = models {
                         catalog.models.insert(agent.kind, models);
