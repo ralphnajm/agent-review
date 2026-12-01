@@ -1,7 +1,7 @@
 //! Side-by-side layout of a diff: which old and new lines sit beside each
 //! other, and wrapping each side to the width of its column.
 
-use crate::core::diff::{DiffLine, LineKind};
+use crate::diff::{DiffLine, LineKind};
 
 /// The lines of one side-by-side row, as indices into a hunk's lines: the
 /// old side's and the new side's, `None` where that side is blank.

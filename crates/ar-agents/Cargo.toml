@@ -1,0 +1,20 @@
+[package]
+name = "ar-agents"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "The agent-neutral interface to coding agent CLIs: sessions, events, transcripts"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

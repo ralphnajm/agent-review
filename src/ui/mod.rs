@@ -21,9 +21,10 @@ use gpui::{
 };
 use gpui_component::{Root, TitleBar};
 
+use crate::agents;
 use crate::config;
-use crate::core::agent::DetectedAgent;
-use crate::core::store::{self, Settings, WindowGeometry};
+use ar_agents::DetectedAgent;
+use ar_store::settings::{self, Settings, WindowGeometry};
 
 actions!(
     agent_review,
@@ -37,7 +38,7 @@ actions!(
 pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
-        theme::init(Settings::load().theme, store::themes_dir(), cx);
+        theme::init(Settings::load().theme, settings::themes_dir(), cx);
         cx.bind_keys([
             KeyBinding::new("f11", ToggleFullScreen, None),
             #[cfg(target_os = "macos")]
@@ -175,7 +176,7 @@ impl MainView {
     ) -> Entity<workspace::WorkspaceView> {
         let agents = installed
             .iter()
-            .filter(|agent| agent.kind.supported() && settings.agents.contains(&agent.kind))
+            .filter(|agent| agents::supported(agent.kind) && settings.agents.contains(&agent.kind))
             .cloned()
             .collect();
         cx.new(|cx| workspace::WorkspaceView::new(agents, settings, project, window, cx))

@@ -10,13 +10,13 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName as Lucide;
 
-use crate::core::now;
-use crate::core::orbs::OrbSize;
-use crate::core::workspace::relative_time;
+use crate::clock::now;
 use crate::ui::chat::activity_orb;
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::WorkspaceView;
+use ar_orbs::OrbSize;
+use ar_store::threads::relative_time;
 
 const WIDTH: f32 = 248.;
 

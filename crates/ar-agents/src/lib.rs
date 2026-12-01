@@ -3,9 +3,10 @@
 //! Each agent CLI speaks its own structured protocol over stdin/stdout, which
 //! a [`Protocol`] translates to and from the agent-neutral [`Event`]s the chat
 //! shows. A [`Session`] runs the agent's process and moves lines between it
-//! and its protocol, so adding an agent means adding a protocol.
+//! and its protocol, so adding an agent means adding a protocol, in its own
+//! adapter crate. Nothing here knows a particular agent's protocol.
 
-mod claude;
+pub mod transcript;
 
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -34,11 +35,6 @@ impl AgentKind {
         }
     }
 
-    /// Whether the app can drive the agent yet; others are only detected.
-    pub fn supported(self) -> bool {
-        self.protocol().is_some()
-    }
-
     /// The name of the agent's command.
     fn program(self) -> &'static str {
         match self {
@@ -53,22 +49,6 @@ impl AgentKind {
         match self {
             Self::Claude => vec![home.join(".local/bin"), home.join(".claude/local")],
             Self::Codex => vec![home.join(".local/bin"), home.join(".npm-global/bin")],
-        }
-    }
-
-    /// The folders the user used the agent in, with when they last did
-    /// (Unix seconds, 0 when unknown), from the agent's own records in `home`.
-    pub fn used_folders(self, home: &Path) -> Vec<(PathBuf, u64)> {
-        match self {
-            Self::Claude => claude::used_folders(home),
-            Self::Codex => Vec::new(),
-        }
-    }
-
-    fn protocol(self) -> Option<Box<dyn Protocol>> {
-        match self {
-            Self::Claude => Some(Box::new(claude::Claude::default())),
-            Self::Codex => None,
         }
     }
 }
@@ -268,7 +248,7 @@ pub struct Decoded {
 }
 
 /// Translates between an agent's structured stdin/stdout protocol and [`Event`]s.
-trait Protocol: Send {
+pub trait Protocol: Send {
     /// The arguments that start the agent in its structured mode.
     fn args(&self, options: &StartOptions) -> Vec<OsString>;
     /// Lines to write as soon as the agent has started.
@@ -318,9 +298,13 @@ impl Writer {
 }
 
 impl Session {
-    pub fn start(agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> Result<Self> {
-        let mut protocol =
-            agent.kind.protocol().with_context(|| format!("Agent Review can't run {} yet", agent.kind.name()))?;
+    /// Starts `agent` in `cwd`, spoken to through its adapter's `protocol`.
+    pub fn start(
+        agent: &DetectedAgent,
+        mut protocol: Box<dyn Protocol>,
+        cwd: &Path,
+        options: &StartOptions,
+    ) -> Result<Self> {
         let mut command = Command::new(&agent.path);
         command
             .args(protocol.args(options))

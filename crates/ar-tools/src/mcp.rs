@@ -4,7 +4,7 @@
 //!
 //! The agent starts the server and talks to it over stdio, one JSON-RPC
 //! message per line. The server asks the running app which folder the thread
-//! works in now and to show files (see [`crate::core::ipc`]); without the app
+//! works in now and to show files (see [`crate::ipc`]); without the app
 //! it uses the folder it started in.
 
 use std::fmt::Write as _;
@@ -14,14 +14,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
-use crate::config;
-use crate::core::files::{self, WorkspaceInfo};
-use crate::core::ipc::{self, Request, Response};
+use crate::ipc::{self, Request, Response};
+use ar_repo::files::{self, WorkspaceInfo};
 
 /// The name the agent knows the server by; its tools are `mcp__agent-review__<tool>`.
 pub const SERVER_NAME: &str = "agent-review";
 /// The tools, all read-only apart from showing a file to the user.
 pub const TOOLS: [&str; 4] = ["workspace_info", "changed_files", "file_diff", "reveal_file"];
+
+/// How the agent shows the server to the user.
+const TITLE: &str = "Agent Review";
 
 const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
@@ -63,9 +65,9 @@ impl Host for AppHost {
     }
 }
 
-/// Serves requests from stdin until it closes.
-pub fn serve(workspace: PathBuf, host: impl Host) -> Result<()> {
-    let server = Server { workspace, host };
+/// Serves requests from stdin until it closes, as version `version` of the app.
+pub fn serve(workspace: PathBuf, host: impl Host, version: &str) -> Result<()> {
+    let server = Server { workspace, host, version: version.to_owned() };
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         if let Some(response) = server.handle(&line?) {
@@ -113,6 +115,8 @@ struct Server<H> {
     /// The folder the thread started in.
     workspace: PathBuf,
     host: H,
+    /// The app's version, for the agent.
+    version: String,
 }
 
 impl<H: Host> Server<H> {
@@ -127,7 +131,7 @@ impl<H: Host> Server<H> {
         let id = message.get("id")?.clone();
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let result = match message.get("method").and_then(Value::as_str) {
-            Some("initialize") => initialize(&params),
+            Some("initialize") => initialize(&params, &self.version),
             Some("ping") => json!({}),
             Some("tools/list") => json!({ "tools": tools() }),
             Some("tools/call") => self.call_tool(&params),
@@ -232,13 +236,13 @@ fn text_content(text: &str) -> Value {
     json!({ "type": "text", "text": text })
 }
 
-fn initialize(params: &Value) -> Value {
+fn initialize(params: &Value, app_version: &str) -> Value {
     let requested = params.get("protocolVersion").and_then(Value::as_str);
     let version = requested.filter(|v| PROTOCOL_VERSIONS.contains(v)).unwrap_or(PROTOCOL_VERSIONS[2]);
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": {} },
-        "serverInfo": { "name": SERVER_NAME, "title": config::APP_NAME, "version": config::VERSION },
+        "serverInfo": { "name": SERVER_NAME, "title": TITLE, "version": app_version },
         "instructions": INSTRUCTIONS,
     })
 }
@@ -335,7 +339,7 @@ mod tests {
 
     #[test]
     fn speaks_the_protocol_and_lists_its_tools() {
-        let server = Server { workspace: PathBuf::from("/"), host: FakeHost::default() };
+        let server = Server { workspace: PathBuf::from("/"), host: FakeHost::default(), version: "1.0".into() };
         let init = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#;
         let response: Value = serde_json::from_str(&server.handle(init).unwrap()).unwrap();
         assert_eq!(response["result"]["protocolVersion"], "2025-03-26");
@@ -358,6 +362,7 @@ mod tests {
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
         // The app says where the thread works now.
         let server = Server {
+            version: "1.0".into(),
             workspace: PathBuf::from("/nowhere"),
             host: FakeHost { folder: Some(root.clone()), ..FakeHost::default() },
         };

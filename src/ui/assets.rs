@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-use crate::core::agent::AgentKind;
+use ar_agents::AgentKind;
 
 const AGENT_LOGOS: [(&str, &[u8]); 2] = [
     ("icons/agents/claude.svg", include_bytes!("../../assets/icons/agents/claude.svg")),

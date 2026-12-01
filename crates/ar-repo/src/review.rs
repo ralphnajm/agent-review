@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::diff::{DiffLine, FileDiff, LineKind};
+use crate::diff::{DiffLine, FileDiff, LineKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -294,10 +294,9 @@ mod tests {
 
     #[test]
     fn anchors_cover_line_ranges() {
-        let diff = crate::core::diff::parse(
-            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n keep\n-old\n+new\n same\n",
-        )
-        .remove(0);
+        let diff =
+            crate::diff::parse("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n keep\n-old\n+new\n same\n")
+                .remove(0);
         let range = LineAnchor::covering(&diff, 0, 3).unwrap();
         assert_eq!((range.side, range.line, range.end_line), (Side::New, 1, Some(3)));
         assert_eq!(range.label(), "Lines 1–3");

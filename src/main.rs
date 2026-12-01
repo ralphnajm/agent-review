@@ -1,9 +1,14 @@
 //! Agent Review: a native desktop app that sits on top of the coding agents
 //! installed on the machine, to chat with them and review their work.
 
+mod agents;
+mod clock;
 mod config;
-mod core;
+mod projects;
+// Check for Updates comes back with the new app's menu.
 mod ui;
+#[allow(dead_code)]
+mod update;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,8 +16,8 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     // `agent-review --mcp-tools …` is the tool server the app gives each agent session; no window.
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp-tools") {
-        let served = core::mcp::parse_args(std::env::args_os().skip(2))
-            .and_then(|(workspace, host)| core::mcp::serve(workspace, host));
+        let served = ar_tools::mcp::parse_args(std::env::args_os().skip(2))
+            .and_then(|(workspace, host)| ar_tools::mcp::serve(workspace, host, config::VERSION));
         return match served {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -32,6 +37,6 @@ fn main() -> ExitCode {
             }
         },
     };
-    ui::run(core::agent::detect(), project);
+    ui::run(ar_agents::detect(), project);
     ExitCode::SUCCESS
 }

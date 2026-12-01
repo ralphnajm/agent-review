@@ -4,7 +4,7 @@ Agent Review includes work derived from the projects below.
 
 ## thinking-orbs and border-beam
 
-`src/core/orbs.rs` and `src/ui/orb.rs` are ported from
+`crates/ar-orbs` and `src/ui/orb.rs` are ported from
 [thinking-orbs](https://libraries.dev/orbs), and `src/ui/beam.rs` follows
 [border-beam](https://libraries.dev/beam), both by Jakub Antalik
 (<https://github.com/Jakubantalik/Libraries.dev>):

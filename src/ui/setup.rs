@@ -13,13 +13,14 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex};
 
+use crate::agents;
 use crate::config;
-use crate::core::agent::{AgentKind, DetectedAgent};
-use crate::core::orbs::{OrbSize, OrbState};
-use crate::core::projects;
+use crate::projects;
 use crate::ui::assets::{agent_icon, agent_logo};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_agents::{AgentKind, DetectedAgent};
+use ar_orbs::{OrbSize, OrbState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -53,7 +54,7 @@ impl EventEmitter<SetupDone> for SetupView {}
 
 impl SetupView {
     pub fn new(installed: Vec<DetectedAgent>, agents: Vec<AgentKind>, projects: Vec<PathBuf>) -> Self {
-        let agents = agents.into_iter().filter(|kind| kind.supported()).collect();
+        let agents = agents.into_iter().filter(|kind| agents::supported(*kind)).collect();
         let projects = projects.into_iter().map(|path| Project { path, selected: true }).collect();
         Self { installed, step: Step::Agents, agents, projects, searched: None, searching: false }
     }
@@ -125,7 +126,7 @@ impl SetupView {
         let theme = cx.theme();
         let list = v_flex().gap_2().children(self.installed.iter().enumerate().map(|(index, agent)| {
             let kind = agent.kind;
-            let supported = kind.supported();
+            let supported = agents::supported(kind);
             let enabled = self.agents.contains(&kind);
             // The whole card toggles the agent, not just its checkbox.
             h_flex()

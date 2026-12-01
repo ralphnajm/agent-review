@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind};
 use notify::{Event, EventKind, RecursiveMode, Watcher as _};
 
-use crate::core::git::Repo;
+use crate::git::Repo;
 
 /// Wait for this much quiet before reporting a change…
 const SETTLE: Duration = Duration::from_millis(250);

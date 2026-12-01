@@ -1,6 +1,6 @@
 //! The files a version changed, and how.
 
-use crate::core::diff::FileDiff;
+use crate::diff::FileDiff;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {

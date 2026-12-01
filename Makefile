@@ -32,7 +32,7 @@ run:
 # Rebuild and restart the app whenever a source file is saved.
 dev:
 	@command -v watchexec > /dev/null || { echo "make dev needs watchexec: cargo install --locked watchexec-cli"; exit 1; }
-	watchexec --restart --watch src --watch themes --watch Cargo.toml --exts rs,toml,json -- $(CARGO) run -- $(ARGS)
+	watchexec --restart --watch src --watch crates --watch themes --watch Cargo.toml --exts rs,toml,json -- $(CARGO) run -- $(ARGS)
 
 # Patch saved changes into the running app without restarting it (Dioxus' subsecond, which GPUI
 # supports). Changes to a struct's fields, or to main, still need a restart.
@@ -41,16 +41,16 @@ hot:
 	dx serve --hot-patch --features hot-reload --args "$(ARGS)"
 
 test:
-	$(CARGO) test --locked
+	$(CARGO) test --workspace --locked
 
 fmt:
-	$(CARGO) fmt
+	$(CARGO) fmt --all
 
 fmt-check:
-	$(CARGO) fmt --check
+	$(CARGO) fmt --all --check
 
 lint:
-	$(CARGO) clippy --all-targets --locked -- -D warnings
+	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 
 validate:
 	desktop-file-validate data/$(APP_ID).desktop

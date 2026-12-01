@@ -8,10 +8,25 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::agent::AgentKind;
-use crate::core::hash;
-use crate::core::review::ReviewState;
-use crate::core::update::Channel;
+use ar_agents::AgentKind;
+use ar_repo::hash;
+use ar_repo::review::ReviewState;
+
+/// Which releases Check for Updates offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Stable,
+    /// Stable releases and pre-releases such as `1.0.0-alpha.1`.
+    Prerelease,
+}
+
+impl Channel {
+    /// The channel of a user who never picked one: the one `version` came from.
+    pub fn of(version: &str) -> Self {
+        if version.contains('-') { Self::Prerelease } else { Self::Stable }
+    }
+}
 
 const APP_DIR: &str = "agent-review";
 const MAX_RECENT_PROJECTS: usize = 20;

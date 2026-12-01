@@ -14,16 +14,18 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, IconName, TitleBar, h_flex, v_flex};
 
-use crate::core::agent::{AgentKind, DetectedAgent, Event, ModelOption, Session, StartOptions};
-use crate::core::orbs::OrbSize;
-use crate::core::store::{self, Settings};
-use crate::core::workspace::{ThreadStore, Workspace, new_thread_id};
-use crate::core::{ipc, now_millis};
+use crate::agents;
+use crate::clock::now_millis;
 use crate::ui::assets::agent_icon;
 use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, ThreadInit, activity_orb};
 use crate::ui::files::Folder;
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_agents::{AgentKind, DetectedAgent, Event, ModelOption, Session, StartOptions};
+use ar_orbs::OrbSize;
+use ar_store::settings::{self, Settings};
+use ar_store::threads::{ThreadStore, Workspace, new_thread_id};
+use ar_tools::ipc;
 
 /// The models each agent offers and what it uses unless told otherwise,
 /// asked once at startup so a thread can pick before its session starts.
@@ -70,7 +72,7 @@ impl WorkspaceView {
         let mut this = Self {
             agents,
             workspace,
-            store: ThreadStore::new(store::threads_dir()),
+            store: ThreadStore::new(settings::threads_dir()),
             settings,
             catalog,
             chats: HashMap::new(),
@@ -132,7 +134,8 @@ impl WorkspaceView {
         for agent in self.agents.clone() {
             let (catalog, cwd) = (self.catalog.clone(), cwd.clone());
             cx.spawn(async move |_, cx| {
-                let Ok(session) = Session::start(&agent, &cwd, &StartOptions::default()) else { return };
+                let Some(protocol) = agents::protocol(agent.kind) else { return };
+                let Ok(session) = Session::start(&agent, protocol, &cwd, &StartOptions::default()) else { return };
                 let events = session.events();
                 let (mut models, mut settings) = (None, None);
                 while let Ok(event) = events.recv().await {

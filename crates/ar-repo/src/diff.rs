@@ -1,6 +1,6 @@
 //! Parsing of unified diffs as produced by `git diff`.
 
-use crate::core::hash::Fnv64;
+use crate::hash::Fnv64;
 
 /// Files larger than this are not read for their unchanged lines.
 pub const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;

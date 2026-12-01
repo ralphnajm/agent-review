@@ -10,9 +10,9 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use crate::core::changes::{ChangeKind, ChangedFile};
-use crate::core::diff::{FileDiff, MAX_TEXT_BYTES};
-use crate::core::git::{self, EMPTY_TREE, Repo};
+use crate::changes::{ChangeKind, ChangedFile};
+use crate::diff::{FileDiff, MAX_TEXT_BYTES};
+use crate::git::{self, EMPTY_TREE, Repo};
 
 /// Where a thread works.
 #[derive(Debug, Clone, PartialEq, Eq)]

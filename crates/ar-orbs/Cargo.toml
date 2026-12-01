@@ -1,0 +1,15 @@
+[package]
+name = "ar-orbs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Thinking orbs geometry, ported from thinking-orbs (MIT, Copyright (c) 2026 Jakub Antalik)"
+license = "MIT"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+
+[lints]
+workspace = true

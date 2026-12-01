@@ -94,30 +94,24 @@ CI (`.github/workflows/ci.yml`) runs `make check` on Ubuntu 24.04 and builds the
 ### Project layout
 
 ```
-src/
-  core/         UI-independent logic, unit tested
-    agent/        the agents on the machine, and sessions with them
-      mod.rs        detection, the agent's process, and the agent-neutral events
-      claude.rs     Claude Code's stream-json protocol
-    chat.rs       a conversation as the chat shows it, built from a session's events
-    projects.rs   the user's projects, found from where they used their agents
-    workspace.rs  projects and their threads, and where threads are saved
-    files.rs      a thread's workspace: its folder, branch, changes and files
-    mcp.rs        the tools each agent session gets (`agent-review --mcp-tools`)
-    ipc.rs        how those tools reach the running app
-    orbs.rs       the orbs' geometry, ported from thinking-orbs
-    git.rs, diff.rs, split.rs, align.rs, review.rs, ...
-                  git access, diffs and review state, for the review views being rebuilt
-  ui/           GPUI views
-    assets.rs     the icons (Lucide, from gpui-component) and the agents' logos
-    beam.rs       the beam that travels around where the agent is working
-    orb.rs        the orbs that show what the agent is doing
-    chat.rs       a thread: conversation, tool calls and their permission prompts, message box
-    files.rs      the file viewer: a workspace's changes, files, and a file's diff or contents
-    sidebar.rs    the projects and their threads
-    workspace.rs  the window: sidebar, open thread, and a session per thread
-    setup.rs      first-run setup: the agents to use, then the projects
-    theme.rs      loads the themes and installs the chosen one
+crates/         GPUI-free libraries, each unit tested
+  ar-agents/      the agent-neutral interface: detection, sessions, events, transcripts
+  ar-claude/      the Claude Code adapter: claude -p over stream-json
+  ar-repo/        git access, diffs, and a thread's workspace (folder, branch, changes, files)
+  ar-tools/       the tools each agent session gets (agent-review --mcp-tools), and their link to the app
+  ar-store/       settings, projects and threads on disk
+  ar-orbs/        the orbs' geometry, ported from thinking-orbs
+src/            the app
+  agents.rs       which adapter drives each agent
+  projects.rs     the user's projects, found from where they used their agents
+  ui/             GPUI views
+    workspace.rs    the window: sidebar, open thread, and a session per thread
+    sidebar.rs      the projects and their threads
+    chat.rs         a thread: conversation, tool calls and their permission prompts, message box
+    files.rs        the file viewer: a workspace's changes, files, and a file's diff or contents
+    setup.rs        first-run setup: the agents to use, then the projects
+    assets.rs, beam.rs, orb.rs, sizes.rs, theme.rs
+                    icons and logos, the beam and the orbs, the size scales, the themes
 DESIGN.md       how the app looks, moves and speaks
 themes/         the built-in themes
 assets/         the agents' logos (from Simple Icons, CC0)

@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::agent::AgentKind;
-use crate::core::chat::Item;
-use crate::core::hash;
-use crate::core::store::{read_json, write_json};
+use crate::settings::{read_json, write_json};
+use ar_agents::AgentKind;
+use ar_agents::transcript::Item;
+use ar_repo::hash;
 
 /// A thread as the project's list shows it, without its conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,7 +203,7 @@ impl ThreadStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::chat::{Tool, ToolStatus};
+    use ar_agents::transcript::{Tool, ToolStatus};
 
     fn meta(id: &str, updated: i64) -> ThreadMeta {
         ThreadMeta {
@@ -293,7 +293,7 @@ mod tests {
             Item::Tool(Tool {
                 id: "x".into(),
                 name: "Bash".into(),
-                kind: crate::core::agent::ToolKind::Run,
+                kind: ar_agents::ToolKind::Run,
                 summary: "ls".into(),
                 status: ToolStatus::Done,
                 output: Some("a".into()),

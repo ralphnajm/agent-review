@@ -114,13 +114,17 @@ name = "agent-review"
 version = "1.0.0-alpha.9"
 dependencies = [
  "anyhow",
+ "ar-agents",
+ "ar-claude",
+ "ar-orbs",
+ "ar-repo",
+ "ar-store",
+ "ar-tools",
  "async-channel",
- "base64 0.22.1",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
- "notify 8.2.0",
  "serde",
  "serde_json",
  "tempfile",
@@ -205,6 +209,65 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
+name = "ar-agents"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ar-claude"
+version = "0.1.0"
+dependencies = [
+ "ar-agents",
+ "base64 0.22.1",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ar-orbs"
+version = "0.1.0"
+
+[[package]]
+name = "ar-repo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "notify 8.2.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ar-store"
+version = "0.1.0"
+dependencies = [
+ "ar-agents",
+ "ar-repo",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ar-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ar-repo",
+ "async-channel",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "arbitrary"

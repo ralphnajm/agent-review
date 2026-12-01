@@ -24,23 +24,24 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName as Lucide;
 
-use crate::core::agent::{
-    AgentKind, Attachment, ContextKind, ContextUsage, DetectedAgent, Event, Image, ModelOption, Session, StartOptions,
-    ToolKind,
-};
-use crate::core::chat::{
-    Activity, Item, Tool, ToolStatus, Transcript, pasted_paths, percent_label, relative_paths, tokens_label,
-};
-use crate::core::mcp;
-use crate::core::now;
-use crate::core::orbs::{OrbSize, OrbState};
-use crate::core::workspace::{ThreadMeta, title_from};
+use crate::agents;
+use crate::clock::now;
 use crate::ui::assets::agent_icon;
 use crate::ui::beam::beam;
 use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
+use ar_agents::transcript::{
+    Activity, Item, Tool, ToolStatus, Transcript, pasted_paths, percent_label, relative_paths, tokens_label,
+};
+use ar_agents::{
+    AgentKind, Attachment, ContextKind, ContextUsage, DetectedAgent, Event, Image, ModelOption, Session, StartOptions,
+    ToolKind,
+};
+use ar_orbs::{OrbSize, OrbState};
+use ar_store::threads::{ThreadMeta, title_from};
+use ar_tools::mcp;
 
 /// The width of the conversation and the message box.
 const COLUMN: f32 = 760.;
@@ -317,7 +318,12 @@ impl ChatView {
             mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
             allowed_tools: mcp::TOOLS.iter().map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME)).collect(),
         };
-        match Session::start(agent, &self.cwd, &options) {
+        let Some(protocol) = agents::protocol(agent.kind) else {
+            let changed = self.push_error(format!("Agent Review can't run {} yet", agent.kind.name()));
+            self.changed(changed, cx);
+            return false;
+        };
+        match Session::start(agent, protocol, &self.cwd, &options) {
             Ok(session) => {
                 let events = session.events();
                 self.session = Some(session);

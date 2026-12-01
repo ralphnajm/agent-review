@@ -9,9 +9,9 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::core::changes::ChangedFile;
-use crate::core::diff::{self, FileDiff};
-use crate::core::review::Author;
+use crate::changes::ChangedFile;
+use crate::diff::{self, FileDiff};
+use crate::review::Author;
 
 /// The well-known id of git's empty tree, used as the base before the first commit.
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -398,7 +398,7 @@ fn parse_commit(output: &[u8]) -> Option<Commit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::changes::ChangeKind;
+    use crate::changes::ChangeKind;
 
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")

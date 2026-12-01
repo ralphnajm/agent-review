@@ -17,12 +17,12 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 
-use crate::core::changes::ChangeKind;
-use crate::core::diff::LineKind;
-use crate::core::files::{self, Changes, Contents, Entry, WorkspaceInfo};
-use crate::core::git::Repo;
-use crate::core::watcher::{self, WatchHandle};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_repo::changes::ChangeKind;
+use ar_repo::diff::LineKind;
+use ar_repo::files::{self, Changes, Contents, Entry, WorkspaceInfo};
+use ar_repo::git::Repo;
+use ar_repo::watcher::{self, WatchHandle};
 
 /// A workspace folder, its branch and what changed there, kept up to date.
 pub struct Folder {
@@ -496,7 +496,7 @@ fn render_row(row: &Row, highlight: Option<u32>, cx: &App) -> gpui::AnyElement {
 }
 
 /// A changed file as diff rows.
-fn diff_rows(diff: &crate::core::diff::FileDiff) -> Vec<Row> {
+fn diff_rows(diff: &ar_repo::diff::FileDiff) -> Vec<Row> {
     if diff.is_binary {
         return vec![Row::Note("Binary file")];
     }

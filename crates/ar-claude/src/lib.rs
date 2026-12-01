@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use base64::Engine as _;
 
-use super::{
+use ar_agents::{
     Attachment, ContextCategory, ContextKind, ContextUsage, Decoded, Event, ModelOption, PermissionRequest, Protocol,
     StartOptions, ToolKind,
 };
@@ -548,7 +548,7 @@ mod tests {
 
         let attachments = [
             Attachment::Path("/tmp/notes.md".into()),
-            Attachment::Image(super::super::Image { media_type: "image/png", data: vec![1, 2, 3] }),
+            Attachment::Image(ar_agents::Image { media_type: "image/png", data: vec![1, 2, 3] }),
         ];
         let line: Value = serde_json::from_str(&Claude::default().user_message("Look", &attachments)[0]).unwrap();
         assert_eq!(
@@ -559,7 +559,7 @@ mod tests {
             ])
         );
 
-        let image_only = [Attachment::Image(super::super::Image { media_type: "image/png", data: vec![1] })];
+        let image_only = [Attachment::Image(ar_agents::Image { media_type: "image/png", data: vec![1] })];
         let line: Value = serde_json::from_str(&Claude::default().user_message("", &image_only)[0]).unwrap();
         assert_eq!(line["message"]["content"].as_array().unwrap().len(), 1);
     }

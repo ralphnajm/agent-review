@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::core::agent::AgentKind;
-use crate::core::git;
+use ar_agents::AgentKind;
+use ar_repo::git;
 
 /// The projects the user worked on with `agents`, most recently used first.
 pub fn discover(agents: &[AgentKind]) -> Vec<PathBuf> {
     let Some(home) = std::env::home_dir() else { return Vec::new() };
-    let used = agents.iter().flat_map(|agent| agent.used_folders(&home)).collect();
+    let used = agents.iter().flat_map(|agent| crate::agents::used_folders(*agent, &home)).collect();
     let temporary = [std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/var/tmp")];
     projects(used, &home, &temporary, git::main_checkout)
 }

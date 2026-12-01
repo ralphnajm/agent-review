@@ -1,0 +1,19 @@
+[package]
+name = "ar-claude"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "The Claude Code adapter: claude -p over stream-json"
+license = "MIT"
+publish = false
+
+[dependencies]
+ar-agents = { path = "../ar-agents" }
+base64.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

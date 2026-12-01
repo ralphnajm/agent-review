@@ -7,25 +7,10 @@
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+
+use ar_store::settings::Channel;
 
 use crate::config;
-
-/// Which releases Check for Updates offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Channel {
-    Stable,
-    /// Stable releases and pre-releases such as `1.0.0-alpha.1`.
-    Prerelease,
-}
-
-impl Channel {
-    /// The channel of a user who never picked one: the one `version` came from.
-    pub fn of(version: &str) -> Self {
-        if version.contains('-') { Self::Prerelease } else { Self::Stable }
-    }
-}
 
 /// The script's exit status when the running version is already the latest.
 const UP_TO_DATE: i32 = 3;

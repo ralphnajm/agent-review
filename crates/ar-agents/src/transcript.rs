@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::agent::{ContextUsage, Event, ModelOption, PermissionRequest, ToolKind};
+use crate::{ContextUsage, Event, ModelOption, PermissionRequest, ToolKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

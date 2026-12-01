@@ -8,7 +8,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
-use crate::core::orbs::{self, OrbFrame, OrbSize, OrbState};
+use ar_orbs::{OrbFrame, OrbSize, OrbState};
 
 /// An animated orb showing what an agent is doing, in the theme's ink.
 #[derive(IntoElement)]
@@ -72,11 +72,11 @@ impl RenderOnce for Orb {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let animate = !self.paused && !cx.reduce_motion();
         let frame = if cx.reduce_motion() {
-            orbs::still(self.state, self.size)
+            ar_orbs::still(self.state, self.size)
         } else {
             let clock = window.use_keyed_state(self.id, cx, |_, _| Clock { elapsed: 0., running_since: None });
             let t = clock.update(cx, |clock, _| clock.time(self.paused));
-            orbs::frame(self.state, self.size, t, f64::from(self.speed))
+            ar_orbs::frame(self.state, self.size, t, f64::from(self.speed))
         };
         let dark = cx.theme().is_dark();
         // Each channel is clamped to 0..=255 before the cast.
@@ -102,7 +102,7 @@ impl RenderOnce for Orb {
 /// Paints `frame` at `bounds`' origin: the lines, then the dots over them.
 fn paint(frame: &OrbFrame, bounds: Bounds<Pixels>, dark: bool, tint: Option<[u8; 3]>, window: &mut Window) {
     let color = |white, alpha| {
-        let [r, g, b, a] = orbs::ink(white, alpha, dark, tint);
+        let [r, g, b, a] = ar_orbs::ink(white, alpha, dark, tint);
         Rgba { r, g, b, a }
     };
     let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
