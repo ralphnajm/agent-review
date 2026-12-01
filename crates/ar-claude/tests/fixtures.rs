@@ -29,7 +29,7 @@ fn decode(name: &str) -> (Vec<Event>, Vec<String>) {
 
 #[test]
 fn every_recorded_line_is_a_message() {
-    for name in ["reply", "tool", "error"] {
+    for name in ["reply", "tool", "error", "thinking", "subagent", "compact", "mcp-edit"] {
         for (number, line) in lines(name).iter().enumerate() {
             let parsed = serde_json::from_str::<Message>(line);
             assert!(parsed.is_ok(), "{name}.jsonl:{}: {}", number + 1, parsed.unwrap_err());
