@@ -1,8 +1,8 @@
-//! A task in full, beside the board: its fields, purpose, subtasks,
-//! blockers, threads, outcome and activity, with the one action that moves
-//! it on (Start, Done or Approve).
-
-use std::path::Path;
+//! A task's page, in the main area as in Linear: its title and description
+//! (edited in place), subtasks, threads and activity with a comment box, and
+//! a column of its properties, each a chip that opens a picker. The title bar
+//! holds the way back and the one action that moves it on (Start, Done or
+//! Approve).
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -14,25 +14,30 @@ use std::rc::Rc;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{Confirm, DialogFooter};
-use gpui_component::input::Input;
+use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use jiff::tz::TimeZone;
 
-use super::board::{Rail, assignee_mark, status_icon};
+use super::board::{Editing, Rail, status_icon};
+use super::places;
+use super::sidebar::path_name;
+use super::task_picker::{Field, Target, priority_label, priority_mark};
 use super::tasks::StartTask;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
+use crate::ui::assets::{agent_icon, app_mark};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::threads::relative_time;
 use ar_tasks::history::{Change, Entry};
-use ar_tasks::{Actor, Assignee, Edit, Op, Priority, Role, Status, Task, TaskId, TaskKind, ThreadRef};
+use ar_tasks::{Actor, Assignee, Edit, NewTask, Op, Role, Status, Task, TaskId, TaskKind, ThreadRef};
 
-/// The panel's width, like the file panel's.
-const WIDTH: f32 = 400.;
+/// The page's text column, at most this wide.
+const TEXT_WIDTH: f32 = 760.;
+/// The properties column.
+const PROPERTIES_WIDTH: f32 = 280.;
 
 impl WorkspaceView {
     /// Opens the operator's delete confirmation from any task surface.
@@ -138,40 +143,116 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Turns the task's title and purpose into fields.
-    pub(super) fn start_editing(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
-        let title = cx.new(|cx| {
-            let mut input = gpui_component::input::InputState::new(window, cx).placeholder("Title");
-            input.set_value(task.title.clone(), window, cx);
-            input
-        });
-        let purpose = cx.new(|cx| {
-            let mut input = gpui_component::input::TextareaState::new(window, cx)
-                .auto_grow(4, 16)
-                .placeholder("What to do and why, and when it's done");
-            input.set_value(task.purpose.clone(), window, cx);
-            input
-        });
-        title.update(cx, |title, cx| title.focus(window, cx));
-        self.board.editing = Some(super::board::Editing { id, title, purpose });
+    /// Whether a task's page fills the main area.
+    pub(super) fn task_page_open(&self) -> Option<TaskId> {
+        self.board
+            .selected
+            .filter(|id| self.board.scope != super::board::Scope::Deleted && self.tasks.tasks().get(*id).is_some())
+    }
+
+    /// Goes back from a task's page to the board.
+    pub(super) fn close_task_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board.selected = None;
+        self.board.editing = None;
+        self.board.comment = None;
+        self.board.subtask = None;
+        self.board.picker = None;
+        self.save_settings();
+        self.focus_board(window, cx);
         cx.notify();
     }
 
-    fn save_editing(&mut self, cx: &mut Context<Self>) {
-        let Some(editing) = self.board.editing.take() else { return };
-        let title = editing.title.read(cx).value().trim().to_owned();
-        let purpose = editing.purpose.read(cx).value().trim_end().to_owned();
-        let task = self.tasks.tasks().get(editing.id).cloned();
-        let edit = Edit {
-            title: (!title.is_empty() && task.as_ref().is_some_and(|task| task.title != title)).then_some(title),
-            purpose: task.as_ref().is_some_and(|task| task.purpose != purpose).then_some(purpose),
-            ..Edit::default()
-        };
-        if edit != Edit::default() && self.task_op(Op::Edit { id: editing.id, edit }, cx).is_none() {
-            // Keep what was typed when the change was refused.
-            self.board.editing = Some(editing);
+    /// Gives the keyboard to the Tasks side, for its shortcuts.
+    pub(super) fn focus_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board.focus_handle(cx).clone().focus(window, cx);
+    }
+
+    /// Turns the task's title into a field, in place.
+    pub(super) fn start_editing(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
+        let title = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Task title");
+            input.set_value(task.title.clone(), window, cx);
+            input
+        });
+        cx.subscribe_in(&title, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_title(window, cx),
+            _ => {}
+        })
+        .detach();
+        title.update(cx, |title, cx| title.focus(window, cx));
+        let editing = self.board.editing.get_or_insert_with(|| Editing { id, title: None, purpose: None });
+        if editing.id != id {
+            *editing = Editing { id, title: None, purpose: None };
         }
+        editing.title = Some(title);
+        cx.notify();
+    }
+
+    /// Turns the task's description into a field, in place.
+    fn start_editing_purpose(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
+        let purpose = cx.new(|cx| {
+            let mut input =
+                TextareaState::new(window, cx).auto_grow(4, 30).placeholder("What to do and why, and when it's done");
+            input.set_value(task.purpose.clone(), window, cx);
+            input
+        });
+        cx.subscribe_in(&purpose, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { secondary: true, .. } | InputEvent::Blur => this.save_purpose(window, cx),
+            _ => {}
+        })
+        .detach();
+        purpose.update(cx, |purpose, cx| purpose.focus(window, cx));
+        let editing = self.board.editing.get_or_insert_with(|| Editing { id, title: None, purpose: None });
+        if editing.id != id {
+            *editing = Editing { id, title: None, purpose: None };
+        }
+        editing.purpose = Some(purpose);
+        cx.notify();
+    }
+
+    fn save_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.board.editing.as_mut() else { return };
+        let (id, Some(input)) = (editing.id, editing.title.take()) else { return };
+        let title = input.read(cx).value().trim().to_owned();
+        let changed = self.tasks.tasks().get(id).is_some_and(|task| task.title != title);
+        if !title.is_empty() && changed {
+            let edit = Edit { title: Some(title), ..Edit::default() };
+            if self.task_op(Op::Edit { id, edit }, cx).is_none() {
+                // Keep what was typed when the change was refused.
+                if let Some(editing) = self.board.editing.as_mut() {
+                    editing.title = Some(input);
+                }
+            }
+        }
+        self.focus_board(window, cx);
+        cx.notify();
+    }
+
+    fn save_purpose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.board.editing.as_mut() else { return };
+        let (id, Some(input)) = (editing.id, editing.purpose.take()) else { return };
+        let purpose = input.read(cx).value().trim_end().to_owned();
+        if self.tasks.tasks().get(id).is_some_and(|task| task.purpose != purpose) {
+            let edit = Edit { purpose: Some(purpose), ..Edit::default() };
+            if self.task_op(Op::Edit { id, edit }, cx).is_none()
+                && let Some(editing) = self.board.editing.as_mut()
+            {
+                editing.purpose = Some(input);
+            }
+        }
+        self.focus_board(window, cx);
+        cx.notify();
+    }
+
+    /// Drops the title or description being edited, unsaved.
+    fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = self.board.editing.as_mut() {
+            editing.title = None;
+            editing.purpose = None;
+        }
+        self.focus_board(window, cx);
         cx.notify();
     }
 
@@ -184,17 +265,34 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let new = ar_tasks::NewTask {
+        let new = NewTask {
             title,
             project: Some(thread.project.clone()),
             assignee: Assignee::Operator,
             ready: true,
-            ..ar_tasks::NewTask::default()
+            ..NewTask::default()
         };
         let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
         self.task_op(Op::Attach { id, thread, executing: false }, cx);
         self.select_task(id, window, cx);
         self.start_editing(id, window, cx);
+    }
+
+    /// The comment box of task `id`, with its unsent draft.
+    pub(super) fn comment_box(id: TaskId, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<TextareaState> {
+        let draft = places::store().read(|state| state.board_drafts.comments.get(&id.0).cloned()).unwrap_or_default();
+        let comment = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment…");
+            input.set_value(draft, window, cx);
+            input
+        });
+        cx.subscribe_in(&comment, window, move |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { secondary: true, .. } => this.add_comment(window, cx),
+            InputEvent::Change => super::board::keep_comment(id, &input.read(cx).value()),
+            _ => {}
+        })
+        .detach();
+        comment
     }
 
     pub(super) fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,144 +306,144 @@ impl WorkspaceView {
         }
     }
 
+    /// Opens the box for a subtask's title under the subtasks.
+    fn open_subtask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Subtask title"));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.add_subtask(window, cx),
+            InputEvent::Blur
+                if this.board.subtask.as_ref().is_some_and(|input| input.read(cx).value().trim().is_empty()) =>
+            {
+                this.board.subtask = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.board.subtask = Some(input);
+        cx.notify();
+    }
+
+    /// Makes the subtask named in its box, and keeps the box for the next.
+    fn add_subtask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(parent), Some(input)) = (self.board.selected, self.board.subtask.clone()) else { return };
+        let title = input.read(cx).value().trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        let project = self.tasks.tasks().get(parent).and_then(|task| task.project.clone());
+        let new = NewTask { title, project, parent: Some(parent), ready: true, ..NewTask::default() };
+        if self.task_op(Op::Create(new), cx).is_some() {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
     fn open_task_thread(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
         self.show_rail(Rail::Threads, cx);
         self.open_thread(&thread.project, &thread.id, window, cx);
     }
 
-    pub(super) fn render_task_detail(
-        &self,
-        id: TaskId,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The task page's keys: S, P and A open the status, priority and
+    /// assignee pickers; Escape goes back to the board.
+    pub(super) fn task_page_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.task_page_open() else { return false };
+        let field = match key {
+            "s" => Field::Status,
+            "p" => Field::Priority,
+            "a" => Field::Assignee,
+            "escape" if self.board.picker.is_none() => {
+                self.close_task_page(window, cx);
+                return true;
+            }
+            _ => return false,
+        };
+        self.open_picker(field, Target::Task(id), window, cx);
+        true
+    }
+
+    /// The title bar on a task's page: the way back, where it is, and its actions.
+    pub(super) fn render_task_page_header(&self, id: TaskId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let task = self.tasks.tasks().get(id)?.clone();
         let theme = cx.theme().clone();
-        let (glyph, color) = status_icon(task.status, cx);
-        let history = self.tasks.history(id);
-        let children: Vec<Task> = self.tasks.tasks().children(id).cloned().collect();
-        let blockers: Vec<Task> =
-            task.blocked_by.iter().filter_map(|by| self.tasks.tasks().get(*by).cloned()).collect();
-        let threads: Vec<(ThreadRef, bool)> = task
-            .threads
-            .executing
-            .iter()
-            .map(|thread| (thread.clone(), true))
-            .chain(task.threads.attached.iter().map(|thread| (thread.clone(), false)))
-            .collect();
-
-        let editing = self.board.editing.as_ref().is_some_and(|editing| editing.id == id);
-        let edit_fields = self.board.editing.as_ref().filter(|editing| editing.id == id).map(|editing| {
-            v_flex()
-                .gap_2()
-                .child(Input::new(&editing.title))
-                .child(gpui_component::input::Textarea::new(&editing.purpose))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("save-task")
-                                .label("Save")
-                                .primary()
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| this.save_editing(cx))),
-                        )
-                        .child(Button::new("cancel-edit").label("Cancel").ghost().small().on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.board.editing = None;
-                                cx.notify();
-                            },
-                        ))),
-                )
-                .into_any_element()
-        });
-        let header = h_flex()
-            .gap_2()
-            .text(Text::Sm, cx)
-            .text_color(theme.muted_foreground)
-            .child(icon(glyph, IconSize::Md).text_color(color))
-            .child(task.status.label())
-            .child(div().text(Text::Xs, cx).child(SharedString::from(id.to_string())))
-            .child(div().flex_1())
-            .when(!editing, |this| {
-                this.child(
-                    Button::new("edit-task")
-                        .icon(icon(IconName::SquarePen, IconSize::Sm))
-                        .ghost()
-                        .small()
-                        .tooltip("Edit")
-                        .on_click(cx.listener(move |this, _, window, cx| this.start_editing(id, window, cx))),
-                )
-            })
-            .child(
-                Button::new("delete-task")
-                    .icon(icon(IconName::Trash, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .tooltip("Delete")
-                    .disabled(!self.tasks.is_writable())
-                    .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, window, cx))),
-            )
-            .child(
-                Button::new("close-task")
-                    .icon(icon(IconName::X, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .tooltip("Close")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.board.selected = None;
-                        this.save_settings();
-                        this.board.comment = None;
-                        cx.notify();
-                    })),
-            );
-
-        let assignees: Vec<(String, Assignee)> = std::iter::once(("Me".to_owned(), Assignee::Operator))
-            .chain(self.agents.iter().map(|agent| {
-                (agent.kind.name().to_owned(), Assignee::Agent { kind: agent.kind, model: None, effort: None })
-            }))
-            .chain(std::iter::once(("Nobody".to_owned(), Assignee::Unassigned)))
-            .collect();
-        let assignee_buttons = assignees
-            .into_iter()
-            .enumerate()
-            .map(|(index, (label, assignee))| {
-                let current = match (&task.assignee, &assignee) {
-                    (Assignee::Agent { kind: a, .. }, Assignee::Agent { kind: b, .. }) => a == b,
-                    (a, b) => a == b,
-                };
-                Button::new(("assign", index))
-                    .label(SharedString::from(label))
-                    .ghost()
-                    .small()
-                    .selected(current)
-                    .when_some(assignee_mark(&assignee, task.project.as_deref(), cx), |this, _| this)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !current {
-                            this.task_op(Op::Assign { id, assignee: assignee.clone() }, cx);
-                        }
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let priorities = [
-            (Priority::Urgent, "Urgent"),
-            (Priority::High, "High"),
-            (Priority::Normal, "Normal"),
-            (Priority::Low, "Low"),
-        ]
-        .into_iter()
-        .map(|(priority, label)| {
-            Button::new(label).label(label).ghost().small().selected(task.priority == priority).on_click(cx.listener(
+        let project = task.project.as_deref().map(path_name);
+        let action = Self::task_action(&task, cx);
+        let cancel = task.is_open().then(|| {
+            Button::new("cancel-task").label("Cancel task").ghost().small().on_click(cx.listener(
                 move |this, _, _, cx| {
-                    let edit = Edit { priority: Some(priority), ..Edit::default() };
-                    this.task_op(Op::Edit { id, edit }, cx);
+                    this.task_op(Op::SetStatus { id, status: Status::Cancelled, comment: None }, cx);
                 },
             ))
-        })
-        .collect::<Vec<_>>();
+        });
+        Some(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .pl_2()
+                .pr_2()
+                .gap_2()
+                .text(Text::Sm, cx)
+                .child(
+                    Button::new("task-back")
+                        .icon(icon(IconName::ArrowLeft, IconSize::Md))
+                        .ghost()
+                        .small()
+                        .tooltip("Back to tasks (Esc)")
+                        .on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx))),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .text_color(theme.muted_foreground)
+                        .child(icon(IconName::SquareKanban, IconSize::Sm))
+                        .child(
+                            div()
+                                .id("task-crumb-tasks")
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(theme.foreground))
+                                .on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx)))
+                                .child("Tasks"),
+                        )
+                        .children(project.map(|project| {
+                            h_flex()
+                                .gap_1p5()
+                                .child(icon(IconName::ChevronRight, IconSize::Sm))
+                                .child(SharedString::from(project))
+                        }))
+                        .child(icon(IconName::ChevronRight, IconSize::Sm))
+                        .child(div().text_color(theme.foreground).child(SharedString::from(id.to_string())))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.foreground)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(SharedString::from(task.title.clone())),
+                        ),
+                )
+                .children(action)
+                .children(cancel)
+                .child(
+                    Button::new("delete-task")
+                        .icon(icon(IconName::Trash, IconSize::Md))
+                        .ghost()
+                        .small()
+                        .tooltip("Delete")
+                        .disabled(!self.tasks.is_writable())
+                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
 
-        // The one action that moves the task on.
-        let action: Option<Button> = match (&task.assignee, task.status) {
+    /// The one action that moves the task on.
+    fn task_action(task: &Task, cx: &mut Context<Self>) -> Option<Button> {
+        let id = task.id;
+        match (&task.assignee, task.status) {
             // A review is answered where its files are: in its thread's file viewer.
             _ if matches!(task.kind, TaskKind::Review(_)) => Some(
                 Button::new("open-review")
@@ -355,7 +453,7 @@ impl WorkspaceView {
                     .small()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_rail(Rail::Threads, cx);
-                        this.open_review(id, crate::ui::settings::open_reviews_on_first_file(), window, cx);
+                        this.open_review(id, true, window, cx);
                     })),
             ),
             (_, Status::InReview) => Some(Button::new("approve").label("Approve").primary().small().on_click(
@@ -380,225 +478,650 @@ impl WorkspaceView {
                 ),
             ),
             _ => None,
-        };
-        let cancel = task.is_open().then(|| {
-            Button::new("cancel-task").label("Cancel task").ghost().small().on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.task_op(Op::SetStatus { id, status: Status::Cancelled, comment: None }, cx);
-                },
-            ))
-        });
+        }
+    }
 
-        let task_row = |task: &Task, prefix: &'static str, cx: &mut Context<Self>| {
-            let (glyph, color) = status_icon(task.status, cx);
-            let other = task.id;
-            h_flex()
-                .id(SharedString::from(format!("{prefix}-{other}")))
-                .gap_2()
-                .py_1()
-                .cursor_pointer()
-                .hover(|style| style.text_color(theme.foreground))
-                .on_click(cx.listener(move |this, _, window, cx| this.select_task(other, window, cx)))
-                .child(icon(glyph, IconSize::Sm).text_color(color))
+    /// Task `id`'s page: its text and activity, and its properties beside them.
+    pub(super) fn render_task_page(&self, id: TaskId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let task = self.tasks.tasks().get(id)?.clone();
+        let theme = cx.theme().clone();
+        let editing = self.board.editing.as_ref().filter(|editing| editing.id == id);
+        let title_input = editing.and_then(|editing| editing.title.clone());
+        let purpose_input = editing.and_then(|editing| editing.purpose.clone());
+
+        let title = match title_input {
+            Some(input) => div().child(Input::new(&input).large()).into_any_element(),
+            None => div()
+                .id("task-title")
+                .text(Text::Xl, cx)
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_text()
+                .on_click(cx.listener(move |this, _, window, cx| this.start_editing(id, window, cx)))
+                .child(SharedString::from(task.title.clone()))
+                .into_any_element(),
+        };
+        let purpose = match purpose_input {
+            Some(input) => v_flex()
+                .gap_1()
+                .child(Textarea::new(&input))
                 .child(
                     div()
                         .text(Text::Xs, cx)
                         .text_color(theme.muted_foreground)
-                        .child(SharedString::from(other.to_string())),
+                        .child("Ctrl+Enter to save, Esc to cancel"),
                 )
-                .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
-                .into_any_element()
+                .into_any_element(),
+            None if task.purpose.trim().is_empty() => div()
+                .id("task-purpose")
+                .cursor_text()
+                .text_color(theme.muted_foreground)
+                .on_click(cx.listener(move |this, _, window, cx| this.start_editing_purpose(id, window, cx)))
+                .child("Add description…")
+                .into_any_element(),
+            None => div()
+                .id("task-purpose")
+                .cursor_text()
+                .on_click(cx.listener(move |this, _, window, cx| this.start_editing_purpose(id, window, cx)))
+                .child(TextView::markdown("task-purpose-text", SharedString::from(task.purpose.clone())))
+                .into_any_element(),
         };
-        let subtasks: Vec<AnyElement> = children.iter().map(|child| task_row(child, "sub", cx)).collect();
-        let blocked: Vec<AnyElement> = blockers.iter().map(|blocker| task_row(blocker, "blocker", cx)).collect();
-        let thread_rows: Vec<AnyElement> = threads
-            .into_iter()
-            .enumerate()
-            .map(|(index, (thread, executing))| {
-                let title = self
-                    .workspace
-                    .thread(&thread.project, &thread.id)
-                    .map_or_else(|| "New thread".to_owned(), |meta| meta.title.clone());
-                let opened = thread.clone();
+
+        let parent = task.parent.and_then(|parent| self.tasks.tasks().get(parent).cloned());
+        let children: Vec<Task> = self.tasks.tasks().children(id).cloned().collect();
+        let (done, total) = self.tasks.tasks().progress(id);
+        let subtasks: Vec<AnyElement> = children.iter().map(|child| self.task_row(child, "sub", cx)).collect();
+        let subtask_box = self.board.subtask.as_ref().map(|input| {
+            h_flex()
+                .gap_2()
+                .px_2()
+                .child(icon(IconName::Circle, IconSize::Sm).text_color(theme.muted_foreground))
+                .child(div().flex_1().child(Input::new(input).small()))
+        });
+        let threads = self.thread_rows(&task, cx);
+        let activity = self.render_activity(&task, cx);
+
+        let text = v_flex()
+            .w_full()
+            .max_w(px(TEXT_WIDTH))
+            .mx_auto()
+            .px_10()
+            .pt_8()
+            .pb_12()
+            .gap_6()
+            .text(Text::Base, cx)
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this
+                    .board
+                    .editing
+                    .as_ref()
+                    .is_some_and(|editing| editing.title.is_some() || editing.purpose.is_some())
+                {
+                    cx.stop_propagation();
+                    this.cancel_editing(window, cx);
+                } else if this.board.subtask.take().is_some() {
+                    cx.stop_propagation();
+                    this.focus_board(window, cx);
+                    cx.notify();
+                }
+            }))
+            .children(parent.map(|parent| {
+                let other = parent.id;
                 h_flex()
-                    .id(("task-thread", index))
-                    .gap_2()
-                    .py_1()
+                    .id("task-parent")
+                    .gap_1p5()
+                    .text(Text::Sm, cx)
+                    .text_color(theme.muted_foreground)
                     .cursor_pointer()
                     .hover(|style| style.text_color(theme.foreground))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_task_thread(&opened, window, cx)))
-                    .child(icon(IconName::MessagesSquare, IconSize::Sm).text_color(theme.muted_foreground))
-                    .child(div().min_w_0().truncate().child(SharedString::from(title)))
-                    .when(!executing, |this| {
-                        this.child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("attached"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.select_task(other, window, cx)))
+                    .child("Subtask of")
+                    .child(SharedString::from(format!("{other} {}", parent.title)))
+            }))
+            .child(v_flex().gap_3().child(title).child(purpose))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .text(Text::Sm, cx)
+                    .when(total > 0, |this| {
+                        this.child(section_heading(format!("Subtasks {done}/{total}"), cx)).children(subtasks)
                     })
-                    .into_any_element()
-            })
-            .collect();
-        let project = task.project.clone();
-        let activity: Vec<AnyElement> =
-            history.iter().rev().map(|entry| render_entry(entry, project.as_deref(), cx)).collect();
-
-        let field = |label: &'static str, value: AnyElement| {
-            h_flex()
-                .gap_3()
-                .min_h_8()
-                .child(div().w(px(76.)).flex_none().text_color(theme.muted_foreground).child(label))
-                .child(div().flex_1().min_w_0().child(value))
-        };
-        Some(
-            v_flex()
-                .w(px(WIDTH))
-                .flex_none()
-                .h_full()
-                .border_l_1()
-                .border_color(theme.border)
-                .bg(theme.sidebar)
-                .child(div().px_4().pt_3().child(header))
-                .child(
-                    div().id("task-detail").flex_1().min_h_0().overflow_y_scrollbar().child(
-                        v_flex()
-                            .px_4()
-                            .pb_4()
-                            .gap_4()
-                            .text(Text::Sm, cx)
-                            .children(edit_fields)
-                            .when(!editing, |this| {
-                                this.child(
-                                    div()
-                                        .pt_1()
-                                        .text(Text::Lg, cx)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(SharedString::from(task.title.clone())),
-                                )
-                            })
-                            .child(h_flex().gap_2().children(action).children(cancel))
-                            .child(
-                                v_flex()
-                                    .child(field(
-                                        "Assignee",
-                                        h_flex().flex_wrap().gap_0p5().children(assignee_buttons).into_any_element(),
-                                    ))
-                                    .child(field(
-                                        "Priority",
-                                        h_flex().flex_wrap().gap_0p5().children(priorities).into_any_element(),
-                                    ))
-                                    .child(field(
-                                        "Project",
-                                        div()
-                                            .truncate()
-                                            .child(SharedString::from(
-                                                task.project
-                                                    .as_deref()
-                                                    .map_or_else(|| "None".into(), |p| p.display().to_string()),
-                                            ))
-                                            .into_any_element(),
-                                    ))
-                                    .child(field(
-                                        "Review",
-                                        div()
-                                            .child(match &task.review {
-                                                ar_tasks::Review::None => "None".to_owned(),
-                                                ar_tasks::Review::Operator => "Me".to_owned(),
-                                                ar_tasks::Review::Bot { id } => id.clone(),
-                                            })
-                                            .into_any_element(),
-                                    )),
-                            )
-                            .when(!editing && !task.purpose.trim().is_empty(), |this| {
-                                this.child(section(
-                                    "Purpose",
-                                    vec![
-                                        TextView::markdown("task-purpose", SharedString::from(task.purpose.clone()))
-                                            .into_any_element(),
-                                    ],
-                                    cx,
-                                ))
-                            })
-                            .when(!subtasks.is_empty(), |this| {
-                                let (done, total) = self.tasks.tasks().progress(id);
-                                this.child(section_titled(format!("Subtasks {done}/{total}"), subtasks, cx))
-                            })
-                            .when(!blocked.is_empty(), |this| this.child(section("Blocked by", blocked, cx)))
-                            .when_some(task.blocked_reason.clone(), |this, reason| {
-                                this.child(section(
-                                    "Blocked because",
-                                    vec![div().child(SharedString::from(reason)).into_any_element()],
-                                    cx,
-                                ))
-                            })
-                            .when(!thread_rows.is_empty(), |this| this.child(section("Threads", thread_rows, cx)))
-                            .when_some(
-                                task.outcome.clone().filter(|outcome| !outcome.trim().is_empty()),
-                                |this, outcome| {
-                                    this.child(section(
-                                        "Outcome",
-                                        vec![
-                                            TextView::markdown("task-outcome", SharedString::from(outcome))
-                                                .into_any_element(),
-                                        ],
-                                        cx,
-                                    ))
-                                },
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_2()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Activity"))
-                                    .children(self.board.comment.as_ref().map(Input::new))
-                                    .children(activity),
+                    .children(subtask_box)
+                    .when(self.board.subtask.is_none(), |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("add-subtask")
+                                    .icon(icon(IconName::Plus, IconSize::Sm))
+                                    .label("Add subtask")
+                                    .ghost()
+                                    .small()
+                                    .disabled(!self.tasks.is_writable())
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_subtask(window, cx))),
                             ),
-                    ),
+                        )
+                    }),
+            )
+            .when_some(task.blocked_reason.clone(), |this, reason| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .text(Text::Sm, cx)
+                        .child(section_heading("Blocked because".into(), cx))
+                        .child(SharedString::from(reason)),
+                )
+            })
+            .when_some(task.outcome.clone().filter(|outcome| !outcome.trim().is_empty()), |this, outcome| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(section_heading("Outcome".into(), cx))
+                        .child(TextView::markdown("task-outcome", SharedString::from(outcome))),
+                )
+            })
+            .when(!threads.is_empty(), |this| {
+                this.child(
+                    v_flex().gap_1().text(Text::Sm, cx).child(section_heading("Threads".into(), cx)).children(threads),
+                )
+            })
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(activity);
+
+        Some(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .items_start()
+                .child(div().id("task-page").flex_1().min_w_0().h_full().overflow_y_scrollbar().child(text))
+                .child(
+                    div()
+                        .id("task-properties")
+                        .w(px(PROPERTIES_WIDTH))
+                        .flex_none()
+                        .h_full()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .overflow_y_scrollbar()
+                        .child(self.render_properties(&task, cx)),
                 )
                 .into_any_element(),
         )
     }
-}
 
-fn section(title: &'static str, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
-    section_titled(title.to_owned(), rows, cx)
-}
-
-fn section_titled(title: String, rows: Vec<AnyElement>, _cx: &App) -> AnyElement {
-    v_flex()
-        .gap_1()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
-        .children(rows)
-        .into_any_element()
-}
-
-/// Who did something, in words.
-fn actor_label(actor: &Actor) -> String {
-    match actor {
-        Actor::Operator => "You".into(),
-        Actor::Bot { id } => id.clone(),
-        Actor::Agent { .. } => "The agent".into(),
-        Actor::App => "Agent Hub".into(),
+    /// A task as a row that opens it.
+    fn task_row(&self, task: &Task, prefix: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (glyph, color) = status_icon(task.status, cx);
+        let other = task.id;
+        h_flex()
+            .id(SharedString::from(format!("{prefix}-{other}")))
+            .gap_2()
+            .px_2()
+            .h_8()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.secondary))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_task(other, window, cx)))
+            .child(icon(glyph, IconSize::Sm).text_color(color))
+            .child(
+                div()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(other.to_string())),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(task.title.clone())))
+            .child(self.assignee_avatar(&task.assignee, IconSize::Md, cx))
+            .into_any_element()
     }
+
+    fn thread_rows(&self, task: &Task, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let threads: Vec<(ThreadRef, bool)> = task
+            .threads
+            .executing
+            .iter()
+            .map(|thread| (thread.clone(), true))
+            .chain(task.threads.attached.iter().map(|thread| (thread.clone(), false)))
+            .collect();
+        threads
+            .into_iter()
+            .enumerate()
+            .map(|(index, (thread, executing))| {
+                let meta = self.workspace.thread(&thread.project, &thread.id);
+                let title = meta.map_or_else(|| "New thread".to_owned(), |meta| meta.title.clone());
+                let mark = meta.map_or_else(
+                    || {
+                        icon(IconName::MessagesSquare, IconSize::Sm)
+                            .text_color(theme.muted_foreground)
+                            .into_any_element()
+                    },
+                    |meta| agent_icon(meta.agent).size(IconSize::Sm.px()).into_any_element(),
+                );
+                let opened = thread.clone();
+                h_flex()
+                    .id(("task-thread", index))
+                    .gap_2()
+                    .px_2()
+                    .h_8()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.secondary))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_task_thread(&opened, window, cx)))
+                    .child(mark)
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(title)))
+                    .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(if executing {
+                        "working on it"
+                    } else {
+                        "attached"
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Who did something, as a mark: your avatar, the agent's logo, a bot or the app.
+    fn actor_avatar(&self, actor: &Actor, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        match actor {
+            Actor::Operator => self.operator_face(IconSize::Md, cx),
+            Actor::Agent { thread } => self.workspace.thread(&thread.project, &thread.id).map_or_else(
+                || icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+                |meta| agent_icon(meta.agent).size(IconSize::Md.px()).into_any_element(),
+            ),
+            Actor::Bot { .. } => {
+                icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
+            }
+            Actor::App => app_mark().size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element(),
+        }
+    }
+
+    /// Who did something, in words.
+    fn actor_name(&self, actor: &Actor) -> String {
+        match actor {
+            Actor::Operator => "You".into(),
+            Actor::Bot { id } => self.bot_name(id),
+            Actor::Agent { thread } => self
+                .workspace
+                .thread(&thread.project, &thread.id)
+                .map_or_else(|| "The agent".to_owned(), |meta| meta.agent.name().to_owned()),
+            Actor::App => "Agent Hub".into(),
+        }
+    }
+
+    /// The task's history in words and its comments, oldest first, then the comment box.
+    fn render_activity(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let history = self.tasks.history(task.id);
+        let entries: Vec<AnyElement> =
+            history.iter().enumerate().map(|(index, entry)| self.render_entry(index, entry, cx)).collect();
+        let comment = self.board.comment.clone();
+        let writable = self.tasks.is_writable();
+        v_flex()
+            .gap_3()
+            .text(Text::Sm, cx)
+            .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Activity"))
+            .child(v_flex().gap_3().children(entries))
+            .children(comment.map(|comment| {
+                v_flex()
+                    .mt_2()
+                    .p_3()
+                    .gap_2()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.secondary.opacity(0.55))
+                    .child(Textarea::new(&comment).appearance(false))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1())
+                            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("Ctrl+Enter"))
+                            .child(
+                                Button::new("send-comment")
+                                    .icon(icon(IconName::ArrowUp, IconSize::Sm))
+                                    .primary()
+                                    .small()
+                                    .tooltip("Comment")
+                                    .disabled(!writable)
+                                    .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
+                            ),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    fn render_entry(&self, index: usize, entry: &Entry, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let name = self.actor_name(&entry.actor);
+        let time = relative_time(now(), entry.at);
+        let avatar = self.actor_avatar(&entry.actor, cx);
+        match &entry.change {
+            Change::Comment { text } => v_flex()
+                .gap_2()
+                .p_3()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.secondary.opacity(0.55))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(avatar)
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                        .child(
+                            div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(time)),
+                        ),
+                )
+                .child(TextView::markdown(("task-comment", index), SharedString::from(text.clone())))
+                .into_any_element(),
+            change => h_flex()
+                .gap_2()
+                .px_3()
+                .text_color(theme.muted_foreground)
+                .child(avatar)
+                .child(div().text_color(theme.foreground).child(SharedString::from(name)))
+                .child(div().min_w_0().truncate().child(SharedString::from(self.describe_change(change, cx))))
+                .child(div().text(Text::Xs, cx).child(SharedString::from(format!("· {time}"))))
+                .into_any_element(),
+        }
+    }
+
+    /// What a history entry did, in words, naming who it was assigned to.
+    fn describe_change(&self, change: &Change, cx: &App) -> String {
+        if let Change::Set { field: ar_tasks::history::Field::Assignee, to, .. } = change
+            && let Ok(assignee) = serde_json::from_value::<Assignee>(to.clone())
+        {
+            return match assignee {
+                Assignee::Unassigned => "removed the assignee".into(),
+                Assignee::Operator => "assigned it to you".into(),
+                assignee => format!("assigned it to {}", self.assignee_name(&assignee, cx)),
+            };
+        }
+        describe(change)
+    }
+
+    /// The column of the task's properties.
+    fn render_properties(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = task.id;
+        let target = Target::Task(id);
+        let (status_glyph, status_color) = status_icon(task.status, cx);
+        let (priority_glyph, priority_color) = priority_mark(task.priority, cx);
+        let chip = |this: &Self, field, mark: AnyElement, label: String, muted: bool, cx: &mut Context<Self>| {
+            let content = Self::chip_content(mark, label, muted, cx);
+            this.property_chip(field, target, content, true, cx)
+        };
+        let status = chip(
+            self,
+            Field::Status,
+            icon(status_glyph, IconSize::Md).text_color(status_color).into_any_element(),
+            task.status.label().to_owned(),
+            false,
+            cx,
+        );
+        let priority = chip(
+            self,
+            Field::Priority,
+            icon(priority_glyph, IconSize::Md).text_color(priority_color).into_any_element(),
+            priority_label(task.priority).to_owned(),
+            false,
+            cx,
+        );
+        let assignee = chip(
+            self,
+            Field::Assignee,
+            self.assignee_avatar(&task.assignee, IconSize::Md, cx),
+            self.assignee_name(&task.assignee, cx),
+            task.assignee == Assignee::Unassigned,
+            cx,
+        );
+        let project = chip(
+            self,
+            Field::Project,
+            icon(IconName::Folder, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+            task.project.as_deref().map_or_else(|| "No project".to_owned(), path_name),
+            task.project.is_none(),
+            cx,
+        );
+        let review = chip(
+            self,
+            Field::Review,
+            match &task.review {
+                ar_tasks::Review::Operator => self.operator_face(IconSize::Md, cx),
+                ar_tasks::Review::Bot { .. } => {
+                    icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
+                }
+                ar_tasks::Review::None => {
+                    icon(IconName::Eye, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
+                }
+            },
+            match &task.review {
+                ar_tasks::Review::None => "No review".to_owned(),
+                ar_tasks::Review::Operator => "You".to_owned(),
+                ar_tasks::Review::Bot { id } => self.bot_name(id),
+            },
+            task.review == ar_tasks::Review::None,
+            cx,
+        );
+        let blockers: Vec<Task> =
+            task.blocked_by.iter().filter_map(|by| self.tasks.tasks().get(*by).cloned()).collect();
+        let blocking: Vec<Task> =
+            self.tasks.tasks().all().filter(|other| other.blocked_by.contains(&id)).cloned().collect();
+        let blocker_rows: Vec<AnyElement> = blockers.iter().map(|other| self.task_row(other, "blocker", cx)).collect();
+        let blocking_rows: Vec<AnyElement> =
+            blocking.iter().map(|other| self.task_row(other, "blocking", cx)).collect();
+        let add_blocker = chip(
+            self,
+            Field::BlockedBy,
+            icon(IconName::OctagonPause, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+            "Blocked by…".to_owned(),
+            true,
+            cx,
+        );
+        let add_blocking = chip(
+            self,
+            Field::Blocking,
+            icon(IconName::CircleSlash, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+            "Blocking…".to_owned(),
+            true,
+            cx,
+        );
+        let zone = TimeZone::system();
+        let date = |at: i64| {
+            jiff::Timestamp::from_second(at).ok().map_or_default(|at| {
+                let ago = relative_time(now(), at.as_second());
+                let ago = if ago == "now" { ago } else { format!("{ago} ago") };
+                format!("{} · {ago}", at.to_zoned_datetime(zone.clone()).strftime("%b %-d, %Y"))
+            })
+        };
+        let detail = |label: &'static str, value: AnyElement| {
+            h_flex()
+                .gap_2()
+                .min_h_8()
+                .px_3()
+                .child(div().w(px(76.)).flex_none().text_color(theme.muted_foreground).child(label))
+                .child(div().flex_1().min_w_0().child(value))
+        };
+        v_flex()
+            .px_3()
+            .py_6()
+            .gap_6()
+            .text(Text::Sm, cx)
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(property_heading("Properties", cx))
+                    .child(status)
+                    .child(priority)
+                    .child(assignee)
+                    .child(project),
+            )
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(property_heading("Relations", cx))
+                    .when(!blocker_rows.is_empty(), |this| {
+                        this.child(property_subheading("Blocked by", cx)).children(blocker_rows)
+                    })
+                    .child(add_blocker)
+                    .when(!blocking_rows.is_empty(), |this| {
+                        this.child(property_subheading("Blocking", cx)).children(blocking_rows)
+                    })
+                    .child(add_blocking),
+            )
+            .child(v_flex().gap_0p5().child(property_heading("Review", cx)).child(review))
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(property_heading("Details", cx))
+                    .child(detail(
+                        "Created by",
+                        h_flex()
+                            .gap_2()
+                            .child(self.actor_avatar(&task.created_by, cx))
+                            .child(div().truncate().child(SharedString::from(self.actor_name(&task.created_by))))
+                            .into_any_element(),
+                    ))
+                    .child(detail("Created", div().child(SharedString::from(date(task.created))).into_any_element()))
+                    .child(detail("Updated", div().child(SharedString::from(date(task.updated))).into_any_element()))
+                    .child(detail("Id", div().child(SharedString::from(task.id.to_string())).into_any_element())),
+            )
+            .into_any_element()
+    }
+}
+
+impl WorkspaceView {
+    /// A test hook for screenshots (debug builds): `AR_TEST_TASK_PAGE=page`
+    /// opens a task's page with subtasks, blockers and comments; `assignee`
+    /// opens its assignee picker too; `new` opens the new task dialog.
+    #[cfg(debug_assertions)]
+    pub(super) fn test_task_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(scene) = std::env::var("AR_TEST_TASK_PAGE") else { return };
+        let project = self.workspace.active().map(std::path::Path::to_path_buf);
+        let agent = self.agents.first().map_or(ar_agents::AgentKind::Claude, |agent| agent.kind);
+        let mut make = |this: &mut Self, title: &str, purpose: &str, assignee: Assignee, parent| {
+            let new = NewTask {
+                title: title.into(),
+                purpose: purpose.into(),
+                project: project.clone(),
+                assignee,
+                parent,
+                ready: true,
+                ..NewTask::default()
+            };
+            this.task_op(Op::Create(new), cx).and_then(|applied| applied.created)
+        };
+        let Some(schema) = make(self, "Agree on the export schema", "", Assignee::Operator, None) else { return };
+        let Some(id) = make(
+            self,
+            "Export the board as CSV",
+            "Teams paste the board into spreadsheets by hand. Add **Export** to the board's menu that writes \
+             the tasks shown, with their status, assignee and project, as CSV.\n\n- One row per task, \
+             subtasks after their parent\n- Dates in ISO 8601\n\nDone when the file opens in a spreadsheet \
+             with the same tasks as the board.",
+            Assignee::Agent { kind: agent, model: None, effort: Some("high".into()) },
+            None,
+        ) else {
+            return;
+        };
+        make(self, "Write the CSV writer", "", Assignee::Agent { kind: agent, model: None, effort: None }, Some(id));
+        make(self, "Add Export to the board's menu", "", Assignee::Operator, Some(id));
+        let docs = make(self, "Document the export", "", Assignee::Unassigned, None);
+        self.task_op(Op::Block { id, by: schema }, cx);
+        if let Some(docs) = docs {
+            self.task_op(Op::Block { id: docs, by: id }, cx);
+        }
+        let edit = Edit { priority: Some(ar_tasks::Priority::High), ..Edit::default() };
+        self.task_op(Op::Edit { id, edit }, cx);
+        self.task_op(Op::Comment { id, text: "Keep the columns in the board's order.".into() }, cx);
+        self.show_rail(Rail::Tasks, cx);
+        if scene == "new" {
+            self.open_new_task(None, window, cx);
+            if let Some(form) = &mut self.board.new_task {
+                form.title.update(cx, |input, cx| input.set_value("Import tasks from a CSV file", window, cx));
+                form.props.assignee = Assignee::Operator;
+            }
+            return;
+        }
+        self.select_task(id, window, cx);
+        if scene == "assignee" {
+            let timer = cx.background_executor().timer(std::time::Duration::from_millis(500));
+            cx.spawn_in(window, async move |this, cx| {
+                timer.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.open_picker(Field::Assignee, Target::Task(id), window, cx);
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+fn section_heading(title: String, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .px_2()
+        .pb_1()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().foreground)
+        .child(SharedString::from(title))
+}
+
+fn property_heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
+    div().px_3().pb_1().text_color(cx.theme().muted_foreground).child(title)
+}
+
+fn property_subheading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
+    div().px_3().pt_1().text(Text::Xs, cx).text_color(cx.theme().muted_foreground).child(title)
 }
 
 /// What a history entry did, in words.
 pub fn describe(change: &Change) -> String {
+    use ar_tasks::history::Field;
+    use serde_json::Value;
     match change {
-        Change::Created => "created it".into(),
+        Change::Created => "created the task".into(),
         Change::Deleted => "deleted it".into(),
         Change::Restored => "restored it".into(),
-        Change::Set { field, to, .. } => {
-            let field = format!("{field:?}").to_lowercase();
-            match to {
-                serde_json::Value::String(value) if value.len() < 60 => format!("set the {field} to {value}"),
-                serde_json::Value::Object(map) => match map.get("type").and_then(serde_json::Value::as_str) {
-                    Some("operator") => format!("set the {field} to you"),
-                    Some("agent") => format!(
-                        "set the {field} to {}",
-                        map.get("kind").and_then(serde_json::Value::as_str).unwrap_or("an agent")
-                    ),
-                    Some(kind) => format!("set the {field} to {kind}"),
-                    None => format!("changed the {field}"),
-                },
-                _ => format!("changed the {field}"),
+        Change::Set { field, from, to } => match (field, to) {
+            (Field::Title, Value::String(title)) if title.len() < 60 => format!("renamed it to {title}"),
+            (Field::Title, _) => "renamed it".into(),
+            (Field::Purpose, _) => "changed the description".into(),
+            (Field::Project, Value::String(project)) => {
+                format!("moved it to {}", path_name(std::path::Path::new(project)))
             }
-        }
+            (Field::Project, _) => "removed the project".into(),
+            (Field::Priority, Value::String(priority)) => format!("set the priority to {priority}"),
+            (Field::Priority, _) => "changed the priority".into(),
+            (Field::Parent, Value::String(parent)) => format!("made it a subtask of {parent}"),
+            (Field::Parent, _) => "made it a task of its own".into(),
+            (Field::BlockedBy, _) => {
+                let ids = |value: &Value| -> Vec<String> {
+                    value
+                        .as_array()
+                        .map_or_default(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                };
+                let (before, after) = (ids(from), ids(to));
+                let added: Vec<_> = after.iter().filter(|id| !before.contains(id)).cloned().collect();
+                let removed: Vec<_> = before.iter().filter(|id| !after.contains(id)).cloned().collect();
+                match (added.is_empty(), removed.is_empty()) {
+                    (false, true) => format!("marked it blocked by {}", added.join(", ")),
+                    (true, false) => format!("removed the blocker {}", removed.join(", ")),
+                    _ => "changed its blockers".into(),
+                }
+            }
+            (Field::Review, _) => "changed the reviewer".into(),
+            (Field::StartWhenUnblocked, _) => "changed when it starts".into(),
+            (Field::Outcome, _) => "recorded the outcome".into(),
+            (Field::BlockedReason, _) => "said why it's blocked".into(),
+            (Field::Assignee, Value::Object(map)) => match map.get("type").and_then(Value::as_str) {
+                Some("operator") => "assigned it to you".into(),
+                Some("agent") => {
+                    format!("assigned it to {}", map.get("kind").and_then(Value::as_str).unwrap_or("an agent"))
+                }
+                Some("bot") => format!("assigned it to {}", map.get("id").and_then(Value::as_str).unwrap_or("a bot")),
+                _ => "removed the assignee".into(),
+            },
+            (Field::Assignee, _) => "changed the assignee".into(),
+        },
         Change::Status { to, .. } => format!("moved it to {}", to.label()),
         Change::Comment { .. } => "commented".into(),
         Change::Linked { executing: true, .. } => "gave it a thread".into(),
@@ -606,26 +1129,6 @@ pub fn describe(change: &Change) -> String {
         Change::Unlinked { .. } => "detached a thread".into(),
         Change::Started { .. } => "started it".into(),
         Change::Answered { .. } => "answered the review".into(),
-    }
-}
-
-fn render_entry(entry: &Entry, project: Option<&Path>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let line = h_flex()
-        .gap_1p5()
-        .text_color(theme.muted_foreground)
-        .child(crate::ui::avatar::actor_mark(&entry.actor, project, IconSize::Md, cx))
-        .child(div().text_color(theme.foreground).child(SharedString::from(actor_label(&entry.actor))))
-        .child(SharedString::from(describe(&entry.change)))
-        .child(div().flex_1())
-        .child(div().text(Text::Xs, cx).child(SharedString::from(relative_time(now(), entry.at))));
-    match &entry.change {
-        Change::Comment { text } => v_flex()
-            .gap_1()
-            .child(line)
-            .child(div().px_3().py_2().rounded_md().bg(theme.secondary).child(SharedString::from(text.clone())))
-            .into_any_element(),
-        _ => line.into_any_element(),
     }
 }
 
@@ -644,6 +1147,13 @@ mod tests {
             from: serde_json::Value::Null,
             to: serde_json::json!({"type": "agent", "kind": "claude"}),
         };
-        assert_eq!(describe(&assigned), "set the assignee to claude");
+        assert_eq!(describe(&assigned), "assigned it to claude");
+        let blocked = Change::Set {
+            field: ar_tasks::history::Field::BlockedBy,
+            from: serde_json::json!([]),
+            to: serde_json::json!(["t1"]),
+        };
+        assert_eq!(describe(&blocked), "marked it blocked by t1");
+        assert_eq!(describe(&Change::Created), "created the task");
     }
 }

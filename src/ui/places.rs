@@ -34,6 +34,7 @@ impl WorkspaceView {
                 (project.clone(), started.then(|| id.clone()), files)
             })
             .collect();
+        let new_task = self.board.new_task.as_ref().and_then(|form| form.draft(cx));
         let mut sidebar = self.sidebar.clone();
         sidebar.bot_worker = self.open_worker.as_ref().map(|thread| (thread.project.clone(), thread.id.clone()));
         store().update(|state| {
@@ -51,6 +52,7 @@ impl WorkspaceView {
             state.bot_tab = Some(bot_tab_name(self.bot_tab).to_owned());
             note_board(&self.board, state);
             state.sidebar = sidebar;
+            state.board_drafts.new_task = new_task;
         });
         // Where the board and the list are scrolled to; at the start, nothing is kept.
         let board = self.board.board_scroll.offset().x;
@@ -101,7 +103,7 @@ impl WorkspaceView {
         if let Some(id) = state.task.map(TaskId)
             && self.tasks.tasks().get(id).is_some()
         {
-            self.board.selected = Some(id);
+            self.open_task_detail(id, window, cx);
         }
         if let Some(bot) = state.bot.filter(|bot| self.bots.iter().any(|known| known.id == *bot)) {
             self.open_bot_id = Some(bot);
@@ -121,15 +123,6 @@ impl WorkspaceView {
                 } else {
                     gpui::point(gpui::px(0.), offset)
                 });
-            }
-        }
-        // The task that was being added, with its title so far.
-        if let Some((column, title)) = state.board_drafts.new_task
-            && let Ok(status) = serde_json::from_value::<ar_tasks::Status>(column.into())
-        {
-            self.open_adding(status, window, cx);
-            if let Some((_, input)) = &self.board.adding {
-                input.update(cx, |input, cx| input.set_value(title, window, cx));
             }
         }
         cx.notify();

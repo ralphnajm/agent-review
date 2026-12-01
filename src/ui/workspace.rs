@@ -103,7 +103,7 @@ pub struct WorkspaceView {
     pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
     pub(super) sidebar_resize_origin: Option<(Pixels, Pixels)>,
     pub(super) done_limit: usize,
-    catalog: Entity<Catalog>,
+    pub(super) catalog: Entity<Catalog>,
     /// The threads at work or opened so far, by thread id.
     pub(super) runners: HashMap<String, Entity<ThreadRunner>>,
     /// The chats of the threads opened so far, by thread id.
@@ -240,6 +240,7 @@ impl WorkspaceView {
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
             this.show_project(&active, window, cx);
             this.restore_places(window, cx);
+            this.restore_new_task(window, cx);
             // A test hook for screenshots, which can't click: open the thread `AR_TEST_THREAD`.
             #[cfg(debug_assertions)]
             if let Ok(id) = std::env::var("AR_TEST_THREAD") {
@@ -255,6 +256,8 @@ impl WorkspaceView {
             this.test_task_delete(window, cx);
             #[cfg(debug_assertions)]
             this.test_task_filters(window, cx);
+            #[cfg(debug_assertions)]
+            this.test_task_page(window, cx);
         }
         // A test hook for screenshots: made-up usage, Codex limited.
         #[cfg(debug_assertions)]
@@ -915,7 +918,12 @@ impl Render for WorkspaceView {
         let chat = if threads && settings.is_none() { self.active_chat().cloned() } else { None };
         let header = match &settings {
             _ if app_settings.is_some() => Some(SettingsPage::render_header(cx)),
-            _ if tasks => Some(self.render_tasks_header(cx)),
+            _ if tasks => Some(
+                self.task_page_open()
+                    .filter(|_| !self.board.new_task.as_ref().is_some_and(|form| form.open && form.expanded))
+                    .and_then(|id| self.render_task_page_header(id, cx))
+                    .unwrap_or_else(|| self.render_tasks_header(cx)),
+            ),
             _ if bots => Some(self.render_bots_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
             None => chat.as_ref().map(|chat| {
@@ -956,8 +964,10 @@ impl Render for WorkspaceView {
                 .into_any_element(),
         };
 
+        let new_task = self.render_new_task_overlay(cx);
         v_flex()
             .size_full()
+            .relative()
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_thread_here(window, cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
@@ -1008,6 +1018,7 @@ impl Render for WorkspaceView {
                     .child(main),
             )
             .child(self.status_bar.clone())
+            .children(new_task)
     }
 }
 

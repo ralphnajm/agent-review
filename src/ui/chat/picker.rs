@@ -181,7 +181,7 @@ fn context_breakdown(usage: &ContextUsage, percent: f32, cx: &App) -> impl IntoE
 }
 
 /// An effort level the short way.
-pub(super) fn effort_label(effort: &str) -> SharedString {
+pub(crate) fn effort_label(effort: &str) -> SharedString {
     match effort {
         "low" => "Low".into(),
         "medium" => "Med".into(),

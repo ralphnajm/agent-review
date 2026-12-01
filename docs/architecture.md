@@ -213,7 +213,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage as last read: windows, limit, credits, when read | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 2 |
-| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task and bot, the board's layout, each list's filters (by view, such as `tasks.board`) and each section's quick filters, scroll positions and the window's position. Written in the background once changes settle. | 3 |
+| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task and bot, the board's layout, each list's filters (by view, such as `tasks.board`) and each section's quick filters, scroll positions, the window's position, and unsent task drafts (the new task dialog and each task's comment). Written in the background once changes settle. | 4 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered last time (models, and each project's commands, skills and MCP servers), shown at start until it answers again | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
 | `~/.local/state/agent-hub/logs/` | Rolling application logs | Unversioned |

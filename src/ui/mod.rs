@@ -11,6 +11,7 @@ mod empty;
 pub(crate) mod files;
 mod filter;
 mod icons;
+mod new_task;
 // Keeps the port's options (speed, pause) that nothing sets yet.
 #[allow(dead_code)]
 mod orb;
@@ -24,6 +25,7 @@ mod sizes;
 mod status_bar;
 mod task_detail;
 mod task_filters;
+mod task_picker;
 mod tasks;
 mod theme;
 mod thread_sidebar;

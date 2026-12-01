@@ -44,6 +44,9 @@
 #                          board, and the board's filter menu open, its Assignee submenu
 #                          searched, or a quick filter applied (debug builds, use a fresh
 #                          configured HEADLESS_XDG: it adds tasks each run)
+#   AR_TEST_TASK_PAGE=page|assignee|new   a task's page with subtasks, blockers and a comment,
+#                          that page with its assignee picker open, or the new task dialog
+#                          (debug builds, use a configured HEADLESS_XDG with agents enabled)
 #
 # Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
 # ImageMagick's import.

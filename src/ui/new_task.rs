@@ -1,0 +1,472 @@
+//! The new task dialog, as in Linear: where it goes, a title and a
+//! description, its properties as chips, and Create task (Ctrl+Enter), with
+//! "Create more" to stay for the next one. It floats over the window or,
+//! expanded, fills the main area. What's typed is kept as a draft.
+
+use std::path::Path;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::switch::Switch;
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+
+use super::board::status_icon;
+use super::places;
+use super::sidebar::path_name;
+use super::task_picker::{Field, Props, Target, priority_label, priority_mark};
+use super::workspace::WorkspaceView;
+use crate::ui::icons::{IconName, icon};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_store::ui_state::NewTaskDraft;
+use ar_tasks::{Assignee, NewTask, Op, Priority, Status};
+
+/// The dialog's width when it floats.
+const WIDTH: f32 = 720.;
+
+/// A new task being written.
+pub struct NewTaskForm {
+    pub title: gpui::Entity<InputState>,
+    pub description: gpui::Entity<TextareaState>,
+    pub props: Props,
+    pub create_more: bool,
+    pub expanded: bool,
+    /// Whether it shows; a closed one keeps what was typed.
+    pub open: bool,
+    focus: FocusHandle,
+}
+
+impl NewTaskForm {
+    /// What to keep of it, or nothing when there's nothing to keep.
+    pub fn draft(&self, cx: &gpui::App) -> Option<NewTaskDraft> {
+        let title = self.title.read(cx).value().to_string();
+        let description = self.description.read(cx).value().to_string();
+        let empty = title.trim().is_empty() && description.trim().is_empty();
+        (self.open || !empty).then(|| NewTaskDraft {
+            open: self.open,
+            expanded: self.expanded,
+            create_more: self.create_more,
+            title,
+            description,
+            properties: serde_json::to_value(&self.props).unwrap_or_default(),
+        })
+    }
+}
+
+impl WorkspaceView {
+    /// Opens the new task dialog, with what was typed last time if it wasn't
+    /// made; `status` sets where it starts, from a board column.
+    pub(super) fn open_new_task(&mut self, status: Option<Status>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board.new_task.is_none() {
+            let draft = places::store().read(|state| state.board_drafts.new_task.clone());
+            self.board.new_task = Some(self.new_task_form(draft.as_ref(), window, cx));
+        }
+        let project = self.default_project();
+        let assignee = self.board_only("assignee").filter(|who| who == "me").map(|_| Assignee::Operator);
+        if let Some(form) = &mut self.board.new_task {
+            let fresh = !form.open && form.title.read(cx).value().trim().is_empty();
+            if fresh {
+                form.props.project = project;
+                if let Some(assignee) = assignee {
+                    form.props.assignee = assignee;
+                }
+            }
+            if let Some(status) = status {
+                form.props.status = status;
+            }
+            form.open = true;
+        }
+        self.focus_new_task(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the dialog again after a restart, if it was open.
+    pub(super) fn restore_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = places::store().read(|state| state.board_drafts.new_task.clone()) else { return };
+        self.board.new_task = Some(self.new_task_form(Some(&draft), window, cx));
+        if draft.open {
+            self.focus_new_task(window, cx);
+        }
+    }
+
+    /// The one value the board is filtered on for `field`, if it's filtered on just one.
+    fn board_only(&self, field: &str) -> Option<String> {
+        let filters = self.view_filters(ar_store::ui_state::TASKS_BOARD);
+        filters
+            .clause(field)
+            .filter(|clause| !clause.negate && clause.values.len() == 1)
+            .map(|clause| clause.values[0].clone())
+    }
+
+    /// The project new tasks go to: the one the board is filtered on, else the open one.
+    fn default_project(&self) -> Option<std::path::PathBuf> {
+        self.board_only("project")
+            .filter(|project| project != "none")
+            .map(std::path::PathBuf::from)
+            .or_else(|| self.workspace.active().map(Path::to_path_buf))
+    }
+
+    fn new_task_form(&self, draft: Option<&NewTaskDraft>, window: &mut Window, cx: &mut Context<Self>) -> NewTaskForm {
+        let title = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Task title");
+            if let Some(draft) = draft {
+                input.set_value(draft.title.clone(), window, cx);
+            }
+            input
+        });
+        let description = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add description…");
+            if let Some(draft) = draft {
+                input.set_value(draft.description.clone(), window, cx);
+            }
+            input
+        });
+        cx.subscribe_in(&title, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary, .. } = event {
+                if *secondary {
+                    this.create_new_task(window, cx);
+                } else if let Some(form) = &this.board.new_task {
+                    form.description.update(cx, |input, cx| input.focus(window, cx));
+                }
+            }
+        })
+        .detach();
+        cx.subscribe_in(&description, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary: true, .. } = event {
+                this.create_new_task(window, cx);
+            }
+        })
+        .detach();
+        let mut props = draft
+            .and_then(|draft| serde_json::from_value::<Props>(draft.properties.clone()).ok())
+            .unwrap_or_else(|| Props { project: self.default_project(), ..Props::default() });
+        // Blockers deleted since don't come back.
+        props.blocked_by.retain(|id| self.tasks.tasks().get(*id).is_some());
+        NewTaskForm {
+            title,
+            description,
+            props,
+            create_more: draft.is_some_and(|draft| draft.create_more),
+            expanded: draft.is_some_and(|draft| draft.expanded),
+            open: draft.is_some_and(|draft| draft.open),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// Puts the cursor in the dialog's title.
+    pub(super) fn focus_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self.board.new_task.as_ref().filter(|form| form.open) {
+            form.title.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    /// Hides the dialog, keeping what was typed for next time.
+    fn close_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board.picker.take_if(|picker| picker.target == Target::Draft);
+        if let Some(form) = &mut self.board.new_task {
+            form.open = false;
+        }
+        self.focus_board(window, cx);
+        cx.notify();
+    }
+
+    fn new_task_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board.picker.as_ref().is_some_and(|picker| picker.target == Target::Draft) {
+            self.close_picker(window, cx);
+        } else {
+            self.close_new_task(window, cx);
+        }
+    }
+
+    /// Makes the task written in the dialog. With "Create more" the dialog
+    /// stays for the next one, keeping its properties; otherwise the task opens.
+    fn create_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.board.new_task else { return };
+        let title = form.title.read(cx).value().trim().to_owned();
+        if title.is_empty() {
+            form.title.update(cx, |input, cx| input.focus(window, cx));
+            return;
+        }
+        let purpose = form.description.read(cx).value().trim_end().to_owned();
+        let props = form.props.clone();
+        let create_more = form.create_more;
+        let new = NewTask {
+            title,
+            purpose,
+            project: props.project.clone(),
+            assignee: props.assignee.clone(),
+            priority: props.priority,
+            parent: props.parent,
+            blocked_by: props.blocked_by.clone(),
+            ready: props.status != Status::Backlog,
+            ..NewTask::default()
+        };
+        let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
+        if !matches!(props.status, Status::Backlog | Status::ToDo) {
+            self.move_task(id, props.status, cx);
+        }
+        if create_more {
+            if let Some(form) = &self.board.new_task {
+                form.title.update(cx, |input, cx| input.set_value("", window, cx));
+                form.description.update(cx, |input, cx| input.set_value("", window, cx));
+                form.title.update(cx, |input, cx| input.focus(window, cx));
+            }
+        } else {
+            self.board.new_task = None;
+            self.board.picker.take_if(|picker| picker.target == Target::Draft);
+            places::store().update(|state| state.board_drafts.new_task = None);
+            self.select_task(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Adds links to files picked from disk to the description.
+    fn attach_files(window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(form) = &this.board.new_task else { return };
+                let links: Vec<String> =
+                    paths.iter().map(|path| format!("[{}]({})", path_name(path), path.display())).collect();
+                form.description.update(cx, |input, cx| {
+                    let text = input.value().to_string();
+                    let joined = if text.trim().is_empty() {
+                        links.join("\n")
+                    } else {
+                        format!("{}\n\n{}", text.trim_end(), links.join("\n"))
+                    };
+                    input.set_value(joined, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// The dialog over the window, while open and not expanded.
+    pub(super) fn render_new_task_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let form = self.board.new_task.as_ref().filter(|form| form.open && !form.expanded)?;
+        let theme = cx.theme().clone();
+        Some(
+            div()
+                .id("new-task-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .justify_center()
+                .pt(px(120.))
+                .bg(theme.overlay)
+                .on_click(cx.listener(|this, _, window, cx| this.close_new_task(window, cx)))
+                .child(
+                    div()
+                        .id("new-task-dialog")
+                        .w(px(WIDTH))
+                        .max_w_full()
+                        .h_auto()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(self.render_new_task_card(form, false, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The dialog filling the main area, while expanded.
+    pub(super) fn render_new_task_page(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let form = self.board.new_task.as_ref().filter(|form| form.open && form.expanded)?;
+        Some(
+            div()
+                .id("new-task-page")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .p_8()
+                .child(div().max_w(px(900.)).mx_auto().child(self.render_new_task_card(form, true, cx)))
+                .into_any_element(),
+        )
+    }
+
+    fn render_new_task_card(&self, form: &NewTaskForm, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let props = &form.props;
+        let project = props.project.as_deref().map_or_else(|| "No project".to_owned(), path_name);
+        let chip = |this: &Self, field, mark: AnyElement, label: String, muted: bool, cx: &mut Context<Self>| {
+            let content = Self::chip_content(mark, label, muted, cx);
+            this.property_chip(field, Target::Draft, content, false, cx)
+        };
+        let (status_glyph, status_color) = status_icon(props.status, cx);
+        let (priority_glyph, priority_color) = priority_mark(props.priority, cx);
+        let chips = vec![
+            chip(
+                self,
+                Field::Status,
+                icon(status_glyph, IconSize::Sm).text_color(status_color).into_any_element(),
+                props.status.label().to_owned(),
+                false,
+                cx,
+            ),
+            chip(
+                self,
+                Field::Priority,
+                icon(priority_glyph, IconSize::Sm).text_color(priority_color).into_any_element(),
+                if props.priority == Priority::Normal {
+                    "Priority".to_owned()
+                } else {
+                    priority_label(props.priority).to_owned()
+                },
+                props.priority == Priority::Normal,
+                cx,
+            ),
+            chip(
+                self,
+                Field::Assignee,
+                self.assignee_avatar(&props.assignee, IconSize::Sm, cx),
+                if props.assignee == Assignee::Unassigned {
+                    "Assignee".to_owned()
+                } else {
+                    self.assignee_name(&props.assignee, cx)
+                },
+                props.assignee == Assignee::Unassigned,
+                cx,
+            ),
+            chip(
+                self,
+                Field::Project,
+                icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                project.clone(),
+                props.project.is_none(),
+                cx,
+            ),
+            chip(
+                self,
+                Field::BlockedBy,
+                icon(IconName::OctagonPause, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                match props.blocked_by.as_slice() {
+                    [] => "Blocked by".to_owned(),
+                    [one] => format!("Blocked by {one}"),
+                    many => format!("Blocked by {}", many.len()),
+                },
+                props.blocked_by.is_empty(),
+                cx,
+            ),
+        ];
+        let create_more = form.create_more;
+        v_flex()
+            .id("new-task-card")
+            .track_focus(&form.focus)
+            .w_full()
+            .p_4()
+            .gap_3()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_lg()
+            .text(Text::Sm, cx)
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                this.new_task_escape(window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let keys = &event.keystroke;
+                if keys.key == "escape" {
+                    cx.stop_propagation();
+                    this.new_task_escape(window, cx);
+                } else if keys.key == "enter" && (keys.modifiers.control || keys.modifiers.platform) {
+                    cx.stop_propagation();
+                    this.create_new_task(window, cx);
+                }
+            }))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .px_2()
+                            .h_7()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground))
+                            .child(SharedString::from(project)),
+                    )
+                    .child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("New task"))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("new-task-expand")
+                            .icon(icon(if expanded { IconName::Shrink } else { IconName::Expand }, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .tooltip(if expanded { "Collapse" } else { "Expand" })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(form) = &mut this.board.new_task {
+                                    form.expanded = !form.expanded;
+                                }
+                                this.focus_new_task(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("new-task-close")
+                            .icon(icon(IconName::X, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .tooltip("Close (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| this.close_new_task(window, cx))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(Input::new(&form.title).large().appearance(false)),
+                    )
+                    .child(div().text(Text::Base, cx).child(Textarea::new(&form.description).appearance(false))),
+            )
+            .child(h_flex().flex_wrap().gap_1p5().children(chips))
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Button::new("new-task-attach")
+                            .icon(icon(IconName::Paperclip, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .tooltip("Attach files")
+                            .on_click(cx.listener(|_, _, window, cx| Self::attach_files(window, cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(Switch::new("new-task-more").checked(create_more).label("Create more").small().on_click(
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(form) = &mut this.board.new_task {
+                                form.create_more = *checked;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        Button::new("new-task-create")
+                            .label("Create task")
+                            .primary()
+                            .small()
+                            .tooltip("Ctrl+Enter")
+                            .disabled(!self.tasks.is_writable())
+                            .on_click(cx.listener(|this, _, window, cx| this.create_new_task(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+}

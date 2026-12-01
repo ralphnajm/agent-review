@@ -21,6 +21,7 @@ mod tool_diff;
 
 pub use items::activity_orb;
 use items::{render_activity, render_item};
+pub(super) use picker::effort_label;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::durable::{self, Debounced};
 
-const VERSION: u64 = 3;
+const VERSION: u64 = 4;
 
 /// Turns each version of the file into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [durable::Migration; 3] = [
+const MIGRATIONS: [durable::Migration; 4] = [
     |mut value| {
         value["version"] = 1.into();
         value
@@ -30,6 +30,16 @@ const MIGRATIONS: [durable::Migration; 3] = [
     },
     // Version 3 replaced the board's fixed filters with filter sets and quick filters.
     board_filters_to_sets,
+    // Version 4 turned the title of a task being added to a column, kept with
+    // its column, into the new task dialog's draft, with the column as its status.
+    |mut value| {
+        if let Some([column, title]) = value["board_drafts"]["new_task"].as_array().cloned().as_deref() {
+            let draft = serde_json::json!({"title": title, "properties": {"status": column}});
+            value["board_drafts"]["new_task"] = draft;
+        }
+        value["version"] = 4.into();
+        value
+    },
 ];
 
 /// The board's view, assignee, creator and priority of version 2, as the
@@ -229,6 +239,22 @@ pub struct QuickFilter {
     pub hidden: bool,
 }
 
+/// A new task being written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewTaskDraft {
+    /// Whether the dialog is open.
+    pub open: bool,
+    /// Whether it fills the main area rather than floating over it.
+    pub expanded: bool,
+    /// Whether it stays open for another task after one is made.
+    pub create_more: bool,
+    pub title: String,
+    pub description: String,
+    /// Its status, priority, assignee, project and blockers, as the app names them.
+    pub properties: serde_json::Value,
+}
+
 /// A section of the navigation rail, shown in the sidebar beside it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -334,12 +360,12 @@ pub struct Anchor {
     pub offset: f32,
 }
 
-/// What was being written on the board.
+/// What was being written on the Tasks side and not sent yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardDrafts {
-    /// A new task's title, and the column it was being added to (as the board names it).
-    pub new_task: Option<(String, String)>,
+    /// The new task dialog, while it has something in it or is open.
+    pub new_task: Option<NewTaskDraft>,
     /// The comment being written on each task, by task number.
     pub comments: BTreeMap<u64, String>,
 }
@@ -531,6 +557,40 @@ mod tests {
         let state = UiStore::open(path, Duration::from_millis(10)).get();
         assert_eq!((state.version, state.task), (VERSION, Some(7)));
         assert_eq!(state.sidebar, SidebarState::default());
+        assert_eq!(state.board_drafts, BoardDrafts::default());
+    }
+
+    #[test]
+    fn task_drafts_are_saved_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        let drafts = BoardDrafts {
+            new_task: Some(NewTaskDraft {
+                open: true,
+                create_more: true,
+                title: "Ship the page".into(),
+                properties: serde_json::json!({"priority": "high"}),
+                ..NewTaskDraft::default()
+            }),
+            comments: [(4, "Looks right".into())].into(),
+        };
+        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        store.update(|state| state.board_drafts = drafts.clone());
+        store.flush().unwrap();
+        assert_eq!(UiStore::open(path, Duration::from_millis(10)).get().board_drafts, drafts);
+    }
+
+    #[test]
+    fn a_task_being_added_to_a_column_becomes_a_new_task_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        let old = r#"{"version": 3, "board_drafts": {"new_task": ["in_progress", "Fix it"], "comments": {"3": "Hm"}}}"#;
+        std::fs::write(&path, old).unwrap();
+        let drafts = UiStore::open(path, Duration::from_millis(10)).get().board_drafts;
+        let draft = drafts.new_task.unwrap();
+        assert_eq!((draft.title.as_str(), draft.open), ("Fix it", false));
+        assert_eq!(draft.properties, serde_json::json!({"status": "in_progress"}));
+        assert_eq!(drafts.comments.get(&3).map(String::as_str), Some("Hm"));
     }
 
     #[test]

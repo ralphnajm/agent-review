@@ -3,7 +3,7 @@
 //! selected task's detail beside it (`task_detail.rs`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
@@ -12,7 +12,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::InputState;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
@@ -89,26 +89,37 @@ pub struct Board {
     pub menus: HashMap<&'static str, Entity<FilterMenu>>,
     /// The task whose detail is open.
     pub selected: Option<TaskId>,
-    /// Focus follows the selection so card and detail shortcuts work after a click.
+    /// Focus follows the selection so card and page shortcuts work after a click.
     focus: Option<FocusHandle>,
-    /// A new task being named, in a column.
-    pub adding: Option<(Status, Entity<InputState>)>,
-    /// The detail's comment box, for the selected task.
-    pub comment: Option<Entity<InputState>>,
+    /// The task page's comment box, for the selected task.
+    pub comment: Option<Entity<gpui_component::input::TextareaState>>,
     /// What went wrong with the last change.
     pub error: Option<String>,
-    /// The selected task's title and purpose, while being edited.
+    /// The selected task's title or description, while being edited.
     pub editing: Option<Editing>,
     /// Where the board and the list are scrolled to.
     pub board_scroll: gpui::ScrollHandle,
     pub list_scroll: gpui::ScrollHandle,
+    /// The box for a new subtask's title, on the task page.
+    pub subtask: Option<Entity<InputState>>,
+    /// The property picker open, on the task page or in the new task dialog.
+    pub picker: Option<super::task_picker::Picker>,
+    /// The new task dialog.
+    pub new_task: Option<super::new_task::NewTaskForm>,
 }
 
-/// A task's title and purpose being edited.
+impl Board {
+    /// The handle the Tasks side's shortcuts listen on.
+    pub fn focus_handle(&mut self, cx: &mut App) -> &FocusHandle {
+        self.focus.get_or_insert_with(|| cx.focus_handle())
+    }
+}
+
+/// A task's title or description being edited in place.
 pub struct Editing {
     pub id: TaskId,
-    pub title: Entity<InputState>,
-    pub purpose: Entity<gpui_component::input::TextareaState>,
+    pub title: Option<Entity<InputState>>,
+    pub purpose: Option<Entity<gpui_component::input::TextareaState>>,
 }
 
 /// A card being dragged to another column.
@@ -393,25 +404,16 @@ impl WorkspaceView {
         self.open_task_detail(id, window, cx);
     }
 
+    /// Opens task `id`'s page in the main area.
     pub(super) fn open_task_detail(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        self.board.selected = Some(id);
-        self.board.focus.get_or_insert_with(|| cx.focus_handle()).focus(window, cx);
-        let comment = cx.new(|cx| InputState::new(window, cx).placeholder("Comment"));
-        // The comment being written on the task last time.
-        let draft = places::store().read(|state| state.board_drafts.comments.get(&id.0).cloned());
-        if let Some(draft) = draft {
-            comment.update(cx, |comment, cx| comment.set_value(draft, window, cx));
+        if self.board.selected != Some(id) || self.board.comment.is_none() {
+            self.board.editing = None;
+            self.board.subtask = None;
+            self.board.picker = None;
+            self.board.comment = Some(Self::comment_box(id, window, cx));
         }
-        cx.subscribe_in(&comment, window, move |this, input, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                this.add_comment(window, cx);
-                keep_comment(id, "");
-            }
-            InputEvent::Change => keep_comment(id, &input.read(cx).value()),
-            _ => {}
-        })
-        .detach();
-        self.board.comment = Some(comment);
+        self.board.selected = Some(id);
+        self.focus_board(window, cx);
         self.save_settings();
         cx.notify();
     }
@@ -584,66 +586,13 @@ impl WorkspaceView {
     }
 
     /// Moves a card to another column.
-    fn move_task(&mut self, id: TaskId, status: Status, cx: &mut Context<Self>) {
+    pub(super) fn move_task(&mut self, id: TaskId, status: Status, cx: &mut Context<Self>) {
         if self.tasks.tasks().get(id).is_some_and(|task| task.status == status) {
             return;
         }
         // A task blocked by hand needs its reason; the board gives one.
         let comment = (status == Status::Blocked).then(|| "Blocked from the board".to_owned());
         self.task_op(Op::SetStatus { id, status, comment }, cx);
-    }
-
-    /// Opens the box for a new task's title atop `status`'s column.
-    pub(super) fn open_adding(&mut self, status: Status, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
-        cx.subscribe_in(&input, window, move |this, typed, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                this.add_task(window, cx);
-                keep_new_task(status, "");
-            }
-            InputEvent::Change => keep_new_task(status, &typed.read(cx).value()),
-            InputEvent::Blur
-                if this.board.adding.as_ref().is_some_and(|(_, input)| input.read(cx).value().trim().is_empty()) =>
-            {
-                this.board.adding = None;
-                cx.notify();
-            }
-            _ => {}
-        })
-        .detach();
-        input.update(cx, |input, cx| input.focus(window, cx));
-        self.board.adding = Some((status, input));
-        cx.notify();
-    }
-
-    /// Makes the task named in the adding box, in its column, and opens it.
-    fn add_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((status, input)) = self.board.adding.take() else { return };
-        let title = input.read(cx).value().trim().to_owned();
-        if title.is_empty() {
-            cx.notify();
-            return;
-        }
-        // In the project and for the person the board is filtered on.
-        let filters = self.view_filters(TASKS_BOARD);
-        let only = |field: &str| {
-            filters
-                .clause(field)
-                .filter(|clause| !clause.negate && clause.values.len() == 1)
-                .map(|c| c.values[0].clone())
-        };
-        let project = only("project")
-            .filter(|project| project != "none")
-            .map(PathBuf::from)
-            .or_else(|| self.workspace.active().map(Path::to_path_buf));
-        let mine = only("assignee").as_deref() == Some("me");
-        let assignee = if mine { Assignee::Operator } else { Assignee::Unassigned };
-        let new = NewTask { title, project, assignee, ready: status != Status::Backlog, ..NewTask::default() };
-        let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
-        if !matches!(status, Status::Backlog | Status::ToDo) {
-            self.move_task(id, status, cx);
-        }
-        self.select_task(id, window, cx);
     }
 
     pub(super) fn render_task_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -910,6 +859,14 @@ impl WorkspaceView {
             .when(self.board.scope != Scope::Deleted, |header| {
                 header.children(self.render_filter_button(TASKS_BOARD, gpui::Anchor::TopRight, cx))
             })
+            .child(
+                Button::new("new-task")
+                    .icon(icon(IconName::Plus, IconSize::Md))
+                    .ghost()
+                    .small()
+                    .tooltip("New task (N)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_task(None, window, cx))),
+            )
             .child(layout("layout-board", IconName::SquareKanban, "Board", Layout::Board, cx))
             .child(layout("layout-list", IconName::List, "List", Layout::List, cx))
             .into_any_element()
@@ -1070,30 +1027,47 @@ impl WorkspaceView {
     }
 
     /// The board or the list, with the selected task's detail beside it.
-    pub(super) fn render_tasks_main(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tasks_main(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let deleted = self.board.scope == Scope::Deleted;
         let tasks = if deleted { Vec::new() } else { self.shown_tasks(TASKS_BOARD, cx) };
-        let chips = if deleted { None } else { self.render_filter_chips(TASKS_BOARD, cx) };
-        let body = match self.board.layout {
+        // A task's page, or the new task dialog expanded, takes the board's place.
+        let page = self
+            .render_new_task_page(cx)
+            .or_else(|| self.task_page_open().and_then(|id| self.render_task_page(id, cx)));
+        let chips = if deleted || page.is_some() { None } else { self.render_filter_chips(TASKS_BOARD, cx) };
+        let selected_is_shown = page.is_none() && tasks.iter().any(|task| self.board.selected == Some(task.id));
+        let body = match (page, self.board.layout) {
+            (Some(page), _) => page,
             _ if deleted => self.render_deleted(cx),
-            Layout::Board => self.render_board(&tasks, cx),
-            Layout::List => self.render_list(&tasks, cx),
+            (None, Layout::Board) => self.render_board(&tasks, cx),
+            (None, Layout::List) => self.render_list(&tasks, cx),
         };
-        let detail = self.board.selected.filter(|_| !deleted).and_then(|id| self.render_task_detail(id, window, cx));
-        let selected_is_shown = tasks.iter().any(|task| self.board.selected == Some(task.id));
         h_flex()
             .when_some(self.board.focus.as_ref().filter(|_| !selected_is_shown), gpui::InteractiveElement::track_focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "delete"
-                    && event.keystroke.modifiers == gpui::Modifiers::default()
-                    && !event.is_held
-                    && !window.has_focused_input(cx)
-                    && !window.has_active_dialog(cx)
-                    && let Some(id) = this.board.selected
+                if event.keystroke.modifiers != gpui::Modifiers::default()
+                    || event.is_held
+                    || window.has_focused_input(cx)
+                    || window.has_active_dialog(cx)
+                    || this.board.new_task.as_ref().is_some_and(|form| form.open)
                 {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let handled = match key {
+                    "delete" => this.board.selected.is_some_and(|id| {
+                        this.confirm_task_delete(id, window, cx);
+                        true
+                    }),
+                    "n" if this.board.scope != Scope::Deleted => {
+                        this.open_new_task(None, window, cx);
+                        true
+                    }
+                    _ => this.task_page_key(key, window, cx),
+                };
+                if handled {
                     cx.stop_propagation();
-                    this.confirm_task_delete(id, window, cx);
                 }
             }))
             .flex_1()
@@ -1128,7 +1102,6 @@ impl WorkspaceView {
                     .children(chips.map(|chips| div().px_4().pt_3().child(chips)))
                     .child(body),
             )
-            .children(detail)
             .into_any_element()
     }
 
@@ -1167,7 +1140,6 @@ impl WorkspaceView {
     fn render_column(&self, status: Status, cards: &[&Task], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (glyph, color) = status_icon(status, cx);
-        let adding = self.board.adding.as_ref().filter(|(at, _)| *at == status).map(|(_, input)| input.clone());
         v_flex()
             .id(SharedString::from(format!("column-{}", status.label())))
             .w(px(COLUMN_WIDTH))
@@ -1199,10 +1171,11 @@ impl WorkspaceView {
                             .ghost()
                             .small()
                             .tooltip("New task")
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_adding(status, window, cx))),
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.open_new_task(Some(status), window, cx)),
+                            ),
                     ),
             )
-            .children(adding.map(|input| div().child(Input::new(&input))))
             .child(
                 v_flex()
                     .id(SharedString::from(format!("cards-{}", status.label())))
@@ -1492,21 +1465,12 @@ fn review_mark(cx: &App) -> impl IntoElement + use<> {
 }
 
 /// Keeps the comment being written on task `id`, until it's sent or emptied.
-fn keep_comment(id: TaskId, text: &str) {
+pub(super) fn keep_comment(id: TaskId, text: &str) {
     places::store().update(|state| {
         if text.trim().is_empty() {
             state.board_drafts.comments.remove(&id.0);
         } else {
             state.board_drafts.comments.insert(id.0, text.to_owned());
         }
-    });
-}
-
-/// Keeps the title of the task being added to `status`'s column.
-fn keep_new_task(status: Status, text: &str) {
-    let column = serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned));
-    places::store().update(|state| {
-        state.board_drafts.new_task =
-            column.filter(|_| !text.trim().is_empty()).map(|column| (column, text.to_owned()));
     });
 }
