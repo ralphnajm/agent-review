@@ -38,6 +38,8 @@ and Windows.
   going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
   thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
   shows which ones are working. Agent Review opens on the project you used last.
+- Larger text and icons: the conversation and the message box read at 16px, the rest of the interface at 14px, and
+  nothing is smaller than 12px (text) or 14px (icons).
 - A dark theme in the style of the Zed editor. The whole app is themable: put theme files in
   `~/.config/agent-review/themes/` and pick one with `"theme"` in `settings.json`; edits to a theme show right away.
 

@@ -38,6 +38,7 @@ use crate::core::workspace::{ThreadMeta, title_from};
 use crate::ui::assets::agent_icon;
 use crate::ui::beam::beam;
 use crate::ui::orb::orb;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 
 /// The width of the conversation and the message box.
@@ -416,7 +417,8 @@ impl ChatView {
 
 fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
     let theme = cx.theme();
-    let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().py_1p5();
+    // The conversation reads at the size of the message box.
+    let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().py_1p5().text(Text::Base, cx);
     match item {
         Item::User { text, attachments } => row
             .child(
@@ -433,9 +435,9 @@ fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
                                     .rounded_md()
                                     .border_1()
                                     .border_color(theme.border)
-                                    .text_xs()
+                                    .text(Text::Sm, cx)
                                     .text_color(theme.muted_foreground)
-                                    .child(Icon::new(Lucide::Paperclip).xsmall())
+                                    .child(Icon::new(Lucide::Paperclip).size(IconSize::Sm.px()))
                                     .child(SharedString::from(label.clone()))
                             },
                         )))
@@ -459,7 +461,7 @@ fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
         }
         Item::Tool(tool) => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
         Item::Error { text: error } => row
-            .child(div().text_sm().text_color(theme.danger).child(SharedString::from(error.clone())))
+            .child(div().text(Text::Sm, cx).text_color(theme.danger).child(SharedString::from(error.clone())))
             .into_any_element(),
     }
 }
@@ -480,7 +482,7 @@ fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
             .tint(theme.primary)
             .into_any_element()
     } else {
-        Icon::new(icon).small().text_color(color).into_any_element()
+        Icon::new(icon).size(IconSize::Md.px()).text_color(color).into_any_element()
     };
     v_flex()
         .relative()
@@ -490,7 +492,7 @@ fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
         .rounded(px(TOOL_RADIUS))
         .border_1()
         .border_color(if asking { theme.warning } else { theme.border })
-        .text_sm()
+        .text(Text::Sm, cx)
         .child(
             h_flex()
                 .gap_2()
@@ -543,7 +545,7 @@ impl ChatView {
                         .justify_center()
                         .rounded_full()
                         .bg(theme.secondary)
-                        .child(agent_icon(agent.kind).size_6()),
+                        .child(agent_icon(agent.kind).size(IconSize::Xl.px())),
                 )
             })
             .child(
@@ -551,7 +553,7 @@ impl ChatView {
             )
             .child(
                 div()
-                    .text_sm()
+                    .text(Text::Sm, cx)
                     .text_color(theme.muted_foreground)
                     .child("Ask it to inspect code, explain output or make a change."),
             )
@@ -566,7 +568,7 @@ impl ChatView {
                 let remove = Button::new(("remove-attachment", index))
                     .icon(IconName::Close)
                     .ghost()
-                    .xsmall()
+                    .small()
                     .tooltip("Remove")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.attachments.remove(index);
@@ -574,7 +576,10 @@ impl ChatView {
                     }));
                 let thumbnail = match &pending.preview {
                     Some(preview) => img(preview.clone()).size_8().rounded_sm().into_any_element(),
-                    None => Icon::new(IconName::File).small().text_color(theme.muted_foreground).into_any_element(),
+                    None => Icon::new(IconName::File)
+                        .size(IconSize::Md.px())
+                        .text_color(theme.muted_foreground)
+                        .into_any_element(),
                 };
                 h_flex()
                     .gap_1p5()
@@ -586,7 +591,7 @@ impl ChatView {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.background)
-                    .text_xs()
+                    .text(Text::Sm, cx)
                     .child(thumbnail)
                     .child(div().min_w_0().truncate().child(SharedString::from(pending.attachment.label())))
                     .child(remove)
@@ -596,7 +601,7 @@ impl ChatView {
             .justify_between()
             .child(
                 Button::new("attach")
-                    .icon(Icon::new(IconName::Plus).size_5())
+                    .icon(Icon::new(IconName::Plus).size(IconSize::Lg.px()))
                     .ghost()
                     .rounded_full()
                     .tooltip("Attach files")
@@ -606,7 +611,7 @@ impl ChatView {
             .child(
                 h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
                     Button::new("send")
-                        .icon(Icon::new(IconName::ArrowUp).size_5())
+                        .icon(Icon::new(IconName::ArrowUp).size(IconSize::Lg.px()))
                         .primary()
                         .rounded_full()
                         .tooltip("Send")
@@ -620,12 +625,20 @@ impl ChatView {
         let context = h_flex()
             .px_2()
             .gap_3()
-            .text_xs()
+            .text(Text::Sm, cx)
             .text_color(theme.muted_foreground)
-            .child(h_flex().gap_1().child(Icon::new(IconName::Folder).xsmall()).child(SharedString::from(folder)))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(Icon::new(IconName::Folder).size(IconSize::Sm.px()))
+                    .child(SharedString::from(folder)),
+            )
             .when_some(self.branch.clone(), |this, branch| {
                 this.child(
-                    h_flex().gap_1().child(Icon::new(Lucide::GitBranch).xsmall()).child(SharedString::from(branch)),
+                    h_flex()
+                        .gap_1()
+                        .child(Icon::new(Lucide::GitBranch).size(IconSize::Sm.px()))
+                        .child(SharedString::from(branch)),
                 )
             });
 
@@ -671,12 +684,12 @@ impl ChatView {
         let trigger = Button::new("model").ghost().child(
             h_flex()
                 .gap_1p5()
-                .child(agent_icon(agent.kind).small())
+                .child(agent_icon(agent.kind).size(IconSize::Md.px()))
                 .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(model.name.clone())))
                 .when_some(effort, |this, effort| {
                     this.child(div().text_color(theme.muted_foreground).child(effort_label(&effort)))
                 })
-                .child(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground)),
+                .child(Icon::new(IconName::ChevronDown).size(IconSize::Sm.px()).text_color(theme.muted_foreground)),
         );
         let view = cx.entity();
         Some(Popover::new("model-picker").anchor(gpui::Anchor::BottomRight).trigger(trigger).content(
@@ -688,7 +701,8 @@ impl ChatView {
                 let efforts = current_model.map_or_default(|model| model.efforts);
                 let chosen_effort = this.current_effort(cx);
                 let models = this.models(cx);
-                let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+                let heading =
+                    |text: &'static str| div().text(Text::Sm, cx).text_color(theme.muted_foreground).child(text);
                 let started = !this.transcript.items.is_empty();
                 // The agents as tabs, when there's more than one to pick from.
                 let tabs = (this.agents.len() > 1).then(|| {
@@ -700,7 +714,12 @@ impl ChatView {
                             .rounded_full()
                             .selected(index == this.active)
                             .disabled(started && index != this.active)
-                            .child(h_flex().gap_1p5().child(agent_icon(agent.kind).xsmall()).child(agent.kind.name()))
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(agent_icon(agent.kind).size(IconSize::Sm.px()))
+                                    .child(agent.kind.name()),
+                            )
                             .on_click(move |_, _, cx| view.update(cx, |this, cx| this.select_agent(index, cx)))
                     }))
                 });
@@ -717,7 +736,9 @@ impl ChatView {
                                     .w_full()
                                     .justify_between()
                                     .child(SharedString::from(option.name.clone()))
-                                    .when(selected, |this| this.child(Icon::new(IconName::Check).small())),
+                                    .when(selected, |this| {
+                                        this.child(Icon::new(IconName::Check).size(IconSize::Md.px()))
+                                    }),
                             )
                             .on_click(move |_, _, cx| view.update(cx, |this, cx| this.set_model(&id, cx)))
                     }),
@@ -789,7 +810,7 @@ fn context_breakdown(usage: &ContextUsage, percent: f32, cx: &App) -> impl IntoE
     v_flex()
         .w(px(280.))
         .gap_2()
-        .text_sm()
+        .text(Text::Sm, cx)
         .child(
             h_flex()
                 .justify_between()
@@ -808,7 +829,7 @@ fn context_breakdown(usage: &ContextUsage, percent: f32, cx: &App) -> impl IntoE
                     .gap_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text(Text::Xs, cx)
                             .text_color(theme.muted_foreground)
                             .child("Loaded when needed, not counted as used."),
                     )
@@ -884,7 +905,7 @@ impl Render for ChatView {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("No coding agents found"))
+                .child(div().text(Text::Lg, cx).font_weight(FontWeight::SEMIBOLD).child("No coding agents found"))
                 .child(
                     div()
                         .text_color(theme.muted_foreground)

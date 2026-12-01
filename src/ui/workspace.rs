@@ -12,7 +12,7 @@ use gpui::{
     SharedString, Styled as _, Subscription, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, IconName, TitleBar, h_flex, v_flex};
 
 use crate::core::agent::{AgentKind, DetectedAgent, Event, ModelOption, Session, StartOptions};
 use crate::core::now_millis;
@@ -22,6 +22,7 @@ use crate::core::workspace::{ThreadStore, Workspace, new_thread_id};
 use crate::ui::assets::agent_icon;
 use crate::ui::chat::{ChatView, SaveThread, ThreadInit, activity_orb};
 use crate::ui::orb::orb;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
 /// The models each agent offers and what it uses unless told otherwise,
 /// asked once at startup so a thread can pick before its session starts.
@@ -264,7 +265,7 @@ impl Render for WorkspaceView {
                 Some(activity) => {
                     orb("title-orb", activity_orb(activity).0, OrbSize::Small).tint(theme.primary).into_any_element()
                 }
-                None => agent_icon(kind).small().into_any_element(),
+                None => agent_icon(kind).size(IconSize::Md.px()).into_any_element(),
             };
             Some(h_flex().gap_1p5().text_color(theme.muted_foreground).child(mark).child(kind.name()))
         });
@@ -273,7 +274,7 @@ impl Render for WorkspaceView {
                 .w_full()
                 .pr_2()
                 .justify_between()
-                .text_sm()
+                .text(Text::Sm, cx)
                 .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
                 .children(agent),
         );
@@ -285,7 +286,7 @@ impl Render for WorkspaceView {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(Icon::new(IconName::FolderOpen).size_6().text_color(theme.muted_foreground))
+                .child(Icon::new(IconName::FolderOpen).size(IconSize::Xl.px()).text_color(theme.muted_foreground))
                 .child(div().text_color(theme.muted_foreground).child("No projects"))
                 .child(
                     Button::new("add-first-project")

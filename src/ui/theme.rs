@@ -11,6 +11,8 @@ use std::rc::Rc;
 use gpui::App;
 use gpui_component::{Theme, ThemeConfig, ThemeRegistry};
 
+use crate::ui::sizes;
+
 /// The themes that ship with the app.
 const BUILT_IN: &str = include_str!("../../themes/agent-review.json");
 
@@ -53,7 +55,11 @@ fn apply(name: Option<&str>, cx: &mut App) {
 }
 
 fn install(theme: &Rc<ThemeConfig>, cx: &mut App) {
-    Theme::update(cx, |current| current.apply_config(theme));
+    Theme::update(cx, |current| {
+        current.apply_config(theme);
+        // gpui-component sizes its widgets' text and icons from the base size.
+        current.font_size = current.font_size.max(gpui::px(sizes::MIN_BASE));
+    });
     cx.refresh_windows();
 }
 

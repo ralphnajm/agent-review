@@ -15,6 +15,7 @@ use crate::core::orbs::OrbSize;
 use crate::core::workspace::relative_time;
 use crate::ui::chat::activity_orb;
 use crate::ui::orb::orb;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::WorkspaceView;
 
 const WIDTH: f32 = 248.;
@@ -46,7 +47,7 @@ impl WorkspaceView {
                     .on_click(cx.listener(move |this, _, window, cx| this.show_project(&open_project, window, cx)))
                     .child(
                         Icon::new(if is_active { IconName::FolderOpen } else { IconName::Folder })
-                            .small()
+                            .size(IconSize::Md.px())
                             .text_color(theme.muted_foreground),
                     )
                     .child(
@@ -61,7 +62,7 @@ impl WorkspaceView {
                         Button::new(("new-thread", index))
                             .icon(Lucide::SquarePen)
                             .ghost()
-                            .xsmall()
+                            .small()
                             .tooltip("New thread")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -72,7 +73,7 @@ impl WorkspaceView {
                         Button::new(("remove-project", index))
                             .icon(IconName::Close)
                             .ghost()
-                            .xsmall()
+                            .small()
                             .tooltip("Remove from the list")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -89,7 +90,7 @@ impl WorkspaceView {
             .h_full()
             .py_2()
             .gap_1()
-            .text_sm()
+            .text(Text::Sm, cx)
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .border_r_1()
@@ -99,12 +100,12 @@ impl WorkspaceView {
                     .pl_3()
                     .pr_2()
                     .justify_between()
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Projects"))
+                    .child(div().text(Text::Sm, cx).text_color(theme.muted_foreground).child("Projects"))
                     .child(
                         Button::new("add-project")
                             .icon(Lucide::FolderPlus)
                             .ghost()
-                            .xsmall()
+                            .small()
                             .tooltip("Add project")
                             .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
                     ),
@@ -141,7 +142,7 @@ impl WorkspaceView {
                         .into_any_element(),
                     None => div()
                         .flex_none()
-                        .text_xs()
+                        .text(Text::Xs, cx)
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(relative_time(now, thread.updated)))
                         .into_any_element(),

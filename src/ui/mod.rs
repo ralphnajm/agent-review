@@ -8,6 +8,7 @@ mod chat;
 mod orb;
 mod setup;
 mod sidebar;
+mod sizes;
 mod theme;
 mod workspace;
 

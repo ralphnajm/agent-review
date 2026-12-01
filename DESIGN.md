@@ -86,8 +86,13 @@ never for large fills.
 ## Type
 
 - The system UI font; monospace (the theme's mono font) for paths, commands, branches and code.
-- Sizes: 12 (metadata), 13 (secondary), 14 (body, default), 16 (screen titles), 20 (rare,
-  empty states). Weights: 400, 500 for labels, 600 for titles. Nothing bolder.
+- **Text is never smaller than 12px.** The scale (`ui::sizes::Text`, from the theme's typography
+  tokens): 12 (`Xs`) only for a few secondary labels such as badges, times and keyboard hints;
+  14 (`Sm`) for the interface; 16 (`Base`) for the conversation and the message box; 18 (`Lg`)
+  and 20 (`Xl`) for titles. Weights: 400, 500 for labels, 600 for titles. Nothing bolder.
+- The theme's base font size is at least 16px; gpui-component sizes its widgets from it.
+- Size text only with `.text(Text::…, cx)`. Never GPUI's `text_xs()`/`text_sm()`/… (they scale
+  with the base size) or a hard-coded `text_size`. A test fails on them.
 - Sentence case everywhere. No all-caps, no title case.
 
 ## Shape and elevation
@@ -100,7 +105,10 @@ never for large fills.
 ## Icons
 
 - Lucide, through gpui-component's `IconName` (more from `gpui_kit_assets::IconName`).
-  16px in controls, 14px inline with small text, 24px as a screen's mark.
+  **Never smaller than 14px.** The scale (`ui::sizes::IconSize`): 14 (`Sm`) beside small text
+  and in compact buttons, 16 (`Md`) beside body text, 20 (`Lg`) leading a row, 24 (`Xl`) as a
+  screen's mark. Size icons with `.size(IconSize::….px())`; buttons no smaller than `.small()`,
+  never `.xsmall()`.
 - Agents show their own logo (`assets/icons/agents/`) in their brand's color (`ui::assets::agent_icon`), or the
   text color when the brand is monochrome. The only colors outside the theme.
 - Every icon-only button has a tooltip naming its action.

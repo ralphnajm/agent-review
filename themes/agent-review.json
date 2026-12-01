@@ -6,8 +6,8 @@
     {
       "name": "Agent Review Dark",
       "mode": "dark",
-      "font.size": 14,
-      "mono_font.size": 13,
+      "font.size": 16,
+      "mono_font.size": 14,
       "radius": 4,
       "radius.lg": 6,
       "shadow": false,

@@ -19,6 +19,7 @@ use crate::core::orbs::{OrbSize, OrbState};
 use crate::core::projects;
 use crate::ui::assets::{agent_icon, agent_logo};
 use crate::ui::orb::orb;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -148,16 +149,16 @@ impl SetupView {
                     }),
                 ))
                 .child(if supported {
-                    agent_icon(kind).size_5()
+                    agent_icon(kind).size(IconSize::Lg.px())
                 } else {
-                    Icon::empty().path(agent_logo(kind)).size_5().text_color(theme.muted_foreground)
+                    Icon::empty().path(agent_logo(kind)).size(IconSize::Lg.px()).text_color(theme.muted_foreground)
                 })
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(kind.name()))
-                        .child(div().text_sm().truncate().text_color(theme.muted_foreground).child(
+                        .child(div().text(Text::Sm, cx).truncate().text_color(theme.muted_foreground).child(
                             SharedString::from(
                                 agent.version.clone().unwrap_or_else(|| agent.path.display().to_string()),
                             ),
@@ -222,7 +223,7 @@ impl SetupView {
                             cx.notify();
                         },
                     )))
-                    .child(Icon::new(IconName::Folder).size_5().text_color(theme.muted_foreground))
+                    .child(Icon::new(IconName::Folder).size(IconSize::Lg.px()).text_color(theme.muted_foreground))
                     .child(
                         v_flex()
                             .flex_1()
@@ -230,7 +231,7 @@ impl SetupView {
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text(Text::Sm, cx)
                                     .truncate()
                                     .text_color(theme.muted_foreground)
                                     .child(SharedString::from(tilde(path))),
@@ -309,7 +310,7 @@ fn step(
         .child(
             v_flex()
                 .gap_1()
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text(Text::Xl, cx).font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().text_color(cx.theme().muted_foreground).child(description)),
         )
         .child(content)
@@ -328,7 +329,7 @@ impl Render for SetupView {
                 .w_full()
                 .pr_2()
                 .justify_between()
-                .text_sm()
+                .text(Text::Sm, cx)
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(config::APP_NAME))
                 .child(
                     div().text_color(theme.muted_foreground).child(SharedString::from(format!("Step {number} of 2"))),

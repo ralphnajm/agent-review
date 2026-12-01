@@ -29,5 +29,6 @@ A version with a pre-release suffix (`1.0.0-alpha.1`) is published as a GitHub p
 - Review state is stored under XDG data dirs, never in the reviewed repository.
 - Target Linux, macOS and Windows: no platform-specific code outside `cfg` blocks with a fallback. `gpui` and `gpui_platform` are pinned to the exact `gpui-pre` version `gpui-component` needs; upgrade them together.
 - Follow `DESIGN.md` for every UI change: frosted glass over deep blue, negative space, labels instead of explanations, whole cards and rows as click targets. One top bar (the window's title bar) with state and actions on the right; build on gpui-component's widgets.
+- Minimum sizes: text 12px (only for badges, times and hints; 14/16 otherwise), icons 14px. Take sizes from `ui::sizes` (`Text`, `IconSize`), never GPUI's `text_*()` helpers, `.xsmall()` or hard-coded sizes; `ui::sizes::tests` fails otherwise.
 - Everything is themable: take every color, font and radius from `cx.theme()`, never hard-code them. The built-in themes are in `themes/` (gpui-component's theme format); dark is the default.
 - Give things icons: Lucide icons through gpui-component's `IconName`, and each agent's logo (`ui::assets::agent_logo`, monochrome SVGs in `assets/icons/agents/`, tinted by the theme).
