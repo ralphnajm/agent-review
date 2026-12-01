@@ -102,7 +102,8 @@ fn exchange<S: Read + Write>(mut stream: S, request: &Request) -> Result<Respons
     Ok(serde_json::from_str(&line)?)
 }
 
-/// How long the tool server waits for the app's answer.
+/// How long the tool server waits for the app's answer on a Unix socket.
+#[cfg(unix)]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Starts listening on `path`; requests arrive on the returned channel.
@@ -162,7 +163,7 @@ pub fn ask(path: &Path, request: &Request) -> Result<Response> {
     use interprocess::local_socket::prelude::*;
 
     let stream = LocalSocketStream::connect(path.as_os_str().to_fs_name::<GenericFilePath>()?)?;
-    stream.set_recv_timeout(Some(TIMEOUT))?;
+    // Interprocess's synchronous Windows pipes reject socket I/O timeouts.
     exchange(stream, request)
 }
 

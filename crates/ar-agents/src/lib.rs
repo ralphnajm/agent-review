@@ -858,7 +858,6 @@ impl std::fmt::Debug for Session {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn reads_versions() {
         assert_eq!(parse_version("2.1.332 (Claude Code)"), Some((2, 1, 332)));
@@ -868,6 +867,7 @@ mod tests {
         assert_eq!(parse_version("no version"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn finds_executables_on_path_then_in_extra_locations() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -893,8 +893,10 @@ mod tests {
 
     /// A protocol for an agent that asks `ask <id> <command>` and takes
     /// `allow <id>`: the shell script it holds.
+    #[cfg(unix)]
     struct Asking(PathBuf);
 
+    #[cfg(unix)]
     impl Protocol for Asking {
         fn args(&self, _: &StartOptions) -> Vec<OsString> {
             vec![self.0.clone().into_os_string()]

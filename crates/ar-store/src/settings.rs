@@ -331,10 +331,13 @@ fn copy_link(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(variable)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| std::env::var_os("HOME").map_or_default(PathBuf::from).join(fallback))
+    std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        // Windows desktop sessions normally have USERPROFILE instead of HOME.
+        #[cfg(windows)]
+        let home = home.or_else(std::env::home_dir);
+        home.unwrap_or_default().join(fallback)
+    })
 }
 
 pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {

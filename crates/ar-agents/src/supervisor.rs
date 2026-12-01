@@ -223,6 +223,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn reaps_only_what_a_dead_app_left_running() {
         let dir = tempfile::tempdir().unwrap();

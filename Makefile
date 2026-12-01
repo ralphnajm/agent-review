@@ -4,6 +4,7 @@
 #   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
 #   make screenshot NAME=x ARGS=…      run the built app on a headless display and screenshot it
 #   make check                         format, lint, test, validate data files and release notes
+#   make check-cross                   compile-check installed Windows and macOS targets
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
 #   sudo make install                  install system-wide into /usr/local
 #   make rpm / make deb                build a Fedora / Ubuntu package
@@ -31,7 +32,7 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version check install uninstall rpm deb clean
+.PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version check check-cross install uninstall rpm deb clean
 
 all: release
 
@@ -85,6 +86,24 @@ check-version:
 	scripts/check-version.sh
 
 check: fmt-check lint test validate check-version
+
+check-cross:
+	@set -e; \
+	if ! command -v rustup >/dev/null; then \
+		echo "Skipping cross checks (rustup unavailable)"; exit 0; \
+	fi; \
+	installed=$$(rustup target list --installed); \
+	for target in x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin; do \
+		if ! echo "$$installed" | grep -Fxq "$$target"; then \
+			echo "Skipping $$target (Rust target not installed)"; \
+		elif [ "$$target" = x86_64-pc-windows-gnu ]; then \
+			$(NO_DISPLAY) $(CARGO) clippy --workspace --all-targets --locked --target "$$target" -- -D warnings; \
+		elif ! xcrun --sdk macosx --find metal >/dev/null 2>&1 || ! xcrun --sdk macosx --find metallib >/dev/null 2>&1; then \
+			echo "Skipping $$target (GPUI needs the macOS SDK and Xcode Metal tools)"; \
+		else \
+			$(NO_DISPLAY) $(CARGO) check --workspace --all-targets --locked --target "$$target"; \
+		fi; \
+	done
 
 install: release
 	install -Dm755 target/release/$(BIN) $(BINDIR)/$(BIN)

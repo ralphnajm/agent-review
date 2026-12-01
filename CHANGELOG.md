@@ -116,6 +116,11 @@ same on Linux, macOS and Windows.
   and logs from the `agent-review` folders to the `agent-hub` ones. `AGENT_REVIEW_LOG` and `AGENT_REVIEW_TRACE` still
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
+### Fixed
+
+- On Windows, Agent Hub keeps its settings and local data under your user profile when `HOME` is unset.
+- On Windows, agent tools can send requests over the named pipe without an unsupported socket timeout error.
+
 ### Removed
 
 - The review views (the code changes, the running product and the whiteboard), which are being rebuilt for the new
