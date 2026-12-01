@@ -1,0 +1,2 @@
+{"permissions": {"ask": ["Bash(git push:*)"], "defaultMode": "acceptEdits"}, "env": {"PROJECT_FLAG": "1"},
+ "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "./check-command.sh"}]}]}}

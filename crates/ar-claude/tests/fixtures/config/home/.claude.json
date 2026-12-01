@@ -1,0 +1,12 @@
+{
+  "mcpServers": {"search": {"type": "http", "url": "https://mcp.example.com/search"}},
+  "projects": {
+    "/home/user/demo": {
+      "mcpServers": {"db": {"type": "stdio", "command": "db-mcp", "args": ["--read-only"], "env": {"DB_TOKEN": "secret"}}},
+      "enabledMcpjsonServers": ["demo"],
+      "disabledMcpjsonServers": ["legacy"],
+      "disabledMcpServers": ["search"]
+    },
+    "/home/user/other": {"mcpServers": {"elsewhere": {"command": "x"}}}
+  }
+}

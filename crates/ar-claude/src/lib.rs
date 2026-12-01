@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use base64::Engine as _;
 
+pub mod config;
 pub mod wire;
 
 use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
@@ -72,6 +73,10 @@ impl Adapter for ClaudeAdapter {
 
     fn used_folders(&self, home: &Path) -> Vec<(PathBuf, u64)> {
         used_folders(home)
+    }
+
+    fn project_config(&self, project: &Path, home: &Path) -> ar_agents::config::ProjectConfig {
+        config::project_config(project, home)
     }
 
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<ar_agents::Session> {

@@ -6,6 +6,7 @@
 //! and its protocol, so adding an agent means adding a protocol, in its own
 //! adapter crate. Nothing here knows a particular agent's protocol.
 
+pub mod config;
 pub mod delivery;
 pub mod policy;
 pub mod supervisor;
@@ -100,6 +101,12 @@ pub trait Adapter: Send + Sync {
     /// own ([`StartOptions::worktree`]).
     fn worktrees(&self) -> bool {
         false
+    }
+
+    /// How `project` sets the agent up, from the agent's files: the user's
+    /// in `home` and the project's. Reads files, so call it off the UI thread.
+    fn project_config(&self, _project: &Path, _home: &Path) -> config::ProjectConfig {
+        config::ProjectConfig::default()
     }
 
     /// Starts a session with `agent` in `cwd`.

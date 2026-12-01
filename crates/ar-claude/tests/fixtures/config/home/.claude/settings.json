@@ -1,0 +1,9 @@
+{
+  "model": "opus",
+  "env": {"GLOBAL_FLAG": "1"},
+  "permissions": {"allow": ["Bash(git status:*)"], "deny": ["Read(./.env)"]},
+  "hooks": {
+    "PostToolUse": [{"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "cargo fmt", "timeout": 30}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "echo hello"}]}]
+  }
+}
