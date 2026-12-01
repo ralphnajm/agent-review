@@ -31,6 +31,8 @@ pub struct BotForm {
     purpose: Entity<InputState>,
     instructions: Entity<TextareaState>,
     projects: Vec<PathBuf>,
+    /// The agent the bot runs as.
+    agent: Option<ar_agents::AgentKind>,
     error: Option<String>,
 }
 
@@ -94,7 +96,8 @@ impl WorkspaceView {
         });
         name.update(cx, |name, cx| name.focus(window, cx));
         let projects = self.workspace.active().map(Path::to_path_buf).into_iter().collect();
-        self.bot_form = Some(BotForm { name, purpose, instructions, projects, error: None });
+        let agent = self.agents.first().map(|agent| agent.kind);
+        self.bot_form = Some(BotForm { name, purpose, instructions, projects, agent, error: None });
         self.open_bot_id = None;
         cx.notify();
     }
@@ -113,7 +116,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let Some(agent) = self.agents.first().map(|agent| agent.kind) else {
+        let Some(agent) = form.agent.or_else(|| self.agents.first().map(|agent| agent.kind)) else {
             form.error = Some("Install an agent first.".into());
             cx.notify();
             return;
@@ -280,6 +283,26 @@ impl WorkspaceView {
 
     fn render_bot_form(&self, form: &BotForm, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let agents: Vec<AnyElement> = self
+            .agents
+            .iter()
+            .enumerate()
+            .map(|(index, agent)| {
+                let kind = agent.kind;
+                Button::new(("bot-agent", index))
+                    .child(h_flex().gap_1p5().child(agent_icon(kind).size(IconSize::Sm.px())).child(kind.name()))
+                    .small()
+                    .ghost()
+                    .selected(form.agent == Some(kind))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = &mut this.bot_form {
+                            form.agent = Some(kind);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
         let projects: Vec<AnyElement> = self
             .workspace
             .projects()
@@ -330,6 +353,10 @@ impl WorkspaceView {
                     .child(Input::new(&form.name))
                     .child(Input::new(&form.purpose))
                     .child(Textarea::new(&form.instructions))
+                    .when(self.agents.len() > 1, |this| {
+                        this.child(div().text_color(theme.muted_foreground).child("Agent"))
+                            .child(h_flex().gap_1().children(agents))
+                    })
                     .child(div().text_color(theme.muted_foreground).child("Projects"))
                     .child(h_flex().flex_wrap().gap_1().children(projects))
                     .when_some(form.error.clone(), |this, error| {

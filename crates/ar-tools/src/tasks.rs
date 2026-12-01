@@ -537,7 +537,7 @@ fn actor_name(actor: &Actor) -> String {
 pub fn definitions(role: ToolRole) -> Vec<Value> {
     let id = |what: &str| json!({ "type": "string", "description": what });
     let own = "The task's id, such as t42; your own task (the one this conversation works on) when left out.";
-    let assignee = "Who does it: operator (the person using Agent Hub), unassigned, bot:<name>, or an agent as claude, claude:<model> or claude:<model>:<effort>.";
+    let assignee = "Who does it: operator (the person using Agent Hub), unassigned, bot:<name>, or an agent: claude or codex, optionally with its model and effort, such as codex:<model> or claude:<model>:<effort>.";
     let statuses = Status::ALL.map(status_name);
     let mut tools = vec![
         json!({

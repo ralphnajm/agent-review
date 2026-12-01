@@ -141,7 +141,12 @@ impl ChatView {
         subscriptions.push(cx.subscribe(&runner, |this, _, ItemsChanged(first): &ItemsChanged, cx| {
             this.changed(*first, cx);
         }));
-        subscriptions.push(cx.observe(&runner, |_, _, cx| cx.notify()));
+        // The message box names the thread's agent, also when it's switched before the first message.
+        subscriptions.push(cx.observe_in(&runner, window, |this, runner, window, cx| {
+            let placeholder = runner.read(cx).agent_kind().map_or_default(|kind| format!("Message {}", kind.name()));
+            this.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+            cx.notify();
+        }));
         input.update(cx, |input, cx| input.focus(window, cx));
         // A test hook for screenshots, which can't type.
         #[cfg(debug_assertions)]
