@@ -13,6 +13,9 @@ pub enum Item {
     User {
         text: String,
         attachments: Vec<String>,
+        /// The images that went with it, as files kept with the thread.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<PathBuf>,
     },
     Agent {
         text: String,
@@ -196,8 +199,8 @@ impl Transcript {
         }
     }
 
-    pub fn push_user(&mut self, text: String, attachments: Vec<String>) {
-        self.items.push(Item::User { text, attachments });
+    pub fn push_user(&mut self, text: String, attachments: Vec<String>, images: Vec<PathBuf>) {
+        self.items.push(Item::User { text, attachments, images });
         self.busy = true;
     }
 
@@ -576,7 +579,7 @@ mod tests {
     #[test]
     fn thinking_is_timed_and_ends_with_what_comes_next() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new());
         assert_eq!(chat.apply(Event::ThinkingStarted), Some(1));
         assert_eq!(chat.apply(Event::ThinkingDelta("Let me see".into())), Some(1));
         assert_eq!(chat.activity(), Some(Activity::Thinking));
@@ -594,7 +597,7 @@ mod tests {
     #[test]
     fn a_subagents_calls_go_under_the_call_that_started_it() {
         let mut chat = Transcript::default();
-        chat.push_user("count".into(), Vec::new());
+        chat.push_user("count".into(), Vec::new(), Vec::new());
         let call = |id: &str, name: &str| crate::ToolCall {
             id: id.into(),
             name: name.into(),
@@ -646,7 +649,7 @@ mod tests {
     #[test]
     fn a_stopped_turn_ends_with_a_notice() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new());
         chat.apply(tool_call());
         let notice = chat.stopped();
         assert!(!chat.busy);
@@ -658,7 +661,7 @@ mod tests {
     #[test]
     fn restored_and_exited_turns_interrupt_running_tools() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new());
         chat.apply(tool_call());
         let restored = Transcript::restore(chat.items.clone());
         assert!(!restored.busy);
@@ -691,7 +694,7 @@ mod tests {
     fn follows_what_the_agent_is_doing() {
         let mut chat = Transcript::default();
         assert_eq!(chat.activity(), None);
-        chat.push_user("hi".into(), Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new());
         assert_eq!(chat.activity(), Some(Activity::Starting));
         chat.apply(tool_call());
         assert_eq!(chat.activity(), Some(Activity::Tool(ToolKind::Run)));
@@ -710,7 +713,7 @@ mod tests {
     #[test]
     fn streams_text_into_one_reply_per_block() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new());
         assert!(chat.busy);
         chat.apply(Event::TextStarted);
         chat.apply(Event::TextDelta("Hel".into()));
@@ -722,7 +725,7 @@ mod tests {
         assert_eq!(
             chat.items,
             [
-                Item::User { text: "hi".into(), attachments: Vec::new() },
+                Item::User { text: "hi".into(), attachments: Vec::new(), images: Vec::new() },
                 Item::Agent { text: "Hello".into() },
                 Item::Agent { text: "Again".into() }
             ]
@@ -770,7 +773,7 @@ mod tests {
     #[test]
     fn ends_with_the_reason_the_agent_stopped() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new());
         chat.apply(Event::Exited { error: Some("Not logged in".into()) });
         assert!(!chat.busy);
         assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into(), hint: None }));

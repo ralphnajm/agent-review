@@ -16,10 +16,13 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
     }
     for item in items {
         match item {
-            Item::User { text, attachments } => {
+            Item::User { text, attachments, images } => {
                 out.push_str("\n## The user\n\n");
                 out.push_str(text.trim());
                 out.push('\n');
+                if !images.is_empty() {
+                    let _ = writeln!(out, "\nImages: {}", images.len());
+                }
                 if !attachments.is_empty() {
                     let _ = writeln!(out, "\nAttached: {}", attachments.join(", "));
                 }
@@ -81,7 +84,7 @@ mod tests {
             plan: Vec::new(),
         };
         let items = vec![
-            Item::User { text: "Fix the login ".into(), attachments: vec!["shot.png".into()] },
+            Item::User { text: "Fix the login ".into(), attachments: vec!["shot.png".into()], images: vec![] },
             Item::Agent { text: "Done.".into() },
             Item::Notice { text: "Stopped".into() },
         ];

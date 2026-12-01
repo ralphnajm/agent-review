@@ -29,6 +29,9 @@ pub struct Queued {
     /// Files and folders that go with it, which the agent reads itself.
     #[serde(default)]
     pub attachments: Vec<PathBuf>,
+    /// Images that go with it, as files, such as pasted screenshots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PathBuf>,
     pub origin: Origin,
 }
 
@@ -168,7 +171,7 @@ mod tests {
     use super::*;
 
     fn message(id: &str) -> Queued {
-        Queued { id: id.into(), text: id.into(), attachments: Vec::new(), origin: Origin::User }
+        Queued { id: id.into(), text: id.into(), attachments: Vec::new(), images: Vec::new(), origin: Origin::User }
     }
 
     fn finished(error: Option<&str>) -> Event {

@@ -19,7 +19,7 @@ use crate::ui::workspace::Catalog;
 use ar_agents::delivery::{Delivery, Origin, Queued, Step};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Item, ToolStatus, Transcript};
-use ar_agents::{AgentKind, Attachment, DetectedAgent, Event, ModelOption, PlanStep, Session, StartOptions};
+use ar_agents::{AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PlanStep, Session, StartOptions};
 use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::policy::PolicyStore;
 use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
@@ -200,7 +200,7 @@ impl ThreadRunner {
     /// The thread as its project's list shows it; `None` before its first message.
     pub fn meta(&self, cx: &App) -> Option<ThreadMeta> {
         let first = self.transcript.items.iter().find_map(|item| match item {
-            Item::User { text, attachments } => {
+            Item::User { text, attachments, .. } => {
                 Some(if text.is_empty() { attachments.join(", ") } else { text.clone() })
             }
             _ => None,
@@ -376,7 +376,15 @@ impl ThreadRunner {
     /// Sends the user's message. It goes first: what waited for the agent
     /// (held after a failed or stopped turn) goes after it. False when the
     /// session couldn't start, so the message stays with the user.
-    pub fn send_user(&mut self, text: String, attachments: Vec<Attachment>, cx: &mut Context<Self>) -> bool {
+    /// `files` go by their paths, which the agent reads itself; `images` (files
+    /// kept with the thread) go along with the message.
+    pub fn send_user(
+        &mut self,
+        text: String,
+        files: Vec<PathBuf>,
+        images: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // A new message reopens a thread marked done.
         self.done = false;
         let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
@@ -384,28 +392,24 @@ impl ThreadRunner {
             self.delivery.take(&queued.id);
         }
         let mut steps = self.delivery.release();
-        let message = Queued { id: message_id(), text, attachments: Vec::new(), origin: Origin::User };
+        let message = Queued { id: message_id(), text, attachments: files, images, origin: Origin::User };
         steps.extend(self.delivery.deliver(message));
         for queued in waiting {
             steps.extend(self.delivery.deliver(queued));
         }
-        self.run_with(steps, attachments, cx)
+        self.run(steps, cx)
     }
 
     /// Sends a message from the app (a task, a comment, a review answer) as
     /// soon as the agent can take it.
     pub fn deliver(&mut self, text: String, origin: Origin, cx: &mut Context<Self>) {
-        let steps = self.delivery.deliver(Queued { id: message_id(), text, attachments: Vec::new(), origin });
+        let message = Queued { id: message_id(), text, attachments: Vec::new(), images: Vec::new(), origin };
+        let steps = self.delivery.deliver(message);
         self.run(steps, cx);
     }
 
-    fn run(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
-        self.run_with(steps, Vec::new(), cx);
-    }
-
-    /// Carries out the delivery's steps; `images` go with the user's message.
-    /// False when the session couldn't start.
-    fn run_with(&mut self, steps: Vec<Step>, mut images: Vec<Attachment>, cx: &mut Context<Self>) -> bool {
+    /// Carries out the delivery's steps. False when the session couldn't start.
+    fn run(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) -> bool {
         let mut started = true;
         let mut steps = steps.into_iter().peekable();
         while let Some(step) = steps.next() {
@@ -436,10 +440,7 @@ impl ThreadRunner {
                         break;
                     }
                 }
-                Step::Send(message) => {
-                    let attachments = if message.origin == Origin::User { std::mem::take(&mut images) } else { vec![] };
-                    self.send_now(message, &attachments, cx);
-                }
+                Step::Send(message) => self.send_now(message, cx),
             }
         }
         self.save_queue();
@@ -447,11 +448,14 @@ impl ThreadRunner {
         started
     }
 
-    fn send_now(&mut self, message: Queued, attachments: &[Attachment], cx: &mut Context<Self>) {
+    fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         self.done = false;
-        let sent = session.send(&message.text, attachments);
-        self.transcript.push_user(message.text, attachments.iter().map(Attachment::label).collect());
+        let files = message.attachments.iter().cloned().map(Attachment::Path);
+        let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
+        let sent = session.send(&message.text, &attachments);
+        let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
+        self.transcript.push_user(message.text, labels, message.images);
         let mut changed = self.transcript.items.len() - 1;
         match sent {
             Ok(()) => cx.emit(ThreadEvent::Running),
@@ -595,6 +599,12 @@ impl ThreadRunner {
         })
     }
 
+    /// Shows `error` in the thread, such as one the user's message ran into.
+    pub fn show_error(&mut self, error: String, cx: &mut Context<Self>) {
+        let changed = self.push_error(error);
+        self.changed(changed, cx);
+    }
+
     fn push_error(&mut self, error: String) -> usize {
         self.transcript.items.push(Item::Error { text: error, hint: None });
         self.transcript.items.len() - 1
@@ -714,4 +724,24 @@ impl ThreadRunner {
 /// An id for a message on its way to the agent.
 fn message_id() -> String {
     ar_store::threads::new_thread_id(now_millis())
+}
+
+/// The image file at `path`, to send along with a message; its path, which
+/// the agent can read itself, when it can't be read or isn't an image it takes.
+fn image(path: &Path) -> Attachment {
+    let extension = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
+    let media_type = match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => return Attachment::Path(path.to_path_buf()),
+    };
+    match std::fs::read(path) {
+        Ok(data) => Attachment::Image(Image { media_type, data }),
+        Err(err) => {
+            tracing::warn!("Could not read the image {}: {err}", path.display());
+            Attachment::Path(path.to_path_buf())
+        }
+    }
 }

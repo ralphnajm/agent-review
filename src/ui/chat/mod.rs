@@ -18,7 +18,7 @@ mod tool_diff;
 pub use items::activity_orb;
 use items::{render_activity, render_item};
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
@@ -250,11 +250,34 @@ impl ChatView {
             return;
         }
         let text = self.input.read(cx).value().trim().to_owned();
-        let attachments: Vec<Attachment> = self.attachments.iter().map(|pending| pending.attachment.clone()).collect();
-        if self.runner.update(cx, |runner, cx| runner.send_user(text, attachments, cx)) {
+        let Some((files, images)) = self.message_files(cx) else { return };
+        if self.runner.update(cx, |runner, cx| runner.send_user(text, files, images, cx)) {
             self.attachments.clear();
             self.input.update(cx, |input, cx| input.clean(window, cx));
         }
+    }
+
+    /// The message's attachments: the files it names, and its images, which
+    /// pasted ones are saved to the thread's scratch pad for. `None`, after
+    /// an error in the thread, when an image couldn't be saved.
+    fn message_files(&self, cx: &mut Context<Self>) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let folder = self.thread(cx).scratch().join("attachments");
+        let (mut files, mut images) = (Vec::new(), Vec::new());
+        for pending in &self.attachments {
+            match &pending.attachment {
+                Attachment::Path(path) if pending.preview.is_some() => images.push(path.clone()),
+                Attachment::Path(path) => files.push(path.clone()),
+                Attachment::Image(image) => match save_image(&folder, image) {
+                    Ok(path) => images.push(path),
+                    Err(err) => {
+                        let error = format!("Could not keep the image with the thread: {err}");
+                        self.runner.update(cx, |runner, cx| runner.show_error(error, cx));
+                        return None;
+                    }
+                },
+            }
+        }
+        Some((files, images))
     }
 
     fn answer(&mut self, index: usize, allow: bool, cx: &mut Context<Self>) {
@@ -394,4 +417,15 @@ impl ChatView {
         self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(index..index + 1, cx));
         cx.notify();
     }
+}
+
+/// Writes `image` to `folder`, named by its contents, and returns its path.
+fn save_image(folder: &Path, image: &ar_agents::Image) -> std::io::Result<PathBuf> {
+    let extension = image.media_type.strip_prefix("image/").unwrap_or("png").replace("jpeg", "jpg");
+    let path = folder.join(format!("{}.{extension}", ar_repo::hash::hex(&image.data)));
+    if !path.exists() {
+        std::fs::create_dir_all(folder)?;
+        std::fs::write(&path, &image.data)?;
+    }
+    Ok(path)
 }

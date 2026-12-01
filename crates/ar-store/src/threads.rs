@@ -461,7 +461,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ThreadStore::new(dir.path().to_path_buf());
         let project = Path::new("/p");
-        let message = |id: &str| Queued { id: id.into(), text: id.into(), attachments: vec![], origin: Origin::Worker };
+        let message = |id: &str| Queued {
+            id: id.into(),
+            text: id.into(),
+            attachments: vec![],
+            images: vec![],
+            origin: Origin::Worker,
+        };
         let mut delivery = Delivery::default();
         delivery.deliver(message("a"));
         delivery.deliver(message("b"));
@@ -550,7 +556,7 @@ mod tests {
 
     fn items() -> Vec<Item> {
         vec![
-            Item::User { text: "hi".into(), attachments: vec!["a.png".into()] },
+            Item::User { text: "hi".into(), attachments: vec!["a.png".into()], images: vec![] },
             Item::Agent { text: "Hello".into() },
             Item::Tool(Box::new(Tool {
                 id: "x".into(),
@@ -629,7 +635,7 @@ mod tests {
         let old_items = serde_json::json!({"items": [{"type": "user", "text": "hi", "attachments": []}]});
         std::fs::write(folder.join("t0.json"), old_items.to_string()).unwrap();
         assert_eq!(store.list(project), std::slice::from_ref(&old));
-        assert_eq!(store.items(project, "t0"), [Item::User { text: "hi".into(), attachments: vec![] }]);
+        assert_eq!(store.items(project, "t0"), [Item::User { text: "hi".into(), attachments: vec![], images: vec![] }]);
         assert!(!folder.join("t0.json").exists() && folder.join("t0.jsonl").exists());
 
         // The index is lost: the logs have the records.
