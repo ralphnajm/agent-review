@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use ar_agents::AgentKind;
 
-use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, ThreadRef};
+use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, TaskKind, ThreadRef};
 use crate::permissions::Role;
 use crate::tasks::Tasks;
 
@@ -100,9 +100,14 @@ impl Tasks {
             .filter(|task| task.is_open())
             .filter(|task| {
                 let theirs = task.assignee == Assignee::Operator && task.status != Status::Backlog;
-                // Work nobody else reviews comes back to the operator too.
-                let to_review =
-                    task.status == Status::InReview && matches!(task.review, Review::Operator | Review::None);
+                // Work nobody else reviews comes back to the operator too,
+                // unless it waits for a review its agent asked for: that
+                // review is what's waiting.
+                let to_review = task.status == Status::InReview
+                    && matches!(task.review, Review::Operator | Review::None)
+                    && !self
+                        .children(task.id)
+                        .any(|child| child.is_open() && matches!(child.kind, TaskKind::Review(_)));
                 let stuck = task.status == Status::Blocked
                     && task.blocked_reason.is_some()
                     && !matches!(task.created_by, Actor::Bot { .. })

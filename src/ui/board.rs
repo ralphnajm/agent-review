@@ -22,7 +22,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
 use ar_tasks::query::{AssigneeFilter, Filter};
-use ar_tasks::{Actor, Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, ThreadRef};
+use ar_tasks::{Actor, Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, TaskKind, ThreadRef};
 
 /// The board's columns, in order; Cancelled shows only when asked for.
 const COLUMNS: [Status; 7] = [
@@ -288,8 +288,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Opens task `id`'s detail beside the board.
+    /// Opens task `id`'s detail beside the board; a review opens in its
+    /// thread instead, on its first item.
     pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tasks.tasks().get(id).is_some_and(|task| matches!(task.kind, TaskKind::Review(_))) {
+            self.board.rail = Rail::Threads;
+            self.open_review(id, true, window, cx);
+            return;
+        }
         self.board.rail = Rail::Tasks;
         self.board.selected = Some(id);
         let comment = cx.new(|cx| InputState::new(window, cx).placeholder("Comment"));
@@ -702,6 +708,7 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|thread| self.runners.get(&thread.id))
             .is_some_and(|runner| runner.read(cx).is_busy());
+        let is_review = matches!(task.kind, TaskKind::Review(_));
         let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
@@ -739,6 +746,7 @@ impl WorkspaceView {
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(id.to_string()))
+                    .when(is_review, |this| this.child(review_mark(cx)))
                     .children(
                         priority_icon(task.priority, cx)
                             .map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
@@ -835,7 +843,14 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(id.to_string())),
             )
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(task.title.clone())))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .when(matches!(task.kind, TaskKind::Review(_)), |this| this.child(review_mark(cx)))
+                    .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone()))),
+            )
             .child(
                 h_flex()
                     .w(px(180.))
@@ -961,6 +976,17 @@ impl MenuItems {
 }
 
 /// A small count over the corner of a button.
+/// Marks a review task: an eye and the word.
+fn review_mark(cx: &App) -> impl IntoElement + use<> {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .text(Text::Xs, cx)
+        .text_color(cx.theme().primary)
+        .child(icon(IconName::Eye, IconSize::Sm))
+        .child("Review")
+}
+
 fn count_badge(count: usize, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()

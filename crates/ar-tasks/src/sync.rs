@@ -428,6 +428,9 @@ mod tests {
         assert_eq!((task.status, task.parent), (Status::ToDo, Some(work)));
         assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
         assert_eq!(tasks.requester(id), Some(thread("a")));
+        // What waits on the operator is the review, not the work it's about.
+        let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| false).iter().map(|t| t.id).collect();
+        assert_eq!(waiting, [id]);
         // Its turn ending doesn't move its task on.
         follow(&mut tasks, &thread("a"), &ThreadEvent::TurnEnded { last_reply: None, more_waiting: false });
         assert_eq!(tasks.get(work).unwrap().status, Status::InReview);

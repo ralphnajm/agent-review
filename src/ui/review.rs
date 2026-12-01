@@ -168,6 +168,10 @@ impl WorkspaceView {
             }
             Err(err) => tracing::warn!("The test review wasn't made: {err}"),
         }
+        // `AR_TEST_TASKS=1`: the Tasks view instead, with the review on the board.
+        if std::env::var_os("AR_TEST_TASKS").is_some() {
+            self.board.rail = super::board::Rail::Tasks;
+        }
     }
 
     fn push_test_review(runner: &Entity<ThreadRunner>, output: &str, cx: &mut Context<Self>) {

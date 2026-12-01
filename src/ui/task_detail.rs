@@ -20,7 +20,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::threads::relative_time;
 use ar_tasks::history::{Change, Entry};
-use ar_tasks::{Actor, Assignee, Edit, Op, Priority, Role, Status, Task, TaskId, ThreadRef};
+use ar_tasks::{Actor, Assignee, Edit, Op, Priority, Role, Status, Task, TaskId, TaskKind, ThreadRef};
 
 /// The panel's width, like the file panel's.
 const WIDTH: f32 = 400.;
@@ -238,6 +238,18 @@ impl WorkspaceView {
 
         // The one action that moves the task on.
         let action: Option<Button> = match (&task.assignee, task.status) {
+            // A review is answered where its files are: in its thread's file viewer.
+            _ if matches!(task.kind, TaskKind::Review(_)) => Some(
+                Button::new("open-review")
+                    .icon(icon(IconName::Eye, IconSize::Sm))
+                    .label("Open review")
+                    .primary()
+                    .small()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.board.rail = Rail::Threads;
+                        this.open_review(id, true, window, cx);
+                    })),
+            ),
             (_, Status::InReview) => Some(Button::new("approve").label("Approve").primary().small().on_click(
                 cx.listener(move |this, _, _, cx| {
                     let op = Op::SetStatus { id, status: Status::Done, comment: Some("Approved".into()) };

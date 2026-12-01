@@ -13,6 +13,7 @@ same on Linux, macOS and Windows.
 
 ### Added
 - Agents can ask you to review their work (`request_review`): a summary and what to look at (files at a line, links, notes, command output). The review shows as a card in its thread, which waits for you, and as a task for you in Tasks. Open it to go through its files in the file viewer, comment on any line, on a file or on the review, then **Approve** or **Request changes**; your answer, with each comment and its file and line, goes to the agent as its next message.
+- In Tasks, a review shows as one (an eye and "Review" on its card and row) and waits on you in Waiting on me in place of the work it's about; opening it from the board, the list or a task's detail opens its thread with the review in the file viewer, on its first item.
 - Mark a review's files reviewed as you go: the review shows how many you've reviewed, and reviewed files fold away with a Reviewed badge. A mark is for that version of the file, so it holds in later reviews (and other worktrees of the project) until the file changes; then the file offers its changes since you reviewed it.
 - An agent that addressed your requested changes asks again as a follow-up of the earlier review: it shows "Follow-up of" that review, which files changed since, their changes since then, and the comments you left that are still open.
 - The file viewer's File view shows the whole file with its changes highlighted in place, removed lines included.

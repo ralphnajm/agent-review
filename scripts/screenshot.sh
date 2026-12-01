@@ -25,7 +25,8 @@
 #                          of those files, and it opens (debug builds); with AR_TEST_FOLLOW_UP=1
 #                          it follows up on one answered with changes requested, with
 #                          AR_TEST_PREVIOUS=t2 on that review; AR_TEST_REVIEW_FILE=1 opens its
-#                          first file, AR_TEST_PICK=1 with the comment box on its line
+#                          first file, AR_TEST_PICK=1 with the comment box on its line;
+#                          AR_TEST_TASKS=1 shows the Tasks view instead
 #
 # Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
 # ImageMagick's import.
