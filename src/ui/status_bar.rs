@@ -94,7 +94,7 @@ impl Render for StatusBar {
             .border_t_1()
             .border_color(theme.border)
             .bg(theme.title_bar)
-            .text(Text::Xs, cx)
+            .text(Text::Sm, cx)
             .text_color(theme.muted_foreground)
             .when(!agents.is_empty(), |this| {
                 this.child(div().px_1().child("Used"))
@@ -223,7 +223,7 @@ fn render_tooltip(kind: AgentKind, status: Option<&UsageStatus>, cx: &App) -> im
     v_flex()
         .gap_1()
         .py_0p5()
-        .text(Text::Xs, cx)
+        .text(Text::Sm, cx)
         .child(div().text(Text::Sm, cx).font_weight(FontWeight::MEDIUM).child(title))
         .children(lines.into_iter().map(|(label, value)| {
             h_flex()

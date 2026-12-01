@@ -15,6 +15,8 @@ use ar_store::usage::{Usage, UsageStore};
 
 /// How often every agent's usage is read again while the app is open.
 const REFRESH: Duration = Duration::from_mins(5);
+/// How often an agent with no plan data is read on schedule.
+const QUIET: Duration = Duration::from_hours(1);
 /// How long after a window resets its agent is asked again, so the agent has reset it too.
 const AFTER_RESET: i64 = 15;
 
@@ -27,6 +29,11 @@ pub struct UsageBook {
     reading: Vec<AgentKind>,
     /// What went wrong reading each agent last, until a read works.
     errors: Vec<(AgentKind, String)>,
+    /// The agents whose CLI doesn't answer usage reads (too old or too new).
+    unsupported: Vec<AgentKind>,
+    /// The agents with no plan data (such as signed in with an API key), and
+    /// when their usage is read again on schedule: hourly, not every few minutes.
+    quiet_until: Vec<(AgentKind, i64)>,
     /// Reads every agent again at the next refresh, or reset.
     timer: Option<Task<()>>,
     /// Made-up usage for screenshots, which reads don't change.
@@ -48,6 +55,8 @@ impl UsageBook {
                 agents,
                 reading: Vec::new(),
                 errors: Vec::new(),
+                unsupported: Vec::new(),
+                quiet_until: Vec::new(),
                 timer: None,
                 frozen: false,
             };
@@ -78,6 +87,11 @@ impl UsageBook {
     }
 
     /// Why reading `agent`'s usage failed last, if it did.
+    /// Whether the agent's CLI doesn't answer usage reads.
+    pub fn is_unsupported(&self, agent: AgentKind) -> bool {
+        self.unsupported.contains(&agent)
+    }
+
     pub fn error(&self, agent: AgentKind) -> Option<&str> {
         self.errors.iter().find(|(kind, _)| *kind == agent).map(|(_, error)| error.as_str())
     }
@@ -105,10 +119,24 @@ impl UsageBook {
         .detach();
     }
 
-    /// Reads every agent's usage again, in the background.
+    /// Reads every agent's usage again, in the background (the user asked).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read(true, cx);
+    }
+
+    /// Reads the agents' usage that's due: those with no plan data only hourly.
+    fn refresh_due(&mut self, cx: &mut Context<Self>) {
+        self.read(false, cx);
+    }
+
+    fn read(&mut self, all: bool, cx: &mut Context<Self>) {
+        let now = now();
         for agent in self.agents.clone() {
             if self.reading.contains(&agent.kind) {
+                continue;
+            }
+            let quiet = self.quiet_until.iter().any(|(kind, until)| *kind == agent.kind && *until > now);
+            if quiet && !all {
                 continue;
             }
             let Some(adapter) = agents::adapter(agent.kind) else { continue };
@@ -118,9 +146,18 @@ impl UsageBook {
                 let read = cx.background_spawn(async move { adapter.usage(&agent) }).await;
                 let _ = this.update(cx, |this, cx| {
                     this.reading.retain(|reading| *reading != kind);
+                    // No plan data, or no answer at all: read again on schedule only hourly.
+                    let no_data =
+                        matches!(&read, Ok(None)) || matches!(&read, Ok(Some(update)) if update.windows.is_empty());
+                    this.quiet_until.retain(|(agent, _)| *agent != kind);
+                    if no_data {
+                        this.quiet_until.push((kind, now + QUIET.as_secs().cast_signed()));
+                    }
+                    this.unsupported.retain(|agent| *agent != kind);
                     match read {
                         Ok(Some(update)) => this.record(kind, update, cx),
-                        Ok(None) => {}
+                        // The CLI didn't answer the read: it doesn't support it.
+                        Ok(None) => this.unsupported.push(kind),
                         Err(err) => {
                             tracing::warn!("Couldn't read {}'s usage: {err:#}", kind.name());
                             this.errors.retain(|(agent, _)| *agent != kind);
@@ -145,7 +182,7 @@ impl UsageBook {
         let wait = Duration::from_secs(u64::try_from(wait).unwrap_or(1));
         self.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
-            let _ = this.update(cx, Self::refresh);
+            let _ = this.update(cx, Self::refresh_due);
         }));
     }
 

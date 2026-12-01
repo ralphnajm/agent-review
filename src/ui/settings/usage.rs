@@ -22,10 +22,20 @@ impl SettingsPage {
     pub(super) fn render_usage(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let book = UsageBook::global(cx);
-        let agents: Vec<(AgentKind, Option<UsageStatus>, Option<String>)> = book.as_ref().map_or_default(|book| {
-            let book = book.read(cx);
-            book.agents().map(|kind| (kind, book.status(kind).cloned(), book.error(kind).map(str::to_owned))).collect()
-        });
+        let agents: Vec<(AgentKind, Option<UsageStatus>, Option<String>, bool)> =
+            book.as_ref().map_or_default(|book| {
+                let book = book.read(cx);
+                book.agents()
+                    .map(|kind| {
+                        (
+                            kind,
+                            book.status(kind).cloned(),
+                            book.error(kind).map(str::to_owned),
+                            book.is_unsupported(kind),
+                        )
+                    })
+                    .collect()
+            });
         let row = || div().w_full().max_w(px(COLUMN)).mx_auto().px_6();
         let mut children = vec![
             row()
@@ -44,15 +54,21 @@ impl SettingsPage {
                 })
                 .into_any_element(),
         ];
-        children.extend(agents.into_iter().map(|(kind, status, error)| {
-            row().py_1().child(render_agent(kind, status.as_ref(), error, cx)).into_any_element()
+        children.extend(agents.into_iter().map(|(kind, status, error, unsupported)| {
+            row().py_1().child(render_agent(kind, status.as_ref(), error, unsupported, cx)).into_any_element()
         }));
         children
     }
 }
 
 /// One agent's card: its windows as bars, then its credits and when it was read.
-fn render_agent(kind: AgentKind, status: Option<&UsageStatus>, error: Option<String>, cx: &App) -> AnyElement {
+fn render_agent(
+    kind: AgentKind,
+    status: Option<&UsageStatus>,
+    error: Option<String>,
+    unsupported: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let now = now();
     let mut card =
@@ -74,6 +90,10 @@ fn render_agent(kind: AgentKind, status: Option<&UsageStatus>, error: Option<Str
                 }),
         );
     match status {
+        _ if unsupported => {
+            card =
+                card.child(div().text_color(theme.muted_foreground).child("Usage not available for this CLI version"));
+        }
         None => {
             card = card.child(div().text_color(theme.muted_foreground).child("Not read yet"));
         }
