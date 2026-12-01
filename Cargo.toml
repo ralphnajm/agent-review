@@ -21,7 +21,7 @@ ar-store = { path = "crates/ar-store" }
 ar-tools = { path = "crates/ar-tools" }
 async-channel.workspace = true
 gpui = { version = "=0.3.15", package = "gpui-pre" }
-gpui-component = "0.12.0"
+gpui-component = { version = "0.12.0", features = ["syntect"] }
 gpui-kit-assets = "0.12.0"
 gpui_platform = { version = "=0.3.15", package = "gpui-pre-platform", features = ["font-kit", "wayland", "x11"] }
 serde.workspace = true

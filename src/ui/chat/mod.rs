@@ -131,6 +131,9 @@ pub struct ChatView {
     toggled: std::collections::HashSet<usize>,
     /// The tool calls whose whole output the user asked to see.
     full_output: std::collections::HashSet<usize>,
+    /// What was just copied, such as a message, to show it did; and the task
+    /// that forgets it after a moment.
+    copied: Option<(String, Task<()>)>,
     folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
     events_task: Option<Task<()>>,
@@ -220,6 +223,7 @@ impl ChatView {
             mention_dismissed: None,
             toggled: std::collections::HashSet::new(),
             full_output: std::collections::HashSet::new(),
+            copied: None,
             folder_observer,
             scroller,
             events_task: None,
