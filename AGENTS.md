@@ -1,0 +1,63 @@
+# Agent Hub
+
+Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CLIs installed on the machine: it detects them, runs them and lets the user chat with them and review their work. See README.md.
+
+## Commands
+
+- `make check`: fmt check, clippy `-D warnings` (pedantic), tests, desktop/AppStream validation. Run before finishing any change.
+- `make check-cross`: Windows GNU Clippy and macOS Cargo checks for the whole workspace, including test targets. Skips uninstalled Rust targets and reports when the macOS SDK and Xcode Metal tools are missing. Windows needs the MinGW tools on `PATH` (it's skipped without `x86_64-w64-mingw32-gcc`); none are in the repository, and a local copy can live under `target/` (ignored), as `target/cross-toolchain/root/usr/bin`.
+- `cargo run -- <project path>`: run in a project.
+- `make dev ARGS=<project path>`: rebuild and restart on every saved change (needs `watchexec`). `make hot ARGS=…` hot-patches changes into the running app instead (needs `dx`, the Dioxus CLI).
+- `make screenshot NAME=<name> ARGS=<project path>`: run the built app on a private headless display (headless mutter, its own session bus, settings and threads under `target/headless/xdg`), save `target/headless/<name>.png` and stop it again. Options in `scripts/screenshot.sh` (`WAIT`, `SIZE`, `TOOLBOX`, `HEADLESS_XDG`).
+- Never show the app on the user's screen. Agents don't run `make dev`, `make hot`, `make run`, `cargo run`, the built binary or any watcher (`watchexec`, `cargo watch`) on the desktop's display: those are the user's own, started by the user (the make targets refuse in agent shells). To see the app, use `make screenshot` (or another headless display with `DISPLAY` and `WAYLAND_DISPLAY` pointed at it). Toolboxes pass `DISPLAY` and `WAYLAND_DISPLAY` in, so unset them for anything else that could open a window; `make test`, `lint` and `check` do. Stop only the processes you started, never every `agent-hub`.
+- If the build dependencies live in a toolbox, run commands through `toolbox run -c <toolbox> …`.
+
+## Fake agent scripts
+
+The session tests in `ar-claude` (`tests/lifecycle.rs`, `tests/shutdown.rs`) launch `ar-fake-agent` through the Claude adapter, so `ar-agents` keeps depending on no adapter. Give each
+session a working directory with a `fake-agent.jsonl` file, one step per line. The test helper
+prepends the two Claude handshake checks. A `wait` checks the next stdin line against a JSON
+pattern, allowing extra object fields, and an `emit` writes its `line` to stdout. For example:
+
+```jsonl
+{"step":"wait","matching":{"type":"user","message":{"content":"hello"}}}
+{"step":"emit","line":{"type":"result","subtype":"success","is_error":false}}
+{"step":"wait_eof"}
+```
+
+Other steps are `sleep` with `ms`, `exit` with `code`, `crash` with a nonzero `code` and
+`stderr`, and `hang` with optional `child: true` for process-group checks. A `permission` step
+takes `request_id`, `tool`, `input`, and `allow` and checks the reply before continuing.
+`expect_resume` checks that the adapter passed `--resume` with the given `id`.
+
+## Changelog and releases
+
+Describe every user-facing change in `CHANGELOG.md` under `## [Unreleased]` (`Added` / `Changed` / `Fixed` / `Removed`), written for users. Release with every change pushed to `main`: CI turns each new `Cargo.toml` version into a GitHub release, and a push without a version bump publishes nothing:
+
+1. Bump `version` in `Cargo.toml` (semver: patch for fixes, minor for features, major for breaking changes) and run `cargo build` to update `Cargo.lock`.
+2. Rename `## [Unreleased]` to `## [x.y.z] - YYYY-MM-DD`. It becomes the release notes.
+3. Add `<release version="x.y.z" date="YYYY-MM-DD"/>` at the top of `<releases>` in `data/io.github.ralphnajm.AgentHub.metainfo.xml`.
+4. `make check` verifies steps 2 and 3.
+
+A version with a pre-release suffix (`1.0.0-alpha.1`) is published as a GitHub pre-release, which the install script skips and Check for Updates only offers on its Pre-releases channel; give its AppStream `<release>` `type="development"`.
+
+## Developer guide
+
+See [Architecture](docs/architecture.md) for the crate dependency map, the thread and
+session lifecycle, the app's MCP and IPC interfaces, and the on-disk formats.
+
+## Conventions
+
+- The code is a Cargo workspace. The libraries under `crates/` are GPUI-free, each with one job and unit tests: `ar-repo` (git, diffs, workspaces), `ar-agents` (the agent-neutral interface: sessions, events, transcripts), one adapter crate per agent CLI (`ar-claude`, `ar-codex`), `ar-tools` (the MCP server the app gives sessions), `ar-store` (settings and threads on disk), `ar-tasks` (task rules and storage), `ar-orbs` (orb geometry). The app crate (`src/`) holds the UI (`src/ui/`), the thread runner (`src/runner.rs`) and `src/agents.rs`, the only place that maps an agent to its adapter. Crates depend downward only: adapters on `ar-agents`, never on each other or on the app.
+- Agents are driven through their structured stdin/stdout protocol (Claude Code: `claude -p` with stream-json; Codex: `codex app-server` with JSON-RPC), never by scraping a terminal. Each agent is a `Protocol` in its own adapter crate (`crates/ar-claude`) translating to the agent-neutral `Event`s the UI shows; the UI never sees agent-specific JSON. Keep user-facing text agent-neutral except where it names the agent. An adapter implements `ar_agents::Adapter` (launch sessions, check readiness: supported version, signed in) and reads the CLI's output as typed messages that ignore what they don't know (`crates/ar-claude/src/wire.rs`); test it against real output recorded under `tests/fixtures/<cli version>/` (see the README there), with personal data removed.
+- Log with `tracing` (never `eprintln!`/`println!` outside `main`'s argument errors); the app writes it to `~/.local/state/agent-hub/logs`. Errors the user can act on show in the thread (an error card, with a hint from the adapter's `Adapter::hint`).
+- Agent processes run under `ar_agents::supervisor`: each in its own process group, recorded on disk while it runs, ended with the app (and reaped after a crash). Don't spawn agent CLIs any other way.
+- Use the user's installed agent CLIs with their own login and settings; don't bundle an agent or call model APIs directly.
+- Git is accessed through the `git` CLI with `--no-optional-locks` so refreshes never touch the index (which would retrigger the watcher).
+- Local first (see [Architecture](docs/architecture.md#local-first)): the local store is the source of truth, and the UI reads only local data, never waiting on the network. Persist and restore all app state (open projects and threads, panels and their sizes, selections, scroll positions, unsent drafts, filters, the window). Integrations sync into the local store in the background, and writes go local first, then out through a retried, idempotent outbox. Everything works offline, with a sync status per integration.
+- Review state is stored under XDG data dirs, never in the reviewed repository. Everything the app keeps on disk goes through `ar_store::durable`: atomic writes, a schema version in every file with migrations from older ones (add one rather than changing a format in place), unreadable files set aside. Threads are append-only JSONL logs (`ar_store::threads`).
+- Target Linux, macOS and Windows: no platform-specific code outside `cfg` blocks with a fallback. `gpui` and `gpui_platform` are pinned to the exact `gpui-pre` version `gpui-component` needs; upgrade them together.
+- Follow `DESIGN.md` for every UI change: frosted glass over deep blue, negative space, labels instead of explanations, whole cards and rows as click targets. One top bar (the window's title bar) with state and actions on the right; build on gpui-component's widgets.
+- Minimum sizes: text 12px (only for badges, times and hints; 14/16 otherwise), icons 14px. Take sizes from `ui::sizes` (`Text`, `IconSize`), never GPUI's `text_*()` helpers, `.xsmall()` or hard-coded sizes; `ui::sizes::tests` fails otherwise.
+- Everything is themable: take every color, font and radius from `cx.theme()`, never hard-code them. The built-in themes are in `themes/` (gpui-component's theme format); dark is the default.
+- Give things icons: Lucide only, through `ui::icons::{IconName, icon}` sized with `IconSize`, and each agent's logo (`ui::assets::agent_logo`, monochrome SVGs in `assets/icons/agents/`, tinted by the theme).
