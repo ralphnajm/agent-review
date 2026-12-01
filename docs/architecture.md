@@ -1,0 +1,131 @@
+# Agent Hub architecture
+
+Agent Hub is a Cargo workspace with a native GPUI app and seven GPUI-free libraries.
+The app runs the user's installed agent CLI. Claude Code is the only wired adapter.
+
+## Workspace crates
+
+The dependencies column lists direct dependencies within this workspace.
+
+| Crate | Owns | Depends on |
+| --- | --- | --- |
+| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, filesystem watching, and worktree inspection and removal. Git reads use `git --no-optional-locks`. | None |
+| [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, and message delivery. | None |
+| [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, Claude configuration and MCP settings, typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
+| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions and argument parsing, and local IPC for requests the app handles. | `ar-agents`, `ar-repo`, `ar-tasks` |
+| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, and durable file helpers. | `ar-agents`, `ar-repo` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries, history and persistence. Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-store` |
+| [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | All seven libraries |
+
+[`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
+views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
+Claude-specific wire types stay in [`ar-claude`](../crates/ar-claude/src/wire.rs).
+
+## Sessions and message delivery
+
+1. [`WorkspaceView`](../src/ui/workspace.rs) owns the running threads and subscribes
+   to their events. A [`ThreadRunner`](../src/runner.rs) owns a thread's session,
+   transcript, current workspace, permission policy and delivery queue.
+   The chat view observes the runner. Task starts can create or load runners
+   without opening a chat view.
+2. The first message starts a session through the selected adapter. A saved session ID
+   lets the adapter resume the conversation. The runner supplies model and effort
+   selections, the MCP server configuration, and the thread's scratch directory.
+   A new session can ask Claude Code to create a worktree. The runner follows
+   workspace changes and the file viewer uses that folder.
+3. [`Session`](../crates/ar-agents/src/lib.rs) handles process I/O. The Claude adapter
+   launches `claude -p` with stream-JSON input and output and decodes output into
+   neutral events. The runner applies them to the transcript and emits changes for
+   chat rendering and persistence. Shared project rules can auto-answer matching
+   tool permissions. Questions and plan approval go back through the session as
+   explicit prompt answers.
+4. [`Delivery`](../crates/ar-agents/src/delivery.rs) decides when to start a session
+   and send the next message. The runner carries out those steps. User messages and
+   app messages such as task starts or comments share the queue. During a turn,
+   messages wait in order. A failed or stopped turn holds the queue until the user
+   resumes it, sends a new message or retries. Waiting messages are saved with the
+   thread, and startup reloads threads with saved pending messages.
+5. [`ar_tasks::sync`](../crates/ar-tasks/src/sync.rs) interprets runner events for
+   the task's executing thread. For example, an in-progress task moves to review
+   when its turn succeeds and there is no next message. The app carries out effects
+   from task changes, including stopping a turn, marking a thread done and queuing
+   a task comment for its agent.
+
+The [session supervisor](../crates/ar-agents/src/supervisor.rs) tracks each agent
+process. Shutdown closes agent input and then stops remaining process groups on Unix
+or process trees on Windows. Crash recovery checks recorded PIDs against their
+programs on Linux before reaping them.
+
+## App MCP tools and IPC
+
+The runner registers the `agent-hub` MCP server in each supported session. The agent
+starts a second instance of the same executable in server mode, using
+`agent-hub --mcp-tools --workspace <folder> --thread <id> --role agent` and passing
+`--app <endpoint>` when IPC is available. The [server](../crates/ar-tools/src/mcp.rs)
+reads and writes one JSON-RPC message per line over stdio.
+
+| Tool | What it does |
+| --- | --- |
+| `workspace_info` | Reports the thread's workspace and Git information. |
+| `changed_files` | Lists changes in the workspace. |
+| `file_diff` | Returns a workspace file's diff. |
+| `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
+| `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
+| `task_get`, `task_list` | Read tasks visible to the caller. |
+| `task_create`, `task_update`, `task_comment`, `task_complete`, `task_attach` | Create or change a task, comment, report an outcome for review, or link a thread, subject to task permissions. |
+| `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
+
+[`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign` and
+`task_start` for its bot role. The app launches sessions with the agent role and
+derives the caller's role from the thread for each task request.
+
+The server handles Git reads itself through `ar-repo`. It asks the app for the
+thread's current folder and falls back to the launch folder if it cannot get a
+valid directory. File reveal, plan updates and task calls go through
+[`ar_tools::ipc`](../crates/ar-tools/src/ipc.rs). Each connection carries one
+newline-delimited JSON request and one response. The endpoint is a Unix socket
+named `agent-hub-<pid>.sock` in `XDG_RUNTIME_DIR` (or the system temp directory)
+or a Windows named pipe at `\\.\pipe\agent-hub-<pid>`. The app routes requests
+by thread ID. Reveals use its chat view, plan updates use its runner, and task
+requests go through the app's task store and role checks.
+
+## Storage and versions
+
+Agent Hub keeps its settings, task and thread state outside the project. Its XDG
+config, data, state and cache directories use the `agent-hub` suffix. The paths
+below show the defaults when the corresponding XDG variables are unset.
+
+| Default path | Contents | Schema version |
+| --- | --- | --- |
+| `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, theme and window preferences | 1 |
+| `~/.config/agent-hub/themes/` | User theme files in gpui-component format | Theme format |
+| `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-project Always allow rules | 1 |
+| `~/.local/share/agent-hub/threads/<project-hash>/index.json` | Thread metadata, including state, session ID and plan | 1 |
+| `~/.local/share/agent-hub/threads/<project-hash>/<id>.jsonl` | Thread metadata and transcript item updates, with the version in the first record | 1 |
+| `~/.local/share/agent-hub/threads/<project-hash>/<id>.queue.json` | Pending messages. The file is removed when the queue is empty. | 1 |
+| `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
+| `~/.local/share/agent-hub/reviewed/` | Reviewed marks on files and lines, with the reviewed contents kept as blobs | 1 |
+| `~/.local/share/agent-hub/tasks/index.json` | Current tasks and ID counter | 1 |
+| `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 1 |
+| `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
+| `~/.local/state/agent-hub/logs/` | Rolling application logs | Unversioned |
+| `~/.local/state/agent-hub/traces/` | Optional raw session traces | Unversioned |
+
+[`ar_store::durable`](../crates/ar-store/src/durable.rs) writes JSON snapshots
+by flushing a temporary file before renaming it into place. Versioned JSON readers
+treat a file without a version as version 0, apply the format's migrations, and
+set aside malformed or unparseable files with an `.unreadable-<timestamp>` suffix
+when the rename succeeds.
+
+The [thread store](../crates/ar-store/src/threads.rs) converts old bare thread
+indexes and pre-log `<id>.json` conversations. It appends transcript updates
+as they happen, skips unreadable log lines, and compacts logs on load when they
+grow far beyond the transcript. It rebuilds a missing or unreadable thread
+index from the logs and loads threads that were running as interrupted.
+
+The [task store](../crates/ar-tasks/src/store.rs) takes a `.lock` in the
+task directory for writing. Other instances can read the store. Task changes
+append to the task logs before the index is rewritten, so replay can rebuild an
+absent or unreadable index and catch it up after an interrupted write.
+Task logs carry a version header and replay supports migrating their records.
