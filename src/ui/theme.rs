@@ -3,31 +3,36 @@
 //!
 //! Themes use gpui-component's theme format. The app ships its own, and
 //! loads any more from the themes folder in its config folder, reloading
-//! them when they change. The `theme` setting picks one by name.
+//! them when they change. The Theme setting picks light, dark or the
+//! system's; the `theme` field of the settings file can name a theme file's
+//! theme to use instead of the app's own of that mode.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::App;
+use gpui::{App, WindowAppearance};
 use gpui_component::{Theme, ThemeConfig, ThemeRegistry};
 
-use crate::ui::sizes;
+use crate::ui::{settings, sizes};
+use ar_store::settings::ThemeMode;
 
 /// The themes that ship with the app.
 const BUILT_IN: &str = include_str!("../../themes/agent-hub.json");
 
-/// The theme used unless the settings pick another.
+/// The theme used when dark, unless the settings pick another.
 pub const DEFAULT: &str = "Agent Hub Dark";
+/// The theme used when light.
+pub const LIGHT: &str = "Agent Hub Light";
 
-/// Installs the theme named `name`, or the default one, and keeps it up to
-/// date with the files in `dir`.
-pub fn init(name: Option<String>, dir: PathBuf, cx: &mut App) {
+/// Installs the theme the settings pick, and keeps it up to date with the
+/// files in `dir`.
+pub fn init(dir: PathBuf, cx: &mut App) {
     load_built_in(cx);
-    apply(name.as_deref(), cx);
+    apply(cx);
     let watched = ThemeRegistry::watch_dir(dir, cx, move |cx| {
         // Reloading the folder drops the themes that didn't come from it.
         load_built_in(cx);
-        apply(name.as_deref(), cx);
+        apply(cx);
     });
     if let Err(err) = watched {
         tracing::error!("Could not load the themes: {err:#}");
@@ -40,25 +45,38 @@ fn load_built_in(cx: &mut App) {
     ThemeRegistry::global_mut(cx).load_themes_from_str(BUILT_IN).expect("the built-in themes are valid");
 }
 
-fn apply(name: Option<&str>, cx: &mut App) {
+/// Installs the theme of the mode the settings pick (the system's, for
+/// System) at the text size they pick: the theme file they name, if it's of
+/// that mode, or else the app's own.
+pub fn apply(cx: &mut App) {
+    let (mode, name, scale) = settings::store().read(|settings| {
+        (settings.appearance.theme, settings.theme.clone(), settings::Prefs::from(settings).text_scale)
+    });
+    let dark = match mode {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+    };
     let themes = ThemeRegistry::global(cx).themes();
-    let chosen = name.and_then(|name| themes.get(name));
-    if let Some(name) = name
-        && chosen.is_none()
+    let named = name.as_deref().and_then(|name| themes.get(name));
+    if let Some(name) = &name
+        && named.is_none()
     {
-        tracing::warn!("No theme named {name}, using {DEFAULT}");
+        tracing::warn!("No theme named {name}, using the app's own");
     }
-    let theme = chosen.or_else(|| themes.get(DEFAULT)).map(Rc::clone);
+    let chosen = named.filter(|theme| theme.mode.is_dark() == dark);
+    let theme = chosen.or_else(|| themes.get(if dark { DEFAULT } else { LIGHT })).map(Rc::clone);
     if let Some(theme) = theme {
-        install(&theme, cx);
+        install(&theme, scale, cx);
     }
 }
 
-fn install(theme: &Rc<ThemeConfig>, cx: &mut App) {
+fn install(theme: &Rc<ThemeConfig>, scale: f32, cx: &mut App) {
     Theme::update(cx, |current| {
         current.apply_config(theme);
+        current.mode = theme.mode;
         // gpui-component sizes its widgets' text and icons from the base size.
-        current.font_size = current.font_size.max(gpui::px(sizes::MIN_BASE));
+        current.font_size = current.font_size.max(gpui::px(sizes::MIN_BASE)) * scale.max(1.);
     });
     cx.refresh_windows();
 }
@@ -72,5 +90,6 @@ mod tests {
         let set: serde_json::Value = serde_json::from_str(BUILT_IN).unwrap();
         let names: Vec<_> = set["themes"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&DEFAULT));
+        assert!(names.contains(&LIGHT));
     }
 }

@@ -26,6 +26,7 @@ use ar_agents::{
 use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
 use ar_store::policy::PolicyStore;
+use ar_store::settings::{self, AgentDefaults};
 use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
@@ -250,6 +251,12 @@ impl ThreadRunner {
         self.agents.get(self.active).map(|agent| agent.kind)
     }
 
+    /// What the settings say new threads with the thread's agent start with.
+    fn defaults(&self) -> AgentDefaults {
+        self.agent_kind()
+            .map_or_default(|kind| settings::store::global().read(|settings| settings.agent_defaults(kind)))
+    }
+
     pub fn is_done(&self) -> bool {
         self.done
     }
@@ -434,8 +441,8 @@ impl ThreadRunner {
             return self.transcript.current_model().cloned();
         }
         let models = self.models(cx);
-        if let Some(choice) = &self.model_choice {
-            return models.into_iter().find(|option| &option.id == choice);
+        if let Some(choice) = self.model_choice.clone().or_else(|| self.defaults().model) {
+            return models.into_iter().find(|option| option.id == choice);
         }
         let default = self.agent_kind().and_then(|kind| self.catalog.read(cx).model.get(&kind).cloned())?;
         models.into_iter().find(|option| option.model.as_deref() == Some(default.as_str()) || option.id == default)
@@ -447,6 +454,7 @@ impl ThreadRunner {
         }
         self.effort_choice
             .clone()
+            .or_else(|| self.defaults().effort)
             .or_else(|| self.agent_kind().and_then(|kind| self.catalog.read(cx).effort.get(&kind).cloned()))
     }
 
@@ -746,17 +754,22 @@ impl ThreadRunner {
         let scratch = self.store.scratch_dir(&self.cwd, &self.id);
         let _ = std::fs::create_dir_all(&scratch);
         self.fresh_session = self.transcript.session_id.is_none();
+        let defaults = self.defaults();
         let options = StartOptions {
             resume: self.transcript.session_id.clone(),
-            model: self.model_choice.clone(),
-            effort: self.effort_choice.clone(),
+            model: self.model_choice.clone().or(defaults.model),
+            effort: self.effort_choice.clone().or(defaults.effort),
+            permission_mode: defaults.permission_mode,
             mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
             allowed_tools: mcp::tool_names(role)
                 .iter()
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
                 .collect(),
             system_prompt: Some({
-                let context = mcp::session_prompt(&self.folder.read(cx).info, &scratch);
+                let mut context = mcp::session_prompt(&self.folder.read(cx).info, &scratch);
+                if !defaults.instructions.trim().is_empty() {
+                    context = format!("{context}\n\n{}", defaults.instructions.trim());
+                }
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
             // A bot keeps its memory in its home, without asking each time.

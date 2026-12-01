@@ -53,6 +53,9 @@ Claude Code history. The first message in a thread starts its session.
   tasks and report outcomes for review.
 - **Project settings.** Inspect the agent's configuration and manage the project's MCP
   servers, including enabling, adding and signing in to servers.
+- **Settings.** Ctrl+, (⌘, on macOS) opens the app's settings: theme and text size, the
+  model, effort, permission mode and instructions new threads start with, shortcuts, and
+  the app's folders. Search finds any setting; changes apply at once.
 
 When the agent asks you to review its work (its `request_review` tool), the review shows as a
 card in the thread and waits for you in Tasks. Open it to go through its files in the file
@@ -64,12 +67,13 @@ already reviewed, in the same version, stay marked.
 
 ### Themes
 
-Agent Hub opens in its own dark theme, and every color, font size and corner radius comes
-from the theme, so a theme file restyles the whole app. Put theme files in
-`~/.config/agent-hub/themes/`, in [gpui-component's theme
-format](https://github.com/longbridge/gpui-component/tree/main/themes) (the built-in one is
-[`themes/agent-hub.json`](themes/agent-hub.json)), and pick one by name with `"theme"` in
-`~/.config/agent-hub/settings.json`. Changes to the files show right away.
+Agent Hub opens in its own dark theme; Settings › Appearance switches to its light theme or
+follows the system. Every color, font size and corner radius comes from the theme, so a theme
+file restyles the whole app. Put theme files in `~/.config/agent-hub/themes/`, in
+[gpui-component's theme format](https://github.com/longbridge/gpui-component/tree/main/themes)
+(the built-in ones are in [`themes/agent-hub.json`](themes/agent-hub.json)), and pick one by
+name with `"theme"` in `~/.config/agent-hub/settings.json`; it's used while the app is in that
+theme's mode. Changes to the files show right away.
 
 ## Installation
 

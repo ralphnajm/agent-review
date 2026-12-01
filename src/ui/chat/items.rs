@@ -164,8 +164,9 @@ pub(super) fn render_item(
 ) -> gpui::AnyElement {
     let theme = cx.theme();
     // The conversation reads at the size of the message box.
-    // The space after each item is its own, so a folded one takes none.
-    let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().pt_1p5().pb(px(38.)).text(Text::Base, cx);
+    // The space after each item is its own, so a folded one takes none; less of it when compact.
+    let after = if crate::ui::settings::prefs(cx).compact() { 20. } else { 38. };
+    let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().pt_1p5().pb(px(after)).text(Text::Base, cx);
     match item {
         Item::User { text, attachments, images, .. } => row
             .child(

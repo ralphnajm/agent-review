@@ -15,6 +15,7 @@ mod icons;
 mod orb;
 mod project_settings;
 mod review;
+pub(crate) mod settings;
 mod setup;
 mod sidebar;
 mod sizes;
@@ -27,17 +28,16 @@ pub(crate) mod workspace;
 use std::path::PathBuf;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, IntoElement, KeyBinding, Render, Subscription, Window, WindowBounds,
-    WindowOptions, actions, px, size,
+    Action, App, AppContext as _, Bounds, Context, Entity, IntoElement, KeyBinding, Render, Subscription, Window,
+    WindowBounds, WindowOptions, actions, px, size,
 };
 use gpui_component::Root;
 
 use ar_agents::supervisor;
 
-use crate::agents;
 use crate::config;
 use ar_agents::DetectedAgent;
-use ar_store::settings::{self, Settings, WindowGeometry};
+use ar_store::settings::{self as store, Settings, WindowGeometry, schema};
 
 actions!(
     agent_hub,
@@ -65,62 +65,99 @@ actions!(
         /// Stops the turn the agent is working on.
         StopTurn,
         /// Shows the keyboard shortcuts.
-        ShowShortcuts
+        ShowShortcuts,
+        /// Opens the app's settings in the main area, or closes them.
+        OpenSettings
     ]
 );
 
-/// `key` with the platform's command modifier: ⌘ on macOS, Ctrl elsewhere.
-/// (gpui's `secondary-` needs the system at run time, which `KeyBinding::new` doesn't take.)
-macro_rules! secondary {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
-    };
+/// The action of the shortcut `id` (see [`schema::shortcuts`]).
+fn shortcut_action(id: &str) -> Option<Box<dyn Action>> {
+    Some(match id {
+        "new_thread" => Box::new(NewThread),
+        "focus_composer" => Box::new(FocusComposer),
+        "next_thread" => Box::new(NextThread),
+        "previous_thread" => Box::new(PreviousThread),
+        "stop_turn" => Box::new(StopTurn),
+        "full_screen" => Box::new(ToggleFullScreen),
+        "show_shortcuts" => Box::new(ShowShortcuts),
+        "open_settings" => Box::new(OpenSettings),
+        _ => return None,
+    })
 }
 
-/// The app's shortcuts, as the shortcuts dialog lists them: what each does, and its keys.
-pub const SHORTCUTS: [(&str, &str); 9] = [
-    ("New thread", secondary!("n")),
-    ("Focus the message box", secondary!("l")),
-    ("Earlier messages", "up"),
-    ("Next thread", "ctrl-tab"),
-    ("Previous thread", "ctrl-shift-tab"),
-    ("First to ninth thread", secondary!("1")),
-    ("Stop the agent", "escape"),
-    ("Full screen", "f11"),
-    ("Shortcuts", secondary!("/")),
-];
+/// The app's shortcuts as the user has them: what each does, and its keys.
+pub fn shortcuts(cx: &App) -> Vec<(&'static str, String)> {
+    let changed = settings::store().read(|settings| settings.shortcuts.clone());
+    schema::shortcuts()
+        .into_iter()
+        .map(|(id, label, keys)| (label, changed.get(id).filter(|keys| keys_read(keys, cx)).cloned().unwrap_or(keys)))
+        .collect()
+}
 
-/// The app's key bindings.
-fn key_bindings() -> Vec<KeyBinding> {
-    vec![
-        KeyBinding::new("f11", ToggleFullScreen, None),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-        KeyBinding::new(secondary!("n"), NewThread, None),
-        KeyBinding::new(secondary!("l"), FocusComposer, None),
-        KeyBinding::new("ctrl-tab", NextThread, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousThread, None),
-        KeyBinding::new(secondary!("1"), OpenThread1, None),
-        KeyBinding::new(secondary!("2"), OpenThread2, None),
-        KeyBinding::new(secondary!("3"), OpenThread3, None),
-        KeyBinding::new(secondary!("4"), OpenThread4, None),
-        KeyBinding::new(secondary!("5"), OpenThread5, None),
-        KeyBinding::new(secondary!("6"), OpenThread6, None),
-        KeyBinding::new(secondary!("7"), OpenThread7, None),
-        KeyBinding::new(secondary!("8"), OpenThread8, None),
-        KeyBinding::new(secondary!("9"), OpenThread9, None),
-        KeyBinding::new("escape", StopTurn, None),
-        KeyBinding::new(secondary!("/"), ShowShortcuts, None),
-    ]
+/// Whether the platform reads `keys`, one keystroke or several.
+pub fn keys_read(keys: &str, cx: &App) -> bool {
+    KeyBinding::load(keys, Box::new(NewThread), None, false, None, cx).is_ok()
+}
+
+/// The app's key bindings, with the keys the user chose.
+fn key_bindings(cx: &App) -> Vec<KeyBinding> {
+    let changed = settings::store().read(|settings| settings.shortcuts.clone());
+    let mut bindings = Vec::new();
+    for (id, _, default) in schema::shortcuts() {
+        let Some(action) = shortcut_action(id) else { continue };
+        let keys = changed.get(id).map_or(default.as_str(), String::as_str);
+        match KeyBinding::load(keys, action.boxed_clone(), None, false, None, cx) {
+            Ok(binding) => bindings.push(binding),
+            Err(err) => {
+                tracing::warn!("Can't read the keys {keys} for {id}: {err}");
+                bindings.extend(KeyBinding::load(&default, action, None, false, None, cx).ok());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    bindings.push(KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None));
+    let threads: [Box<dyn Action>; 9] = [
+        Box::new(OpenThread1),
+        Box::new(OpenThread2),
+        Box::new(OpenThread3),
+        Box::new(OpenThread4),
+        Box::new(OpenThread5),
+        Box::new(OpenThread6),
+        Box::new(OpenThread7),
+        Box::new(OpenThread8),
+        Box::new(OpenThread9),
+    ];
+    for (number, action) in (1..).zip(threads) {
+        bindings.extend(KeyBinding::load(&schema::secondary(&number.to_string()), action, None, false, None, cx).ok());
+    }
+    bindings
+}
+
+/// Binds the app's keys again after the user changed a shortcut, keeping
+/// the bindings of gpui-component's widgets.
+pub fn apply_key_bindings(cx: &mut App) {
+    let others: Vec<KeyBinding> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|binding| !binding.action().name().starts_with("agent_hub::"))
+        .cloned()
+        .collect();
+    let ours = key_bindings(cx);
+    cx.clear_key_bindings();
+    cx.bind_keys(others);
+    cx.bind_keys(ours);
 }
 
 /// `project` is the folder the app was opened on, if any.
 pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
-        theme::init(Settings::load().theme, settings::themes_dir(), cx);
+        settings::init(cx);
+        theme::init(store::themes_dir(), cx);
         // Stop the agents an earlier run left behind, record ours, and end them when the app quits.
-        let record = settings::state_dir().join("agents.json");
+        let record = store::state_dir().join("agents.json");
         let reaped = supervisor::reap_orphans(&record);
         if !reaped.is_empty() {
             let agents = if reaped.len() == 1 { "agent" } else { "agents" };
@@ -129,10 +166,12 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         supervisor::record_in(record);
         cx.on_app_quit(|_| {
             supervisor::shutdown_all(std::time::Duration::from_secs(2));
+            settings::store().flush();
             async {}
         })
         .detach();
-        cx.bind_keys(key_bindings());
+        let bindings = key_bindings(cx);
+        cx.bind_keys(bindings);
         cx.on_action(|_: &ToggleFullScreen, cx| {
             if let Some(window) = cx.active_window() {
                 let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
@@ -184,6 +223,7 @@ struct MainView {
     /// The window's size and state as last saved.
     geometry: Option<WindowGeometry>,
     _bounds: Subscription,
+    _appearance: Subscription,
 }
 
 impl MainView {
@@ -212,8 +252,10 @@ impl MainView {
         };
         // Remember the window's size and whether it's maximized or full screen.
         let bounds = cx.observe_window_bounds(window, |this, window, _| this.save_geometry(window));
+        // The System theme follows the system's light or dark.
+        let appearance = cx.observe_window_appearance(window, |_, _, cx| theme::apply(cx));
         let geometry = settings.main_window;
-        Self { installed, project, settings, screen, geometry, _bounds: bounds }
+        Self { installed, project, settings, screen, geometry, _bounds: bounds, _appearance: appearance }
     }
 
     fn save_geometry(&mut self, window: &Window) {
@@ -263,12 +305,8 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<workspace::WorkspaceView> {
-        let agents = installed
-            .iter()
-            .filter(|agent| agents::supported(agent.kind) && settings.agents.contains(&agent.kind))
-            .cloned()
-            .collect();
-        cx.new(|cx| workspace::WorkspaceView::new(agents, settings, project, window, cx))
+        let installed = installed.to_vec();
+        cx.new(|cx| workspace::WorkspaceView::new(installed, settings, project, window, cx))
     }
 }
 
@@ -302,12 +340,14 @@ fn sources() -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    /// A key binding the platform can't read stops the app at start.
+    /// A shortcut's keys the platform can't read would stop the app at start.
     #[test]
-    fn every_key_binding_and_shortcut_reads() {
-        assert!(super::key_bindings().len() >= super::SHORTCUTS.len());
-        for (what, keys) in super::SHORTCUTS {
-            assert!(gpui::Keystroke::parse(keys).is_ok(), "{what}: {keys}");
+    fn every_default_shortcut_reads() {
+        for (id, what, keys) in super::schema::shortcuts() {
+            for stroke in keys.split_whitespace() {
+                assert!(gpui::Keystroke::parse_with_os(stroke, gpui::OperatingSystem::Linux).is_ok(), "{what}: {keys}");
+            }
+            assert!(id.starts_with("fixed.") || super::shortcut_action(id).is_some(), "{id} has no action");
         }
     }
 }

@@ -29,14 +29,17 @@ pub enum Text {
 }
 
 impl Text {
+    /// The size, scaled by the Text size setting; never below [`MIN_TEXT`].
     pub fn px(self, cx: &App) -> Pixels {
         let tokens = cx.theme().typography_tokens();
+        let scale = crate::ui::settings::prefs(cx).text_scale;
         let size = match self {
-            Self::Xs => tokens.xs.size,
-            Self::Sm => tokens.sm.size,
+            Self::Xs => tokens.xs.size * scale,
+            Self::Sm => tokens.sm.size * scale,
+            // The base size is the theme's, which the setting already scaled.
             Self::Base => tokens.md.size,
-            Self::Lg => tokens.lg.size,
-            Self::Xl => tokens.xl.size,
+            Self::Lg => tokens.lg.size * scale,
+            Self::Xl => tokens.xl.size * scale,
         };
         size.max(px(MIN_TEXT))
     }

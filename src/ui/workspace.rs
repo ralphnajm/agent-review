@@ -26,12 +26,13 @@ use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
+use crate::ui::settings::{self as app_settings, Change, SettingsPage};
 use crate::ui::sidebar;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
-    FocusComposer, NewThread, NextThread, OpenThread1, OpenThread2, OpenThread3, OpenThread4, OpenThread5, OpenThread6,
-    OpenThread7, OpenThread8, OpenThread9, PreviousThread, SHORTCUTS, ShowShortcuts, StopTurn,
+    FocusComposer, NewThread, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
+    OpenThread5, OpenThread6, OpenThread7, OpenThread8, OpenThread9, PreviousThread, ShowShortcuts, StopTurn,
 };
 use ar_agents::policy::ToolPolicy;
 use ar_agents::{
@@ -77,7 +78,12 @@ fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents
 }
 
 pub struct WorkspaceView {
+    /// The agents the user enabled.
     pub(super) agents: Vec<DetectedAgent>,
+    /// Every agent installed, enabled or not.
+    detected: Vec<DetectedAgent>,
+    /// Counts the times the agents' commands changed, so only the last finds them.
+    detecting: u64,
     pub(super) workspace: Workspace,
     pub(super) store: ThreadStore,
     /// Every task, for every project.
@@ -105,6 +111,8 @@ pub struct WorkspaceView {
     subscriptions: HashMap<String, Vec<Subscription>>,
     /// A project's settings, shown instead of its thread while open.
     pub(super) project_settings: Option<Entity<ProjectSettingsView>>,
+    /// The app's settings, shown in the main area while open.
+    pub(super) app_settings: Option<Entity<SettingsPage>>,
     /// The Tasks side: the board, its views and the open task.
     pub(super) board: Board,
     pub(super) bot_store: BotStore,
@@ -123,24 +131,31 @@ pub struct WorkspaceView {
 }
 
 impl WorkspaceView {
-    /// `agents` are the ones the user enabled; `project` is the folder the app
-    /// was opened on, if any.
+    /// `detected` are the agents installed, of which the settings say which
+    /// the user enabled; `project` is the folder the app was opened on, if any.
     pub fn new(
-        agents: Vec<DetectedAgent>,
+        detected: Vec<DetectedAgent>,
         settings: Settings,
         project: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut workspace = Workspace::new(settings.projects.clone(), settings.last_project.clone());
+        let agents = enabled(&detected, &settings);
+        let mut workspace = Workspace::new(settings.projects.clone(), settings.start_project());
         if let Some(project) = project {
             workspace.add_project(project);
         }
         let catalog = cx.new(|_| Catalog::default());
         let reviews = cx.new(|_| Reviews::new(ReviewedStore::new(settings::reviewed_dir())));
         cx.subscribe(&reviews, |this: &mut Self, _, event: &ReviewEvent, cx| this.answer_review(event, cx)).detach();
+        if let Some(changes) = app_settings::changes(cx) {
+            cx.subscribe(&changes, |this: &mut Self, _, change: &Change, cx| this.settings_changed(change, cx))
+                .detach();
+        }
         let mut this = Self {
             agents,
+            detected,
+            detecting: 0,
             workspace,
             store: ThreadStore::new(settings::threads_dir()),
             tasks: TaskStore::open(settings::tasks_dir()),
@@ -157,6 +172,7 @@ impl WorkspaceView {
             app_socket: None,
             subscriptions: HashMap::new(),
             project_settings: None,
+            app_settings: None,
             board: Board::default(),
             bot_store: BotStore::new(settings::bots_dir()),
             bots: BotStore::new(settings::bots_dir()).list(),
@@ -181,6 +197,14 @@ impl WorkspaceView {
             this.test_task(window, cx);
             #[cfg(debug_assertions)]
             this.test_review(window, cx);
+        }
+        // A test hook for screenshots: open the settings on the tab `AR_TEST_SETTINGS`.
+        #[cfg(debug_assertions)]
+        if let Ok(tab) = std::env::var("AR_TEST_SETTINGS") {
+            this.toggle_app_settings(window, cx);
+            if let Some(page) = this.app_settings.clone() {
+                page.update(cx, |page, cx| page.test_hook(&tab, window, cx));
+            }
         }
         // Bots' automations run while the app is open.
         Self::start_scheduler(cx);
@@ -308,6 +332,7 @@ impl WorkspaceView {
 
     /// Opens `project`, with the thread last open in it, or a new one.
     pub(super) fn show_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.app_settings = None;
         self.workspace.select(project);
         if !self.workspace.has_threads_of(project) {
             let threads = self.store.list(project);
@@ -323,6 +348,7 @@ impl WorkspaceView {
     /// Opens a new thread in `project`, unless the open one hasn't started yet.
     pub(super) fn new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.project_settings = None;
+        self.app_settings = None;
         self.workspace.select(project);
         if let Some(chat) = self.open_chat(project)
             && chat.read(cx).runner().read(cx).meta(cx).is_none()
@@ -419,6 +445,7 @@ impl WorkspaceView {
     /// Opens the thread `id` of `project`, from where it was left.
     pub(super) fn open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.project_settings = None;
+        self.app_settings = None;
         self.workspace.select(project);
         if !self.chats.contains_key(id) {
             if self.load_runner(project, id, cx).is_none() {
@@ -597,8 +624,57 @@ impl WorkspaceView {
         self.open.get(project).and_then(|id| self.chats.get(id))
     }
 
+    /// Opens the app's settings in the main area, or closes them.
+    pub(super) fn toggle_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.app_settings = if self.app_settings.is_some() {
+            None
+        } else {
+            let (detected, catalog) = (self.detected.clone(), self.catalog.clone());
+            Some(cx.new(|cx| SettingsPage::new(detected, catalog, window, cx)))
+        };
+        cx.notify();
+    }
+
+    /// Follows the settings that change how the workspace works.
+    fn settings_changed(&mut self, change: &Change, cx: &mut Context<Self>) {
+        let Change::Setting(id) = change else { return };
+        if !(id.starts_with("agent_defaults.") && id.rsplit('.').next() == Some("path")) {
+            return;
+        }
+        // Another command for an agent: new threads use it, and its models are asked again,
+        // once the path stops changing (it changes as it's typed).
+        self.detecting += 1;
+        let generation = self.detecting;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+            if this.update(cx, |this, _| this.detecting != generation).unwrap_or(true) {
+                return;
+            }
+            let detected = cx
+                .background_spawn(async move {
+                    agents::with_settings_paths(ar_agents::detect(), &app_settings::store().settings())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.detecting != generation {
+                    return;
+                }
+                this.agents = enabled(&detected, &app_settings::store().settings());
+                this.detected = detected;
+                if let Some(page) = &this.app_settings {
+                    let detected = this.detected.clone();
+                    page.update(cx, |page, cx| page.set_agents(detected, cx));
+                }
+                this.ask_models(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Opens the settings of `project` in place of its thread, or closes them.
     pub(super) fn toggle_settings(&mut self, project: &Path, cx: &mut Context<Self>) {
+        self.app_settings = None;
         let open = self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() == project);
         self.workspace.select(project);
         // The settings of the agent the project's thread works with.
@@ -635,11 +711,17 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let tasks = self.board.rail == Rail::Tasks;
-        let bots = self.board.rail == Rail::Bots;
-        let settings = if tasks || bots { None } else { self.shown_settings(cx) };
-        let chat = if settings.is_some() || tasks || bots { None } else { self.active_chat().cloned() };
+        let app_settings = self.app_settings.clone();
+        let tasks = app_settings.is_none() && self.board.rail == Rail::Tasks;
+        let bots = app_settings.is_none() && self.board.rail == Rail::Bots;
+        let settings = if tasks || bots || app_settings.is_some() { None } else { self.shown_settings(cx) };
+        let chat = if settings.is_some() || tasks || bots || app_settings.is_some() {
+            None
+        } else {
+            self.active_chat().cloned()
+        };
         let header = match &settings {
+            _ if app_settings.is_some() => Some(SettingsPage::render_header(cx)),
             _ if tasks => Some(self.render_tasks_header(cx)),
             _ if bots => Some(self.render_bots_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
@@ -654,6 +736,7 @@ impl Render for WorkspaceView {
             .children(header);
 
         let main = match (settings, chat) {
+            _ if app_settings.is_some() => div().flex_1().min_w_0().h_full().children(app_settings).into_any_element(),
             _ if tasks => self.render_tasks_main(window, cx),
             _ if bots => self.render_bots_main(cx),
             (Some(settings), _) => div().flex_1().min_w_0().h_full().child(settings).into_any_element(),
@@ -700,6 +783,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &OpenThread8, window, cx| this.open_nth_thread(7, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread9, window, cx| this.open_nth_thread(8, window, cx)))
             .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_app_settings(window, cx)))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title_bar)
@@ -707,24 +791,27 @@ impl Render for WorkspaceView {
     }
 }
 
+/// The agents of `detected` the user enabled, which the app can drive.
+fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent> {
+    detected
+        .iter()
+        .filter(|agent| agents::supported(agent.kind) && settings.agents.contains(&agent.kind))
+        .cloned()
+        .collect()
+}
+
 /// The shortcuts dialog.
 fn show_shortcuts(window: &mut Window, cx: &mut App) {
     use gpui_component::WindowExt as _;
-    use gpui_component::kbd::Kbd;
     window.open_dialog(cx, |dialog, _, cx| {
         let theme = cx.theme();
         dialog.title("Shortcuts").width(px(420.)).overlay_closable(true).child(
-            v_flex().gap_1().text(Text::Sm, cx).children(SHORTCUTS.iter().map(|(what, keys)| {
-                h_flex().py_1().justify_between().child(div().text_color(theme.foreground).child(*what)).child(
-                    match gpui::Keystroke::parse(keys) {
-                        // "First to ninth thread" stands for all nine.
-                        Ok(stroke) if keys.ends_with("-1") => {
-                            Kbd::label(format!("{}–9", Kbd::format(&stroke))).into_any_element()
-                        }
-                        Ok(stroke) => Kbd::new(stroke).into_any_element(),
-                        Err(_) => Kbd::label(*keys).into_any_element(),
-                    },
-                )
+            v_flex().gap_1().text(Text::Sm, cx).children(crate::ui::shortcuts(cx).into_iter().map(|(what, keys)| {
+                h_flex()
+                    .py_1()
+                    .justify_between()
+                    .child(div().text_color(theme.foreground).child(what))
+                    .child(app_settings::keys_element(&keys, cx))
             })),
         )
     });

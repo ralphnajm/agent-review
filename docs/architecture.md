@@ -136,6 +136,27 @@ or a Windows named pipe at `\\.\pipe\agent-hub-<pid>`. The app routes requests
 by thread ID. Reveals use its chat view, plan updates use its runner, and task
 requests go through the app's task store and role checks.
 
+## Settings
+
+The settings live in one typed, versioned struct, `ar_store::settings::Settings`, kept by
+the settings store (`ar_store::settings::store`): read once, changed in memory, and written
+to `settings.json` by a background thread once changes stop for 400 ms (and on quit), through
+`ar_store::durable`. The app changes its own state (projects, window) with
+`Settings::update`; the settings page changes one setting at a time by id with `Store::set`
+and `Store::reset`. Every change reaches the store's listeners; the app forwards them to the
+UI thread, applies them (theme, text size, shortcuts) and emits them to the views that
+subscribe (`ui::settings::changes`).
+
+What the page shows is declared in `ar_store::settings::schema`: each setting's id (its path
+in the file, such as `appearance.theme`), tab, group, label, description, kind (toggle,
+choice, number with a range, text, path, list, shortcut, action, read-only info) and default.
+The page in `src/ui/settings/` draws each kind's control, searches labels and descriptions,
+and shows only the tabs with settings. To add a setting, add its field to `Settings` (with a
+migration if an existing field changes) and its `Def` to `schema::build`; a new tab shows once
+it has one. Actions and info rows get their behaviour and values in `SettingsPage::act` and
+`SettingsPage::info`, and a choice whose options the app only knows as it runs names a
+`Source` that `SettingsPage::options` lists.
+
 ## Storage and versions
 
 Agent Hub keeps its settings, task and thread state outside the project. Its XDG
@@ -144,7 +165,7 @@ below show the defaults when the corresponding XDG variables are unset.
 
 | Default path | Contents | Schema version |
 | --- | --- | --- |
-| `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, theme and window preferences | 1 |
+| `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, window, and the settings page's settings by tab (`general`, `appearance`, `agent_defaults`, `shortcuts`) | 2 |
 | `~/.config/agent-hub/themes/` | User theme files in gpui-component format | Theme format |
 | `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-project Always allow rules | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/index.json` | Thread metadata, including state, session ID and plan | 1 |

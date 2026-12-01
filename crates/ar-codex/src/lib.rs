@@ -16,8 +16,8 @@ pub mod wire;
 use ar_agents::policy::AllowRule;
 use ar_agents::{
     Adapter, AgentKind, Attachment, Capabilities, Compaction, ContextUsage, Decoded, DetectedAgent, Event, FileEdit,
-    McpServer, McpStatus, ModelOption, PermissionRequest, PlanStep, Protocol, Readiness, Session, SlashCommand, Source,
-    StartOptions, StepStatus, ToolCall, ToolKind, parse_version,
+    McpServer, McpStatus, ModelOption, PermissionMode, PermissionRequest, PlanStep, Protocol, Readiness, Session,
+    SlashCommand, Source, StartOptions, StepStatus, ToolCall, ToolKind, parse_version,
 };
 
 /// The oldest Codex the adapter speaks to; it's tested with the version its
@@ -28,6 +28,16 @@ pub const MINIMUM_VERSION: (u32, u32, u32) = (0, 172, 0);
 /// workspace, asking for anything outside it or for the network.
 const APPROVAL_POLICY: &str = "on-request";
 const SANDBOX: &str = "workspace-write";
+
+/// Codex's approval policy and sandbox for `mode`.
+fn permission_mode(mode: PermissionMode) -> (&'static str, &'static str) {
+    match mode {
+        PermissionMode::Ask => ("untrusted", "workspace-write"),
+        PermissionMode::AcceptEdits => (APPROVAL_POLICY, SANDBOX),
+        PermissionMode::Plan => ("on-request", "read-only"),
+        PermissionMode::FullAccess => ("never", "danger-full-access"),
+    }
+}
 
 /// The names the adapter gives Codex's own tools in tool calls and rules.
 const SHELL: &str = "Shell";
@@ -233,10 +243,11 @@ impl Codex {
             let roots: Vec<String> = self.options.extra_dirs.iter().map(|dir| dir.display().to_string()).collect();
             config.insert("sandbox_workspace_write".into(), json!({ "writable_roots": roots }));
         }
+        let (approval, sandbox) = self.options.permission_mode.map_or((APPROVAL_POLICY, SANDBOX), permission_mode);
         let mut params = json!({
             "cwd": self.folder.display().to_string(),
-            "approvalPolicy": APPROVAL_POLICY,
-            "sandbox": SANDBOX,
+            "approvalPolicy": approval,
+            "sandbox": sandbox,
             "config": config,
         });
         if let Some(instructions) = &self.options.system_prompt {
@@ -940,6 +951,18 @@ pub fn used_folders(home: &Path) -> Vec<(PathBuf, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_permission_mode_sets_approvals_and_sandbox() {
+        let params = |mode| {
+            let options = StartOptions { permission_mode: mode, ..StartOptions::default() };
+            let line: Value = serde_json::from_str(&Codex::new(options, PathBuf::from("/p")).open_thread()).unwrap();
+            (line["params"]["approvalPolicy"].clone(), line["params"]["sandbox"].clone())
+        };
+        assert_eq!(params(None), (json!("on-request"), json!("workspace-write")));
+        assert_eq!(params(Some(PermissionMode::Plan)), (json!("on-request"), json!("read-only")));
+        assert_eq!(params(Some(PermissionMode::FullAccess)), (json!("never"), json!("danger-full-access")));
+    }
 
     #[test]
     fn codexs_own_plan_becomes_the_threads_plan() {

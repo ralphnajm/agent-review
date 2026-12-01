@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 /// A coding agent the app knows about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentKind {
     Claude,
@@ -594,6 +594,42 @@ pub struct StartOptions {
     /// With `resume`: continue the conversation only up to the agent's
     /// message `resume_at` (an [`Event::Checkpoint`]), dropping what followed.
     pub resume_at: Option<String>,
+    /// How much the agent may do without asking; its own default when unset.
+    pub permission_mode: Option<PermissionMode>,
+}
+
+/// How much an agent may do without asking, in words every agent shares;
+/// each adapter maps it to its own modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    /// Asks before changing files or running commands.
+    Ask,
+    /// Changes files in the workspace without asking; asks for the rest.
+    AcceptEdits,
+    /// Only reads and plans; changes nothing.
+    Plan,
+    /// Does anything without asking.
+    FullAccess,
+}
+
+impl PermissionMode {
+    pub const ALL: [Self; 4] = [Self::Ask, Self::AcceptEdits, Self::Plan, Self::FullAccess];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask first",
+            Self::AcceptEdits => "Accept edits",
+            Self::Plan => "Plan only",
+            Self::FullAccess => "Full access",
+        }
+    }
+}
+
+/// The agent `kind` installed at `path`, as [`detect`] would find it there;
+/// `None` unless `path` is a file.
+pub fn detect_at(kind: AgentKind, path: &Path) -> Option<DetectedAgent> {
+    path.is_file().then(|| DetectedAgent { kind, path: path.to_path_buf(), version: version(path) })
 }
 
 /// A conversation with an agent running in `cwd`. Ends the agent's process when dropped.

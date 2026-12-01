@@ -18,7 +18,7 @@ pub mod wire;
 use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
 
 use ar_agents::policy::AllowRule;
-use ar_agents::{Adapter, AgentKind, DetectedAgent, PlanStep, Readiness, StepStatus, parse_version};
+use ar_agents::{Adapter, AgentKind, DetectedAgent, PermissionMode, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
     Attachment, Capabilities, Compaction, ContextCategory, ContextKind, ContextUsage, Decoded, Event, McpServer,
     McpStatus, ModelOption, PermissionRequest, Protocol, SlashCommand, Source, StartOptions, Subagent, ToolKind,
@@ -179,6 +179,16 @@ pub struct Claude {
     offers: Offers,
 }
 
+/// Claude Code's name for `mode`.
+fn permission_mode(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Ask => "default",
+        PermissionMode::AcceptEdits => "acceptEdits",
+        PermissionMode::Plan => "plan",
+        PermissionMode::FullAccess => "bypassPermissions",
+    }
+}
+
 impl Protocol for Claude {
     fn args(&self, options: &StartOptions) -> Vec<OsString> {
         let mut args: Vec<OsString> = [
@@ -207,6 +217,9 @@ impl Protocol for Claude {
             if let Some(value) = value {
                 args.extend([OsString::from(flag), OsString::from(value)]);
             }
+        }
+        if let Some(mode) = options.permission_mode {
+            args.extend([OsString::from("--permission-mode"), OsString::from(permission_mode(mode))]);
         }
         // Not in `claude --help`: the Agent SDK's resumeSessionAt, which keeps the
         // conversation up to that message of the agent's and drops what followed.
@@ -1136,8 +1149,10 @@ mod tests {
             extra_dirs: vec![PathBuf::from("/scratch/t1")],
             worktree: None,
             resume_at: Some("m1".into()),
+            permission_mode: Some(PermissionMode::AcceptEdits),
         });
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+        assert!(args.windows(2).any(|pair| pair == ["--permission-mode", "acceptEdits"]));
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
         assert!(args.windows(2).any(|pair| pair == ["--resume-session-at", "m1"]));
         assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]));

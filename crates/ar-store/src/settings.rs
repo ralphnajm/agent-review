@@ -3,12 +3,15 @@
 //! Review state is deliberately kept outside the repository so reviewing
 //! never adds files to the working tree being reviewed.
 
-use std::collections::BTreeSet;
+pub mod schema;
+pub mod store;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use ar_agents::AgentKind;
+use ar_agents::{AgentKind, PermissionMode};
 use ar_repo::hash;
 
 use crate::durable::{self, Migration};
@@ -31,7 +34,7 @@ impl Channel {
 }
 
 /// The current version of the settings file.
-const SETTINGS_VERSION: u64 = 1;
+const SETTINGS_VERSION: u64 = 2;
 
 const APP_DIR: &str = "agent-hub";
 /// What the app's folders were called before it was Agent Hub.
@@ -57,6 +60,76 @@ impl Default for WindowGeometry {
     }
 }
 
+/// What the app opens on start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnStart {
+    /// The project open when the app last closed.
+    #[default]
+    LastProject,
+    /// The default project.
+    DefaultProject,
+}
+
+/// The settings of the General tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct General {
+    pub on_start: OnStart,
+    /// The project opened on start, when [`OnStart::DefaultProject`]; the first project when unset.
+    pub default_project: Option<PathBuf>,
+}
+
+/// Light, dark, or as the system is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+/// How much room the interface leaves around things.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+/// The settings of the Appearance tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub theme: ThemeMode,
+    /// The size of the interface's text, in percent of the theme's sizes.
+    pub text_scale: u32,
+    pub density: Density,
+    /// Whether things move: the beam around the message box while an agent works.
+    pub animations: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { theme: ThemeMode::Dark, text_scale: 100, density: Density::Comfortable, animations: true }
+    }
+}
+
+/// What new threads with an agent start with, unless the thread picks otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentDefaults {
+    /// The agent's command, instead of the one found on `PATH`.
+    pub path: Option<PathBuf>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<PermissionMode>,
+    /// Added to what the app tells every session.
+    pub instructions: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -68,15 +141,12 @@ pub struct Settings {
     pub agents: Vec<AgentKind>,
     /// The folders of the projects the user works on.
     pub projects: Vec<PathBuf>,
-    /// The name of the theme; the app's own dark theme when unset.
+    /// The name of a theme from the themes folder, used instead of the
+    /// built-in theme of its mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     pub recent: Vec<RecentProject>,
     pub last_project: Option<PathBuf>,
-    /// Whether diffs show the old and new sides beside each other.
-    pub side_by_side: bool,
-    pub show_sidebar: bool,
-    pub sidebar_width: i32,
     pub window: WindowGeometry,
     /// The main window's size and whether it's maximized; `None` until it
     /// first changes, when the window opens maximized.
@@ -85,6 +155,12 @@ pub struct Settings {
     /// The releases Check for Updates offers; `None` until the user picks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<Channel>,
+    pub general: General,
+    pub appearance: Appearance,
+    /// What new threads start with, by agent.
+    pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
+    /// The keys of the shortcuts the user changed, by shortcut id.
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -97,37 +173,59 @@ impl Default for Settings {
             theme: None,
             recent: Vec::new(),
             last_project: None,
-            side_by_side: false,
-            show_sidebar: true,
-            sidebar_width: 320,
             window: WindowGeometry::default(),
             main_window: None,
             channel: None,
+            general: General::default(),
+            appearance: Appearance::default(),
+            agent_defaults: AgentKind::ALL.into_iter().map(|kind| (kind, AgentDefaults::default())).collect(),
+            shortcuts: BTreeMap::new(),
         }
     }
 }
 
+/// Turns each version of the settings file into the next: the one at index
+/// `n` reads version `n`.
+pub const MIGRATIONS: [Migration; 2] = [
+    // Version 1 only added the version; its fields were all there before.
+    |mut value| {
+        value["version"] = 1.into();
+        value
+    },
+    // Version 2 dropped what the GTK app kept (the sidebar's width and
+    // visibility, side-by-side diffs) and grouped the new settings by tab,
+    // with defaults for them.
+    |mut value| {
+        if let Some(fields) = value.as_object_mut() {
+            for dead in ["sidebar_width", "show_sidebar", "side_by_side"] {
+                fields.remove(dead);
+            }
+        }
+        value["version"] = 2.into();
+        value
+    },
+];
+
 impl Settings {
+    /// The settings as they are now: the app's settings store's.
     pub fn load() -> Self {
-        // Version 1 only added the version; its fields were all there before.
-        let to_v1: Migration = |mut value| {
-            value["version"] = 1.into();
-            value
-        };
-        durable::read_versioned(&config_dir().join("settings.json"), &[to_v1]).or_default()
+        store::global().settings()
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        let settings = Self { version: SETTINGS_VERSION, ..self.clone() };
-        write_json(&config_dir().join("settings.json"), &settings)
+    /// Reads the settings file at `path`, migrating it from older versions.
+    pub fn read(path: &Path) -> durable::Loaded<Self> {
+        durable::read_versioned(path, &MIGRATIONS)
     }
 
-    /// Changes the saved settings with `change`, keeping what other parts of
-    /// the app saved since this one loaded them.
+    /// Changes the settings with `change`, saving them soon after, in the background.
     pub fn update(change: impl FnOnce(&mut Self)) -> std::io::Result<()> {
-        let mut settings = Self::load();
-        change(&mut settings);
-        settings.save()
+        store::global().update(change);
+        Ok(())
+    }
+
+    /// What new threads with `kind` start with.
+    pub fn agent_defaults(&self, kind: AgentKind) -> AgentDefaults {
+        self.agent_defaults.get(&kind).cloned().unwrap_or_default()
     }
 
     /// Moves `path` to the top of the recent projects.
@@ -152,6 +250,16 @@ impl Settings {
         if self.last_project.as_deref() == Some(path) {
             self.last_project = None;
         }
+    }
+
+    /// The project to open on start: the last one or the default one, as the
+    /// user chose, if it's still among the projects; else the first project.
+    pub fn start_project(&self) -> Option<PathBuf> {
+        let chosen = match self.general.on_start {
+            OnStart::LastProject => self.last_project.as_ref(),
+            OnStart::DefaultProject => self.general.default_project.as_ref(),
+        };
+        chosen.filter(|path| self.projects.contains(path)).or(self.projects.first()).cloned()
     }
 }
 
@@ -196,7 +304,7 @@ pub fn web_data_dir() -> PathBuf {
 }
 
 pub fn web_cache_dir() -> PathBuf {
-    xdg_dir("XDG_CACHE_HOME", ".cache").join(APP_DIR).join("web")
+    cache_dir().join("web")
 }
 
 /// Where a screenshot the user drew on, taken at `millis`, is kept. Outside
@@ -235,7 +343,22 @@ pub fn themes_dir() -> PathBuf {
     config_dir().join("themes")
 }
 
-fn config_dir() -> PathBuf {
+/// Where the settings are kept.
+pub fn settings_file() -> PathBuf {
+    config_dir().join("settings.json")
+}
+
+/// Where the app keeps what it can make again, such as the product view's web cache.
+pub fn cache_dir() -> PathBuf {
+    xdg_dir("XDG_CACHE_HOME", ".cache").join(APP_DIR)
+}
+
+/// Where the app's log files are.
+pub fn logs_dir() -> PathBuf {
+    state_dir().join("logs")
+}
+
+pub fn config_dir() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", ".config").join(APP_DIR)
 }
 
@@ -244,7 +367,8 @@ pub fn state_dir() -> PathBuf {
     xdg_dir("XDG_STATE_HOME", ".local/state").join(APP_DIR)
 }
 
-fn data_dir() -> PathBuf {
+/// Where the app keeps its data: threads, tasks, reviews and bots.
+pub fn data_dir() -> PathBuf {
     xdg_dir("XDG_DATA_HOME", ".local/share").join(APP_DIR)
 }
 
@@ -452,13 +576,58 @@ mod tests {
     fn json_round_trip_tolerates_missing_fields() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("nested/settings.json");
-        let settings = Settings { sidebar_width: 280, ..Settings::default() };
+        let mut settings = Settings::default();
+        settings.appearance.text_scale = 120;
         write_json(&file, &settings).unwrap();
         assert_eq!(read_json::<Settings>(&file), Some(settings));
 
-        std::fs::write(&file, r#"{"show_sidebar": false}"#).unwrap();
+        std::fs::write(&file, r#"{"version": 2, "appearance": {"animations": false}}"#).unwrap();
         let partial: Settings = read_json(&file).unwrap();
-        assert!(!partial.show_sidebar);
-        assert_eq!(partial.sidebar_width, 320);
+        assert!(!partial.appearance.animations);
+        assert_eq!(partial.appearance.text_scale, 100);
+        assert_eq!(partial.general, General::default());
+    }
+
+    #[test]
+    fn version_1_files_lose_the_gtk_fields_and_keep_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let old = r#"{"version": 1, "setup_done": true, "agents": ["claude"], "projects": ["/p"],
+            "theme": "Mine", "last_project": "/p", "side_by_side": true, "show_sidebar": false,
+            "sidebar_width": 280, "channel": "prerelease", "main_window": {"width": 900, "height": 700, "maximized": false}}"#;
+        std::fs::write(&file, old).unwrap();
+        let durable::Loaded::Read(settings) = Settings::read(&file) else { panic!("unread") };
+        assert_eq!(settings.version, 2);
+        assert!(settings.setup_done);
+        assert_eq!(settings.agents, [AgentKind::Claude]);
+        assert_eq!(settings.theme.as_deref(), Some("Mine"));
+        assert_eq!(settings.channel, Some(Channel::Prerelease));
+        assert_eq!(settings.main_window.map(|w| w.width), Some(900));
+        assert_eq!(settings.appearance, Appearance::default());
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert!(saved.get("sidebar_width").is_none() && saved.get("side_by_side").is_none());
+    }
+
+    #[test]
+    fn version_0_files_migrate_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"projects": ["/a", "/b"], "show_sidebar": true}"#).unwrap();
+        let durable::Loaded::Read(settings) = Settings::read(&file) else { panic!("unread") };
+        assert_eq!(settings.version, 2);
+        assert_eq!(settings.projects.len(), 2);
+    }
+
+    #[test]
+    fn the_start_project_follows_the_choice() {
+        let mut settings = Settings { projects: vec!["/a".into(), "/b".into()], ..Settings::default() };
+        assert_eq!(settings.start_project(), Some("/a".into()));
+        settings.last_project = Some("/b".into());
+        assert_eq!(settings.start_project(), Some("/b".into()));
+        settings.general = General { on_start: OnStart::DefaultProject, default_project: Some("/a".into()) };
+        assert_eq!(settings.start_project(), Some("/a".into()));
+        // A project no longer on the list falls back to the first.
+        settings.general.default_project = Some("/gone".into());
+        assert_eq!(settings.start_project(), Some("/a".into()));
     }
 }

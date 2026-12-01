@@ -68,7 +68,9 @@ impl State {
 }
 
 impl RenderOnce for Beam {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The Animations setting turns beams off.
+        self.active &= crate::ui::settings::prefs(cx).animations;
         let state = window.use_keyed_state(self.id, cx, |_, _| State {
             started: Instant::now(),
             active: self.active,

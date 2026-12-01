@@ -34,6 +34,8 @@
 #                          AR_TEST_PREVIOUS=t2 on that review; AR_TEST_REVIEW_FILE=1 opens its
 #                          first file, AR_TEST_PICK=1 with the comment box on its line;
 #                          AR_TEST_TASKS=1 shows the Tasks view instead
+#   AR_TEST_SETTINGS=tab   the settings open on that tab (its label's start: general, agents...)
+#   AR_TEST_SETTINGS_SEARCH=text   ... with text in their search box (debug builds)
 #
 # Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
 # ImageMagick's import.
