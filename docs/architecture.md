@@ -178,6 +178,18 @@ it has one. Actions and info rows get their behaviour and values in `SettingsPag
 `SettingsPage::info`, and a choice whose options the app only knows as it runs names a
 `Source` that `SettingsPage::options` lists.
 
+### List filters
+
+`src/ui/filter/` filters any list: a list describes its fields (`Field`: a key, a label, an
+icon, a kind: choices, toggle, dates or text) and implements `Subject` for its items (their
+values in each field, their times, their text). `filter::matches` checks an item against a
+`FilterSet` (every clause, any of a clause's values, or none when negated); `menu::FilterMenu`
+is the filter button's menu with its submenus, `chips::chips` the removable chips, and
+`quick` a section's quick filters (defaults plus pinned sets). The sets live in the UI state
+by view (`ui_state::TASKS_SIDEBAR`, `TASKS_BOARD`), the quick filters by section. Tasks'
+fields, values and default quick filters are in `src/ui/task_filters.rs`; a thread or bot list
+adds its own the same way.
+
 ## Storage and versions
 
 Agent Hub keeps its settings, task and thread state outside the project. Its XDG
@@ -201,7 +213,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage as last read: windows, limit, credits, when read | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 2 |
-| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task and bot, the board's filters, scroll positions and the window's position. Written in the background once changes settle. | 1 |
+| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task and bot, the board's layout, each list's filters (by view, such as `tasks.board`) and each section's quick filters, scroll positions and the window's position. Written in the background once changes settle. | 3 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered last time (models, and each project's commands, skills and MCP servers), shown at start until it answers again | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
 | `~/.local/state/agent-hub/logs/` | Rolling application logs | Unversioned |

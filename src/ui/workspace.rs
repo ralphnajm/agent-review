@@ -13,14 +13,14 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::clock::now_millis;
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
 use crate::ui::automations::SeenChanges;
-use crate::ui::board::{Board, Rail, Scope};
+use crate::ui::board::{Board, Rail};
 use crate::ui::bot_panel::{AutomationForm, BotTab};
 use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
@@ -220,6 +220,7 @@ impl WorkspaceView {
             seen_changes: SeenChanges::default(),
             automation_form: None,
         };
+        this.board.menus = Self::filter_menus(window, cx);
         this.tasks_changed(cx);
         // Who's who, for the faces the views show.
         cx.default_global::<crate::ui::avatar::People>().profiles = Some(this.profiles.clone());
@@ -252,6 +253,8 @@ impl WorkspaceView {
             this.test_places(&active, window, cx);
             #[cfg(debug_assertions)]
             this.test_task_delete(window, cx);
+            #[cfg(debug_assertions)]
+            this.test_task_filters(window, cx);
         }
         // A test hook for screenshots: made-up usage, Codex limited.
         #[cfg(debug_assertions)]
@@ -697,9 +700,14 @@ impl WorkspaceView {
             SidebarGroup::Project(path) | SidebarGroup::Workspace { project: path, .. } => path != project,
             _ => true,
         });
-        if matches!(&self.board.scope, Scope::Project(path) if path == project) {
-            self.board.scope = Scope::All;
+        // Filters on its tasks would find nothing.
+        let path = project.display().to_string();
+        for set in self.board.filters.values_mut() {
+            if set.has("project", &path) {
+                set.toggle("project", &path);
+            }
         }
+        self.board.filters.retain(|_, set| !set.is_empty());
         if self.open_worker.as_ref().is_some_and(|thread| thread.project == project) {
             self.open_worker = None;
         }
@@ -975,6 +983,19 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &OpenThread9, window, cx| this.open_nth_thread(8, window, cx)))
             .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_app_settings(window, cx)))
+            // F filters the tasks, as in Linear, unless a box is being typed in.
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if tasks
+                    && event.keystroke.key == "f"
+                    && event.keystroke.modifiers == gpui::Modifiers::default()
+                    && !event.is_held
+                    && !window.has_focused_input(cx)
+                    && !window.has_active_dialog(cx)
+                {
+                    cx.stop_propagation();
+                    this.open_task_filters(window, cx);
+                }
+            }))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title_bar)

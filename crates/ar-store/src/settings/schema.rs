@@ -217,6 +217,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("toggle_sidebar", "Toggle sidebar", secondary("b")),
         ("show_shortcuts", "Shortcuts", secondary("/")),
         ("open_settings", "Settings", secondary(",")),
+        ("fixed.filter_tasks", "Filter tasks", "f".into()),
     ]
 }
 

@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use super::board::Rail;
 use super::workspace::WorkspaceView;
@@ -19,7 +19,7 @@ use crate::ui::sizes::{
     IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SIDEBAR_MAIN_MIN_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
     SIDEBAR_RESIZE_GRIP, SizeExt as _, Text,
 };
-use ar_store::ui_state::{SidebarGroup, SidebarState};
+use ar_store::ui_state::{SidebarGroup, SidebarState, TASKS_SIDEBAR};
 
 pub(super) const DONE_PAGE_SIZE: usize = 32;
 
@@ -250,12 +250,20 @@ impl WorkspaceView {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .child(
-                div().px_2().child(
-                    Input::new(&input)
-                        .small()
-                        .cleanable(true)
-                        .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                ),
+                h_flex()
+                    .px_2()
+                    .gap_1()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&input)
+                                .small()
+                                .cleanable(true)
+                                .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
+                        ),
+                    )
+                    .when(section == Rail::Tasks, |row| {
+                        row.children(self.render_filter_button(TASKS_SIDEBAR, gpui::Anchor::TopLeft, cx))
+                    }),
             )
             .child(v_flex().id("section-scroll").min_h_0().flex_1().w_full().overflow_y_scroll().child(body))
             .child(

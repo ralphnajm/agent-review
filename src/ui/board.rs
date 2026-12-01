@@ -2,22 +2,31 @@
 //! the task views in the sidebar, and the board (or list) of tasks, with the
 //! selected task's detail beside it (`task_detail.rs`).
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 
+use super::filter::chips::{OnEdit, chips};
+use super::filter::menu::{FilterMenu, MenuData, Side, Source, filter_button};
+use super::filter::quick::{self, OnQuick, QuickEdit, QuickRow};
+use super::filter::{self, Clock, Edit, FilterSet, QuickFilter, QuickFilters};
 use super::sidebar::{chevron, matches_query, path_name};
+use super::task_filters::{
+    self, FIELDS, Facts, Known, ThreadFacts, default_quick_filters, quick_icon, shows_cancelled,
+};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::agent_icon;
@@ -27,9 +36,9 @@ use crate::ui::places;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
-use ar_store::ui_state::SidebarGroup;
-use ar_tasks::query::{AssigneeFilter, Filter};
-use ar_tasks::{Actor, Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, TaskKind, ThreadRef};
+use ar_store::ui_state::{SidebarGroup, TASKS_BOARD, TASKS_SIDEBAR};
+use ar_tasks::query::Filter;
+use ar_tasks::{Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, TaskKind, ThreadRef};
 use serde::{Deserialize, Serialize};
 
 /// The board's columns, in order; Cancelled shows only when asked for.
@@ -49,14 +58,11 @@ const CARD_RADIUS: f32 = 10.;
 pub use ar_store::ui_state::SidebarSection as Rail;
 
 /// Which tasks the main area shows.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Scope {
-    /// What waits on the user.
+    /// The tasks, as filtered.
     #[default]
-    Waiting,
-    All,
-    Project(PathBuf),
+    Tasks,
     /// Deleted tasks, to restore.
     Deleted,
 }
@@ -69,47 +75,26 @@ pub enum Layout {
     List,
 }
 
-/// Whose tasks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Who {
-    #[default]
-    Anyone,
-    Me,
-    Agents,
-    Bots,
-    Nobody,
-}
-
-impl Who {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Anyone => "Everyone",
-            Self::Me => "Me",
-            Self::Agents => "Agents",
-            Self::Bots => "Bots",
-            Self::Nobody => "Unassigned",
-        }
-    }
-}
-
 /// The Tasks side's state.
 #[derive(Default)]
 pub struct Board {
     pub scope: Scope,
     pub layout: Layout,
-    pub who: Who,
-    pub show_cancelled: bool,
-    pub priority: Option<Priority>,
-    pub creator: Creator,
+    /// The filters of the sidebar's task list and of the board, by view
+    /// ([`TASKS_SIDEBAR`], [`TASKS_BOARD`]).
+    pub filters: BTreeMap<String, FilterSet>,
+    /// The Tasks section's quick filters.
+    pub quick: QuickFilters,
+    /// Each view's filter menu.
+    pub menus: HashMap<&'static str, Entity<FilterMenu>>,
     /// The task whose detail is open.
     pub selected: Option<TaskId>,
     /// Focus follows the selection so card and detail shortcuts work after a click.
     focus: Option<FocusHandle>,
     /// A new task being named, in a column.
-    pub adding: Option<(Status, gpui::Entity<InputState>)>,
+    pub adding: Option<(Status, Entity<InputState>)>,
     /// The detail's comment box, for the selected task.
-    pub comment: Option<gpui::Entity<InputState>>,
+    pub comment: Option<Entity<InputState>>,
     /// What went wrong with the last change.
     pub error: Option<String>,
     /// The selected task's title and purpose, while being edited.
@@ -119,53 +104,11 @@ pub struct Board {
     pub list_scroll: gpui::ScrollHandle,
 }
 
-/// Who made the tasks shown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Creator {
-    #[default]
-    Anyone,
-    Me,
-    Agents,
-    Bots,
-}
-
-impl Creator {
-    const ALL: [Self; 4] = [Self::Anyone, Self::Me, Self::Agents, Self::Bots];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Anyone => "Anyone",
-            Self::Me => "Me",
-            Self::Agents => "Agents",
-            Self::Bots => "Bots",
-        }
-    }
-
-    fn matches(self, actor: &Actor) -> bool {
-        match self {
-            Self::Anyone => true,
-            Self::Me => *actor == Actor::Operator,
-            Self::Agents => matches!(actor, Actor::Agent { .. }),
-            Self::Bots => matches!(actor, Actor::Bot { .. }),
-        }
-    }
-}
-
 /// A task's title and purpose being edited.
 pub struct Editing {
     pub id: TaskId,
-    pub title: gpui::Entity<InputState>,
-    pub purpose: gpui::Entity<gpui_component::input::TextareaState>,
-}
-
-fn priority_label(priority: Priority) -> &'static str {
-    match priority {
-        Priority::Urgent => "Urgent",
-        Priority::High => "High",
-        Priority::Normal => "Normal",
-        Priority::Low => "Low",
-    }
+    pub title: Entity<InputState>,
+    pub purpose: Entity<gpui_component::input::TextareaState>,
 }
 
 /// A card being dragged to another column.
@@ -261,36 +204,166 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// The tasks the main area shows.
-    fn shown_tasks(&self, cx: &App) -> Vec<Task> {
+    /// What filters need beyond the tasks: what waits on the user, and the
+    /// threads tasks are linked to.
+    pub(super) fn task_facts(&self, cx: &App) -> Facts<'_> {
+        let tasks = self.tasks.tasks();
+        let waiting = self.waiting_on_me(cx).into_iter().collect();
+        let mut threads = HashMap::new();
+        for task in tasks.all() {
+            for thread in task.threads.executing.iter().chain(&task.threads.attached) {
+                if threads.contains_key(thread) {
+                    continue;
+                }
+                let meta = self.workspace.thread(&thread.project, &thread.id);
+                let place =
+                    meta.and_then(|meta| meta.branch.clone().or_else(|| meta.workspace.as_deref().map(path_name)));
+                let title = meta.map_or_default(|meta| meta.title.clone());
+                threads.insert(thread.clone(), ThreadFacts { title, place });
+            }
+        }
+        Facts::new(tasks, waiting, threads)
+    }
+
+    /// The Tasks section's quick filters, in order, hidden ones included.
+    pub(super) fn quick_items(&self) -> Vec<QuickFilter> {
+        quick::merged(&self.board.quick, &default_quick_filters())
+    }
+
+    fn active_quick(&self) -> Option<QuickFilter> {
+        quick::active(&self.board.quick, &self.quick_items()).cloned()
+    }
+
+    /// The filters of `view`, and the quick filter applied.
+    pub(super) fn view_filters(&self, view: &str) -> FilterSet {
+        let own = self.board.filters.get(view).cloned().unwrap_or_default();
+        match self.active_quick() {
+            Some(quick) => quick.filters.and(&own),
+            None => own,
+        }
+    }
+
+    /// The tasks on the board that match `set`; cancelled ones only when it asks for them.
+    fn filtered<'a>(&'a self, set: &FilterSet, facts: &Facts, clock: &Clock) -> Vec<&'a Task> {
+        let cancelled = shows_cancelled(set);
+        let tasks = self.tasks.tasks();
+        let all = Filter::default();
+        let on_board: Vec<TaskId> = tasks.on_board(&all, clock.now).iter().map(|task| task.id).collect();
+        on_board
+            .into_iter()
+            .filter_map(|id| tasks.get(id))
+            .filter(|task| cancelled || task.status != Status::Cancelled)
+            .filter(|task| filter::matches(set, &FIELDS, &facts.item(task), clock))
+            .collect()
+    }
+
+    /// The tasks `view` shows.
+    fn shown_tasks(&self, view: &str, cx: &App) -> Vec<Task> {
         if self.board.scope == Scope::Deleted {
             return Vec::new();
         }
-        let assignee = match self.board.who {
-            Who::Anyone | Who::Agents | Who::Bots => None,
-            Who::Me => Some(AssigneeFilter::Operator),
-            Who::Nobody => Some(AssigneeFilter::Unassigned),
+        let facts = self.task_facts(cx);
+        self.filtered(&self.view_filters(view), &facts, &Clock::system()).into_iter().cloned().collect()
+    }
+
+    /// What `view`'s filter menu and chips show.
+    pub(super) fn filter_menu_data(&self, view: &str, cx: &App) -> MenuData {
+        let facts = self.task_facts(cx);
+        let all = Filter::default();
+        let candidates = self.tasks.tasks().on_board(&all, now());
+        let items: Vec<_> = candidates.iter().map(|task| facts.item(task)).collect();
+        let known = Known {
+            bots: self.bots.iter().map(|bot| (bot.id.as_str(), bot.name.as_str())).collect(),
+            agents: self.agents.iter().map(|agent| agent.kind).collect(),
+            projects: self.workspace.projects(),
         };
-        let project = match &self.board.scope {
-            Scope::Project(project) => Some(Some(project.clone())),
-            _ => None,
-        };
-        let filter = Filter { project, assignee, ..Filter::default() };
-        let waiting = (self.board.scope == Scope::Waiting).then(|| self.waiting_on_me(cx));
-        self.tasks
-            .tasks()
-            .on_board(&filter, now())
+        MenuData {
+            fields: FIELDS.to_vec(),
+            choices: task_filters::choices(&known, &facts, &items),
+            set: self.board.filters.get(view).cloned().unwrap_or_default(),
+            pin: true,
+        }
+    }
+
+    /// Changes `view`'s filters; pinning moves them into a new quick filter.
+    pub(super) fn edit_filters(&mut self, view: &str, edit: &Edit, cx: &mut Context<Self>) {
+        let set = self.board.filters.get(view).cloned().unwrap_or_default();
+        if *edit == Edit::Pin {
+            if set.is_empty() {
+                return;
+            }
+            let name = task_filters::pin_name(&set, &self.filter_menu_data(view, cx).choices);
+            quick::pin(&mut self.board.quick, &default_quick_filters(), name, set);
+            self.board.filters.remove(view);
+            self.set_scope(Scope::Tasks);
+        } else {
+            let mut set = set;
+            edit.apply(&mut set);
+            if set.is_empty() {
+                self.board.filters.remove(view);
+            } else {
+                self.board.filters.insert(view.to_owned(), set);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Changes the quick filters; applying one leaves Recently deleted.
+    pub(super) fn edit_quick(&mut self, edit: &QuickEdit, cx: &mut Context<Self>) {
+        if matches!(edit, QuickEdit::Apply(_)) && self.board.scope == Scope::Deleted {
+            self.set_scope(Scope::Tasks);
+            self.board.quick.active = None;
+        }
+        quick::edit(&mut self.board.quick, &default_quick_filters(), edit);
+        cx.notify();
+    }
+
+    /// The filter menus of the sidebar's task list and of the board.
+    pub(super) fn filter_menus(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HashMap<&'static str, Entity<FilterMenu>> {
+        [(TASKS_SIDEBAR, Side::Right), (TASKS_BOARD, Side::Left)]
             .into_iter()
-            .filter(|task| match self.board.who {
-                Who::Agents => matches!(task.assignee, Assignee::Agent { .. }),
-                Who::Bots => matches!(task.assignee, Assignee::Bot { .. }),
-                _ => true,
+            .map(|(view, side)| {
+                let source = cx.weak_entity();
+                let editor = cx.weak_entity();
+                let source: Source =
+                    Rc::new(move |cx: &App| source.upgrade().map(|this| this.read(cx).filter_menu_data(view, cx)));
+                let on_edit: OnEdit = Rc::new(move |edit, _, cx| {
+                    let _ = editor.update(cx, |this, cx| this.edit_filters(view, &edit, cx));
+                });
+                (view, cx.new(|cx| FilterMenu::new(view, side, source, on_edit, window, cx)))
             })
-            .filter(|task| waiting.as_ref().is_none_or(|waiting| waiting.contains(&task.id)))
-            .filter(|task| self.board.priority.is_none_or(|priority| task.priority == priority))
-            .filter(|task| self.board.creator.matches(&task.created_by))
-            .cloned()
             .collect()
+    }
+
+    /// Opens the board's filter menu, for the F key.
+    pub(super) fn open_task_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board.scope == Scope::Deleted {
+            return;
+        }
+        if let Some(menu) = self.board.menus.get(TASKS_BOARD).cloned() {
+            menu.update(cx, |menu, cx| menu.show(window, cx));
+        }
+    }
+
+    /// `view`'s filter button, which opens its menu.
+    pub(super) fn render_filter_button(&self, view: &str, anchor: gpui::Anchor, cx: &App) -> Option<AnyElement> {
+        let menu = self.board.menus.get(view)?;
+        let filtered = self.board.filters.get(view).is_some_and(|set| !set.is_empty());
+        Some(filter_button(&format!("filter-{view}"), menu, filtered, anchor, cx).into_any_element())
+    }
+
+    /// `view`'s filters as chips, when it has any.
+    fn render_filter_chips(&self, view: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let set = self.board.filters.get(view).filter(|set| !set.is_empty())?;
+        let data = self.filter_menu_data(view, cx);
+        let editor = cx.weak_entity();
+        let on_edit: OnEdit = Rc::new(move |edit, _, cx| {
+            let _ = editor.update(cx, |this, cx| this.edit_filters(view, &edit, cx));
+        });
+        chips(view, &FIELDS, set, &data.choices, &on_edit, cx)
     }
 
     /// Applies `op` for the user, keeping what went wrong to show.
@@ -400,7 +473,8 @@ impl WorkspaceView {
             let thread = ThreadRef { project, id: "screenshot-task-thread".into() };
             self.task_op(Op::Attach { id, thread, executing: false }, cx);
         }
-        self.board.scope = Scope::All;
+        self.board.scope = Scope::Tasks;
+        self.board.quick.active = None;
         if scene == "list-menu" {
             self.board.layout = Layout::List;
         }
@@ -415,6 +489,73 @@ impl WorkspaceView {
             });
         })
         .detach();
+    }
+
+    /// Fixtures for the filter screenshots (`AR_TEST_TASK_FILTERS`): `menu`
+    /// opens the board's filter menu, `submenu` its Assignee submenu searched
+    /// for "n", `chips` sets filters on both lists with a quick filter applied.
+    #[cfg(debug_assertions)]
+    pub(super) fn test_task_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(scene) = std::env::var("AR_TEST_TASK_FILTERS") else { return };
+        let project = self.workspace.active().map(Path::to_path_buf);
+        let claude = Assignee::Agent { kind: ar_agents::AgentKind::Claude, model: Some("opus".into()), effort: None };
+        let codex = Assignee::Agent { kind: ar_agents::AgentKind::Codex, model: None, effort: None };
+        let bot = Assignee::Bot { id: "nightly".into() };
+        let fixtures = [
+            ("Write the export guide", Assignee::Operator, Priority::High, Status::InProgress),
+            ("Review the sync rewrite", Assignee::Operator, Priority::Urgent, Status::ToDo),
+            ("Fix the flaky watcher test", claude.clone(), Priority::Urgent, Status::InProgress),
+            ("Port the theme loader", claude, Priority::Normal, Status::InReview),
+            ("Speed up the diff view", codex, Priority::High, Status::ToDo),
+            ("Nightly dependency report", bot.clone(), Priority::Low, Status::Done),
+            ("Triage new issues", bot, Priority::Normal, Status::Backlog),
+            ("Plan the 2.0 release", Assignee::Unassigned, Priority::Normal, Status::Backlog),
+        ];
+        for (title, assignee, priority, status) in fixtures {
+            let new = NewTask {
+                title: title.into(),
+                project: project.clone(),
+                assignee,
+                priority,
+                ready: true,
+                ..NewTask::default()
+            };
+            if let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) {
+                let comment = (status == Status::Blocked).then(|| "Waiting".to_owned());
+                self.task_op(Op::SetStatus { id, status, comment }, cx);
+            }
+        }
+        self.show_rail(Rail::Tasks, cx);
+        self.board.layout = Layout::List;
+        self.board.selected = None;
+        let mut sidebar = FilterSet::default();
+        sidebar.toggle("priority", "urgent");
+        sidebar.toggle("priority", "high");
+        self.board.filters.insert(TASKS_SIDEBAR.to_owned(), sidebar);
+        let mut board = FilterSet::default();
+        board.toggle("assignee", "me");
+        board.toggle("assignee", "agents");
+        board.set("created", Some("7d"));
+        board.toggle("status", "done");
+        board.negate("status");
+        self.board.filters.insert(TASKS_BOARD.to_owned(), board);
+        if scene == "chips" {
+            let mut urgent = FilterSet::default();
+            urgent.toggle("priority", "urgent");
+            quick::pin(&mut self.board.quick, &default_quick_filters(), "Urgent".into(), urgent);
+            quick::edit(&mut self.board.quick, &default_quick_filters(), &QuickEdit::Apply("in_progress".into()));
+            return;
+        }
+        let Some(menu) = self.board.menus.get(TASKS_BOARD).cloned() else { return };
+        let submenu = scene == "submenu";
+        window.defer(cx, move |window, cx| {
+            menu.update(cx, |menu, cx| menu.show(window, cx));
+            if submenu {
+                window.defer(cx, move |window, cx| {
+                    menu.update(cx, |menu, cx| menu.open_field("assignee", "n", window, cx));
+                });
+            }
+        });
     }
 
     /// The Recently deleted view, with a task deleted with its subtasks and
@@ -483,11 +624,20 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let project = match &self.board.scope {
-            Scope::Project(project) => Some(project.clone()),
-            _ => self.workspace.active().map(Path::to_path_buf),
+        // In the project and for the person the board is filtered on.
+        let filters = self.view_filters(TASKS_BOARD);
+        let only = |field: &str| {
+            filters
+                .clause(field)
+                .filter(|clause| !clause.negate && clause.values.len() == 1)
+                .map(|c| c.values[0].clone())
         };
-        let assignee = if self.board.who == Who::Me { Assignee::Operator } else { Assignee::Unassigned };
+        let project = only("project")
+            .filter(|project| project != "none")
+            .map(PathBuf::from)
+            .or_else(|| self.workspace.active().map(Path::to_path_buf));
+        let mine = only("assignee").as_deref() == Some("me");
+        let assignee = if mine { Assignee::Operator } else { Assignee::Unassigned };
         let new = NewTask { title, project, assignee, ready: status != Status::Backlog, ..NewTask::default() };
         let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
         if !matches!(status, Status::Backlog | Status::ToDo) {
@@ -500,20 +650,19 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let deleted = self.board.scope == Scope::Deleted;
         let query = self.sidebar_query();
-        let mut tasks = self.shown_tasks(cx);
+        let mut tasks = self.shown_tasks(TASKS_SIDEBAR, cx);
         tasks.retain(|task| {
-            (task.status != Status::Cancelled || self.board.show_cancelled)
-                && matches_query(
-                    &query,
-                    &[
-                        &task.title,
-                        &task.purpose,
-                        &task.id.to_string(),
-                        task.status.label(),
-                        &assignee_label(&task.assignee),
-                        &task.project.as_deref().map_or_else(String::new, path_name),
-                    ],
-                )
+            matches_query(
+                &query,
+                &[
+                    &task.title,
+                    &task.purpose,
+                    &task.id.to_string(),
+                    task.status.label(),
+                    &assignee_label(&task.assignee),
+                    &task.project.as_deref().map_or_else(String::new, path_name),
+                ],
+            )
         });
         let groups: Vec<_> = COLUMNS
             .into_iter()
@@ -558,7 +707,8 @@ impl WorkspaceView {
             .collect();
         v_flex()
             .gap_2()
-            .child(self.render_task_filters(cx))
+            .children(self.render_filter_chips(TASKS_SIDEBAR, cx).map(|chips| div().px_2().child(chips)))
+            .child(self.render_quick_filters(cx))
             .when(groups.is_empty(), |panel| {
                 panel.child(div().px_3().py_2().text_color(theme.muted_foreground).child(if deleted {
                     "Restore deleted tasks from the list"
@@ -612,119 +762,116 @@ impl WorkspaceView {
     }
 
     fn scope_label(&self) -> String {
-        match &self.board.scope {
-            Scope::Waiting => "Waiting on me".to_owned(),
-            Scope::All => "All tasks".to_owned(),
-            Scope::Project(project) => path_name(project),
+        match self.board.scope {
             Scope::Deleted => "Recently deleted".to_owned(),
+            Scope::Tasks => self.active_quick().map_or_else(|| "All tasks".to_owned(), |quick| quick.name),
         }
     }
 
-    fn render_task_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let who = self.board.who;
-        v_flex()
+    /// The quick filters above the sidebar's tasks, with Recently deleted last.
+    fn render_quick_filters(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let group = SidebarGroup::QuickFilters(Rail::Tasks);
+        let open = self.group_open(&group);
+        let items = self.quick_items();
+        let hidden: Vec<(String, String)> =
+            items.iter().filter(|item| item.hidden).map(|item| (item.id.clone(), item.name.clone())).collect();
+        let shown: Vec<&QuickFilter> = items.iter().filter(|item| !item.hidden).collect();
+        let editor = cx.weak_entity();
+        let on: OnQuick = Rc::new(move |edit, _, cx| {
+            let _ = editor.update(cx, |this, cx| this.edit_quick(&edit, cx));
+        });
+        let rows: Vec<AnyElement> = if open {
+            let facts = self.task_facts(cx);
+            let clock = Clock::system();
+            let last = shown.len().saturating_sub(1);
+            shown
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let row = QuickRow {
+                        id: item.id.clone(),
+                        name: item.name.clone(),
+                        icon: quick_icon(&item.id),
+                        count: self.filtered(&item.filters, &facts, &clock).len(),
+                        active: self.board.scope == Scope::Tasks
+                            && self.board.quick.active.as_deref() == Some(item.id.as_str()),
+                        first: index == 0,
+                        last: index == last,
+                    };
+                    quick::row("tasks", row, &on, cx)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let deleted = self.board.scope == Scope::Deleted;
+        let deleted_count = self.tasks.tasks().deleted().len();
+        let show = on.clone();
+        let header = h_flex()
+            .id("quick-filters")
+            .mx_1()
             .px_2()
-            .gap_1()
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(self.filter_menu("filter-scope", self.scope_label(), cx, |menu, this| {
-                        let current = &this.board.scope;
-                        let views =
-                            [("Waiting on me".to_owned(), Scope::Waiting), ("All tasks".to_owned(), Scope::All)];
-                        views
-                            .into_iter()
-                            .chain(
-                                this.workspace
-                                    .projects()
-                                    .iter()
-                                    .map(|project| (path_name(project), Scope::Project(project.clone()))),
-                            )
-                            .chain([("Recently deleted".to_owned(), Scope::Deleted)])
-                            .fold(menu, |menu, (label, scope)| {
-                                menu.push((
-                                    label.into(),
-                                    current == &scope,
-                                    Box::new(move |this| this.set_scope(scope.clone())),
-                                ))
-                            })
-                    }))
-                    .child(self.filter_menu("filter-assignee", who.label(), cx, |menu, _| {
-                        [Who::Anyone, Who::Me, Who::Agents, Who::Bots, Who::Nobody].into_iter().fold(
-                            menu,
-                            |menu, choice| {
-                                menu.push((
-                                    choice.label().into(),
-                                    who == choice,
-                                    Box::new(move |this| {
-                                        this.board.who = choice;
-                                    }),
-                                ))
-                            },
+            .h_8()
+            .gap_2()
+            .rounded_md()
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.sidebar_accent))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&group, cx)))
+            .child(icon(chevron(open), IconSize::Sm).text_color(theme.muted_foreground))
+            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Quick filters"));
+        // Hidden defaults come back from the header's menu.
+        let header = if hidden.is_empty() {
+            header.into_any_element()
+        } else {
+            header
+                .context_menu(move |menu, _, _| {
+                    hidden.iter().fold(menu, |menu, (id, name)| {
+                        let (show, id) = (show.clone(), id.clone());
+                        menu.item(
+                            PopupMenuItem::new(SharedString::from(format!("Show {name}")))
+                                .icon(icon(IconName::Eye, IconSize::Sm))
+                                .on_click(move |_, window, cx| show(QuickEdit::Show(id.clone()), window, cx)),
                         )
-                    })),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(self.filter_menu(
-                        "filter-priority",
-                        self.board.priority.map_or("Any priority", priority_label),
-                        cx,
-                        |menu, this| {
-                            let current = this.board.priority;
-                            [
-                                None,
-                                Some(Priority::Urgent),
-                                Some(Priority::High),
-                                Some(Priority::Normal),
-                                Some(Priority::Low),
-                            ]
-                            .into_iter()
-                            .fold(menu, |menu, priority| {
-                                menu.push((
-                                    priority.map_or("Any priority", priority_label).into(),
-                                    current == priority,
-                                    Box::new(move |this| this.board.priority = priority),
-                                ))
-                            })
-                        },
-                    ))
-                    .child(self.filter_menu(
-                        "filter-creator",
-                        if self.board.creator == Creator::Anyone {
-                            "Made by anyone"
+                    })
+                })
+                .into_any_element()
+        };
+        v_flex()
+            .gap_0p5()
+            .child(header)
+            .when(open, |panel| {
+                panel.children(rows).child(
+                    h_flex()
+                        .id("quick-deleted")
+                        .mx_1()
+                        .px_2()
+                        .h_7()
+                        .gap_2()
+                        .rounded_md()
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .when(deleted, |row| row.bg(theme.sidebar_accent))
+                        .hover(|style| style.bg(theme.sidebar_accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_scope(if deleted { Scope::Tasks } else { Scope::Deleted }, cx);
+                        }))
+                        .child(icon(IconName::Trash, IconSize::Md).text_color(if deleted {
+                            theme.primary
                         } else {
-                            self.board.creator.label()
-                        },
-                        cx,
-                        |menu, this| {
-                            let current = this.board.creator;
-                            Creator::ALL.into_iter().fold(menu, |menu, creator| {
-                                menu.push((
-                                    creator.label().into(),
-                                    current == creator,
-                                    Box::new(move |this| this.board.creator = creator),
-                                ))
-                            })
-                        },
-                    ))
-                    .child(
-                        Button::new("show-cancelled")
-                            .icon(icon(IconName::CircleX, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Show cancelled tasks")
-                            .selected(self.board.show_cancelled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.board.show_cancelled = !this.board.show_cancelled;
-                                this.save_settings();
-                                cx.notify();
-                            })),
-                    ),
-            )
+                            theme.muted_foreground
+                        }))
+                        .child(div().flex_1().min_w_0().truncate().child("Recently deleted"))
+                        .child(
+                            div()
+                                .text(Text::Xs, cx)
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(deleted_count.to_string())),
+                        ),
+                )
+            })
+            .into_any_element()
     }
 
     /// The task board and list switch.
@@ -760,6 +907,9 @@ impl WorkspaceView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(self.scope_label())),
             )
+            .when(self.board.scope != Scope::Deleted, |header| {
+                header.children(self.render_filter_button(TASKS_BOARD, gpui::Anchor::TopRight, cx))
+            })
             .child(layout("layout-board", IconName::SquareKanban, "Board", Layout::Board, cx))
             .child(layout("layout-list", IconName::List, "List", Layout::List, cx))
             .into_any_element()
@@ -768,6 +918,9 @@ impl WorkspaceView {
     /// Shows the tasks of `scope`.
     pub(super) fn show_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.set_scope(scope);
+        for menu in self.board.menus.values() {
+            menu.update(cx, FilterMenu::hide);
+        }
         cx.notify();
     }
 
@@ -916,42 +1069,12 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// A title-bar button that opens a menu of choices; `items` lists them
-    /// as (label, chosen, what choosing does).
-    fn filter_menu(
-        &self,
-        id: &'static str,
-        label: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-        items: impl Fn(MenuItems, &Self) -> MenuItems,
-    ) -> impl IntoElement {
-        let entity = cx.entity();
-        let MenuItems(items) = items(MenuItems(Vec::new()), self);
-        let items = std::rc::Rc::new(items);
-        Button::new(id)
-            .label(label)
-            .icon(icon(IconName::ChevronDown, IconSize::Sm))
-            .ghost()
-            .small()
-            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                items.iter().enumerate().fold(menu, |menu, (index, (label, chosen, _))| {
-                    let (entity, items) = (entity.clone(), items.clone());
-                    menu.item(PopupMenuItem::new(label.clone()).checked(*chosen).on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            (items[index].2)(this);
-                            this.save_settings();
-                            cx.notify();
-                        });
-                    }))
-                })
-            })
-    }
-
     /// The board or the list, with the selected task's detail beside it.
     pub(super) fn render_tasks_main(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let deleted = self.board.scope == Scope::Deleted;
-        let tasks = if deleted { Vec::new() } else { self.shown_tasks(cx) };
+        let tasks = if deleted { Vec::new() } else { self.shown_tasks(TASKS_BOARD, cx) };
+        let chips = if deleted { None } else { self.render_filter_chips(TASKS_BOARD, cx) };
         let body = match self.board.layout {
             _ if deleted => self.render_deleted(cx),
             Layout::Board => self.render_board(&tasks, cx),
@@ -1002,6 +1125,7 @@ impl WorkspaceView {
                                 .child("Read only: another Agent Hub has the tasks open"),
                         )
                     })
+                    .children(chips.map(|chips| div().px_4().pt_3().child(chips)))
                     .child(body),
             )
             .children(detail)
@@ -1009,7 +1133,8 @@ impl WorkspaceView {
     }
 
     fn render_board(&self, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
-        // The columns the settings show; Cancelled follows the board's own switch.
+        // The columns the settings show; Cancelled follows the board's filters.
+        let cancelled = shows_cancelled(&self.view_filters(TASKS_BOARD));
         let shown = crate::ui::settings::store().read(|settings| settings.tasks.columns.clone());
         let column_shown = |status: Status| match status {
             Status::Backlog => shown.backlog,
@@ -1018,7 +1143,7 @@ impl WorkspaceView {
             Status::InReview => shown.in_review,
             Status::Blocked => shown.blocked,
             Status::Done => shown.done,
-            Status::Cancelled => self.board.show_cancelled,
+            Status::Cancelled => cancelled,
         };
         let columns: Vec<AnyElement> = COLUMNS
             .into_iter()
@@ -1169,9 +1294,10 @@ impl WorkspaceView {
 
     fn render_list(&self, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let cancelled = shows_cancelled(&self.view_filters(TASKS_BOARD));
         let groups: Vec<AnyElement> = COLUMNS
             .into_iter()
-            .filter(|status| *status != Status::Cancelled || self.board.show_cancelled)
+            .filter(|status| *status != Status::Cancelled || cancelled)
             .filter_map(|status| {
                 let rows: Vec<&Task> = tasks.iter().filter(|task| task.status == status).collect();
                 if rows.is_empty() {
@@ -1298,7 +1424,7 @@ impl WorkspaceView {
     /// the task's status and "t42 Title"; a click opens the task.
     pub(super) fn render_task_chip(
         &self,
-        runner: &gpui::Entity<crate::runner::ThreadRunner>,
+        runner: &Entity<crate::runner::ThreadRunner>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let thread = {
@@ -1351,19 +1477,6 @@ impl WorkspaceView {
                 })
                 .into_any_element(),
         )
-    }
-}
-
-/// The choices of a title-bar menu.
-pub struct MenuItems(Vec<MenuItem>);
-
-/// A menu choice: its label, whether it's the current one, and what choosing it does.
-type MenuItem = (SharedString, bool, Box<dyn Fn(&mut WorkspaceView)>);
-
-impl MenuItems {
-    fn push(mut self, item: MenuItem) -> Self {
-        self.0.push(item);
-        self
     }
 }
 

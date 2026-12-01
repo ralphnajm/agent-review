@@ -1,6 +1,6 @@
 //! Where the user left the app, so it opens the same way: the thread open
-//! in each project, the task, bot and panels open, the board's filters,
-//! where views were scrolled to and where the window was.
+//! in each project, the task, bot and panels open, each list's filters and
+//! quick filters, where views were scrolled to and where the window was.
 //!
 //! Kept in `ui-state.json` under the state directory, apart from the
 //! settings: it changes all the time, and losing it only loses places.
@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::durable::{self, Debounced};
 
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 
 /// Turns each version of the file into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [durable::Migration; 2] = [
+const MIGRATIONS: [durable::Migration; 3] = [
     |mut value| {
         value["version"] = 1.into();
         value
@@ -28,7 +28,45 @@ const MIGRATIONS: [durable::Migration; 2] = [
         value["version"] = 2.into();
         value
     },
+    // Version 3 replaced the board's fixed filters with filter sets and quick filters.
+    board_filters_to_sets,
 ];
+
+/// The board's view, assignee, creator and priority of version 2, as the
+/// task lists' filters and the Waiting on me quick filter.
+fn board_filters_to_sets(mut value: serde_json::Value) -> serde_json::Value {
+    let board = value.get("board").cloned().unwrap_or_default();
+    let text = |key: &str| board.get(key).and_then(serde_json::Value::as_str).map(str::to_owned);
+    let mut set = FilterSet::default();
+    if let Some(project) = board.get("scope").and_then(|scope| scope.get("project")).and_then(|path| path.as_str()) {
+        set.toggle("project", project);
+    }
+    let assignee = match text("who").as_deref() {
+        Some("me") => Some("me"),
+        Some("agents") => Some("agents"),
+        Some("bots") => Some("bots"),
+        Some("nobody") => Some("none"),
+        _ => None,
+    };
+    if let Some(assignee) = assignee {
+        set.toggle("assignee", assignee);
+    }
+    if let Some(creator) = text("creator").filter(|creator| ["me", "agents", "bots"].contains(&creator.as_str())) {
+        set.toggle("creator", &creator);
+    }
+    if let Some(priority) = text("priority") {
+        set.toggle("priority", &priority);
+    }
+    if !set.is_empty() {
+        let set = serde_json::to_value(&set).unwrap_or_default();
+        value["filters"] = serde_json::json!({ TASKS_SIDEBAR: set, TASKS_BOARD: set });
+    }
+    if board.get("scope").and_then(serde_json::Value::as_str) == Some("waiting") {
+        value["quick_filters"] = serde_json::json!({ TASKS: { "active": "waiting" } });
+    }
+    value["version"] = 3.into();
+    value
+}
 /// How long changes settle before they're written.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 
@@ -52,6 +90,10 @@ pub struct UiState {
     pub sidebar: SidebarState,
     /// What was being written on the board and not sent yet.
     pub board_drafts: BoardDrafts,
+    /// Each list's filters, by view: see [`TASKS_SIDEBAR`] and [`TASKS_BOARD`].
+    pub filters: BTreeMap<String, FilterSet>,
+    /// Each section's quick filters, by section: see [`TASKS`].
+    pub quick_filters: BTreeMap<String, QuickFilters>,
 }
 
 impl Default for UiState {
@@ -67,8 +109,124 @@ impl Default for UiState {
             scroll: BTreeMap::new(),
             sidebar: SidebarState::default(),
             board_drafts: BoardDrafts::default(),
+            filters: BTreeMap::new(),
+            quick_filters: BTreeMap::new(),
         }
     }
+}
+
+/// The task list in the sidebar's Tasks section.
+pub const TASKS_SIDEBAR: &str = "tasks.sidebar";
+/// The Tasks board, or list, in the main area.
+pub const TASKS_BOARD: &str = "tasks.board";
+/// The Tasks section, for its quick filters.
+pub const TASKS: &str = "tasks";
+
+/// A list's filters: an item is listed when it matches every clause.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterSet {
+    pub clauses: Vec<Clause>,
+}
+
+/// One filter: a field and the values it matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clause {
+    /// The field, as the list names it, such as `status`.
+    pub field: String,
+    /// Any of these matches; dates and text have one.
+    pub values: Vec<String>,
+    /// Matches what has none of the values instead.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub negate: bool,
+}
+
+impl FilterSet {
+    pub fn is_empty(&self) -> bool {
+        self.clauses.is_empty()
+    }
+
+    pub fn clause(&self, field: &str) -> Option<&Clause> {
+        self.clauses.iter().find(|clause| clause.field == field)
+    }
+
+    /// Whether `field` is filtered on `value`.
+    pub fn has(&self, field: &str, value: &str) -> bool {
+        self.clause(field).is_some_and(|clause| clause.values.iter().any(|known| known == value))
+    }
+
+    /// Adds `value` to `field`'s values, or takes it out; a field left with none is dropped.
+    pub fn toggle(&mut self, field: &str, value: &str) {
+        match self.clauses.iter_mut().position(|clause| clause.field == field) {
+            Some(index) => {
+                let values = &mut self.clauses[index].values;
+                match values.iter().position(|known| known == value) {
+                    Some(at) => {
+                        values.remove(at);
+                    }
+                    None => values.push(value.to_owned()),
+                }
+                if values.is_empty() {
+                    self.clauses.remove(index);
+                }
+            }
+            None => {
+                self.clauses.push(Clause { field: field.to_owned(), values: vec![value.to_owned()], negate: false });
+            }
+        }
+    }
+
+    /// Sets `field` to the one `value`, as for dates and text; none, or an empty one, drops it.
+    pub fn set(&mut self, field: &str, value: Option<&str>) {
+        let value = value.filter(|value| !value.trim().is_empty());
+        match (self.clauses.iter_mut().find(|clause| clause.field == field), value) {
+            (Some(clause), Some(value)) => clause.values = vec![value.to_owned()],
+            (None, Some(value)) => {
+                self.clauses.push(Clause { field: field.to_owned(), values: vec![value.to_owned()], negate: false });
+            }
+            (_, None) => self.remove(field),
+        }
+    }
+
+    pub fn remove(&mut self, field: &str) {
+        self.clauses.retain(|clause| clause.field != field);
+    }
+
+    /// Turns `field`'s "is" into "is not", or back.
+    pub fn negate(&mut self, field: &str) {
+        if let Some(clause) = self.clauses.iter_mut().find(|clause| clause.field == field) {
+            clause.negate = !clause.negate;
+        }
+    }
+
+    /// The clauses of both: what matches both sets.
+    #[must_use]
+    pub fn and(&self, other: &Self) -> Self {
+        Self { clauses: self.clauses.iter().chain(&other.clauses).cloned().collect() }
+    }
+}
+
+/// A section's quick filters: saved filter sets listed in its sidebar, one applied at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickFilters {
+    /// In the order shown: the section's defaults and the ones pinned.
+    pub items: Vec<QuickFilter>,
+    /// The one applied, by id.
+    pub active: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickFilter {
+    /// The default's name for the defaults (such as `waiting`); `pin-` and a number for pinned ones.
+    pub id: String,
+    pub name: String,
+    pub filters: FilterSet,
+    /// A default the user hid; pinned ones are unpinned instead.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// A section of the navigation rail, shown in the sidebar beside it.
@@ -86,9 +244,15 @@ pub enum SidebarSection {
 #[serde(rename_all = "snake_case")]
 pub enum SidebarGroup {
     Project(PathBuf),
-    Workspace { project: PathBuf, folder: Option<PathBuf>, branch: Option<String> },
+    Workspace {
+        project: PathBuf,
+        folder: Option<PathBuf>,
+        branch: Option<String>,
+    },
     TaskStatus(String),
     Bot(String),
+    /// A section's quick filters.
+    QuickFilters(SidebarSection),
 }
 
 /// The sidebar's state: the section it shows, how it's laid out, what's open in it.
@@ -149,26 +313,12 @@ pub struct FileViewer {
     pub top: usize,
 }
 
-/// The Tasks board's choices.
+/// The Tasks board's choices; its filters are under [`TASKS_BOARD`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardState {
-    pub scope: BoardScope,
+    /// Shown as a list rather than a board.
     pub list: bool,
-    /// Whose tasks, who made them and their priority, as the board names them.
-    pub who: String,
-    pub creator: String,
-    pub priority: Option<String>,
-    pub show_cancelled: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BoardScope {
-    #[default]
-    Waiting,
-    All,
-    Project(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,15 +455,20 @@ mod tests {
         store.project(project, |state| state.thread = Some("t1".into()));
         store.update(|state| {
             state.task = Some(42);
-            state.board.scope = BoardScope::Project(project.to_path_buf());
             state.board.list = true;
+            state.filters.insert(
+                TASKS_BOARD.into(),
+                FilterSet {
+                    clauses: vec![Clause { field: "status".into(), values: vec!["done".into()], negate: true }],
+                },
+            );
         });
         store.scrolled(chat_view("t1"), Anchor { item: 12, offset: 30. });
         store.flush().unwrap();
         let again = UiStore::open(path, Duration::from_millis(10)).get();
         assert_eq!(again.projects[project].thread.as_deref(), Some("t1"));
         assert_eq!((again.task, again.board.list), (Some(42), true));
-        assert_eq!(again.board.scope, BoardScope::Project(project.to_path_buf()));
+        assert!(again.filters[TASKS_BOARD].clause("status").is_some_and(|clause| clause.negate));
         assert_eq!(again.scroll[&chat_view("t1")], Anchor { item: 12, offset: 30. });
     }
 
@@ -376,5 +531,84 @@ mod tests {
         let state = UiStore::open(path, Duration::from_millis(10)).get();
         assert_eq!((state.version, state.task), (VERSION, Some(7)));
         assert_eq!(state.sidebar, SidebarState::default());
+    }
+
+    #[test]
+    fn filter_sets_toggle_set_and_negate() {
+        let mut set = FilterSet::default();
+        set.toggle("status", "done");
+        set.toggle("status", "blocked");
+        set.toggle("assignee", "me");
+        assert!(set.has("status", "done") && set.has("status", "blocked") && set.has("assignee", "me"));
+        set.toggle("status", "done");
+        assert_eq!(set.clause("status").unwrap().values, ["blocked"]);
+        set.toggle("status", "blocked");
+        assert!(set.clause("status").is_none());
+        set.set("content", Some("export"));
+        set.set("content", Some("import"));
+        assert_eq!(set.clause("content").unwrap().values, ["import"]);
+        set.set("content", Some("  "));
+        assert!(set.clause("content").is_none());
+        set.negate("assignee");
+        assert!(set.clause("assignee").unwrap().negate);
+        let both = set.and(&FilterSet { clauses: vec![Clause { field: "x".into(), ..Clause::default() }] });
+        assert_eq!(both.clauses.len(), 2);
+        set.remove("assignee");
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn filters_and_quick_filters_are_saved_per_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        let mut sidebar = FilterSet::default();
+        sidebar.toggle("assignee", "me");
+        let mut board = FilterSet::default();
+        board.toggle("priority", "urgent");
+        board.negate("priority");
+        let pinned = QuickFilter { id: "pin-1".into(), name: "Urgent".into(), filters: board.clone(), hidden: false };
+        let hidden = QuickFilter { id: "bots".into(), name: "Bots".into(), hidden: true, ..QuickFilter::default() };
+        store.update(|state| {
+            state.filters.insert(TASKS_SIDEBAR.into(), sidebar.clone());
+            state.filters.insert(TASKS_BOARD.into(), board.clone());
+            state.quick_filters.insert(
+                TASKS.into(),
+                QuickFilters { items: vec![pinned.clone(), hidden.clone()], active: Some("pin-1".into()) },
+            );
+            state.sidebar.collapsed.insert(SidebarGroup::QuickFilters(SidebarSection::Tasks));
+        });
+        store.flush().unwrap();
+        let again = UiStore::open(path, Duration::from_millis(10)).get();
+        assert_eq!(again.filters[TASKS_SIDEBAR], sidebar);
+        assert_eq!(again.filters[TASKS_BOARD], board);
+        let quick = &again.quick_filters[TASKS];
+        assert_eq!((quick.items.clone(), quick.active.as_deref()), (vec![pinned, hidden], Some("pin-1")));
+        assert!(again.sidebar.collapsed.contains(&SidebarGroup::QuickFilters(SidebarSection::Tasks)));
+    }
+
+    #[test]
+    fn a_version_2_board_becomes_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        std::fs::write(
+            &path,
+            r#"{"version": 2, "board": {"scope": {"project": "/work/demo"}, "list": true, "who": "nobody",
+                "creator": "bots", "priority": "high", "show_cancelled": true}}"#,
+        )
+        .unwrap();
+        let state = UiStore::open(path.clone(), Duration::from_millis(10)).get();
+        assert_eq!(state.version, VERSION);
+        assert!(state.board.list);
+        let set = &state.filters[TASKS_BOARD];
+        assert!(set.has("project", "/work/demo") && set.has("assignee", "none"));
+        assert!(set.has("creator", "bots") && set.has("priority", "high"));
+        assert_eq!(state.filters[TASKS_SIDEBAR], *set);
+        assert!(state.quick_filters.is_empty());
+
+        std::fs::write(&path, r#"{"version": 2, "board": {"scope": "waiting", "who": "anyone"}}"#).unwrap();
+        let state = UiStore::open(path, Duration::from_millis(10)).get();
+        assert!(state.filters.is_empty());
+        assert_eq!(state.quick_filters[TASKS].active.as_deref(), Some("waiting"));
     }
 }
