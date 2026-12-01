@@ -319,6 +319,15 @@ impl FilesPanel {
                 Some(Mode::File | Mode::Since(_)) => "file",
             }
             .to_owned(),
+            top: if self.open.is_some() {
+                let state = self.scroll.0.borrow();
+                state
+                    .deferred_scroll_to_item
+                    .as_ref()
+                    .map_or_else(|| state.base_handle.logical_scroll_top().0, |to| to.item_index)
+            } else {
+                0
+            },
         }
     }
 
@@ -328,6 +337,9 @@ impl FilesPanel {
         if let Some(path) = &place.path {
             let requested = (place.mode == "file").then_some(Mode::File);
             self.show(path.clone(), requested, None, cx);
+            if place.top > 0 {
+                self.scroll.scroll_to_item(place.top, ScrollStrategy::Top);
+            }
         }
         cx.notify();
     }

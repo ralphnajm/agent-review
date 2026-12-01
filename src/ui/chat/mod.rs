@@ -132,6 +132,11 @@ impl ChatView {
         let input =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).submit_on_enter(true).placeholder(placeholder));
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
+        // Where the conversation is scrolled to is kept; at its end, nothing is.
+        let keep_scroll = cx.observe(&scroller, |this: &mut Self, _, cx| {
+            let anchor = this.scroll_anchor(cx).unwrap_or_default();
+            crate::ui::places::store().scrolled(ar_store::ui_state::chat_view(&this.id), anchor);
+        });
         let mut subscriptions = vec![cx.subscribe_in(&input, window, |this, _, event, window, cx| {
             match event {
                 InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
@@ -144,6 +149,7 @@ impl ChatView {
                 _ => {}
             }
         })];
+        subscriptions.push(keep_scroll);
         subscriptions.push(cx.subscribe(&runner, |this, _, ItemsChanged(first): &ItemsChanged, cx| {
             this.changed(*first, cx);
         }));
@@ -155,7 +161,10 @@ impl ChatView {
         }));
         input.update(cx, |input, cx| input.focus(window, cx));
         // The message being written when the thread was last open.
-        cx.defer_in(window, |this: &mut Self, window, cx| this.restore_draft(window, cx));
+        cx.defer_in(window, |this: &mut Self, window, cx| {
+            this.restore_draft(window, cx);
+            this.restore_scroll(cx);
+        });
         // A test hook for screenshots, which can't type.
         #[cfg(debug_assertions)]
         if let Ok(message) = std::env::var("AR_TEST_MESSAGE")
@@ -211,6 +220,27 @@ impl ChatView {
             draft_save: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Where the conversation is scrolled to, while it's scrolled up from its end.
+    pub fn scroll_anchor(&self, cx: &App) -> Option<ar_store::ui_state::Anchor> {
+        let scroller = self.scroller.read(cx);
+        // Not following the end is known at once; being scrolled up only once laid out.
+        (!scroller.is_following_tail()).then(|| {
+            let top = scroller.logical_scroll_top();
+            ar_store::ui_state::Anchor { item: top.item_ix, offset: f32::from(top.offset_in_item) }
+        })
+    }
+
+    /// Scrolls the conversation back to where it was when the thread was last open.
+    fn restore_scroll(&mut self, cx: &mut Context<Self>) {
+        let Some(anchor) = crate::ui::places::store().anchor(&ar_store::ui_state::chat_view(&self.id)) else { return };
+        let offset = gpui::ListOffset { item_ix: anchor.item, offset_in_item: px(anchor.offset) };
+        self.scroller.update(cx, |scroller, cx| {
+            if anchor.item < scroller.item_count() {
+                scroller.scroll_to_offset(offset, cx);
+            }
+        });
     }
 
     /// Puts back the message being written when the thread was last open.

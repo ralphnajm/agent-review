@@ -74,6 +74,8 @@ pub struct FileViewer {
     pub path: Option<String>,
     /// How it's shown, as the viewer names its modes (such as `diff`).
     pub mode: String,
+    /// The row at the top of the view, when scrolled.
+    pub top: usize,
 }
 
 /// The Tasks board's choices.

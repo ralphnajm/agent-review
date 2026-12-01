@@ -94,6 +94,16 @@ impl Marks {
 }
 
 /// Where the marks are kept, for every project.
+const DRAFT_VERSION: u64 = 1;
+
+/// A review's unsent comments, in the app's own form.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ReviewDraft {
+    version: u64,
+    draft: Value,
+}
+
 #[derive(Debug, Clone)]
 pub struct ReviewedStore {
     dir: PathBuf,
@@ -102,6 +112,31 @@ pub struct ReviewedStore {
 impl ReviewedStore {
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
+    }
+
+    /// What the operator wrote on review `review` and hasn't sent yet, as the
+    /// app keeps it; none when there's nothing or it can't be read.
+    pub fn draft(&self, review: u64) -> Option<Value> {
+        let file: ReviewDraft = durable::read_versioned(&self.draft_file(review), &[]).or_default();
+        (!file.draft.is_null()).then_some(file.draft)
+    }
+
+    /// Keeps what the operator wrote on review `review`; `None` forgets it.
+    pub fn save_draft(&self, review: u64, draft: Option<&Value>) -> std::io::Result<()> {
+        let path = self.draft_file(review);
+        let Some(draft) = draft else {
+            return match std::fs::remove_file(&path) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            };
+        };
+        let file = ReviewDraft { version: DRAFT_VERSION, draft: draft.clone() };
+        let json = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
+        durable::write_atomic(&path, &json)
+    }
+
+    fn draft_file(&self, review: u64) -> PathBuf {
+        self.dir.join("drafts").join(format!("t{review}.json"))
     }
 
     /// The marks of `project`; none when it has none yet or they can't be read.
@@ -216,5 +251,17 @@ mod tests {
         assert_eq!(blob, "ce013625030ba8dba906f756967f9e9ca394464a");
         assert_eq!(store.contents(&blob).unwrap(), b"hello\n");
         assert!(store.contents("../../etc").is_none());
+    }
+
+    #[test]
+    fn review_drafts_are_kept_until_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReviewedStore::new(dir.path().to_path_buf());
+        let draft = serde_json::json!({"comments": [{"path": "src/lib.rs", "text": "why?"}], "resolved": [0]});
+        store.save_draft(7, Some(&draft)).unwrap();
+        assert_eq!(store.draft(7), Some(draft));
+        assert_eq!(store.draft(8), None);
+        store.save_draft(7, None).unwrap();
+        assert_eq!(store.draft(7), None);
     }
 }

@@ -30,8 +30,9 @@ pub struct ReviewEvent {
 
 impl EventEmitter<ReviewEvent> for Reviews {}
 
-/// What the operator wrote on a review so far.
-#[derive(Debug, Clone, Default)]
+/// What the operator wrote on a review so far, kept until it's answered.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Draft {
     pub comments: Vec<LineComment>,
     /// The carried-over comments the operator resolved, by index.
@@ -90,7 +91,21 @@ impl Reviews {
                 self.marks.insert(project, marks);
             }
         }
-        self.drafts.retain(|id, _| self.tasks.get(id).is_some_and(Task::is_open));
+        // What was written on open reviews before, and nothing of closed ones.
+        let closed: Vec<TaskId> =
+            self.drafts.keys().filter(|id| !self.tasks.get(id).is_some_and(Task::is_open)).copied().collect();
+        for id in closed {
+            self.drafts.remove(&id);
+            self.keep_draft(id);
+        }
+        let open: Vec<TaskId> = self.tasks.values().filter(|task| task.is_open()).map(|task| task.id).collect();
+        for id in open {
+            if !self.drafts.contains_key(&id)
+                && let Some(draft) = self.store.draft(id.0).and_then(|value| serde_json::from_value(value).ok())
+            {
+                self.drafts.insert(id, draft);
+            }
+        }
         cx.notify();
     }
 
@@ -235,6 +250,7 @@ impl Reviews {
             return;
         }
         self.drafts.entry(id).or_default().comments.push(comment);
+        self.keep_draft(id);
         cx.notify();
     }
 
@@ -249,7 +265,17 @@ impl Reviews {
         {
             draft.resolved.push(index);
         }
+        self.keep_draft(id);
         cx.notify();
+    }
+
+    /// Saves what was written on review `id`, or forgets it when there's nothing.
+    fn keep_draft(&self, id: TaskId) {
+        let draft = self.drafts.get(&id).filter(|draft| **draft != Draft::default());
+        let value = draft.and_then(|draft| serde_json::to_value(draft).ok());
+        if let Err(err) = self.store.save_draft(id.0, value.as_ref()) {
+            tracing::error!("Could not keep the comments on {id}: {err}");
+        }
     }
 
     /// Answers review `id`: approved, or changes requested with the open
@@ -258,6 +284,8 @@ impl Reviews {
         let line_comments = if approve { Vec::new() } else { self.open_comments(id) };
         let verdict = if approve { Verdict::Approved } else { Verdict::ChangesRequested };
         let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        self.drafts.remove(&id);
+        self.keep_draft(id);
         cx.emit(ReviewEvent { id, answer: ReviewAnswer { verdict, comment, line_comments } });
     }
 }
