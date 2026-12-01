@@ -324,6 +324,7 @@ pub enum Pane {
     BotPanel,
     TaskProperties,
     SettingsTabs,
+    DiffColumns,
 }
 
 /// The sidebar's state: the section it shows, how it's laid out, what's open in it.

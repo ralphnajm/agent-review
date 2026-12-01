@@ -12,7 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
-- Drag the edges of the section sidebar, side panels, task properties and Settings tabs to resize them. Double-click an edge to restore its default. Drag a pane past its minimum to hide it, then use its toggle to reopen at the previous width. Pane widths are remembered separately for compact, regular and wide windows.
+- Drag the edges of the section sidebar, side panels, task properties, Settings tabs and side-by-side diffs to resize them. Double-click an edge to restore its default. Drag a sidebar or side panel past its minimum to hide it, then use its toggle to reopen at the previous width. Pane widths are remembered separately for compact, regular and wide windows.
 
 
 ### Added

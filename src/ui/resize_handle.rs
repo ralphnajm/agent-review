@@ -150,7 +150,13 @@ impl Split {
         (available >= MAIN_MIN + PANEL_MIN).then(|| Self::panel(Pane::BotPanel, px(360.), available, window, cx))
     }
 
-    pub fn new(pane: Pane, side: Side, default: Pixels, min: Pixels, max: Pixels, window: &Window, cx: &App) -> Self {
+    pub fn diff(available: Pixels, window: &Window, cx: &App) -> Self {
+        let half = available / 2.;
+        let min = SIDEBAR_MIN.min(half);
+        Self::new(Pane::DiffColumns, Side::Left, half, min, available - min, window, cx)
+    }
+
+    fn new(pane: Pane, side: Side, default: Pixels, min: Pixels, max: Pixels, window: &Window, cx: &App) -> Self {
         let class = size_class(window.viewport_size().width);
         let max = max.max(Pixels::ZERO);
         let min = min.min(max);

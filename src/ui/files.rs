@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, canvas, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
@@ -29,6 +29,7 @@ use gpui_component::{
 use crate::reviews::{Baseline, Reviews, SincePrevious, text_of};
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::resize_handle::Split;
 use crate::ui::review::status_chip;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::changes::ChangeKind;
@@ -372,8 +373,8 @@ pub struct FilesPanel {
     scroll_to: Option<(u32, ScrollStrategy)>,
     /// The layout the user picked; else side by side when the view is wide enough.
     layout: Option<Layout>,
-    /// Whether the open file's view was last drawn at least [`SPLIT_WIDTH`] wide.
-    wide: bool,
+    /// The measured width of the file view, excluding the side panels.
+    view_width: Pixels,
     /// The open file's view, for its keys; focused when a file opens.
     focus: FocusHandle,
     want_focus: bool,
@@ -405,7 +406,7 @@ impl FilesPanel {
             scroll: UniformListScrollHandle::new(),
             scroll_to: None,
             layout: None,
-            wide: false,
+            view_width: Pixels::ZERO,
             focus: cx.focus_handle(),
             want_focus: false,
             comment_input: None,
@@ -598,7 +599,7 @@ impl FilesPanel {
         match self.layout {
             _ if !open.has_changes => Layout::Unified,
             Some(layout) => layout,
-            None if self.wide => Layout::Split,
+            None if self.view_width >= px(SPLIT_WIDTH) => Layout::Split,
             None => Layout::Unified,
         }
     }
@@ -1260,13 +1261,19 @@ impl FilesPanel {
             self.focus.focus(window, cx);
         }
         let open = self.open.take()?;
-        let element = self.render_open(&open, pill, cx);
+        let element = self.render_open(&open, pill, window, cx);
         self.open = Some(open);
         Some(element)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn render_open(&mut self, open: &OpenFile, pill: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_open(
+        &mut self,
+        open: &OpenFile,
+        pill: Option<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let folder = self.folder.read(cx).path().to_path_buf();
         let changed = self.folder.read(cx).changes.diff(&open.path).is_some();
@@ -1464,12 +1471,12 @@ impl FilesPanel {
         let place = open.place;
         let view = cx.entity();
         let clickable = answerable && in_review.is_some();
-        let list = match layout {
+        let (list, split) = match layout {
             Layout::Unified => {
                 let (rows, mode) = (open.rows.clone(), open.mode.clone());
                 // A file without changes has only its lines' numbers now.
                 let old_numbers = open.has_changes || open.mode != Mode::File;
-                uniform_list("file-lines", rows.len(), move |range, _, cx| {
+                let list = uniform_list("file-lines", rows.len(), move |range, _, cx| {
                     range
                         .map(|index| {
                             let row = &rows[index];
@@ -1483,11 +1490,14 @@ impl FilesPanel {
                             clickable_line(element, at.filter(|_| clickable), ("line", index), &view, cx)
                         })
                         .collect()
-                })
+                });
+                (list, None)
             }
             Layout::Split => {
+                let split = Split::diff(self.view_width, window, cx);
+                let old_width = split.width;
                 let rows = open.split.clone();
-                uniform_list("file-pairs", rows.len(), move |range, _, cx| {
+                let list = uniform_list("file-pairs", rows.len(), move |range, _, cx| {
                     range
                         .map(|index| match &rows[index] {
                             SplitRow::Hunk(header) => render_row(&Row::Hunk(header.clone()), &RowMarks::NONE, true, cx),
@@ -1508,8 +1518,8 @@ impl FilesPanel {
                                     .h(px(ROW_HEIGHT))
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
+                                            .w(old_width)
+                                            .flex_none()
                                             .h_full()
                                             .overflow_hidden()
                                             .child(side(old.as_ref(), "old-line")),
@@ -1528,21 +1538,21 @@ impl FilesPanel {
                             }
                         })
                         .collect()
-                })
+                });
+                (list, Some(split))
             }
-        }
-        .track_scroll(&self.scroll)
-        .size_full();
-        // How wide the view is, which picks the layout until the user does.
+        };
+        let list = list.track_scroll(&self.scroll).size_full();
+        // The available width controls the automatic layout and the two column limits.
         let entity = cx.entity().downgrade();
-        let wide = self.wide;
+        let previous_width = self.view_width;
         let measure = canvas(
             move |bounds, window, cx| {
-                let now = bounds.size.width >= px(SPLIT_WIDTH);
-                if now != wide {
+                let width = bounds.size.width;
+                if width != previous_width {
                     window.defer(cx, move |_, cx| {
                         let _ = entity.update(cx, |this, cx| {
-                            this.wide = now;
+                            this.view_width = width;
                             cx.notify();
                         });
                     });
@@ -1581,7 +1591,8 @@ impl FilesPanel {
                     .min_h_0()
                     .font_family(theme.mono_font_family.clone())
                     .child(measure)
-                    .child(list),
+                    .child(list)
+                    .when_some(split, |body, split| body.child(split.handle(window, cx, None))),
             )
             .children(dock.map(|dock| div().flex_none().p_2().border_t_1().border_color(theme.border).child(dock)))
             .into_any_element()
