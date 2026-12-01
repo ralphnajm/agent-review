@@ -677,7 +677,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "task_start",
-            "description": "Starts a task assigned to an agent: a new thread in its project, in a worktree of its own unless worktree is false, gets the task as its first message; or the thread given works on it. You hear when it's done, in review, blocked or failed. Use it once the task says everything its agent needs and nothing it waits for is open.",
+            "description": "Starts a task assigned to an agent: a new thread in its project, in a worktree of its own unless worktree is false, gets the task as its first message; or the thread given works on it. You hear when it's done, in review, blocked or failed. Use it once the task says everything its agent needs and nothing it waits for is open. You can have only a few tasks running at once (3 unless you were set up otherwise); past that the start is refused, so start the next when one finishes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

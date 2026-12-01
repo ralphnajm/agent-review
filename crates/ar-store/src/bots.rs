@@ -202,11 +202,9 @@ pub fn bot_prompt(bot: &Bot, instructions: &str, memory: &str, memory_cut: bool,
     }
     let _ = write!(
         text,
-        "\n\nYou work from your home folder, {home}. You don't change projects yourself: you plan the work as \
-         tasks and give them to agents with the task tools (task_create, task_assign, task_start), at most {workers} \
-         running at once, then follow them and review what comes back. Your projects: {projects}.",
+        "\n\nYou work from your home folder, {home}. You don't change projects yourself: you plan the work, \
+         hand it out to agents, follow it and look at what comes back. Your projects: {projects}.",
         home = home.display(),
-        workers = bot.max_workers,
         projects = if bot.projects.is_empty() {
             "none yet".to_owned()
         } else {
@@ -274,6 +272,7 @@ mod tests {
         assert!(
             prompt.contains("You are Big") && prompt.contains("Check the README weekly.") && prompt.contains("was cut")
         );
-        assert!(prompt.contains("at most 3 running"));
+        // Context only: the tools describe themselves.
+        assert!(!prompt.contains("task_") && !prompt.contains("at most"));
     }
 }
