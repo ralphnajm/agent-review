@@ -145,6 +145,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- Agent Hub can use the host GitHub CLI for profiles and avatars when running in a toolbox or Flatpak. Settings distinguishes a missing CLI from a signed-out account, and Refresh retries the account and picture lookup.
 - The packages ship the app's license and the third-party notices (in `/usr/share/doc/agent-hub/` from the .deb, `/usr/share/licenses/agent-hub/` from the .rpm, and with `make install`), as the MIT license of the ported orbs asks.
 
 - On Windows, Agent Hub keeps its settings and local data under your user profile when `HOME` is unset.

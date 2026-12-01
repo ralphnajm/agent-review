@@ -20,7 +20,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
-use ar_profiles::{Avatar, Profile};
+use ar_profiles::{Avatar, GithubStatus, Profile};
 use ar_store::automations::{describe_trigger, store_of};
 use ar_store::bots::BotStore;
 use ar_store::reviewed::ReviewedStore;
@@ -310,21 +310,24 @@ impl SettingsPage {
     fn render_profiles(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let projects = store().read(|settings| settings.projects.clone());
         self.look_up_profiles(&projects, false, cx);
-        let account = projects.first().and_then(|project| self.profiles_seen.get(project)).cloned();
-        let mut rows = Vec::new();
-        let login = account.as_ref().and_then(|profile| profile.github_login.clone());
-        rows.push(
-            column(row(
-                "Signed in as",
-                "Read with the GitHub CLI; the app never keeps a token",
-                match (&account, login) {
-                    (Some(profile), Some(login)) => person(profile, &format!("@{login}"), cx),
-                    _ => muted("Not signed in to GitHub", cx).into_any_element(),
-                },
-                cx,
-            ))
-            .into_any_element(),
-        );
+        let project = projects.first().map_or_else(|| Path::new("."), PathBuf::as_path);
+        let detail = match self.profiles_seen.get(project) {
+            Some(profile) => match profile.github_status {
+                GithubStatus::SignedIn => h_flex()
+                    .gap_2()
+                    .child(crate::ui::avatar::avatar(Some(profile), IconSize::Lg, cx))
+                    .child(format!("Signed in as {}", profile.github_login.as_deref().unwrap_or(&profile.name)))
+                    .into_any_element(),
+                GithubStatus::CliNotFound => {
+                    muted("GitHub CLI not found. Install gh or run Agent Hub from the host.", cx).into_any_element()
+                }
+                GithubStatus::NotSignedIn => muted("Not signed in (run gh auth login)", cx).into_any_element(),
+                GithubStatus::Unavailable => muted("Couldn’t check GitHub sign-in", cx).into_any_element(),
+                GithubStatus::Checking => muted("Checking…", cx).into_any_element(),
+            },
+            None => muted("Checking…", cx).into_any_element(),
+        };
+        let mut rows = vec![column(row("GitHub status", "", detail, cx)).into_any_element()];
         rows.push(group("Git identity, by project", cx));
         for project in projects {
             let detail = match self.profiles_seen.get(&project) {
@@ -341,18 +344,32 @@ impl SettingsPage {
 
     /// Reads who the user is in each of `projects`, once, or again when `refresh`.
     pub(super) fn look_up_profiles(&mut self, projects: &[PathBuf], refresh: bool, cx: &mut Context<Self>) {
-        for project in projects {
+        let fallback = [PathBuf::from(".")];
+        let projects = if projects.is_empty() { &fallback } else { projects };
+        for (index, project) in projects.iter().enumerate() {
             if !refresh && self.profiles_seen.contains_key(project) {
                 continue;
             }
-            let lookup = self.profiles.operator(project);
+            let refresh_account = refresh && index == 0;
+            let lookup = if refresh_account {
+                if let Some(Profile { avatar: Avatar::Image(path), .. }) = self.profiles_seen.get(project) {
+                    gpui::ImageSource::from(path.clone()).remove_asset(cx);
+                }
+                self.profiles.refresh_operator(project)
+            } else {
+                self.profiles.operator(project)
+            };
             self.profiles_seen.insert(project.clone(), lookup.initial);
             let (updates, project) = (lookup.updates, project.clone());
-            cx.spawn(async move |this, cx| {
+            let lookup_project = project.clone();
+            let task = cx.spawn(async move |this, cx| {
                 while let Ok(profile) = updates.recv().await {
                     let project = project.clone();
                     if this
                         .update(cx, |this, cx| {
+                            if refresh_account && let Avatar::Image(path) = &profile.avatar {
+                                gpui::ImageSource::from(path.clone()).remove_asset(cx);
+                            }
                             this.profiles_seen.insert(project, profile);
                             cx.notify();
                         })
@@ -361,8 +378,8 @@ impl SettingsPage {
                         break;
                     }
                 }
-            })
-            .detach();
+            });
+            self.profile_tasks.insert(lookup_project, task);
         }
     }
 }

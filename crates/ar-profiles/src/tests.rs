@@ -15,6 +15,7 @@ struct Fake {
     calls: Arc<Calls>,
     reply: Arc<GhReply>,
     avatar: Option<Vec<u8>>,
+    failure: CommandError,
 }
 
 #[derive(Default)]
@@ -25,7 +26,7 @@ struct Calls {
 
 impl Fake {
     fn new(reply: impl Fn(&[&str]) -> Option<Value> + Send + Sync + 'static) -> Self {
-        Self { calls: Arc::default(), reply: Arc::new(reply), avatar: None }
+        Self { calls: Arc::default(), reply: Arc::new(reply), avatar: None, failure: CommandError::Failed }
     }
 
     fn with_avatar(mut self) -> Self {
@@ -37,9 +38,9 @@ impl Fake {
 }
 
 impl CommandRunner for Fake {
-    fn gh(&self, _project_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    fn gh(&self, _project_dir: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError> {
         self.calls.gh.lock().unwrap().push(args.iter().map(|arg| (*arg).to_owned()).collect());
-        serde_json::to_vec(&(self.reply)(args)?).ok()
+        serde_json::to_vec(&(self.reply)(args).ok_or(self.failure)?).map_err(|_| CommandError::Failed)
     }
 
     fn download_avatar(&self, url: &str) -> Option<Vec<u8>> {
@@ -111,6 +112,7 @@ fn operator_publishes_git_identity_while_gh_is_busy_and_caches_image() {
     let resolved = finish(lookup);
     let png = cache.path().join("avatars/octocat.png");
     assert_eq!(resolved.github_login.as_deref(), Some("octocat"));
+    assert_eq!(resolved.github_status, GithubStatus::SignedIn);
     assert_eq!(resolved.avatar, Avatar::Image(png.clone()));
     assert_eq!(image::open(&png).unwrap().width(), 64);
     assert_eq!(fake.calls.avatars.lock().unwrap().as_slice(), ["https://avatars.githubusercontent.com/u/42?v=4&s=64"]);
@@ -123,6 +125,44 @@ fn operator_publishes_git_identity_while_gh_is_busy_and_caches_image() {
     assert_eq!(github_name.name, "GitHub Name");
     assert_eq!(github_name.email, None);
     assert_eq!(fake.calls.gh.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn operator_distinguishes_missing_cli_signed_out_and_unavailable() {
+    let project = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
+    for (failure, status) in [
+        (CommandError::NotFound, GithubStatus::CliNotFound),
+        (CommandError::NotSignedIn, GithubStatus::NotSignedIn),
+        (CommandError::Failed, GithubStatus::Unavailable),
+    ] {
+        let cache = tempfile::tempdir().unwrap();
+        let fake = Fake { failure, ..Fake::new(|_| None) };
+        let profiles = Profiles::with_runner(cache.path(), fake.clone());
+        let lookup = profiles.operator(project.path());
+        assert_eq!(lookup.initial.github_status, GithubStatus::Checking);
+        let resolved = finish(lookup);
+        assert_eq!(resolved.github_status, status);
+        assert_eq!(resolved.github_login, None);
+        assert!(fake.calls.avatars.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn refresh_rechecks_a_fresh_account_and_retries_a_failed_avatar() {
+    let project = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
+    let cache = tempfile::tempdir().unwrap();
+    let fake = Fake::new(|_| Some(user("octocat", None, Some("https://avatars.githubusercontent.com/u/42"))));
+    let profiles = Profiles::with_runner(cache.path(), fake.clone());
+    let initial = finish(profiles.operator(project.path()));
+    assert_eq!(initial.github_status, GithubStatus::SignedIn);
+    assert!(matches!(initial.avatar, Avatar::Initials { .. }));
+
+    let recovered = Profiles::with_runner(cache.path(), fake.clone().with_avatar());
+    let refreshed = finish(recovered.refresh_operator(project.path()));
+    assert_eq!(refreshed.github_status, GithubStatus::SignedIn);
+    assert_eq!(refreshed.avatar, Avatar::Image(cache.path().join("avatars/octocat.png")));
+    assert_eq!(fake.calls.gh.lock().unwrap().len(), 2);
+    assert_eq!(fake.calls.avatars.lock().unwrap().len(), 2);
 }
 
 #[test]

@@ -78,6 +78,7 @@ pub struct SettingsPage {
     pub(super) profiles: ar_profiles::Profiles,
     /// Who the user is in each project, as read so far.
     pub(super) profiles_seen: HashMap<PathBuf, ar_profiles::Profile>,
+    pub(super) profile_tasks: HashMap<PathBuf, gpui::Task<()>>,
     /// The project picked in the Projects tab, and its setup.
     pub(super) project: Option<PathBuf>,
     pub(super) project_view: Option<Entity<crate::ui::project_settings::ProjectSettingsView>>,
@@ -183,6 +184,7 @@ impl SettingsPage {
         Self {
             profiles,
             profiles_seen: HashMap::new(),
+            profile_tasks: HashMap::new(),
             project: None,
             project_view: None,
             tab: Tab::General,

@@ -8,7 +8,7 @@ use image::{ImageFormat, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::CommandRunner;
+use crate::{CommandError, CommandRunner};
 
 pub(crate) const BATCH_SIZE: usize = 25;
 const AVATAR_SIZE: u32 = 64;
@@ -55,49 +55,6 @@ impl Account {
         url.set_query(None);
         url.query_pairs_mut().extend_pairs(query).append_pair("s", &AVATAR_SIZE.to_string());
         Some(url)
-    }
-}
-
-pub(crate) struct SystemRunner;
-
-impl CommandRunner for SystemRunner {
-    fn gh(&self, project: &Path, args: &[&str]) -> Option<Vec<u8>> {
-        let output = Command::new("gh")
-            .current_dir(project)
-            .args(args)
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        // GraphQL can return usable data alongside field errors.
-        (output.status.success() || args.get(1) == Some(&"graphql")).then_some(output.stdout)
-    }
-
-    fn download_avatar(&self, url: &str) -> Option<Vec<u8>> {
-        let output = Command::new("curl")
-            .args([
-                "-q",
-                "--fail",
-                "--silent",
-                "--location",
-                "--max-redirs",
-                "3",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--max-time",
-                "8",
-                "--max-filesize",
-                "1048576",
-                "--",
-            ])
-            .arg(url)
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        output.status.success().then_some(output.stdout)
     }
 }
 
@@ -158,11 +115,11 @@ pub(crate) fn normalize_login(login: &str) -> Option<String> {
         .then(|| login.to_ascii_lowercase())
 }
 
-pub(crate) fn current_user(runner: &dyn CommandRunner, project: &Path) -> Option<Account> {
+pub(crate) fn current_user(runner: &dyn CommandRunner, project: &Path) -> Result<Account, CommandError> {
     let bytes = runner.gh(project, &["api", "user", "--hostname", "github.com"])?;
-    let account: Account = serde_json::from_slice(&bytes).ok()?;
-    normalize_login(&account.login)?;
-    Some(account)
+    let account: Account = serde_json::from_slice(&bytes).map_err(|_| CommandError::Failed)?;
+    normalize_login(&account.login).ok_or(CommandError::Failed)?;
+    Ok(account)
 }
 
 pub(crate) fn commit_key(sha: &str) -> Option<String> {
@@ -211,6 +168,7 @@ pub(crate) fn commit_accounts(
     let field = format!("query={query}");
     let response: Option<BatchResponse> = runner
         .gh(project, &["api", "graphql", "--hostname", "github.com", "-f", &field])
+        .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let Some(BatchResponse { data: Some(BatchData { repository: Some(mut commits) }), errors }) = response else {
         return Vec::new();

@@ -1,6 +1,7 @@
 //! Project Git identities and GitHub avatars, resolved without blocking the caller.
 
 mod cache;
+mod commands;
 mod github;
 
 use std::collections::{BTreeSet, HashMap};
@@ -17,7 +18,18 @@ pub struct Profile {
     pub name: String,
     pub email: Option<String>,
     pub github_login: Option<String>,
+    pub github_status: GithubStatus,
     pub avatar: Avatar,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GithubStatus {
+    #[default]
+    Checking,
+    CliNotFound,
+    NotSignedIn,
+    SignedIn,
+    Unavailable,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,8 +60,17 @@ pub struct Lookup<T> {
 
 /// External GitHub I/O. Both methods are called on background threads.
 pub trait CommandRunner: Send + Sync + 'static {
-    fn gh(&self, project_dir: &Path, args: &[&str]) -> Option<Vec<u8>>;
+    /// # Errors
+    /// Returns the reason the GitHub CLI could not provide a response.
+    fn gh(&self, project_dir: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError>;
     fn download_avatar(&self, url: &str) -> Option<Vec<u8>>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandError {
+    NotFound,
+    NotSignedIn,
+    Failed,
 }
 
 #[derive(Clone)]
@@ -73,7 +94,7 @@ struct Memory {
 
 impl Profiles {
     pub fn new(cache_dir: impl Into<PathBuf>) -> Self {
-        Self::with_runner(cache_dir, github::SystemRunner)
+        Self::with_runner(cache_dir, commands::SystemRunner)
     }
 
     pub fn with_runner(cache_dir: impl Into<PathBuf>, runner: impl CommandRunner) -> Self {
@@ -91,10 +112,19 @@ impl Profiles {
     /// Git name. A cold lookup starts with initials and publishes Git and disk
     /// results before refreshing over the network.
     pub fn operator(&self, project_dir: &Path) -> Lookup<Profile> {
+        self.lookup_operator(project_dir, false)
+    }
+
+    /// Retry the GitHub account and picture lookup immediately.
+    pub fn refresh_operator(&self, project_dir: &Path) -> Lookup<Profile> {
+        self.lookup_operator(project_dir, true)
+    }
+
+    fn lookup_operator(&self, project_dir: &Path, refresh: bool) -> Lookup<Profile> {
         let initial =
             self.inner.memory().operators.get(project_dir).cloned().unwrap_or_else(|| profile(None, None, None, None));
         let project = project_dir.to_owned();
-        self.lookup(initial, move |inner, update| inner.operator(&project, update))
+        self.lookup(initial, move |inner, update| inner.operator(&project, refresh, update))
     }
 
     /// Resolve a history page in input order. For GitHub repositories, the
@@ -138,33 +168,48 @@ impl Inner {
         self.memory.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn operator(&self, project: &Path, update: &mut Update<Profile>) {
+    fn operator(&self, project: &Path, refresh: bool, update: &mut Update<Profile>) {
         let git = |key| github::git(project, &["config", "--get", key]).filter(|value| !value.is_empty());
         let name = git("user.name");
         let email = git("user.email");
         let path = Path::new("operator.json");
         let cached: Option<Entry<Account>> = self.cache.read(path);
-        let publish = |account: Option<&Account>, update: &mut Update<Profile>, avatar_refreshed| {
+        let publish = |account: Option<&Account>, status, update: &mut Update<Profile>, avatar_refreshed| {
             let login = account.and_then(|account| github::normalize_login(&account.login));
             let avatar = login.as_deref().and_then(|login| self.cache.avatar(login)).map(|(path, _)| path);
             let name = name.as_deref().or_else(|| account.and_then(|account| account.name.as_deref()));
-            let snapshot = profile(name, email.as_deref(), login, avatar);
+            let mut snapshot = profile(name, email.as_deref(), login, avatar);
+            snapshot.github_status = status;
             self.memory().operators.insert(project.to_owned(), snapshot.clone());
             update.send(snapshot, avatar_refreshed);
         };
-        publish(cached.as_ref().map(|entry| &entry.value), update, false);
-        let refreshed = if cached.as_ref().is_some_and(Entry::fresh) {
+        let cached_account = cached.as_ref().map(|entry| &entry.value);
+        let cached_status = if cached_account.is_some() { GithubStatus::SignedIn } else { GithubStatus::Checking };
+        publish(cached_account, cached_status, update, false);
+        let refreshed = if !refresh && cached.as_ref().is_some_and(Entry::fresh) {
             None
         } else {
-            github::current_user(self.runner.as_ref(), project)
+            match github::current_user(self.runner.as_ref(), project) {
+                Ok(account) => Some(account),
+                Err(CommandError::Failed) if cached_account.is_some() => None,
+                Err(error) => {
+                    let status = match error {
+                        CommandError::NotFound => GithubStatus::CliNotFound,
+                        CommandError::NotSignedIn => GithubStatus::NotSignedIn,
+                        CommandError::Failed => GithubStatus::Unavailable,
+                    };
+                    publish(None, status, update, false);
+                    return;
+                }
+            }
         };
         if let Some(account) = &refreshed {
             self.cache.save(path, account);
-            publish(Some(account), update, false);
+            publish(Some(account), GithubStatus::SignedIn, update, false);
         }
-        if let Some(account) = refreshed.as_ref().or_else(|| cached.as_ref().map(|entry| &entry.value)) {
-            let avatar_refreshed = self.refresh_avatar(account);
-            publish(Some(account), update, avatar_refreshed);
+        if let Some(account) = refreshed.as_ref().or(cached_account) {
+            let avatar_refreshed = self.refresh_avatar(account, refresh);
+            publish(Some(account), GithubStatus::SignedIn, update, avatar_refreshed);
         }
     }
 
@@ -206,7 +251,7 @@ impl Inner {
                 workers.push(scope.spawn(move || {
                     let mut refreshed = false;
                     for account in chunk {
-                        refreshed |= self.refresh_avatar(account);
+                        refreshed |= self.refresh_avatar(account, false);
                     }
                     refreshed
                 }));
@@ -264,9 +309,9 @@ impl Inner {
         avatars.into_values().collect()
     }
 
-    fn refresh_avatar(&self, account: &Account) -> bool {
+    fn refresh_avatar(&self, account: &Account, refresh: bool) -> bool {
         let Some(login) = github::normalize_login(&account.login) else { return false };
-        if self.cache.avatar(&login).is_some_and(|(_, fresh)| fresh) {
+        if !refresh && self.cache.avatar(&login).is_some_and(|(_, fresh)| fresh) {
             return false;
         }
         github::avatar_png(self.runner.as_ref(), account).and_then(|png| self.cache.save_avatar(&login, &png)).is_some()
@@ -295,7 +340,7 @@ fn profile(name: Option<&str>, email: Option<&str>, github_login: Option<String>
     let email = email.map(str::trim).filter(|email| !email.is_empty()).map(str::to_owned);
     let name = name.map(str::trim).filter(|name| !name.is_empty()).or(github_login.as_deref()).unwrap_or("Unknown");
     let avatar = avatar.map_or_else(|| initials(name, email.as_deref()), Avatar::Image);
-    Profile { name: name.to_owned(), email, github_login, avatar }
+    Profile { name: name.to_owned(), email, github_login, github_status: GithubStatus::default(), avatar }
 }
 
 fn initials(name: &str, email: Option<&str>) -> Avatar {
