@@ -28,7 +28,7 @@ impl<T: Default> Loaded<T> {
             Self::Read(value) => value,
             Self::Missing => T::default(),
             Self::SetAside(path) => {
-                eprintln!("agent-review: couldn't read a file and kept it as {}", path.display());
+                tracing::warn!("Couldn't read a file and kept it as {}", path.display());
                 T::default()
             }
         }

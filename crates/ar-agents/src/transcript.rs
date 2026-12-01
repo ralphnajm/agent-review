@@ -24,6 +24,9 @@ pub enum Item {
     },
     Error {
         text: String,
+        /// What the user can do about it, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
     },
 }
 
@@ -162,7 +165,7 @@ impl Transcript {
             }
             Event::TurnFinished { error } => {
                 self.busy = false;
-                error.map(|error| self.push(Item::Error { text: error }))
+                error.map(|error| self.push(Item::Error { text: error, hint: None }))
             }
             Event::Models(models) => {
                 self.models = models;
@@ -187,7 +190,7 @@ impl Transcript {
                 self.busy = false;
                 self.interrupt();
                 let error = error.unwrap_or_else(|| "The agent has stopped.".to_owned());
-                Some(self.push(Item::Error { text: error }))
+                Some(self.push(Item::Error { text: error, hint: None }))
             }
         }
     }
@@ -505,6 +508,6 @@ mod tests {
         chat.push_user("hi".into(), Vec::new());
         chat.apply(Event::Exited { error: Some("Not logged in".into()) });
         assert!(!chat.busy);
-        assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into() }));
+        assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into(), hint: None }));
     }
 }

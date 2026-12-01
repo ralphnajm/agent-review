@@ -4,6 +4,7 @@
 mod agents;
 mod clock;
 mod config;
+mod logging;
 mod projects;
 // Check for Updates comes back with the new app's menu.
 mod ui;
@@ -37,6 +38,8 @@ fn main() -> ExitCode {
             }
         },
     };
+    let _log = logging::init(&ar_store::settings::state_dir());
+    tracing::info!(version = config::VERSION, "Agent Review started");
     ui::run(ar_agents::detect(), project);
     ExitCode::SUCCESS
 }

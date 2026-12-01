@@ -16,7 +16,20 @@ const AGENT_LOGOS: [(&str, &[u8]); 2] = [
 // Lucide icons beyond the ones gpui-component bundles, for `gpui_kit_assets::IconName`.
 gpui_kit_assets::icon_assets!(
     ExtraIcons,
-    [FolderPlus, FolderTree, GitBranch, GitCompareArrows, Image, Paperclip, SquarePen, X]
+    [
+        Archive,
+        Circle,
+        CircleDot,
+        FolderPlus,
+        FolderTree,
+        GitBranch,
+        GitCompareArrows,
+        Image,
+        ListChecks,
+        Paperclip,
+        SquarePen,
+        X
+    ]
 );
 
 pub struct Assets;

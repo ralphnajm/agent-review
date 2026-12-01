@@ -26,6 +26,21 @@ struct Live {
 
 static LIVE: Mutex<Vec<Live>> = Mutex::new(Vec::new());
 static RECORD: OnceLock<PathBuf> = OnceLock::new();
+static TRACES: OnceLock<PathBuf> = OnceLock::new();
+
+/// Writes every session's raw traffic with its agent to a file in `dir`
+/// from now on, one per session, to replay sessions that went wrong.
+pub fn trace_into(dir: PathBuf) {
+    let _ = TRACES.set(dir);
+}
+
+/// A new file for a session's raw traffic, if traces are on.
+pub(crate) fn trace_file(pid: u32) -> Option<std::fs::File> {
+    let dir = TRACES.get()?;
+    std::fs::create_dir_all(dir).ok()?;
+    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    std::fs::File::create(dir.join(format!("{millis}-{pid}.jsonl"))).ok()
+}
 
 /// What the record on disk holds.
 #[derive(Debug, Default, Serialize, Deserialize)]

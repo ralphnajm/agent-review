@@ -38,6 +38,11 @@ and Windows.
   going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
   thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
   shows which ones are working. Agent Review opens on the project you used last.
+- Mark a thread done from its header or its row in the sidebar: it moves to the project's Done list, and a new message
+  reopens it. A thread that stopped unexpectedly or failed is marked in the sidebar. The agent's plan shows above the
+  message box (and its progress in the sidebar), and errors come with what to do about them when Agent Review knows.
+- A log of what the app and its sessions did, for troubleshooting, under `~/.local/state/agent-review/logs`
+  (`AGENT_REVIEW_LOG=debug` for more; `AGENT_REVIEW_TRACE=1` also records each session's exchange with its agent).
 - Threads are saved as they go, not only at the end of a turn, in a log a crash can't garble; a thread that was
   working when the app stopped comes back as interrupted. Settings and threads now carry a format version, and files
   from earlier versions are converted when first read; one that can't be read is kept aside instead of overwritten.

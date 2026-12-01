@@ -88,6 +88,12 @@ pub trait Adapter: Send + Sync {
     /// seconds, 0 when unknown), from the agent's own records in `home`.
     fn used_folders(&self, home: &Path) -> Vec<(PathBuf, u64)>;
 
+    /// What the user can do about an error the agent reported, if the
+    /// adapter knows; shown with the error.
+    fn hint(&self, _error: &str) -> Option<String> {
+        None
+    }
+
     /// Starts a session with `agent` in `cwd`.
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> Result<Session> {
         Session::start(agent, self.protocol(), cwd, options)
@@ -356,6 +362,8 @@ pub struct StartOptions {
 pub struct Session {
     kind: AgentKind,
     pid: u32,
+    /// Set when the app ends the session itself, so its exit isn't a failure.
+    ending: Arc<AtomicBool>,
     child: Arc<Mutex<Child>>,
     writer: Arc<Mutex<Writer>>,
     events: async_channel::Receiver<Event>,
@@ -365,12 +373,29 @@ struct Writer {
     /// `None` once closed, which asks the agent to finish.
     stdin: Option<ChildStdin>,
     protocol: Box<dyn Protocol>,
+    /// Where the raw traffic goes, when traces are on.
+    trace: Option<Trace>,
+}
+
+/// A session's raw traffic, line by line, as JSON: what went to the agent
+/// (`to`) and what came from it (`from`).
+#[derive(Clone)]
+struct Trace(Arc<Mutex<std::fs::File>>);
+
+impl Trace {
+    fn record(&self, direction: &str, line: &str) {
+        let entry = serde_json::json!({ direction: line });
+        let _ = writeln!(self.0.lock().unwrap(), "{entry}");
+    }
 }
 
 impl Writer {
     fn write(&mut self, lines: &[String]) -> std::io::Result<()> {
         let stdin = self.stdin.as_mut().ok_or_else(|| std::io::Error::other("The agent's input is closed"))?;
         for line in lines {
+            if let Some(trace) = &self.trace {
+                trace.record("to", line);
+            }
             writeln!(stdin, "{line}")?;
         }
         stdin.flush()
@@ -401,10 +426,13 @@ impl Session {
         let stdin = child.stdin.take().context("The agent has no input")?;
 
         let handshake = protocol.handshake();
-        let mut writer = Writer { stdin: Some(stdin), protocol };
+        let trace = supervisor::trace_file(child.id()).map(|file| Trace(Arc::new(Mutex::new(file))));
+        let reader_trace = trace.clone();
+        let mut writer = Writer { stdin: Some(stdin), protocol, trace };
         writer.write(&handshake).context("Could not talk to the agent")?;
 
         let pid = child.id();
+        tracing::info!(agent = agent.kind.name(), pid, cwd = %cwd.display(), resume = options.resume.is_some(), "Session started");
         let child = Arc::new(Mutex::new(child));
         let writer = Arc::new(Mutex::new(writer));
         let exited = Arc::new(AtomicBool::new(false));
@@ -443,12 +471,17 @@ impl Session {
 
         let reader_child = Arc::clone(&child);
         let reader_exited = Arc::clone(&exited);
+        let ending = Arc::new(AtomicBool::new(false));
+        let reader_ending = Arc::clone(&ending);
         let reader_writer = Arc::clone(&writer);
         std::thread::Builder::new()
             .name("agent-stdout".into())
             .spawn(move || {
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
+                    if let Some(trace) = &reader_trace {
+                        trace.record("from", &line);
+                    }
                     let decoded = reader_writer.lock().unwrap().protocol.decode(&line);
                     if !decoded.replies.is_empty() {
                         let _ = reader_writer.lock().unwrap().write(&decoded.replies);
@@ -462,6 +495,14 @@ impl Session {
                 let status = reader_child.lock().unwrap().wait();
                 reader_exited.store(true, Ordering::Relaxed);
                 supervisor::forget(pid);
+                match &status {
+                    Ok(status) if status.success() => tracing::info!(pid, "Session ended"),
+                    Ok(_) if reader_ending.load(Ordering::Relaxed) => tracing::info!(pid, "Session stopped"),
+                    Ok(status) => {
+                        tracing::warn!(pid, %status, stderr = %stderr_tail.lock().unwrap().trim(), "Agent exited");
+                    }
+                    Err(err) => tracing::warn!(pid, %err, "Lost track of the agent"),
+                }
                 let error = match status {
                     Ok(status) if status.success() => None,
                     Ok(status) => {
@@ -479,7 +520,7 @@ impl Session {
             })
             .context("Could not read the agent's output")?;
 
-        Ok(Self { kind: agent.kind, pid, child, writer, events })
+        Ok(Self { kind: agent.kind, pid, ending, child, writer, events })
     }
 
     /// The session's events; each is received once, by whoever asks first.
@@ -529,6 +570,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.ending.store(true, Ordering::Relaxed);
         supervisor::kill_group(self.pid);
         if let Ok(mut child) = self.child.try_lock() {
             let _ = child.kill();

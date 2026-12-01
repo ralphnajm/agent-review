@@ -35,7 +35,7 @@ use ar_agents::transcript::{
 };
 use ar_agents::{
     AgentKind, Attachment, ContextKind, ContextUsage, DetectedAgent, Event, Image, ModelOption, PlanStep, Readiness,
-    Session, StartOptions, ToolKind,
+    Session, StartOptions, StepStatus, ToolKind,
 };
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::{ThreadMeta, ThreadState, title_from};
@@ -107,6 +107,8 @@ pub struct ChatView {
     folder: Entity<Folder>,
     panel: Entity<FilesPanel>,
     show_panel: bool,
+    /// Whether the plan above the message box is folded away.
+    plan_folded: bool,
     /// Whether the user asked to stop the turn, which then ends as stopped.
     stopping: bool,
     /// Whether the thread is marked done; a new message reopens it.
@@ -175,6 +177,7 @@ impl ChatView {
             folder,
             panel,
             show_panel: false,
+            plan_folded: false,
             stopping: false,
             done: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Done),
             unsaved_from: None,
@@ -243,6 +246,21 @@ impl ChatView {
             Some(Item::Tool(tool)) if tool.status == ToolStatus::Interrupted => ThreadState::Interrupted,
             _ => ThreadState::Idle,
         }
+    }
+
+    /// The agent's plan for its work.
+    pub fn plan(&self) -> &[PlanStep] {
+        &self.transcript.plan
+    }
+
+    /// Marks the thread done, archiving it; a new message reopens it.
+    pub fn mark_done(&mut self, cx: &mut Context<Self>) {
+        if self.transcript.busy {
+            return;
+        }
+        self.done = true;
+        cx.emit(SaveThread);
+        cx.notify();
     }
 
     /// The items changed since the thread was last saved, to save now.
@@ -409,6 +427,7 @@ impl ChatView {
                             if exited {
                                 this.session = None;
                             }
+                            this.add_hint();
                         });
                         if updated.is_err() {
                             break;
@@ -481,7 +500,7 @@ impl ChatView {
     }
 
     fn push_error(&mut self, error: String) -> usize {
-        self.transcript.items.push(Item::Error { text: error });
+        self.transcript.items.push(Item::Error { text: error, hint: None });
         self.transcript.items.len() - 1
     }
 
@@ -494,6 +513,16 @@ impl ChatView {
             self.changed(changed, cx);
         }
         self.changed(index, cx);
+    }
+
+    /// Adds what to do to the latest error the agent reported, if its adapter knows.
+    fn add_hint(&mut self) {
+        let adapter = self.agent_kind().and_then(agents::adapter);
+        if let (Some(adapter), Some(Item::Error { text, hint: hint @ None })) =
+            (adapter, self.transcript.items.last_mut())
+        {
+            *hint = adapter.hint(text);
+        }
     }
 
     /// Stops the agent's turn. The agent ends it with an error, which the
@@ -615,8 +644,25 @@ fn render_item(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<Ch
                     .child(SharedString::from(text.clone())),
             )
             .into_any_element(),
-        Item::Error { text: error } => row
-            .child(div().text(Text::Sm, cx).text_color(theme.danger).child(SharedString::from(error.clone())))
+        Item::Error { text: error, hint } => row
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(TOOL_RADIUS))
+                    .border_1()
+                    .border_color(theme.danger.opacity(0.5))
+                    .text(Text::Sm, cx)
+                    .child(div().pt_0p5().child(icon(IconName::CircleAlert, IconSize::Md).text_color(theme.danger)))
+                    .child(v_flex().min_w_0().gap_1().child(SharedString::from(error.clone())).when_some(
+                        hint.clone(),
+                        |this, hint| {
+                            this.child(div().text_color(theme.muted_foreground).child(SharedString::from(hint)))
+                        },
+                    )),
+            )
             .into_any_element(),
     }
 }
@@ -714,6 +760,57 @@ impl ChatView {
             )
     }
 
+    /// The agent's plan, above the message box: its steps and how far along it is.
+    fn render_plan(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let plan = &self.transcript.plan;
+        if plan.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let done = plan.iter().filter(|step| step.status == StepStatus::Done).count();
+        let header = h_flex()
+            .id("plan-header")
+            .gap_2()
+            .cursor_pointer()
+            .text(Text::Sm, cx)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.plan_folded = !this.plan_folded;
+                cx.notify();
+            }))
+            .child(icon(IconName::ListChecks, IconSize::Sm).text_color(theme.muted_foreground))
+            .child(div().font_weight(FontWeight::MEDIUM).child("Plan"))
+            .child(div().text_color(theme.muted_foreground).child(SharedString::from(format!("{done}/{}", plan.len()))))
+            .child(div().flex_1())
+            .child(
+                icon(if self.plan_folded { IconName::ChevronUp } else { IconName::ChevronDown }, IconSize::Sm)
+                    .text_color(theme.muted_foreground),
+            );
+        let steps = v_flex().gap_1().children(plan.iter().map(|step| {
+            let (glyph, color) = match step.status {
+                StepStatus::Pending => (IconName::Circle, theme.muted_foreground),
+                StepStatus::InProgress => (IconName::CircleDot, theme.primary),
+                StepStatus::Done => (IconName::CircleCheck, theme.success),
+            };
+            h_flex()
+                .gap_2()
+                .text(Text::Sm, cx)
+                .when(step.status == StepStatus::Done, |this| this.text_color(theme.muted_foreground))
+                .child(icon(glyph, IconSize::Sm).text_color(color))
+                .child(SharedString::from(step.text.clone()))
+        }));
+        Some(
+            v_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .border_color(theme.border)
+                .child(header)
+                .when(!self.plan_folded, |this| this.child(steps)),
+        )
+    }
+
     /// Why the thread's agent can't be used, and what to do, if it can't.
     fn render_readiness(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let agent = self.agents.get(self.active)?;
@@ -809,27 +906,36 @@ impl ChatView {
                 },
             ));
 
-        v_flex().w_full().max_w(px(COLUMN)).mx_auto().px_4().pb_3().gap_1p5().children(self.render_readiness(cx)).child(
-            v_flex()
-                .id("composer")
-                .relative()
-                .gap_1()
-                .p_2()
-                .rounded(px(COMPOSER_RADIUS))
-                .border_1()
-                .border_color(theme.input)
-                .bg(theme.muted)
-                .capture_action(cx.listener(Self::paste))
-                .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
-                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                    this.attach_paths(paths.paths().to_vec(), cx);
-                }))
-                .when(!self.attachments.is_empty(), |this| this.child(attachments))
-                .child(Textarea::new(&self.input).appearance(false).large())
-                .child(toolbar)
-                // The beam runs around the box while the agent works.
-                .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript.busy)),
-        )
+        v_flex()
+            .w_full()
+            .max_w(px(COLUMN))
+            .mx_auto()
+            .px_4()
+            .pb_3()
+            .gap_1p5()
+            .children(self.render_readiness(cx))
+            .children(self.render_plan(cx))
+            .child(
+                v_flex()
+                    .id("composer")
+                    .relative()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(COMPOSER_RADIUS))
+                    .border_1()
+                    .border_color(theme.input)
+                    .bg(theme.muted)
+                    .capture_action(cx.listener(Self::paste))
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        this.attach_paths(paths.paths().to_vec(), cx);
+                    }))
+                    .when(!self.attachments.is_empty(), |this| this.child(attachments))
+                    .child(Textarea::new(&self.input).appearance(false).large())
+                    .child(toolbar)
+                    // The beam runs around the box while the agent works.
+                    .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript.busy)),
+            )
     }
 }
 
@@ -1026,6 +1132,24 @@ impl ChatView {
                 )
             })
             .child(div().flex_1())
+            .when(self.done, |this| {
+                this.child(
+                    h_flex()
+                        .gap_1()
+                        .child(icon(IconName::Archive, IconSize::Sm))
+                        .child("Done. A new message reopens it."),
+                )
+            })
+            .when(!self.done && !self.transcript.items.is_empty() && !self.transcript.busy, |this| {
+                this.child(
+                    Button::new("mark-done")
+                        .icon(icon(IconName::CircleCheck, IconSize::Md))
+                        .ghost()
+                        .small()
+                        .tooltip("Mark done")
+                        .on_click(cx.listener(|this, _, _, cx| this.mark_done(cx))),
+                )
+            })
             .child(
                 Button::new("toggle-files")
                     .icon(icon(IconName::PanelRight, IconSize::Md))

@@ -48,7 +48,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         let reaped = supervisor::reap_orphans(&record);
         if !reaped.is_empty() {
             let agents = if reaped.len() == 1 { "agent" } else { "agents" };
-            eprintln!("agent-review: stopped {} {agents} an earlier run left running", reaped.len());
+            tracing::warn!("Stopped {} {agents} an earlier run left running", reaped.len());
         }
         supervisor::record_in(record);
         cx.on_app_quit(|_| {
@@ -91,7 +91,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
             cx.new(|cx| Root::new(main, window, cx))
         });
         if let Err(err) = opened {
-            eprintln!("agent-review: could not open a window: {err:#}");
+            tracing::error!("Could not open a window: {err:#}");
             cx.quit();
         }
         cx.activate(true);
@@ -158,7 +158,7 @@ impl MainView {
         }
         self.geometry = Some(geometry);
         if let Err(err) = Settings::update(|settings| settings.main_window = Some(geometry)) {
-            eprintln!("agent-review: could not save the window's size: {err}");
+            tracing::error!("Could not save the window's size: {err}");
         }
     }
 
@@ -176,7 +176,7 @@ impl MainView {
             settings.projects = projects;
         });
         if let Err(err) = saved {
-            eprintln!("agent-review: could not save the settings: {err}");
+            tracing::error!("Could not save the settings: {err}");
         }
         let workspace = Self::workspace(&self.installed, self.settings.clone(), self.project.clone(), window, cx);
         self.screen = Screen::Workspace(workspace);

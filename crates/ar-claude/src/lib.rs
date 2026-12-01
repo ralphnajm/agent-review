@@ -67,6 +67,22 @@ impl Adapter for ClaudeAdapter {
     fn used_folders(&self, home: &Path) -> Vec<(PathBuf, u64)> {
         used_folders(home)
     }
+
+    fn hint(&self, error: &str) -> Option<String> {
+        let error = error.to_lowercase();
+        let hint = if error.contains("/login") || error.contains("invalid api key") || error.contains("not logged in") {
+            "Sign Claude Code in: run `claude auth login` in a terminal, then send your message again."
+        } else if error.contains("selected model") {
+            "Pick another model from the model menu, then send your message again."
+        } else if error.contains("usage limit") || error.contains("rate limit") {
+            "Your plan's limit is reached; it resets later. Your thread keeps its place."
+        } else if error.contains("overloaded") {
+            "Claude is busy right now; send your message again in a moment."
+        } else {
+            return None;
+        };
+        Some(hint.to_owned())
+    }
 }
 
 /// The stream-json protocol of one session.
@@ -171,6 +187,7 @@ impl Protocol for Claude {
 
     fn decode(&mut self, line: &str) -> Decoded {
         let Ok(message) = serde_json::from_str::<Message>(line) else {
+            tracing::debug!(line, "Claude Code wrote a line the adapter can't read");
             return Decoded::default();
         };
         let mut decoded = Decoded::default();
@@ -561,6 +578,17 @@ mod tests {
                 step("Run the tests", StepStatus::Pending),
             ])]
         );
+    }
+
+    #[test]
+    fn says_what_to_do_about_known_errors() {
+        assert!(
+            ClaudeAdapter.hint("Invalid API key · Please run /login").is_some_and(|h| h.contains("claude auth login"))
+        );
+        assert!(
+            ClaudeAdapter.hint("There's an issue with the selected model").is_some_and(|h| h.contains("model menu"))
+        );
+        assert_eq!(ClaudeAdapter.hint("Something else went wrong"), None);
     }
 
     #[test]

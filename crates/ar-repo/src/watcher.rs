@@ -40,7 +40,7 @@ pub fn watch(repo: Repo, on_change: impl Fn() + Send + 'static) -> WatchHandle {
         .name("repo-watcher".into())
         .spawn(move || {
             if let Err(err) = run(&repo, &stop, &on_change) {
-                eprintln!("agent-review: file watching disabled: {err}");
+                tracing::warn!("File watching disabled: {err}");
             }
         })
         .ok();
@@ -63,7 +63,7 @@ pub fn watch_dir(dir: PathBuf, on_change: impl Fn() + Send + 'static) -> WatchHa
                 Ok(())
             });
             if let Err(err) = result {
-                eprintln!("agent-review: not watching {}: {err}", dir.display());
+                tracing::warn!("Not watching {}: {err}", dir.display());
             }
         })
         .ok();

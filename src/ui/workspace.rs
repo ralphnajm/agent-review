@@ -25,7 +25,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{AgentKind, DetectedAgent, Event, ModelOption, Readiness, StartOptions};
 use ar_orbs::OrbSize;
 use ar_store::settings::{self, Settings};
-use ar_store::threads::{ThreadStore, Workspace, new_thread_id};
+use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_tools::ipc;
 
 /// The models each agent offers and what it uses unless told otherwise,
@@ -53,6 +53,8 @@ pub struct WorkspaceView {
     pub(super) folders: HashMap<PathBuf, Entity<Folder>>,
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
+    /// The projects whose archive of done threads is unfolded.
+    pub(super) archive_open: std::collections::HashSet<PathBuf>,
     /// What each chat is listened to with, by thread id.
     subscriptions: HashMap<String, [Subscription; 3]>,
 }
@@ -81,6 +83,7 @@ impl WorkspaceView {
             chats: HashMap::new(),
             open: HashMap::new(),
             folders: HashMap::new(),
+            archive_open: std::collections::HashSet::new(),
             app_socket: None,
             subscriptions: HashMap::new(),
         };
@@ -99,7 +102,7 @@ impl WorkspaceView {
         let (listener, requests) = match ipc::listen(&path) {
             Ok(listening) => listening,
             Err(err) => {
-                eprintln!("agent-review: the agents can't reach the app: {err:#}");
+                tracing::warn!("The agents can't reach the app: {err:#}");
                 return;
             }
         };
@@ -226,6 +229,41 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Marks thread `id` of `project` done, archiving it. If it was open, the
+    /// project's most recent other thread opens, or a new one.
+    pub(super) fn mark_done(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.get(id).cloned() {
+            chat.update(cx, ChatView::mark_done);
+        } else {
+            {
+                let Some(mut meta) = self.workspace.thread(project, id).cloned() else { return };
+                meta.state = ThreadState::Done;
+                self.workspace.save_thread(project, meta.clone());
+                let saved = self
+                    .store
+                    .append(project, &meta, &[])
+                    .and_then(|()| self.store.save_list(project, self.workspace.threads(project)));
+                if let Err(err) = saved {
+                    tracing::error!("Could not save the thread: {err}");
+                }
+            }
+        }
+        if self.open.get(project).map(String::as_str) == Some(id) {
+            self.open.remove(project);
+            let next = self
+                .workspace
+                .threads(project)
+                .iter()
+                .find(|t| t.state != ThreadState::Done && t.id != id)
+                .map(|t| t.id.clone());
+            match next {
+                Some(next) => self.open_thread(project, &next, window, cx),
+                None => self.new_thread(project, window, cx),
+            }
+        }
+        cx.notify();
+    }
+
     /// Opens the thread `id` of `project`, from where it was left.
     pub(super) fn open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.select(project);
@@ -285,7 +323,7 @@ impl WorkspaceView {
             .append(&project, &meta, &changed)
             .and_then(|()| self.store.save_list(&project, self.workspace.threads(&project)));
         if let Err(err) = saved {
-            eprintln!("agent-review: could not save the thread: {err}");
+            tracing::error!("Could not save the thread: {err}");
         }
         cx.notify();
     }
@@ -332,7 +370,7 @@ impl WorkspaceView {
             settings.last_project = last;
         });
         if let Err(err) = saved {
-            eprintln!("agent-review: could not save the settings: {err}");
+            tracing::error!("Could not save the settings: {err}");
         }
     }
 

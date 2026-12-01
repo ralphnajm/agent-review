@@ -247,7 +247,7 @@ impl ThreadStore {
             Loaded::Read(index) => index.threads,
             loaded => {
                 if let Loaded::SetAside(aside) = loaded {
-                    eprintln!("agent-review: the thread list was unreadable, kept as {}", aside.display());
+                    tracing::warn!("The thread list was unreadable, kept as {}", aside.display());
                 }
                 let threads = self.rebuild(project);
                 let _ = self.save_list(project, &threads);

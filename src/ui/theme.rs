@@ -30,7 +30,7 @@ pub fn init(name: Option<String>, dir: PathBuf, cx: &mut App) {
         apply(name.as_deref(), cx);
     });
     if let Err(err) = watched {
-        eprintln!("agent-review: could not load the themes: {err:#}");
+        tracing::error!("Could not load the themes: {err:#}");
     }
 }
 
@@ -46,7 +46,7 @@ fn apply(name: Option<&str>, cx: &mut App) {
     if let Some(name) = name
         && chosen.is_none()
     {
-        eprintln!("agent-review: no theme named {name}, using {DEFAULT}");
+        tracing::warn!("No theme named {name}, using {DEFAULT}");
     }
     let theme = chosen.or_else(|| themes.get(DEFAULT)).map(Rc::clone);
     if let Some(theme) = theme {
