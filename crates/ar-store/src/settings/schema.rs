@@ -418,6 +418,8 @@ fn build() -> Vec<Def> {
         Def::new("about.version", About, "Version", Kind::Info),
         Def::new("about.logs", About, "Logs folder", Kind::Action { button: "Open" })
             .describe("What the app did, for bug reports"),
+        Def::new("about.licenses", About, "Third-party licenses", Kind::Action { button: "Show" })
+            .describe("The orbs, ported from thinking-orbs (MIT), and the icons"),
     ]);
     // A stored setting's default is its value in the default settings.
     let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();
@@ -509,7 +511,8 @@ mod tests {
         let ids = |query| search(query).into_iter().map(|def| def.id.as_str()).collect::<Vec<_>>();
         assert_eq!(ids("theme").first(), Some(&"appearance.theme"));
         assert_eq!(ids("light dark"), ["appearance.theme"]);
-        assert_eq!(ids("ORBS"), ["appearance.animations"]);
+        assert_eq!(ids("ANIMATIONS"), ["appearance.animations"]);
+        assert_eq!(ids("licenses"), ["about.licenses"]);
         assert_eq!(ids("codex model"), ["agent_defaults.codex.model"]);
         assert_eq!(ids(""), Vec::<&str>::new());
         assert_eq!(ids("nothing like this"), Vec::<&str>::new());

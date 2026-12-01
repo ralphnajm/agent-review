@@ -246,7 +246,7 @@ impl SettingsPage {
                     .child({
                         let button = Button::new(id("action")).label(*button).small();
                         let button = if confirming { button.danger() } else { button.outline() };
-                        button.on_click(cx.listener(move |this, _, _, cx| {
+                        button.on_click(cx.listener(move |this, _, window, cx| {
                             // Clearing asks to be sure first.
                             if id_text == "storage.caches" && !this.confirm_clear {
                                 this.confirm_clear = true;
@@ -254,7 +254,7 @@ impl SettingsPage {
                                 return;
                             }
                             this.confirm_clear = false;
-                            this.act(&id_text, cx);
+                            this.act(&id_text, window, cx);
                         }))
                     })
                     .into_any_element()

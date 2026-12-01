@@ -336,7 +336,11 @@ impl SettingsPage {
     }
 
     /// Does what the button of `id` says.
-    pub(super) fn act(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id == "about.licenses" {
+            show_licenses(window, cx);
+            return;
+        }
         let Some(folder) = Self::folder(id) else { return };
         if id == "storage.caches" {
             let cleared = cx.background_spawn(async move { clear_folder(&folder) });
@@ -660,6 +664,29 @@ impl Render for SettingsPage {
             .child(self.render_nav(cx))
             .child(v_flex().flex_1().min_w_0().h_full().children(error).child(div().flex_1().min_h_0().child(content)))
     }
+}
+
+/// The notices of the work the app includes, as shipped beside it.
+const NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.md");
+
+/// The third-party licenses, in a dialog.
+fn show_licenses(window: &mut Window, cx: &mut App) {
+    use gpui_component::WindowExt as _;
+    use gpui_component::scroll::ScrollableElement as _;
+    window.open_dialog(cx, |dialog, _, cx| {
+        let theme = cx.theme();
+        dialog.title("Third-party licenses").width(px(640.)).overlay_closable(true).child(
+            div()
+                .id("licenses")
+                .max_h(px(480.))
+                .overflow_y_scrollbar()
+                .font_family(theme.mono_font_family.clone())
+                .text(Text::Sm, cx)
+                .text_color(theme.foreground)
+                .whitespace_normal()
+                .children(NOTICES.lines().map(|line| div().min_h(px(8.)).child(SharedString::from(line.to_owned())))),
+        )
+    });
 }
 
 #[cfg(test)]
