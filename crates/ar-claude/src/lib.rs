@@ -17,13 +17,13 @@ pub mod wire;
 
 use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
 
-use ar_agents::ToolCall;
 use ar_agents::policy::AllowRule;
 use ar_agents::{Adapter, AgentKind, DetectedAgent, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
     Attachment, Capabilities, Compaction, ContextCategory, ContextKind, ContextUsage, Decoded, Event, McpServer,
     McpStatus, ModelOption, PermissionRequest, Protocol, SlashCommand, Source, StartOptions, Subagent, ToolKind,
 };
+use ar_agents::{FileEdit, ToolCall};
 
 /// The oldest Claude Code the adapter speaks to; it's tested with the
 /// version its fixtures were recorded from (`tests/fixtures/`).
@@ -73,6 +73,10 @@ impl Adapter for ClaudeAdapter {
 
     fn used_folders(&self, home: &Path) -> Vec<(PathBuf, u64)> {
         used_folders(home)
+    }
+
+    fn edits(&self, name: &str, input: &str) -> Vec<FileEdit> {
+        edits(name, input)
     }
 
     fn project_config(&self, project: &Path, home: &Path) -> ar_agents::config::ProjectConfig {
@@ -832,6 +836,26 @@ fn tool_call(id: String, name: String, input: &Value) -> ToolCall {
     ToolCall { kind: kind(&name), summary: summary(&name, input), input: input.to_string(), id, name, label, server }
 }
 
+/// The changes Claude Code's `Edit`, `MultiEdit` and `Write` make.
+fn edits(name: &str, input: &str) -> Vec<FileEdit> {
+    let input: Value = serde_json::from_str(input).unwrap_or_default();
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let path = PathBuf::from(text(&input, "file_path"));
+    if path.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let change =
+        |value: &Value| FileEdit { path: path.clone(), old: text(value, "old_string"), new: text(value, "new_string") };
+    match name {
+        "Edit" => vec![change(&input)],
+        "MultiEdit" => {
+            input.get("edits").and_then(Value::as_array).map_or_default(|edits| edits.iter().map(change).collect())
+        }
+        "Write" => vec![FileEdit { path: path.clone(), old: String::new(), new: text(&input, "content") }],
+        _ => Vec::new(),
+    }
+}
+
 fn kind(name: &str) -> ToolKind {
     match name {
         "Read" | "WebFetch" => ToolKind::Read,
@@ -1194,6 +1218,22 @@ mod tests {
         assert_eq!(call.name, "mcp__agent-review__set_plan");
         let skill = tool_call("s".into(), "Skill".into(), &json!({"skill": "tidy"}));
         assert_eq!((skill.label.as_str(), skill.summary.as_str(), skill.server), ("Skill", "tidy", None));
+    }
+
+    #[test]
+    fn reads_the_changes_of_file_tools() {
+        let edit = |name: &str, input: Value| edits(name, &input.to_string());
+        let one = edit("Edit", json!({"file_path": "/p/a.rs", "old_string": "a", "new_string": "b"}));
+        assert_eq!(one, [FileEdit { path: "/p/a.rs".into(), old: "a".into(), new: "b".into() }]);
+        let many = edit(
+            "MultiEdit",
+            json!({"file_path": "/p/a.rs", "edits": [{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": ""}]}),
+        );
+        assert_eq!(many.len(), 2);
+        assert_eq!(many[1].new, "");
+        let written = edit("Write", json!({"file_path": "/p/n.md", "content": "# N\n"}));
+        assert_eq!((written[0].old.as_str(), written[0].new.as_str()), ("", "# N\n"));
+        assert_eq!(edit("Bash", json!({"command": "ls"})), []);
     }
 
     #[test]

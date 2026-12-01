@@ -4,6 +4,7 @@
 
 use super::items::activity_orb;
 use super::links::{self, linked_text};
+use super::tool_diff;
 use super::{ChatView, TOOL_RADIUS};
 use std::path::Path;
 
@@ -15,6 +16,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use serde_json::Value;
 
+use crate::agents;
 use crate::ui::beam::beam;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
@@ -53,12 +55,24 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     } else {
         icon(glyph, IconSize::Md).text_color(color).into_any_element()
     };
-    // The app's own calls say all there is in their row, unless they failed.
-    let body =
-        (described.is_none() || tool.status == ToolStatus::Failed).then(|| body(tool, index, cx, view)).flatten();
+    // A change to files shows as a diff.
+    let edits = view
+        .read(cx)
+        .agent_kind()
+        .and_then(agents::adapter)
+        .map_or_default(|adapter| adapter.edits(&tool.name, &tool.input));
+    let failed = tool.status == ToolStatus::Failed;
+    let body = if !edits.is_empty() && !failed {
+        Some(tool_diff::render_edits(&edits, cx).into_any_element())
+    } else if described.is_none() || failed {
+        // The app's own calls say all there is in their row, unless they failed.
+        body(tool, index, cx, view)
+    } else {
+        None
+    };
     let has_body = body.is_some();
-    // A failed call opens to its error.
-    let open = has_body && view.read(cx).is_open(index, tool.status == ToolStatus::Failed);
+    // A failed call opens to its error, a change to its diff.
+    let open = has_body && view.read(cx).is_open(index, failed || !edits.is_empty());
     let what = match described {
         Some(Described::Shown { title, file }) => h_flex()
             .gap_2()
@@ -97,6 +111,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
                 })
                 .child(mark)
                 .child(div().flex_1().min_w_0().child(what))
+                .when(!edits.is_empty(), |this| this.child(tool_diff::render_counts(&edits, cx)))
                 .when(has_body, |this| {
                     this.child(
                         icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm)

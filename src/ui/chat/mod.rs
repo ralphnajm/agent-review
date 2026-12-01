@@ -10,6 +10,7 @@ mod marks;
 mod mention;
 mod picker;
 mod tool;
+mod tool_diff;
 
 pub use items::activity_orb;
 use items::{render_activity, render_item};

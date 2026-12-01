@@ -103,6 +103,12 @@ pub trait Adapter: Send + Sync {
         false
     }
 
+    /// The changes to files a call of the tool `name` with `input` (JSON)
+    /// makes, when it's one of the agent's file-editing tools.
+    fn edits(&self, _name: &str, _input: &str) -> Vec<FileEdit> {
+        Vec::new()
+    }
+
     /// How `project` sets the agent up, from the agent's files: the user's
     /// in `home` and the project's. Reads files, so call it off the UI thread.
     fn project_config(&self, _project: &Path, _home: &Path) -> config::ProjectConfig {
@@ -415,6 +421,15 @@ pub struct Compaction {
     /// The context's size before and after, in tokens, when the agent says.
     pub tokens_before: Option<u64>,
     pub tokens_after: Option<u64>,
+}
+
+/// A change a tool call makes to a file: `old` text becomes `new`. A file
+/// written whole has no `old`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEdit {
+    pub path: PathBuf,
+    pub old: String,
+    pub new: String,
 }
 
 /// A call of one of the agent's tools.
