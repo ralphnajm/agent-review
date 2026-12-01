@@ -77,9 +77,13 @@ fn read_project(project: &Path, home: &Path, codex: &Path) -> ProjectConfig {
         (home.join(".agents/skills"), Source::User),
         (codex.join("skills"), Source::User),
         (project.join(".agents/skills"), Source::Project),
+        (project.join(".codex/skills"), Source::Project),
     ] {
         config.commands.extend(skills(&dir, source));
     }
+    // A skill found in two folders shows once.
+    let mut seen = HashSet::new();
+    config.commands.retain(|command| seen.insert((command.name.clone(), command.source)));
     // ProjectConfig has no instruction-file field. Check presence without opening the documents.
     tracing::debug!(
         user_instructions = has_instructions(codex),
@@ -565,6 +569,13 @@ mod tests {
                 SlashCommand {
                     name: "summarize".into(),
                     description: "Turns a worksheet into a short summary.".into(),
+                    argument_hint: None,
+                    skill: true,
+                    source: Source::Project
+                },
+                SlashCommand {
+                    name: "tidy".into(),
+                    description: "Tidies the worksheet.".into(),
                     argument_hint: None,
                     skill: true,
                     source: Source::Project

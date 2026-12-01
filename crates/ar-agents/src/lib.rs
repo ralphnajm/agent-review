@@ -411,7 +411,7 @@ pub struct McpServer {
 }
 
 /// Where a command, skill, subagent or MCP server comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     /// The agent's own.
