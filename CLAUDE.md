@@ -11,6 +11,24 @@ Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CL
 - Never show the app on the user's screen. Agents don't run `make dev`, `make hot`, `make run`, `cargo run`, the built binary or any watcher (`watchexec`, `cargo watch`) on the desktop's display: those are the user's own, started by the user (the make targets refuse in agent shells). To see the app, use `make screenshot` (or another headless display with `DISPLAY` and `WAYLAND_DISPLAY` pointed at it). Toolboxes pass `DISPLAY` and `WAYLAND_DISPLAY` in, so unset them for anything else that could open a window; `make test`, `lint` and `check` do. Stop only the processes you started, never every `agent-hub`.
 - If the build dependencies live in a toolbox, run commands through `toolbox run -c <toolbox> …`.
 
+## Fake agent scripts
+
+The `ar-agents` integration tests launch `ar-fake-agent` through the Claude adapter. Give each
+session a working directory with a `fake-agent.jsonl` file, one step per line. The test helper
+prepends the two Claude handshake checks. A `wait` checks the next stdin line against a JSON
+pattern, allowing extra object fields, and an `emit` writes its `line` to stdout. For example:
+
+```jsonl
+{"step":"wait","matching":{"type":"user","message":{"content":"hello"}}}
+{"step":"emit","line":{"type":"result","subtype":"success","is_error":false}}
+{"step":"wait_eof"}
+```
+
+Other steps are `sleep` with `ms`, `exit` with `code`, `crash` with a nonzero `code` and
+`stderr`, and `hang` with optional `child: true` for process-group checks. A `permission` step
+takes `request_id`, `tool`, `input`, and `allow` and checks the reply before continuing.
+`expect_resume` checks that the adapter passed `--resume` with the given `id`.
+
 ## Changelog and releases
 
 Describe every user-facing change in `CHANGELOG.md` under `## [Unreleased]` (`Added` / `Changed` / `Fixed` / `Removed`), written for users. Release with every change pushed to `main`: CI turns each new `Cargo.toml` version into a GitHub release, and a push without a version bump publishes nothing:

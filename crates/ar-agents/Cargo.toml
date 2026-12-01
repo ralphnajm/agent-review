@@ -16,7 +16,15 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+ar-claude = { path = "../ar-claude" }
 tempfile.workspace = true
+
+[[bin]]
+name = "ar-fake-agent"
+path = "tests/common/fake_agent.rs"
+test = false
+bench = false
+doc = false
 
 [lints]
 workspace = true

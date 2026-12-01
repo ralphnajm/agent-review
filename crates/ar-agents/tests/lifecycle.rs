@@ -1,0 +1,196 @@
+mod common;
+
+use ar_agents::delivery::{Delivery, Origin, Queued, Step};
+use ar_agents::policy::{AllowRule, ToolPolicy};
+use ar_agents::{Event, Session, ToolKind};
+use serde_json::{Value, json};
+
+use common::{FakeAgent, emit, finished, next, prompt, text, wait};
+
+const FINISHED: Event = Event::TurnFinished { error: None };
+const EXITED: Event = Event::Exited { error: None };
+
+#[test]
+fn streams_a_normal_turn_and_exits_cleanly() {
+    let agent = FakeAgent::new(&[
+        prompt("reply"),
+        emit(&json!({"type": "stream_event", "event": {
+            "type": "content_block_start", "content_block": {"type": "text", "text": ""}
+        }})),
+        text("one "),
+        json!({"step": "sleep", "ms": 1}),
+        text("two"),
+        finished(None),
+        json!({"step": "exit", "code": 0}),
+    ]);
+    let session = agent.start(None);
+    session.send("reply", &[]).unwrap();
+    assert_eq!(next(&session), Event::TextStarted);
+    assert_eq!(next(&session), Event::TextDelta("one ".into()));
+    assert_eq!(next(&session), Event::TextDelta("two".into()));
+    assert_eq!(next(&session), FINISHED);
+    assert_eq!(next(&session), EXITED);
+}
+
+#[test]
+fn stops_a_running_turn_and_accepts_another() {
+    let agent = FakeAgent::new(&[
+        prompt("begin"),
+        text("in progress"),
+        wait(&json!({"type": "control_request", "request_id": "interrupt", "request": {"subtype": "interrupt"}})),
+        finished(None),
+        prompt("next"),
+        text("still here"),
+        finished(None),
+    ]);
+    let session = agent.start(None);
+    session.send("begin", &[]).unwrap();
+    assert_eq!(next(&session), Event::TextDelta("in progress".into()));
+    session.interrupt().unwrap();
+    assert_eq!(next(&session), FINISHED);
+    session.send("next", &[]).unwrap();
+    assert_eq!(next(&session), Event::TextDelta("still here".into()));
+    assert_eq!(next(&session), FINISHED);
+}
+
+fn message(text: &str) -> Queued {
+    Queued { id: text.into(), text: text.into(), attachments: Vec::new(), images: Vec::new(), origin: Origin::User }
+}
+
+#[track_caller]
+fn send(session: &Session, steps: &[Step], expected: &str) {
+    assert_eq!(steps, [Step::Send(message(expected))]);
+    let [Step::Send(queued)] = steps else { unreachable!() };
+    session.send(&queued.text, &[]).unwrap();
+}
+
+#[track_caller]
+fn start(agent: &FakeAgent, steps: &[Step], resume: Option<String>, expected: &str) -> Session {
+    let [Step::Start, rest @ ..] = steps else { panic!("expected to start a session, got {steps:?}") };
+    let session = agent.start(resume);
+    send(&session, rest, expected);
+    session
+}
+
+#[test]
+fn reports_the_stderr_tail_after_a_crash_and_resumes_on_the_next_message() {
+    const ID: &str = "df30c50e-7de4-42c1-ac01-947957d471e3";
+    const DIAGNOSTIC: &str = "fake agent crashed mid-turn";
+    // Exited and stderr are read on different threads. Repeating the diagnostic
+    // through several pipe buffers ensures some of it is read before exit.
+    let stderr = format!("old diagnostic\n{}", format!("{DIAGNOSTIC}\n").repeat(16_384));
+    let agent = FakeAgent::new(&[
+        prompt("crash"),
+        emit(&json!({"type": "system", "subtype": "init", "session_id": ID, "model": "fake-model"})),
+        text("partial reply"),
+        json!({"step": "crash", "code": 17, "stderr": stderr}),
+    ]);
+    let mut delivery = Delivery::default();
+    let session = start(&agent, &delivery.deliver(message("crash")), None, "crash");
+    let Event::Started { id, .. } = next(&session) else { panic!("missing session ID") };
+    assert_eq!(id, ID);
+    assert!(matches!(next(&session), Event::Capabilities(_)));
+    let partial = next(&session);
+    assert_eq!(partial, Event::TextDelta("partial reply".into()));
+    assert_eq!(delivery.observe(&partial), []);
+    let exited = next(&session);
+    let Event::Exited { error: Some(tail) } = &exited else { panic!("expected crash, got {exited:?}") };
+    assert!(tail.contains(DIAGNOSTIC), "{tail}");
+    assert!(!tail.contains("old diagnostic") && tail.len() <= 4000);
+    assert_eq!(delivery.observe(&exited), []);
+    drop(session);
+
+    agent.write_script(&[
+        json!({"step": "expect_resume", "id": ID}),
+        prompt("continue"),
+        text("resumed"),
+        finished(None),
+    ]);
+    // Sending a new user message releases delivery after the crash.
+    assert_eq!(delivery.release(), []);
+    let session = start(&agent, &delivery.deliver(message("continue")), Some(id), "continue");
+    assert_eq!(next(&session), Event::TextDelta("resumed".into()));
+    assert_eq!(next(&session), FINISHED);
+    assert_eq!(delivery.observe(&FINISHED), []);
+}
+
+fn permission(id: &str, command: &str, allow: bool) -> Value {
+    json!({"step": "permission", "request_id": id, "tool": "Bash", "input": {"command": command}, "allow": allow})
+}
+
+#[test]
+fn forwards_a_permission_request_and_sends_the_users_answer() {
+    let agent = FakeAgent::new(&[prompt("ask"), permission("manual", "echo hi", true), finished(None)]);
+    let session = agent.start(None);
+    session.send("ask", &[]).unwrap();
+    let event = next(&session);
+    let Event::PermissionRequest(request) = event else { panic!("expected a permission request, got {event:?}") };
+    assert_eq!(request.id, "manual");
+    assert_eq!(request.kind, ToolKind::Run);
+    assert_eq!(request.summary, "echo hi");
+    session.answer(&request, true).unwrap();
+    assert_eq!(next(&session), FINISHED);
+}
+
+#[test]
+fn answers_an_always_allow_rule_without_asking_the_user() {
+    let agent = FakeAgent::new(&[
+        prompt("ask twice"),
+        permission("allow-by-rule", "echo hi", true),
+        permission("outside-rule", "ls", false),
+        finished(None),
+    ]);
+    let session = agent.start(None);
+    let policy = ToolPolicy::default();
+    session.follow_policy(policy.clone());
+    assert!(policy.add(AllowRule { tool: "Bash".into(), content: Some("echo hi *".into()) }));
+    session.send("ask twice", &[]).unwrap();
+    let event = next(&session);
+    let Event::PermissionRequest(request) = event else { panic!("expected a permission request, got {event:?}") };
+    assert_eq!(request.id, "outside-rule");
+    session.answer(&request, false).unwrap();
+    assert_eq!(next(&session), FINISHED);
+}
+
+#[test]
+fn delivers_queued_messages_after_success_and_holds_them_after_failure() {
+    let probe = wait(&json!({"type": "control_request", "request": {"subtype": "get_context_usage"}}));
+    let agent = FakeAgent::new(&[
+        prompt("first"),
+        text("first running"),
+        probe.clone(),
+        finished(None),
+        prompt("second"),
+        text("second running"),
+        probe.clone(),
+        finished(Some("Overloaded")),
+        probe,
+        prompt("third"),
+        text("third ran"),
+        finished(None),
+    ]);
+    let mut delivery = Delivery::default();
+    let session = start(&agent, &delivery.deliver(message("first")), None, "first");
+    assert_eq!(next(&session), Event::TextDelta("first running".into()));
+    assert_eq!(delivery.deliver(message("second")), []);
+    assert_eq!(delivery.pending().collect::<Vec<_>>(), [&message("second")]);
+    session.request_context_usage().unwrap();
+    let event = next(&session);
+    assert_eq!(event, FINISHED);
+    send(&session, &delivery.observe(&event), "second");
+
+    assert_eq!(next(&session), Event::TextDelta("second running".into()));
+    assert_eq!(delivery.deliver(message("third")), []);
+    session.request_context_usage().unwrap();
+    let event = next(&session);
+    assert_eq!(event, Event::TurnFinished { error: Some("Overloaded".into()) });
+    assert_eq!(delivery.observe(&event), []);
+    assert!(delivery.is_paused());
+    assert_eq!(delivery.pending().collect::<Vec<_>>(), [&message("third")]);
+    session.request_context_usage().unwrap();
+    send(&session, &delivery.release(), "third");
+    assert_eq!(next(&session), Event::TextDelta("third ran".into()));
+    assert_eq!(next(&session), FINISHED);
+    assert_eq!(delivery.observe(&FINISHED), []);
+    assert_eq!(delivery.pending().count(), 0);
+}
