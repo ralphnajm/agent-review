@@ -12,6 +12,10 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- Agents can ask you to review their work (`request_review`): a summary and what to look at (files at a line, links, notes, command output). The review shows as a card in its thread, which waits for you, and as a task for you in Tasks. Open it to go through its files in the file viewer, comment on any line, on a file or on the review, then **Approve** or **Request changes**; your answer, with each comment and its file and line, goes to the agent as its next message.
+- Mark a review's files reviewed as you go: the review shows how many you've reviewed, and reviewed files fold away with a Reviewed badge. A mark is for that version of the file, so it holds in later reviews (and other worktrees of the project) until the file changes; then the file offers its changes since you reviewed it.
+- An agent that addressed your requested changes asks again as a follow-up of the earlier review: it shows "Follow-up of" that review, which files changed since, their changes since then, and the comments you left that are still open.
+- The file viewer's File view shows the whole file with its changes highlighted in place, removed lines included.
 - Edit a task's title and purpose in its panel; filter tasks by priority and by who made them; start a task from a thread (the list button in its header), with the thread attached.
 - Reads and searches the agent does one after another fold into one row, such as "Read 3 files, searched 2 times"; click it to see the calls.
 - A thread working on a task shows it in its header (its status, id and title; a click opens the task) and its status in the sidebar.

@@ -14,6 +14,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 
 use crate::agents;
 use crate::clock::{now, now_millis};
+use crate::reviews::Reviews;
 use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
 use ar_agents::delivery::{Delivery, Origin, Queued, Step};
@@ -39,6 +40,7 @@ pub struct SharedContext {
     pub app_socket: Option<PathBuf>,
     pub store: ThreadStore,
     pub policies: PolicyStore,
+    pub reviews: Entity<Reviews>,
 }
 
 /// A thread to run: a new one, or one from an earlier run.
@@ -78,6 +80,8 @@ pub struct ThreadRunner {
     model_choice: Option<String>,
     effort_choice: Option<String>,
     pub catalog: Entity<Catalog>,
+    /// The reviews agents asked for, the thread's among them.
+    pub reviews: Entity<Reviews>,
     app_socket: Option<PathBuf>,
     store: ThreadStore,
     policies: PolicyStore,
@@ -91,6 +95,8 @@ pub struct ThreadRunner {
     stopping: bool,
     /// Whether the thread is marked done; a new message reopens it.
     done: bool,
+    /// Whether its agent asked for a review that isn't answered yet.
+    awaiting_review: bool,
     /// Whether the thread's first session starts in a new git worktree, which its agent makes.
     pub in_worktree: bool,
     /// The first item changed since the thread was last saved.
@@ -116,7 +122,7 @@ impl ThreadRunner {
         policy: ToolPolicy,
         cx: &mut Context<Self>,
     ) -> Self {
-        let SharedContext { agents, catalog, app_socket, store, policies } = app;
+        let SharedContext { agents, catalog, app_socket, store, policies, reviews } = app;
         let meta = thread.meta;
         let active =
             meta.as_ref().and_then(|meta| agents.iter().position(|agent| agent.kind == meta.agent)).unwrap_or_default();
@@ -135,6 +141,7 @@ impl ThreadRunner {
             model_choice: meta.as_ref().and_then(|meta| meta.model.clone()),
             effort_choice: meta.as_ref().and_then(|meta| meta.effort.clone()),
             catalog,
+            reviews,
             app_socket,
             store,
             policies,
@@ -143,6 +150,7 @@ impl ThreadRunner {
             folder,
             stopping: false,
             done: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Done),
+            awaiting_review: false,
             in_worktree: false,
             unsaved_from: None,
             session: None,
@@ -242,7 +250,17 @@ impl ThreadRunner {
         match self.transcript.items.last() {
             Some(Item::Error { .. }) => ThreadState::Failed,
             Some(Item::Tool(tool)) if tool.status == ToolStatus::Interrupted => ThreadState::Interrupted,
+            _ if self.awaiting_review => ThreadState::NeedsReview,
             _ => ThreadState::Idle,
+        }
+    }
+
+    /// Whether its agent waits for the answer to a review it asked for.
+    pub fn set_awaiting_review(&mut self, awaiting: bool, cx: &mut Context<Self>) {
+        if self.awaiting_review != awaiting {
+            self.awaiting_review = awaiting;
+            cx.emit(SaveThread);
+            cx.notify();
         }
     }
 
@@ -784,6 +802,14 @@ impl ThreadRunner {
             Item::Agent { text } if !text.trim().is_empty() => Some(text.clone()),
             _ => None,
         })
+    }
+
+    /// A test hook for screenshots: adds `item` to the conversation as if the agent made it.
+    #[cfg(debug_assertions)]
+    pub fn push_test_item(&mut self, item: Item, cx: &mut Context<Self>) {
+        self.transcript.items.push(item);
+        let changed = self.transcript.items.len() - 1;
+        self.changed(changed, cx);
     }
 
     /// Shows `error` in the thread, such as one the user's message ran into.

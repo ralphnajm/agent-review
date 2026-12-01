@@ -242,6 +242,7 @@ impl WorkspaceView {
         let marker = match state {
             ThreadState::Interrupted => Some(icon(IconName::CircleAlert, IconSize::Sm).text_color(theme.warning)),
             ThreadState::Failed => Some(icon(IconName::CircleX, IconSize::Sm).text_color(theme.danger)),
+            ThreadState::NeedsReview => Some(icon(IconName::Eye, IconSize::Sm).text_color(theme.primary)),
             _ => None,
         };
         let task_icon =

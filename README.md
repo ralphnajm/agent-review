@@ -47,6 +47,14 @@ stream in as it writes them, and every tool it uses shows in the conversation. W
 asks to run a tool that your Claude Code settings don't already allow, **Allow** or **Deny** it
 right there.
 
+When the agent asks you to review its work (its `request_review` tool), the review shows as a
+card in the thread and waits for you in Tasks. Open it to go through its files in the file
+viewer, each whole with its changes highlighted: comment on any line or on a file, mark each
+file reviewed as you go, then **Approve** or **Request changes**. Your answer, with every comment
+and its file and line, is the agent's next message. When it asks again after your changes, the
+new review shows what changed since the last one and the comments still open, and files you
+already reviewed, in the same version, stay marked.
+
 ### Themes
 
 Agent Hub opens in its own dark theme, and every color, font size and corner radius comes
@@ -106,7 +114,8 @@ crates/         GPUI-free libraries, each unit tested
   ar-claude/      the Claude Code adapter: claude -p over stream-json
   ar-repo/        git access, diffs, and a thread's workspace (folder, branch, changes, files)
   ar-tools/       the tools each agent session gets (agent-hub --mcp-tools), and their link to the app
-  ar-store/       settings, projects and threads on disk
+  ar-store/       settings, projects, threads and reviewed file versions on disk
+  ar-tasks/       tasks across threads: the model, status rules, permissions, sync, store
   ar-orbs/        the orbs' geometry, ported from thinking-orbs
 src/            the app
   agents.rs       which adapter drives each agent
@@ -115,7 +124,9 @@ src/            the app
     workspace.rs    the window: sidebar, open thread, and a session per thread
     sidebar.rs      the projects and their threads
     chat.rs         a thread: conversation, tool calls and their permission prompts, message box
-    files.rs        the file viewer: a workspace's changes, files, and a file's diff or contents
+    files.rs        the file viewer: a workspace's changes, files, a file's diff or whole contents,
+                    and a review's items, line comments and reviewed marks
+    review.rs       review requests: making them, the threads waiting for them, answering them
     setup.rs        first-run setup: the agents to use, then the projects
     assets.rs, beam.rs, orb.rs, sizes.rs, theme.rs
                     icons and logos, the beam and the orbs, the size scales, the themes

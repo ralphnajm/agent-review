@@ -11,6 +11,7 @@ mod icons;
 #[allow(dead_code)]
 mod orb;
 mod project_settings;
+mod review;
 mod setup;
 mod sidebar;
 mod sizes;

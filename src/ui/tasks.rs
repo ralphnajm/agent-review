@@ -32,6 +32,7 @@ impl WorkspaceView {
     pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, StoreError> {
         let applied = self.tasks.apply(role, op, now())?;
         let effects = sync::effects(self.tasks.tasks(), &applied);
+        self.tasks_changed(cx);
         self.run_effects(effects, cx);
         cx.notify();
         Ok(applied)
@@ -55,6 +56,7 @@ impl WorkspaceView {
                 Err(err) => tracing::warn!("Couldn't follow thread {} in its task: {err}", thread.id),
             }
         }
+        self.tasks_changed(cx);
         self.run_effects(effects, cx);
         cx.notify();
     }
@@ -203,15 +205,7 @@ impl WorkspaceView {
                 let task = self.tasks.tasks().get(id).ok_or(format!("There's no task {id}"))?;
                 Ok(task_tools::line(task))
             }
-            Call::Review(new) => {
-                let applied = self.apply_task(&role, Op::Create(new), cx).map_err(failed)?;
-                let id = applied.created.ok_or("The review wasn't made")?;
-                let attach = Op::Attach { id, thread: caller.clone(), executing: false };
-                self.apply_task(&Role::App, attach, cx).map_err(failed)?;
-                Ok(format!(
-                    "Review {id} is open for the operator. End your turn now: their answer comes as your next message."
-                ))
-            }
+            Call::Review(new) => self.request_review(&role, &caller, new, cx),
             Call::Start { id, thread, worktree } => {
                 let project = self.tasks.tasks().get(id).and_then(|task| task.project.clone());
                 let thread =

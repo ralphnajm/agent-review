@@ -16,6 +16,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::clock::now_millis;
+use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
 use crate::ui::board::{Board, Rail};
 use crate::ui::chat::ChatView;
@@ -34,6 +35,7 @@ use ar_agents::{
     AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
 };
 use ar_store::policy::PolicyStore;
+use ar_store::reviewed::ReviewedStore;
 use ar_store::settings::{self, Settings};
 use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_tasks::TaskStore;
@@ -76,6 +78,8 @@ pub struct WorkspaceView {
     pub(super) store: ThreadStore,
     /// Every task, for every project.
     pub(super) tasks: TaskStore,
+    /// The reviews among them, as the chats show them.
+    pub(super) reviews: Entity<Reviews>,
     settings: Settings,
     catalog: Entity<Catalog>,
     /// The threads at work or opened so far, by thread id.
@@ -116,11 +120,14 @@ impl WorkspaceView {
             workspace.add_project(project);
         }
         let catalog = cx.new(|_| Catalog::default());
+        let reviews = cx.new(|_| Reviews::new(ReviewedStore::new(settings::reviewed_dir())));
+        cx.subscribe(&reviews, |this: &mut Self, _, event: &ReviewEvent, cx| this.answer_review(event, cx)).detach();
         let mut this = Self {
             agents,
             workspace,
             store: ThreadStore::new(settings::threads_dir()),
             tasks: TaskStore::open(settings::tasks_dir()),
+            reviews,
             settings,
             catalog,
             runners: HashMap::new(),
@@ -135,6 +142,7 @@ impl WorkspaceView {
             project_settings: None,
             board: Board::default(),
         };
+        this.tasks_changed(cx);
         this.ask_models(cx);
         this.listen(cx);
         this.resume_waiting(cx);
@@ -147,6 +155,8 @@ impl WorkspaceView {
             }
             #[cfg(debug_assertions)]
             this.test_task(window, cx);
+            #[cfg(debug_assertions)]
+            this.test_review(window, cx);
         }
         this.save_settings();
         this
@@ -425,11 +435,14 @@ impl WorkspaceView {
             app_socket: self.app_socket.as_ref().map(|(path, _)| path.clone()),
             store: self.store.clone(),
             policies: self.policies.clone(),
+            reviews: self.reviews.clone(),
         };
         let policy = self.policy.entry(project.to_path_buf()).or_insert_with(|| self.policies.policy(project)).clone();
         let cwd = project.to_path_buf();
         let id = init.id.clone();
         let runner = cx.new(|cx| ThreadRunner::new(app, cwd, init, folder, policy, cx));
+        let awaiting = self.awaits_review(&runner, cx);
+        runner.update(cx, |runner, cx| runner.set_awaiting_review(awaiting, cx));
         let subscriptions = vec![
             cx.subscribe(&runner, |this, runner, _: &SaveThread, cx| this.save_thread(&runner, cx)),
             cx.subscribe(&runner, |this, runner, MoveWorkspace(folder): &MoveWorkspace, cx| {

@@ -14,6 +14,7 @@ mod mention;
 mod picker;
 mod prompt;
 mod queue;
+mod review_card;
 mod subagent;
 mod tool;
 mod tool_diff;
@@ -159,7 +160,8 @@ impl ChatView {
         if std::env::var_os("AR_TEST_PROMPT").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_prompts);
         }
-        let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cx));
+        let (project, reviews) = (cwd.clone(), runner.read(cx).reviews.clone());
+        let panel = cx.new(|cx| FilesPanel::new(folder.clone(), project, reviews, cx));
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
         let folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
@@ -224,6 +226,13 @@ impl ChatView {
     pub fn reveal(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         self.show_panel = true;
         self.panel.update(cx, |panel, cx| panel.reveal(path, line, cx));
+        cx.notify();
+    }
+
+    /// Opens review `id` in the file viewer, on its first item when `first_item`.
+    pub fn open_review(&mut self, id: ar_tasks::TaskId, first_item: bool, cx: &mut Context<Self>) {
+        self.show_panel = true;
+        self.panel.update(cx, |panel, cx| panel.open_review(id, first_item, cx));
         cx.notify();
     }
 

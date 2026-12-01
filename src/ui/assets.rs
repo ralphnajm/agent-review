@@ -24,9 +24,13 @@ gpui_kit_assets::icon_assets!(
         Archive,
         Brain,
         Circle,
+        CircleCheck,
         CircleDashed,
         CircleDot,
         Clock,
+        CornerDownRight,
+        ExternalLink,
+        Eye,
         FoldVertical,
         FolderPlus,
         FolderTree,
@@ -38,6 +42,8 @@ gpui_kit_assets::icon_assets!(
         ListChecks,
         ListPlus,
         MessageCircleQuestionMark,
+        MessageSquare,
+        MessageSquarePlus,
         MessagesSquare,
         OctagonPause,
         Paperclip,
@@ -48,6 +54,8 @@ gpui_kit_assets::icon_assets!(
         SquareKanban,
         SquarePen,
         SquareSlash,
+        Terminal,
+        TextQuote,
         X
     ]
 );

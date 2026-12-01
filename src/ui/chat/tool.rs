@@ -5,7 +5,7 @@
 use super::items::activity_orb;
 use super::links::{self, linked_text};
 use super::{ChatView, TOOL_RADIUS};
-use super::{prompt, subagent, tool_diff};
+use super::{prompt, review_card, subagent, tool_diff};
 use std::path::Path;
 
 use gpui::{
@@ -17,6 +17,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use serde_json::Value;
 
 use crate::agents;
+use crate::reviews::review_id;
 use crate::ui::beam::beam;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
@@ -42,6 +43,13 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         (tool.server.as_deref() == Some(mcp::SERVER_NAME)).then(|| mcp::describe(tool.label(), &tool.input)).flatten();
     if described == Some(Described::Hidden) && !asking {
         return div().into_any_element();
+    }
+    // A review the agent asked for shows as the review's card.
+    if described == Some(Described::Review)
+        && tool.status == ToolStatus::Done
+        && let Some(id) = tool.output.as_deref().and_then(review_id)
+    {
+        return review_card::render(id, index, cx, view);
     }
     let (glyph, status, color) = match &tool.status {
         ToolStatus::Asking(_) if prompt.is_some() => (IconName::MessageCircleQuestionMark, "Asks you", theme.warning),
