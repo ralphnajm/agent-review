@@ -18,7 +18,7 @@ use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
 use ar_agents::delivery::{Delivery, Origin, Queued, Step};
 use ar_agents::policy::ToolPolicy;
-use ar_agents::transcript::{Activity, Item, ToolStatus, Transcript};
+use ar_agents::transcript::{Activity, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::{
     AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PlanStep, PromptAnswer, Session, StartOptions,
 };
@@ -100,6 +100,8 @@ pub struct ThreadRunner {
     delivery: Delivery,
     /// The user's last message sent in this run of the app, with its files, to retry it.
     last_sent: Option<Queued>,
+    /// Where the next session resumes the conversation up to, after messages were taken back.
+    resume_at: Option<String>,
     events_task: Option<Task<()>>,
     /// Whether the worktree of a done thread can be removed, once checked.
     worktree_removal: Option<Removal>,
@@ -120,6 +122,7 @@ impl ThreadRunner {
             meta.as_ref().and_then(|meta| agents.iter().position(|agent| agent.kind == meta.agent)).unwrap_or_default();
         let mut transcript = Transcript::restore(thread.items);
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
+        transcript.checkpoint = meta.as_ref().and_then(|meta| meta.checkpoint.clone());
         transcript.plan = meta.as_ref().map_or_default(|meta| meta.plan.clone());
         // Messages still waiting from before the app stopped go on now.
         let pending = store.queue(&cwd, &thread.id);
@@ -146,6 +149,7 @@ impl ThreadRunner {
             transcript,
             delivery: Delivery::restore(pending),
             last_sent: None,
+            resume_at: None,
             events_task: None,
             worktree_removal: None,
         };
@@ -223,6 +227,7 @@ impl ThreadRunner {
             branch: self.folder.read(cx).info.branch.clone(),
             state: self.state(),
             plan: self.transcript.plan.clone(),
+            checkpoint: self.transcript.checkpoint.clone(),
         })
     }
 
@@ -530,6 +535,46 @@ impl ThreadRunner {
         })
     }
 
+    /// Takes back the user's message at `index` and everything after it, in
+    /// the thread and in the agent's conversation, which the next message
+    /// resumes from just before it. Ends the session (stopping a turn that
+    /// runs) and returns the message, to edit; `None`, changing nothing, when
+    /// the agent's conversation can't be taken back to it.
+    pub fn rewind(&mut self, index: usize, cx: &mut Context<Self>) -> Option<Queued> {
+        let message = match self.transcript.items.get(index) {
+            Some(Item::User { text, images, rewind: Some(_), .. }) => {
+                let sent = self.last_sent.as_ref().filter(|sent| &sent.text == text);
+                sent.cloned().unwrap_or_else(|| Queued {
+                    id: String::new(),
+                    text: text.clone(),
+                    attachments: Vec::new(),
+                    images: images.clone(),
+                    origin: Origin::User,
+                })
+            }
+            _ => return None,
+        };
+        // The agent picks the conversation up again from the rewind point, in a new process.
+        self.session = None;
+        self.events_task = None;
+        self.stopping = false;
+        self.delivery.ended();
+        let rewind = self.transcript.rewind(index)?;
+        self.resume_at = match rewind {
+            Rewind::After(id) => Some(id),
+            Rewind::Start => None,
+        };
+        self.unsaved_from = None;
+        let meta = self.meta(cx);
+        if let Err(err) = self.store.rewrite(&self.cwd, &self.id, meta.as_ref(), &self.transcript.items) {
+            tracing::error!("Could not save the thread: {err}");
+        }
+        cx.emit(ItemsChanged(index));
+        cx.emit(SaveThread);
+        cx.notify();
+        Some(message)
+    }
+
     /// Sends the user's last message again, after its turn failed or was
     /// stopped; what waits goes after it.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
@@ -643,6 +688,7 @@ impl ThreadRunner {
             extra_dirs: vec![scratch],
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),
+            resume_at: self.resume_at.take(),
         };
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));

@@ -141,6 +141,9 @@ pub enum Delta {
 pub struct Turn {
     pub parent_tool_use_id: Option<String>,
     pub message: TurnMessage,
+    /// The message's id in the session, which `--resume-session-at` takes.
+    #[serde(default)]
+    pub uuid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

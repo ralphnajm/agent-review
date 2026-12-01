@@ -367,6 +367,9 @@ pub enum Event {
     /// Something a subagent did (its text, tool calls and results), under the
     /// tool call that started it.
     Subagent { tool_call_id: String, event: Box<Event> },
+    /// The agent wrote a message the conversation can later be rewound to,
+    /// dropping what came after it; `id` names it ([`StartOptions::resume_at`]).
+    Checkpoint { id: String },
 }
 
 /// What a session offers the user and the agent.
@@ -588,6 +591,9 @@ pub struct StartOptions {
     /// agent makes (where its adapter [`Adapter::worktrees`]). A resumed
     /// session goes back to its own worktree by itself.
     pub worktree: Option<String>,
+    /// With `resume`: continue the conversation only up to the agent's
+    /// message `resume_at` (an [`Event::Checkpoint`]), dropping what followed.
+    pub resume_at: Option<String>,
 }
 
 /// A conversation with an agent running in `cwd`. Ends the agent's process when dropped.

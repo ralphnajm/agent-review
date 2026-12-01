@@ -16,6 +16,10 @@ pub enum Item {
         /// The images that went with it, as files kept with the thread.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<PathBuf>,
+        /// Where the agent's conversation goes back to, to take this message
+        /// back; `None` when that isn't known, as in older threads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rewind: Option<Rewind>,
     },
     Agent {
         text: String,
@@ -47,6 +51,16 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens_after: Option<u64>,
     },
+}
+
+/// Where an agent's conversation goes back to, to take a message back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rewind {
+    /// Its beginning: the message was the first.
+    Start,
+    /// Just after the agent's message with this id.
+    After(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +169,8 @@ pub struct Transcript {
     /// Whether the agent is working on a turn.
     pub busy: bool,
     pub session_id: Option<String>,
+    /// The agent's last message the conversation can be rewound to.
+    pub checkpoint: Option<String>,
     /// The model in use, as the agent names it.
     pub model: Option<String>,
     /// The effort level in use, if the agent says.
@@ -199,8 +215,33 @@ impl Transcript {
         }
     }
 
+    /// Takes back the user's message at `index` and what followed it;
+    /// returns where the agent's conversation goes back to, or `None` (and
+    /// changes nothing) when that isn't known.
+    pub fn rewind(&mut self, index: usize) -> Option<Rewind> {
+        let Some(Item::User { rewind: Some(rewind), .. }) = self.items.get(index) else { return None };
+        let rewind = rewind.clone();
+        self.items.truncate(index);
+        self.busy = false;
+        match &rewind {
+            Rewind::After(id) => self.checkpoint = Some(id.clone()),
+            Rewind::Start => {
+                self.checkpoint = None;
+                self.session_id = None;
+            }
+        }
+        Some(rewind)
+    }
+
     pub fn push_user(&mut self, text: String, attachments: Vec<String>, images: Vec<PathBuf>) {
-        self.items.push(Item::User { text, attachments, images });
+        let replied = self.items.iter().any(|item| !matches!(item, Item::User { .. }));
+        let rewind = match &self.checkpoint {
+            Some(id) => Some(Rewind::After(id.clone())),
+            // Nothing from the agent yet: taking the message back starts over.
+            None if !replied && self.session_id.is_none() => Some(Rewind::Start),
+            None => None,
+        };
+        self.items.push(Item::User { text, attachments, images, rewind });
         self.busy = true;
     }
 
@@ -371,6 +412,10 @@ impl Transcript {
             Event::Subagent { tool_call_id, event } => self.subagent_event(&tool_call_id, *event),
             Event::Plan(plan) => {
                 self.plan = plan;
+                None
+            }
+            Event::Checkpoint { id } => {
+                self.checkpoint = Some(id);
                 None
             }
             Event::Exited { error } => {
@@ -712,6 +757,28 @@ mod tests {
     }
 
     #[test]
+    fn takes_a_message_back_to_the_agents_reply_before_it() {
+        let mut chat = Transcript::default();
+        chat.push_user("first".into(), Vec::new(), Vec::new());
+        chat.apply(Event::Started { id: "s1".into(), model: None, folder: None });
+        chat.apply(Event::TextStarted);
+        chat.apply(Event::TextDelta("OK".into()));
+        chat.apply(Event::Checkpoint { id: "a1".into() });
+        chat.apply(Event::TurnFinished { error: None });
+        chat.push_user("second".into(), Vec::new(), Vec::new());
+        chat.apply(Event::Checkpoint { id: "a2".into() });
+        assert_eq!(chat.rewind(2), Some(Rewind::After("a1".into())));
+        assert_eq!(chat.items.len(), 2);
+        assert_eq!(chat.checkpoint.as_deref(), Some("a1"));
+        // The first message goes back to the start, without a session.
+        assert_eq!(chat.rewind(0), Some(Rewind::Start));
+        assert!(chat.items.is_empty() && chat.session_id.is_none() && chat.checkpoint.is_none());
+        // Not to a message that isn't the user's.
+        let mut chat = Transcript::restore(vec![Item::Agent { text: "hi".into() }]);
+        assert_eq!(chat.rewind(0), None);
+    }
+
+    #[test]
     fn streams_text_into_one_reply_per_block() {
         let mut chat = Transcript::default();
         chat.push_user("hi".into(), Vec::new(), Vec::new());
@@ -726,7 +793,12 @@ mod tests {
         assert_eq!(
             chat.items,
             [
-                Item::User { text: "hi".into(), attachments: Vec::new(), images: Vec::new() },
+                Item::User {
+                    text: "hi".into(),
+                    attachments: Vec::new(),
+                    images: Vec::new(),
+                    rewind: Some(Rewind::Start)
+                },
                 Item::Agent { text: "Hello".into() },
                 Item::Agent { text: "Again".into() }
             ]

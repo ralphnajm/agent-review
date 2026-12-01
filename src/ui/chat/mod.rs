@@ -334,6 +334,11 @@ impl ChatView {
             let known = scroller.item_count();
             if known < count {
                 scroller.append(count - known, cx);
+            } else if known > count {
+                // Items were taken back.
+                scroller.reset(count, cx);
+                scroller.scroll_to_end(cx);
+                return;
             }
             scroller.remeasure_items(first.min(known)..known.min(count), cx);
         });

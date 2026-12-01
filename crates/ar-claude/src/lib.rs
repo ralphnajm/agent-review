@@ -208,6 +208,11 @@ impl Protocol for Claude {
                 args.extend([OsString::from(flag), OsString::from(value)]);
             }
         }
+        // Not in `claude --help`: the Agent SDK's resumeSessionAt, which keeps the
+        // conversation up to that message of the agent's and drops what followed.
+        if let (Some(_), Some(at)) = (&options.resume, &options.resume_at) {
+            args.extend([OsString::from("--resume-session-at"), OsString::from(at)]);
+        }
         for dir in &options.extra_dirs {
             args.extend([OsString::from("--add-dir"), dir.clone().into_os_string()]);
         }
@@ -347,6 +352,12 @@ impl Protocol for Claude {
                         }
                         _ => {}
                     }
+                }
+                // The conversation can go back to just after the session's own messages.
+                if parent.is_none()
+                    && let Some(id) = turn.uuid
+                {
+                    events.push(Event::Checkpoint { id });
                 }
                 decoded.events.extend(under(parent, events));
             }
@@ -1124,9 +1135,11 @@ mod tests {
             system_prompt: Some("You're in Agent Hub.".into()),
             extra_dirs: vec![PathBuf::from("/scratch/t1")],
             worktree: None,
+            resume_at: Some("m1".into()),
         });
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
+        assert!(args.windows(2).any(|pair| pair == ["--resume-session-at", "m1"]));
         assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]));
         assert!(!args.contains(&"--effort"));
         let config: Value =
@@ -1248,6 +1261,19 @@ mod tests {
         let decoded = Claude::default().decode(&line.to_string());
         let [Event::PermissionRequest(request)] = decoded.events.as_slice() else { panic!("{decoded:?}") };
         request.clone()
+    }
+
+    #[test]
+    fn the_sessions_own_messages_are_checkpoints() {
+        let line = |parent: Option<&str>| {
+            json!({"type": "assistant", "uuid": "a1", "parent_tool_use_id": parent,
+                   "message": {"content": [{"type": "text", "text": "OK"}]}})
+            .to_string()
+        };
+        let own = Claude::default().decode(&line(None));
+        assert!(own.events.contains(&Event::Checkpoint { id: "a1".into() }), "{own:?}");
+        let subagents = Claude::default().decode(&line(Some("toolu_1")));
+        assert!(!subagents.events.iter().any(|event| matches!(event, Event::Checkpoint { .. })));
     }
 
     #[test]

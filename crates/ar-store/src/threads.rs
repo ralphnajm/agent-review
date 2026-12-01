@@ -44,6 +44,9 @@ pub struct ThreadMeta {
     /// The agent's plan for its work, as last set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanStep>,
+    /// The agent's last message the conversation can be rewound to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
 }
 
 /// Where a thread stands.
@@ -339,6 +342,12 @@ impl ThreadStore {
         durable::append_lines(&log, &lines)
     }
 
+    /// Writes the thread's whole conversation again, such as after its end
+    /// was taken back.
+    pub fn rewrite(&self, project: &Path, id: &str, meta: Option<&ThreadMeta>, items: &[Item]) -> std::io::Result<()> {
+        write_log(&self.log_file(project, id), meta, items)
+    }
+
     /// The messages waiting to reach the thread's agent, saved by
     /// [`Self::save_queue`]; none when there's no file or it can't be read.
     pub fn queue(&self, project: &Path, id: &str) -> Vec<Queued> {
@@ -495,6 +504,7 @@ mod tests {
             branch: None,
             state: ThreadState::Idle,
             plan: Vec::new(),
+            checkpoint: None,
         }
     }
 
@@ -556,7 +566,7 @@ mod tests {
 
     fn items() -> Vec<Item> {
         vec![
-            Item::User { text: "hi".into(), attachments: vec!["a.png".into()], images: vec![] },
+            Item::User { text: "hi".into(), attachments: vec!["a.png".into()], images: vec![], rewind: None },
             Item::Agent { text: "Hello".into() },
             Item::Tool(Box::new(Tool {
                 id: "x".into(),
@@ -635,7 +645,10 @@ mod tests {
         let old_items = serde_json::json!({"items": [{"type": "user", "text": "hi", "attachments": []}]});
         std::fs::write(folder.join("t0.json"), old_items.to_string()).unwrap();
         assert_eq!(store.list(project), std::slice::from_ref(&old));
-        assert_eq!(store.items(project, "t0"), [Item::User { text: "hi".into(), attachments: vec![], images: vec![] }]);
+        assert_eq!(
+            store.items(project, "t0"),
+            [Item::User { text: "hi".into(), attachments: vec![], images: vec![], rewind: None }]
+        );
         assert!(!folder.join("t0.json").exists() && folder.join("t0.jsonl").exists());
 
         // The index is lost: the logs have the records.

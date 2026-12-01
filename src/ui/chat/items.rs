@@ -97,15 +97,25 @@ fn hover_edit(
 
 impl ChatView {
     /// Puts the user's last message back in the message box to edit and send
-    /// again, stopping the turn it started if it still runs.
+    /// again, taking it and what followed back from the thread and the
+    /// agent's conversation; for a message the agent's conversation can't go
+    /// back before, it only stops the turn it started if that still runs.
     fn edit_last(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if !self.box_is_empty(cx) {
             return;
         }
-        let Some(message) = self.thread(cx).last_message() else { return };
-        if self.transcript(cx).busy {
-            self.runner.update(cx, ThreadRunner::stop);
-        }
+        let items = &self.transcript(cx).items;
+        let Some(index) = items.iter().rposition(|item| matches!(item, Item::User { .. })) else { return };
+        // Taken back from the agent's conversation too, when it can go back to before it.
+        let message = if let Some(message) = self.runner.update(cx, |runner, cx| runner.rewind(index, cx)) {
+            message
+        } else {
+            let Some(message) = self.thread(cx).last_message() else { return };
+            if self.transcript(cx).busy {
+                self.runner.update(cx, ThreadRunner::stop);
+            }
+            message
+        };
         self.restore_message(message, window, cx);
     }
 
@@ -155,7 +165,7 @@ pub(super) fn render_item(
     // The conversation reads at the size of the message box.
     let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().py_1p5().text(Text::Base, cx);
     match item {
-        Item::User { text, attachments, images } => row
+        Item::User { text, attachments, images, .. } => row
             .child(
                 v_flex()
                     .items_end()

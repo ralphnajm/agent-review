@@ -16,7 +16,7 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
     }
     for item in items {
         match item {
-            Item::User { text, attachments, images } => {
+            Item::User { text, attachments, images, .. } => {
                 out.push_str("\n## The user\n\n");
                 out.push_str(text.trim());
                 out.push('\n');
@@ -82,9 +82,15 @@ mod tests {
             branch: Some("fix-login".into()),
             state: ThreadState::Idle,
             plan: Vec::new(),
+            checkpoint: None,
         };
         let items = vec![
-            Item::User { text: "Fix the login ".into(), attachments: vec!["shot.png".into()], images: vec![] },
+            Item::User {
+                text: "Fix the login ".into(),
+                attachments: vec!["shot.png".into()],
+                images: vec![],
+                rewind: None,
+            },
             Item::Agent { text: "Done.".into() },
             Item::Notice { text: "Stopped".into() },
         ];
