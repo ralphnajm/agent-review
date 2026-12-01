@@ -254,6 +254,9 @@ impl ChatView {
                     .capture_action(cx.listener(Self::mention_enter))
                     .capture_action(cx.listener(Self::mention_tab))
                     .capture_action(cx.listener(Self::mention_escape))
+                    .capture_action(cx.listener(Self::history_up))
+                    .capture_action(cx.listener(Self::history_down))
+                    .capture_action(cx.listener(Self::escape_stops))
                     .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                         this.attach_paths(paths.paths().to_vec(), cx);

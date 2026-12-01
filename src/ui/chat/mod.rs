@@ -5,6 +5,7 @@
 mod composer;
 mod export;
 mod header;
+mod history;
 mod items;
 mod links;
 mod marks;
@@ -78,6 +79,9 @@ pub struct ChatView {
     mention: Option<mention::Mention>,
     /// Where the `@` is of a reference whose picker the user closed.
     mention_dismissed: Option<usize>,
+    /// Which of the user's earlier messages the box shows, while stepping
+    /// through them with Up and Down.
+    history_at: Option<usize>,
     /// The items the user opened or closed, against how they start (see
     /// [`ChatView::is_open`]), such as a tool call's card.
     toggled: std::collections::HashSet<usize>,
@@ -163,6 +167,7 @@ impl ChatView {
             input,
             mention: None,
             mention_dismissed: None,
+            history_at: None,
             toggled: std::collections::HashSet::new(),
             full_output: std::collections::HashSet::new(),
             copied: None,

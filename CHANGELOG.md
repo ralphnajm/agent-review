@@ -14,6 +14,7 @@ same on Linux, macOS and Windows.
 ### Added
 - A thread marked done that worked in a worktree of its own offers to remove it (the folder with an ×, in its header) once nothing in it would be lost: its changes committed, and merged into the main branch or pushed. Its branch stays, and the thread goes back to the project's folder.
 - When the agent asks to run a tool, **Always allow** (when the agent suggests a rule, such as the command's prefix) allows it and, from then on, what the rule covers in that project, in every thread, without asking again.
+- Keyboard shortcuts: Ctrl+L (⌘L) to the message box, Up and Down through your earlier messages, Ctrl+Tab and Ctrl+Shift+Tab between threads, Ctrl+1–9 (⌘1–9) to a thread, Escape to stop the agent, and Ctrl+/ (⌘/) to see them all.
 - Manage a project's MCP servers in its settings: turn each on or off for new sessions, add one (a command or a URL, for you here, the whole project, or every project), and sign in to one that needs it. Changes go where Claude Code reads them.
 - Project settings (the gear on a project): its MCP servers with where they're set and how they're doing, commands and skills, subagents, hooks, permission rules, permission mode, environment variables and model, as the agent's own files set them.
 - A subagent's work shows in the call that started it: its name, what it's doing while it works, how many tools it used, and when opened each of its calls and its answer.

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
     Render, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -17,21 +17,24 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use crate::agents;
 use crate::clock::now_millis;
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
-use crate::ui::NewThread;
 use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sidebar;
-use crate::ui::sizes::IconSize;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::title_bar::{self, TitleBar};
+use crate::ui::{
+    FocusComposer, NewThread, NextThread, OpenThread1, OpenThread2, OpenThread3, OpenThread4, OpenThread5, OpenThread6,
+    OpenThread7, OpenThread8, OpenThread9, PreviousThread, SHORTCUTS, ShowShortcuts, StopTurn,
+};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::{
     AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
 };
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
-use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
+use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_tasks::TaskStore;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
@@ -289,6 +292,51 @@ impl WorkspaceView {
         self.open.insert(project.to_path_buf(), id);
         self.save_settings();
         cx.notify();
+    }
+
+    /// The open project's threads, as the sidebar lists them (done ones last, if shown).
+    fn thread_order(&self, cx: &App) -> Vec<String> {
+        let Some(project) = self.workspace.active() else { return Vec::new() };
+        let state =
+            |thread: &ThreadMeta| self.runners.get(&thread.id).map_or(thread.state, |runner| runner.read(cx).state());
+        let threads = self.workspace.threads(project);
+        let mut order: Vec<String> = threads
+            .iter()
+            .filter(|thread| state(thread) != ThreadState::Done)
+            .map(|thread| thread.id.clone())
+            .collect();
+        if self.archive_open.contains(project) {
+            order.extend(
+                threads.iter().filter(|thread| state(thread) == ThreadState::Done).map(|thread| thread.id.clone()),
+            );
+        }
+        order
+    }
+
+    /// Opens the thread `step` places after the open one (before, when negative).
+    fn step_thread(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.thread_order(cx);
+        let Some(project) = self.workspace.active().map(Path::to_path_buf) else { return };
+        if order.is_empty() {
+            return;
+        }
+        let current = self.open.get(&project).and_then(|open| order.iter().position(|id| id == open));
+        let len = order.len().cast_signed();
+        let next = match current {
+            Some(at) => (at.cast_signed() + step).rem_euclid(len),
+            None if step > 0 => 0,
+            None => len - 1,
+        };
+        let id = order[next.cast_unsigned()].clone();
+        self.open_thread(&project, &id, window, cx);
+    }
+
+    /// Opens the open project's thread at `index`, as the sidebar lists them.
+    fn open_nth_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.workspace.active().map(Path::to_path_buf) else { return };
+        if let Some(id) = self.thread_order(cx).get(index).cloned() {
+            self.open_thread(&project, &id, window, cx);
+        }
     }
 
     /// Starts a new thread in the open project, if there is one.
@@ -570,11 +618,56 @@ impl Render for WorkspaceView {
         v_flex()
             .size_full()
             .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_thread_here(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
+                if let Some(chat) = this.active_chat().cloned() {
+                    chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StopTurn, _, cx| {
+                if let Some(chat) = this.active_chat().cloned() {
+                    chat.update(cx, ChatView::stop_turn);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextThread, window, cx| this.step_thread(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousThread, window, cx| this.step_thread(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread1, window, cx| this.open_nth_thread(0, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread2, window, cx| this.open_nth_thread(1, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread3, window, cx| this.open_nth_thread(2, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread4, window, cx| this.open_nth_thread(3, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread5, window, cx| this.open_nth_thread(4, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread6, window, cx| this.open_nth_thread(5, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread7, window, cx| this.open_nth_thread(6, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread8, window, cx| this.open_nth_thread(7, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenThread9, window, cx| this.open_nth_thread(8, window, cx)))
+            .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title_bar)
             .child(h_flex().flex_1().min_h_0().child(self.render_sidebar(cx)).child(main))
     }
+}
+
+/// The shortcuts dialog.
+fn show_shortcuts(window: &mut Window, cx: &mut App) {
+    use gpui_component::WindowExt as _;
+    use gpui_component::kbd::Kbd;
+    window.open_dialog(cx, |dialog, _, cx| {
+        let theme = cx.theme();
+        dialog.title("Shortcuts").width(px(420.)).overlay_closable(true).child(
+            v_flex().gap_1().text(Text::Sm, cx).children(SHORTCUTS.iter().map(|(what, keys)| {
+                h_flex().py_1().justify_between().child(div().text_color(theme.foreground).child(*what)).child(
+                    match gpui::Keystroke::parse(keys) {
+                        // "First to ninth thread" stands for all nine.
+                        Ok(stroke) if keys.ends_with("-1") => {
+                            Kbd::label(format!("{}–9", Kbd::format(&stroke))).into_any_element()
+                        }
+                        Ok(stroke) => Kbd::new(stroke).into_any_element(),
+                        Err(_) => Kbd::label(*keys).into_any_element(),
+                    },
+                )
+            })),
+        )
+    });
 }
 
 #[cfg(test)]

@@ -39,9 +39,74 @@ actions!(
         /// Shows the window full screen, or back.
         ToggleFullScreen,
         /// Starts a new thread in the open project.
-        NewThread
+        NewThread,
+        /// Puts the cursor in the message box.
+        FocusComposer,
+        /// Opens the next thread of the project, as the sidebar lists them.
+        NextThread,
+        /// Opens the thread before.
+        PreviousThread,
+        /// Opens the project's first to ninth thread.
+        OpenThread1,
+        OpenThread2,
+        OpenThread3,
+        OpenThread4,
+        OpenThread5,
+        OpenThread6,
+        OpenThread7,
+        OpenThread8,
+        OpenThread9,
+        /// Stops the turn the agent is working on.
+        StopTurn,
+        /// Shows the keyboard shortcuts.
+        ShowShortcuts
     ]
 );
+
+/// `key` with the platform's command modifier: ⌘ on macOS, Ctrl elsewhere.
+/// (gpui's `secondary-` needs the system at run time, which `KeyBinding::new` doesn't take.)
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
+
+/// The app's shortcuts, as the shortcuts dialog lists them: what each does, and its keys.
+pub const SHORTCUTS: [(&str, &str); 9] = [
+    ("New thread", secondary!("n")),
+    ("Focus the message box", secondary!("l")),
+    ("Earlier messages", "up"),
+    ("Next thread", "ctrl-tab"),
+    ("Previous thread", "ctrl-shift-tab"),
+    ("First to ninth thread", secondary!("1")),
+    ("Stop the agent", "escape"),
+    ("Full screen", "f11"),
+    ("Shortcuts", secondary!("/")),
+];
+
+/// The app's key bindings.
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("f11", ToggleFullScreen, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new(secondary!("n"), NewThread, None),
+        KeyBinding::new(secondary!("l"), FocusComposer, None),
+        KeyBinding::new("ctrl-tab", NextThread, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousThread, None),
+        KeyBinding::new(secondary!("1"), OpenThread1, None),
+        KeyBinding::new(secondary!("2"), OpenThread2, None),
+        KeyBinding::new(secondary!("3"), OpenThread3, None),
+        KeyBinding::new(secondary!("4"), OpenThread4, None),
+        KeyBinding::new(secondary!("5"), OpenThread5, None),
+        KeyBinding::new(secondary!("6"), OpenThread6, None),
+        KeyBinding::new(secondary!("7"), OpenThread7, None),
+        KeyBinding::new(secondary!("8"), OpenThread8, None),
+        KeyBinding::new(secondary!("9"), OpenThread9, None),
+        KeyBinding::new("escape", StopTurn, None),
+        KeyBinding::new(secondary!("/"), ShowShortcuts, None),
+    ]
+}
 
 /// `project` is the folder the app was opened on, if any.
 pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
@@ -61,15 +126,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
             async {}
         })
         .detach();
-        cx.bind_keys([
-            KeyBinding::new("f11", ToggleFullScreen, None),
-            #[cfg(target_os = "macos")]
-            KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-            #[cfg(not(target_os = "macos"))]
-            KeyBinding::new("ctrl-n", NewThread, None),
-            #[cfg(target_os = "macos")]
-            KeyBinding::new("cmd-n", NewThread, None),
-        ]);
+        cx.bind_keys(key_bindings());
         cx.on_action(|_: &ToggleFullScreen, cx| {
             if let Some(window) = cx.active_window() {
                 let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
@@ -235,4 +292,16 @@ fn sources() -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+#[cfg(test)]
+mod tests {
+    /// A key binding the platform can't read stops the app at start.
+    #[test]
+    fn every_key_binding_and_shortcut_reads() {
+        assert!(super::key_bindings().len() >= super::SHORTCUTS.len());
+        for (what, keys) in super::SHORTCUTS {
+            assert!(gpui::Keystroke::parse(keys).is_ok(), "{what}: {keys}");
+        }
+    }
 }
