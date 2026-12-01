@@ -552,14 +552,17 @@ mod tests {
         vec![
             Item::User { text: "hi".into(), attachments: vec!["a.png".into()] },
             Item::Agent { text: "Hello".into() },
-            Item::Tool(Tool {
+            Item::Tool(Box::new(Tool {
                 id: "x".into(),
                 name: "Bash".into(),
                 kind: ar_agents::ToolKind::Run,
                 summary: "ls".into(),
                 status: ToolStatus::Running,
                 output: None,
-            }),
+                label: String::new(),
+                server: None,
+                input: r#"{"command":"ls"}"#.into(),
+            })),
         ]
     }
 

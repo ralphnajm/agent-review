@@ -70,7 +70,7 @@ fn a_reply_streams_its_text_and_reports_the_session() {
 fn a_tool_asks_runs_and_returns() {
     let (events, _) = decode("tool");
     let call = events.iter().find_map(|e| match e {
-        Event::ToolCall { id, name, kind, summary } if name == "Bash" => Some((id.clone(), *kind, summary.clone())),
+        Event::ToolCall(call) if call.name == "Bash" => Some((call.id.clone(), call.kind, call.summary.clone())),
         _ => None,
     });
     let (id, kind, summary) = call.expect("a Bash call");
@@ -151,7 +151,7 @@ fn a_subagents_work_is_under_its_call() {
     let call = events
         .iter()
         .find_map(|event| match event {
-            Event::ToolCall { id, name, .. } if name == "Agent" => Some(id.clone()),
+            Event::ToolCall(call) if call.name == "Agent" => Some(call.id.clone()),
             _ => None,
         })
         .expect("the call that starts the subagent");
@@ -164,7 +164,7 @@ fn a_subagents_work_is_under_its_call() {
             _ => None,
         })
         .collect();
-    assert!(inner.iter().any(|event| matches!(event, Event::ToolCall { name, .. } if name == "Bash")), "{inner:?}");
+    assert!(inner.iter().any(|event| matches!(event, Event::ToolCall(call) if call.name == "Bash")), "{inner:?}");
     assert!(inner.iter().any(|event| matches!(event, Event::ToolResult { .. })));
     assert!(
         events
@@ -173,7 +173,7 @@ fn a_subagents_work_is_under_its_call() {
     );
     assert!(events.contains(&Event::SubagentFinished { tool_call_id: call, error: None }));
     // Only the session's own tool calls are top-level.
-    assert!(!events.iter().any(|event| matches!(event, Event::ToolCall { name, .. } if name == "Bash")));
+    assert!(!events.iter().any(|event| matches!(event, Event::ToolCall(call) if call.name == "Bash")));
 }
 
 #[test]
@@ -193,12 +193,17 @@ fn compacting_reports_the_context_before_and_after() {
 #[test]
 fn mcp_tools_and_edits_are_tool_calls() {
     let (events, _) = decode("mcp-edit");
-    let names: Vec<&str> = events
+    let calls: Vec<&ar_agents::ToolCall> = events
         .iter()
         .filter_map(|event| match event {
-            Event::ToolCall { name, .. } => Some(name.as_str()),
+            Event::ToolCall(call) => Some(call),
             _ => None,
         })
         .collect();
-    assert!(names.contains(&"mcp__demo__echo") && names.contains(&"Edit"), "{names:?}");
+    let echo = calls.iter().find(|call| call.name == "mcp__demo__echo").expect("the MCP tool's call");
+    assert_eq!((echo.label.as_str(), echo.server.as_deref()), ("echo", Some("demo")));
+    assert_eq!(echo.input, r#"{"text":"hi"}"#);
+    let edit = calls.iter().find(|call| call.name == "Edit").expect("an Edit");
+    let input: serde_json::Value = serde_json::from_str(&edit.input).unwrap();
+    assert_eq!((input["old_string"].as_str(), input["new_string"].as_str()), (Some("world"), Some("there")));
 }

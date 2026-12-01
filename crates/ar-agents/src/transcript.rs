@@ -17,7 +17,7 @@ pub enum Item {
     Agent {
         text: String,
     },
-    Tool(Tool),
+    Tool(Box<Tool>),
     /// Something that happened to the conversation, such as the user stopping a turn.
     Notice {
         text: String,
@@ -38,6 +38,23 @@ pub struct Tool {
     pub summary: String,
     pub status: ToolStatus,
     pub output: Option<String>,
+    /// The tool's own name, to show; see [`Tool::label`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// The MCP server the tool is from, if it is one's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The tool's input, as the agent sent it (JSON); empty in threads saved
+    /// before it was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub input: String,
+}
+
+impl Tool {
+    /// The tool's name to show.
+    pub fn label(&self) -> &str {
+        if self.label.is_empty() { &self.name } else { &self.label }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,9 +154,17 @@ impl Transcript {
                     Some(self.push(Item::Agent { text }))
                 }
             }
-            Event::ToolCall { id, name, kind, summary } => {
-                Some(self.push(Item::Tool(Tool { id, name, kind, summary, status: ToolStatus::Running, output: None })))
-            }
+            Event::ToolCall(call) => Some(self.push(Item::Tool(Box::new(Tool {
+                id: call.id,
+                name: call.name,
+                kind: call.kind,
+                summary: call.summary,
+                status: ToolStatus::Running,
+                output: None,
+                label: call.label,
+                server: call.server,
+                input: call.input,
+            })))),
             Event::ToolResult { id, output, is_error } => {
                 let index = self.tool_index(Some(&id), None)?;
                 let Item::Tool(tool) = &mut self.items[index] else { return None };
@@ -156,14 +181,17 @@ impl Transcript {
                     tool.status = ToolStatus::Asking(request);
                     return Some(index);
                 }
-                Some(self.push(Item::Tool(Tool {
+                Some(self.push(Item::Tool(Box::new(Tool {
                     id: request.tool_call_id.clone().unwrap_or_default(),
                     name: request.tool.clone(),
                     kind: request.kind,
                     summary: request.summary.clone(),
-                    status: ToolStatus::Asking(request),
                     output: None,
-                })))
+                    label: String::new(),
+                    server: None,
+                    input: request.input.clone(),
+                    status: ToolStatus::Asking(request),
+                }))))
             }
             Event::TurnFinished { error } => {
                 self.busy = false;
@@ -389,8 +417,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tools_saved_before_their_input_was_kept_still_load() {
+        let saved =
+            r#"{"type":"tool","id":"t","name":"Bash","kind":"run","summary":"ls","status":"done","output":"a"}"#;
+        let Item::Tool(tool) = serde_json::from_str::<Item>(saved).unwrap() else { panic!() };
+        assert_eq!((tool.label(), tool.input.as_str(), tool.server.as_deref()), ("Bash", "", None));
+    }
+
     fn tool_call() -> Event {
-        Event::ToolCall { id: "t1".into(), name: "Bash".into(), kind: ToolKind::Run, summary: "ls".into() }
+        Event::ToolCall(crate::ToolCall {
+            id: "t1".into(),
+            name: "Bash".into(),
+            label: "Bash".into(),
+            server: None,
+            kind: ToolKind::Run,
+            summary: "ls".into(),
+            input: r#"{"command":"ls"}"#.into(),
+        })
     }
 
     #[test]
@@ -401,7 +445,7 @@ mod tests {
         let notice = chat.stopped();
         assert!(!chat.busy);
         assert_eq!(chat.items[notice], Item::Notice { text: "Stopped".into() });
-        assert!(matches!(&chat.items[1], Item::Tool(Tool { status: ToolStatus::Interrupted, .. })));
+        assert!(matches!(&chat.items[1], Item::Tool(tool) if tool.status == ToolStatus::Interrupted));
         assert_eq!(chat.activity(), None);
     }
 
@@ -412,9 +456,9 @@ mod tests {
         chat.apply(tool_call());
         let restored = Transcript::restore(chat.items.clone());
         assert!(!restored.busy);
-        assert!(matches!(&restored.items[1], Item::Tool(Tool { status: ToolStatus::Interrupted, .. })));
+        assert!(matches!(&restored.items[1], Item::Tool(tool) if tool.status == ToolStatus::Interrupted));
         chat.apply(Event::Exited { error: None });
-        assert!(matches!(&chat.items[1], Item::Tool(Tool { status: ToolStatus::Interrupted, .. })));
+        assert!(matches!(&chat.items[1], Item::Tool(tool) if tool.status == ToolStatus::Interrupted));
     }
 
     #[test]
@@ -514,7 +558,7 @@ mod tests {
     fn shows_permission_requests_without_a_tool_call() {
         let mut chat = Transcript::default();
         assert_eq!(chat.apply(Event::PermissionRequest(request(Some("t9")))), Some(0));
-        assert!(matches!(&chat.items[0], Item::Tool(Tool { status: ToolStatus::Asking(_), .. })));
+        assert!(matches!(&chat.items[0], Item::Tool(tool) if matches!(tool.status, ToolStatus::Asking(_))));
     }
 
     #[test]

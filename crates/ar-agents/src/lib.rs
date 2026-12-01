@@ -290,7 +290,7 @@ pub enum Event {
     /// More of the current block of reply text.
     TextDelta(String),
     /// The agent called a tool.
-    ToolCall { id: String, name: String, kind: ToolKind, summary: String },
+    ToolCall(ToolCall),
     /// A tool call finished.
     ToolResult { id: String, output: String, is_error: bool },
     /// The agent asks whether it may call a tool; answer with [`Session::answer`].
@@ -406,6 +406,23 @@ pub struct Compaction {
     /// The context's size before and after, in tokens, when the agent says.
     pub tokens_before: Option<u64>,
     pub tokens_after: Option<u64>,
+}
+
+/// A call of one of the agent's tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    /// The tool, as the agent names it (and asks about it, and rules allow it).
+    pub name: String,
+    /// The tool's own name, to show: without its MCP server's, for one.
+    pub label: String,
+    /// The MCP server the tool is from, if it is one's.
+    pub server: Option<String>,
+    pub kind: ToolKind,
+    /// The call in a line, such as the command or the file.
+    pub summary: String,
+    /// The tool's input, as the agent sent it (JSON).
+    pub input: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -764,12 +781,13 @@ mod tests {
         assert_eq!(find_program("codex", Some(&path_var), &[extra]), None);
     }
 
-    /// A protocol for an agent that asks `ask <id> <command>` and takes `allow <id>`.
-    struct Asking;
+    /// A protocol for an agent that asks `ask <id> <command>` and takes
+    /// `allow <id>`: the shell script it holds.
+    struct Asking(PathBuf);
 
     impl Protocol for Asking {
         fn args(&self, _: &StartOptions) -> Vec<OsString> {
-            Vec::new()
+            vec![self.0.clone().into_os_string()]
         }
         fn handshake(&mut self) -> Vec<String> {
             Vec::new()
@@ -816,14 +834,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_session_answers_what_its_policy_allows_itself() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("agent");
+        let script = dir.path().join("agent.sh");
         // Waits for a message, asks twice, and writes down the first answer it gets.
         std::fs::write(&script, "#!/bin/sh\nread go\necho 'ask r1 ok'\necho 'ask r2 nope'\nread answer\necho \"$answer\" > answered\nsleep 5\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let agent = DetectedAgent { kind: AgentKind::Claude, path: script, version: None };
-        let session = Session::start(&agent, Box::new(Asking), dir.path(), &StartOptions::default()).unwrap();
+        // Run by the shell, not executed itself: executing a file just written
+        // fails while another test's child still holds it open.
+        let agent = DetectedAgent { kind: AgentKind::Claude, path: PathBuf::from("/bin/sh"), version: None };
+        let session = Session::start(&agent, Box::new(Asking(script)), dir.path(), &StartOptions::default()).unwrap();
         let policy = policy::ToolPolicy::default();
         session.follow_policy(policy.clone());
         policy.add(policy::AllowRule { tool: "Bash".into(), content: Some("ok".into()) });

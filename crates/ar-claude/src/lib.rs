@@ -16,6 +16,7 @@ pub mod wire;
 
 use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
 
+use ar_agents::ToolCall;
 use ar_agents::policy::AllowRule;
 use ar_agents::{Adapter, AgentKind, DetectedAgent, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
@@ -245,12 +246,7 @@ impl Protocol for Claude {
                             if parent.is_none() {
                                 self.note_worktree_call(&id, &name);
                             }
-                            events.push(Event::ToolCall {
-                                kind: kind(&name),
-                                summary: summary(&name, &input),
-                                id,
-                                name,
-                            });
+                            events.push(Event::ToolCall(tool_call(id, name, &input)));
                         }
                         // The session's own text arrives streamed; a subagent's only whole.
                         Block::Text { text } if parent.is_some() => {
@@ -821,6 +817,16 @@ fn plan(input: &Value) -> Vec<PlanStep> {
 }
 
 /// What Claude Code's tool `name` does.
+/// A call of the tool `name`: an MCP server's tool (`mcp__<server>__<tool>`)
+/// shows its own name, with the server's beside it.
+fn tool_call(id: String, name: String, input: &Value) -> ToolCall {
+    let (label, server) = match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        Some((server, tool)) => (tool.to_owned(), Some(server.to_owned())),
+        None => (name.clone(), None),
+    };
+    ToolCall { kind: kind(&name), summary: summary(&name, input), input: input.to_string(), id, name, label, server }
+}
+
 fn kind(name: &str) -> ToolKind {
     match name {
         "Read" | "WebFetch" => ToolKind::Read,
@@ -840,6 +846,7 @@ fn summary(tool: &str, input: &Value) -> String {
         "WebFetch" => "url",
         "WebSearch" => "query",
         "Task" | "Agent" => "description",
+        "Skill" => "skill",
         _ => "",
     };
     let text = input.get(key).and_then(Value::as_str).map_or_else(|| compact(input), str::to_owned);
@@ -1175,6 +1182,15 @@ mod tests {
     }
 
     #[test]
+    fn mcp_tools_show_their_own_name_and_skills_theirs() {
+        let call = tool_call("t".into(), "mcp__agent-review__set_plan".into(), &json!({"steps": []}));
+        assert_eq!((call.label.as_str(), call.server.as_deref()), ("set_plan", Some("agent-review")));
+        assert_eq!(call.name, "mcp__agent-review__set_plan");
+        let skill = tool_call("s".into(), "Skill".into(), &json!({"skill": "tidy"}));
+        assert_eq!((skill.label.as_str(), skill.summary.as_str(), skill.server), ("Skill", "tidy", None));
+    }
+
+    #[test]
     fn reports_tool_calls_and_results() {
         let call = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [
             {"type": "text", "text": "Running it"},
@@ -1182,12 +1198,15 @@ mod tests {
         ]}});
         assert_eq!(
             decode(&call).events,
-            [Event::ToolCall {
+            [Event::ToolCall(ToolCall {
                 id: "toolu_1".into(),
                 name: "Bash".into(),
+                label: "Bash".into(),
+                server: None,
                 kind: ToolKind::Run,
-                summary: "touch a…".into()
-            }]
+                summary: "touch a…".into(),
+                input: json!({"command": "touch a\ntouch b", "description": "Make files"}).to_string(),
+            })]
         );
         let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
             {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "done"}], "is_error": true}
