@@ -127,7 +127,6 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
- "image",
  "jiff",
  "serde",
  "serde_json",

@@ -130,13 +130,7 @@ never for large fills.
   ("Searching", "Editing", "Waiting for you"). Starting → connecting, thinking → solving,
   writing → composing, reading and searching → searching, editing → shaping, commands →
   working, other agents → weaving, waiting for the user → breathing. Tinted with the accent.
-- **The beam** (`ui::beam`, a mirror of border-beam's `md` glow in its `colorful` palette)
-  travels around the border of where the agent is at work: the message box during a turn, a
-  tool call waiting for permission. A conic mask spins once every 1.96s and uncovers colored
-  light fixed around the edge, with a white highlight at its head, while the hue swings ±30° over
-  12s. It fades in over 0.6s and out over 0.5s. Its colors are border-beam's own on every theme
-  (the one exception to taking colors from the theme); dark and light backgrounds each have
-  border-beam's own opacities.
+- **Running**: while the agent works, the message box's edge takes a quiet accent color; a tool call waiting for permission has a warning edge. Nothing travels around them.
 
 ## Interaction
 

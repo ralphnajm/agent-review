@@ -367,7 +367,7 @@ fn build() -> Vec<Def> {
         )
         .describe("Room around rows and messages"),
         Def::new("appearance.animations", Appearance, "Animations", Kind::Toggle)
-            .describe("The beam around the message box and the orbs while an agent works"),
+            .describe("The orbs while an agent works"),
     ];
     for kind in AgentKind::ALL {
         let name = kind.name();
@@ -509,7 +509,7 @@ mod tests {
         let ids = |query| search(query).into_iter().map(|def| def.id.as_str()).collect::<Vec<_>>();
         assert_eq!(ids("theme").first(), Some(&"appearance.theme"));
         assert_eq!(ids("light dark"), ["appearance.theme"]);
-        assert_eq!(ids("BEAM"), ["appearance.animations"]);
+        assert_eq!(ids("ORBS"), ["appearance.animations"]);
         assert_eq!(ids("codex model"), ["agent_defaults.codex.model"]);
         assert_eq!(ids(""), Vec::<&str>::new());
         assert_eq!(ids("nothing like this"), Vec::<&str>::new());

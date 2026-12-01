@@ -2,7 +2,6 @@
 
 mod assets;
 mod automations;
-mod beam;
 mod board;
 mod bot_panel;
 mod bots;

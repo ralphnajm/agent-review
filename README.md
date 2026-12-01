@@ -192,5 +192,4 @@ and managed by humans.
 
 ## License
 
-[MIT](LICENSE). The orbs and the beam are ported from [Libraries.dev](https://libraries.dev)'s thinking-orbs and
-border-beam (MIT); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+[MIT](LICENSE). The orbs are ported from [Libraries.dev](https://libraries.dev)'s thinking-orbs (MIT); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

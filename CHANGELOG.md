@@ -12,7 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
-- Settings (Ctrl+, or ⌘, on macOS): a page in the main area with tabs and a search box that finds any setting by its name or description and jumps to it. Changes apply at once, and each changed setting has a button to put it back to its default. **General**: open the last project or a default one on start. **Appearance**: light, dark or the system's theme (with a new light theme), text size from 100% to 150%, comfortable or compact density, and animations on or off (the beam and the orbs). **Agents**, for Claude Code and Codex: the CLI the app runs (found on PATH, or one you choose), its version and sign-in, the model, effort and permission mode new threads start with, and instructions added to every new session. **Keyboard shortcuts**: every shortcut, and click one to give it new keys (with a modifier, unless a function key); keys another shortcut has offer to swap the two. **Storage**: the data, settings and cache folders with their sizes, to open them or clear the caches. **About**: the version and the logs folder.
+- Settings (Ctrl+, or ⌘, on macOS): a page in the main area with tabs and a search box that finds any setting by its name or description and jumps to it. Changes apply at once, and each changed setting has a button to put it back to its default. **General**: open the last project or a default one on start. **Appearance**: light, dark or the system's theme (with a new light theme), text size from 100% to 150%, comfortable or compact density, and animations on or off (the orbs). **Agents**, for Claude Code and Codex: the CLI the app runs (found on PATH, or one you choose), its version and sign-in, the model, effort and permission mode new threads start with, and instructions added to every new session. **Keyboard shortcuts**: every shortcut, and click one to give it new keys (with a modifier, unless a function key); keys another shortcut has offer to swap the two. **Storage**: the data, settings and cache folders with their sizes, to open them or clear the caches. **About**: the version and the logs folder.
 - A Codex project's settings show what Codex reads from its `config.toml` files (the user's and the project's): its model and approval mode, MCP servers, environment variable names, hooks and skills (from `.agents/skills` and `.codex/skills`). Turn MCP servers on and off (comments in the file are kept), add one for you or for the project, and sign in to one that needs it. A project's settings are those of the agent its thread works with.
 - Codex threads offer their skills in the / picker (the project's, the user's and Codex's own; picking one hands it to Codex) and show Codex's MCP servers, with their status and tools, like Claude Code's.
 - Images reach Codex too: pasted images and attached image files go with the message.
@@ -66,8 +66,7 @@ same on Linux, macOS and Windows.
   folder and git branch.
 - Animated dotted orbs show what the agent is doing (starting, thinking, writing, searching, editing, running a
   command, waiting for you) in the title bar, beside the running tool and above the message box, and while setup
-  looks for your projects. A glowing beam travels around the message box while the agent works and around a tool
-  call waiting for your permission.
+  looks for your projects. The message box's edge takes a quiet accent color while the agent works.
 - The message box shows the model and effort with the agent's logo; click it to pick another model and the effort.
   Beside it, a ring shows how full the conversation's context is, with a breakdown on hover. The message box's text
   matches the conversation's, its buttons are bigger, and what the agent is doing shows where its reply will appear.
@@ -118,8 +117,6 @@ same on Linux, macOS and Windows.
   `~/.config/agent-hub/themes/` and pick one with `"theme"` in `settings.json`; edits to a theme show right away.
 
 ### Changed
-- The beam around the message box now mirrors border-beam (libraries.dev/beam) exactly: its colorful light fixed around the edge, uncovered by a spinning mask, with the white highlight, the bloom at its head, the soft glow inside the edge and the slow hue swing, and the same fade in and out. It stays smooth in debug builds too.
-
 - Agent Review is now called Agent Hub: the command is `agent-hub`, the app id `io.github.ralphnajm.AgentHub`, and
   the package `agent-hub`, which replaces `agent-review` when installed. The first start moves your settings, threads
   and logs from the `agent-review` folders to the `agent-hub` ones. `AGENT_REVIEW_LOG` and `AGENT_REVIEW_TRACE` still

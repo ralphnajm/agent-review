@@ -16,7 +16,6 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizabl
 
 use crate::agents;
 use crate::ui::assets::agent_icon;
-use crate::ui::beam::beam;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::transcript::pasted_paths;
@@ -253,7 +252,8 @@ impl ChatView {
                     .p_2()
                     .rounded(px(COMPOSER_RADIUS))
                     .border_1()
-                    .border_color(theme.input)
+                    // A quiet accent edge while the agent works.
+                    .border_color(if self.transcript(cx).busy { theme.primary.opacity(0.55) } else { theme.input })
                     .bg(theme.muted)
                     .capture_action(cx.listener(Self::paste))
                     // While the `@` picker is open, it takes the keys that move through it.
@@ -277,9 +277,7 @@ impl ChatView {
                             view.update(cx, |this, cx| this.chip_clicked(&id, cx));
                         }
                     }))
-                    .child(toolbar)
-                    // The beam runs around the box while the agent works.
-                    .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript(cx).busy || test_beam())),
+                    .child(toolbar),
             )
     }
 }
@@ -352,9 +350,4 @@ pub(super) fn media_type(format: ImageFormat) -> Option<&'static str> {
     };
     debug_assert!(Image::MEDIA_TYPES.contains(&media_type));
     Some(media_type)
-}
-
-/// A test hook for screenshots: `AR_TEST_BEAM=1` keeps the beam running (debug builds).
-fn test_beam() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("AR_TEST_BEAM").is_some()
 }

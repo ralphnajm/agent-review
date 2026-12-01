@@ -15,9 +15,6 @@
 #   FRAMES=n        take n shots instead of one, as NAME-00.png and on, to see motion;
 #                   NAME.times lists when each was taken, in ms after the first
 #   EVERY=100       milliseconds between the frames' starts (each shot takes some too)
-#                   A window that redraws every frame can show as one still frame (the X
-#                   capture reads a stale buffer); for the beam, ar-orbs' write_frames test
-#                   renders its frames instead.
 #
 # AGENT_HUB_* and AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
 # reach the app, in a toolbox too.
@@ -25,7 +22,6 @@
 #   AR_TEST_MESSAGE=text   a new thread's message starts as text (debug builds)
 #   AR_TEST_CHIPS=1        ... with its @path words as chips
 #   AR_TEST_THREAD=id      the project's thread id opens (debug builds)
-#   AR_TEST_BEAM=1         the message box's beam runs, as while the agent works (debug builds)
 #   AR_TEST_HELD=1         ... with two messages held, as after a stopped turn
 #   AR_TEST_PROMPT=1       ... with a question and a plan the agent asks about
 #   AR_TEST_REVIEW="title|summary|path:line,path"   the open thread's agent asks for a review

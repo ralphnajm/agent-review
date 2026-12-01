@@ -107,7 +107,7 @@ pub struct Appearance {
     /// The size of the interface's text, in percent of the theme's sizes.
     pub text_scale: u32,
     pub density: Density,
-    /// Whether things move: the beam around the message box while an agent works.
+    /// Whether things move: the orbs while an agent works.
     pub animations: bool,
 }
 

@@ -18,7 +18,6 @@ use serde_json::Value;
 
 use crate::agents;
 use crate::reviews::review_id;
-use crate::ui::beam::beam;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -173,8 +172,6 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
                     })),
             )
         })
-        // The beam draws the eye to a call waiting for the user.
-        .child(beam(("tool-beam", index), px(TOOL_RADIUS), asking))
         .into_any_element()
 }
 
