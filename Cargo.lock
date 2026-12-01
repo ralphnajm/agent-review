@@ -126,6 +126,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "jiff",
  "serde",
  "serde_json",
  "tempfile",
@@ -262,6 +263,7 @@ version = "0.1.0"
 dependencies = [
  "ar-agents",
  "ar-repo",
+ "jiff",
  "serde",
  "serde_json",
  "tempfile",

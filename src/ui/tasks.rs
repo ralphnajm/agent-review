@@ -32,6 +32,7 @@ impl WorkspaceView {
     pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, StoreError> {
         let applied = self.tasks.apply(role, op, now())?;
         let effects = sync::effects(self.tasks.tasks(), &applied);
+        self.automation_events_from(&applied, cx);
         self.tasks_changed(cx);
         self.run_effects(effects, cx);
         cx.notify();
@@ -52,9 +53,15 @@ impl WorkspaceView {
         let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event);
         for op in sync::on_thread(self.tasks.tasks(), thread, event) {
             match self.tasks.apply(&Role::App, op, now()) {
-                Ok(applied) => effects.extend(sync::effects(self.tasks.tasks(), &applied)),
+                Ok(applied) => {
+                    effects.extend(sync::effects(self.tasks.tasks(), &applied));
+                    self.automation_events_from(&applied, cx);
+                }
                 Err(err) => tracing::warn!("Couldn't follow thread {} in its task: {err}", thread.id),
             }
+        }
+        if matches!(event, ThreadEvent::TurnEnded { .. }) {
+            self.worker_finished(thread, cx);
         }
         self.tasks_changed(cx);
         self.run_effects(effects, cx);
@@ -191,6 +198,11 @@ impl WorkspaceView {
             Some(bot) => Role::Bot { id: bot.id.clone(), projects: bot.projects.clone() },
             None => Role::Agent { thread: caller.clone() },
         };
+        // A bot's automations have tools of their own.
+        if tool.starts_with("automation_") {
+            let bot = self.bot_of_thread(thread).cloned().ok_or("Only bots have automations")?;
+            return self.automation_tool(&bot, tool, arguments, cx);
+        }
         let call = task_tools::parse(tool, arguments).map_err(|err| format!("{err:#}"))?;
         let own = self.tasks.tasks().executed_by(&caller).map(|task| task.id);
         let resolve =

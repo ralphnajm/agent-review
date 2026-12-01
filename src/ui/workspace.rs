@@ -18,8 +18,9 @@ use crate::agents;
 use crate::clock::now_millis;
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
+use crate::ui::automations::SeenChanges;
 use crate::ui::board::{Board, Rail};
-use crate::ui::bot_panel::BotTab;
+use crate::ui::bot_panel::{AutomationForm, BotTab};
 use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
@@ -115,6 +116,10 @@ pub struct WorkspaceView {
     pub(super) bot_form: Option<BotForm>,
     /// The open tab of the bot's panel.
     pub(super) bot_tab: BotTab,
+    /// What the bots' file watchers saw changed last, by project.
+    pub(super) seen_changes: SeenChanges,
+    /// An automation being added or changed in a bot's panel.
+    pub(super) automation_form: Option<AutomationForm>,
 }
 
 impl WorkspaceView {
@@ -158,6 +163,8 @@ impl WorkspaceView {
             open_bot_id: None,
             bot_form: None,
             bot_tab: BotTab::default(),
+            seen_changes: SeenChanges::default(),
+            automation_form: None,
         };
         this.tasks_changed(cx);
         this.ask_models(cx);
@@ -175,6 +182,8 @@ impl WorkspaceView {
             #[cfg(debug_assertions)]
             this.test_review(window, cx);
         }
+        // Bots' automations run while the app is open.
+        Self::start_scheduler(cx);
         this.save_settings();
         this
     }

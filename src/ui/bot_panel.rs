@@ -11,12 +11,28 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_
 
 use super::board::{assignee_mark, status_icon};
 use super::workspace::WorkspaceView;
+use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_store::automations::{Action, Automation, describe_trigger, parse_trigger, store_of};
 use ar_store::bots::{Bot, MEMORY_CAP};
+use ar_store::threads::relative_time;
 use ar_tasks::{Actor, Assignee, Task};
+use gpui::{AppContext as _, Entity, Window};
+use gpui_component::input::{Input, InputState};
+use gpui_component::switch::Switch;
+use jiff::tz::TimeZone;
 
 const WIDTH: f32 = 360.;
+
+/// An automation being added, or changed (`editing`), in the panel.
+pub struct AutomationForm {
+    editing: Option<String>,
+    name: Entity<InputState>,
+    trigger: Entity<InputState>,
+    message: Entity<InputState>,
+    error: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BotTab {
@@ -27,6 +43,271 @@ pub enum BotTab {
 }
 
 impl WorkspaceView {
+    fn open_automation_form(&mut self, editing: Option<&Automation>, window: &mut Window, cx: &mut Context<Self>) {
+        let zone = TimeZone::system();
+        let field = |placeholder: &'static str, value: String, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut input = InputState::new(window, cx).placeholder(placeholder);
+                input.set_value(value, window, cx);
+                input
+            })
+        };
+        let message = editing.map_or_else(String::new, |automation| match &automation.action {
+            Action::Message { text } => text.clone(),
+            Action::CreateTask { title, .. } => title.clone(),
+        });
+        let name = field("Name", editing.map_or_else(String::new, |automation| automation.name.clone()), window, cx);
+        let trigger = field(
+            "every 30m · cron 0 9 * * 1-5 · at 2026-12-02 09:00 · on task done",
+            editing.map_or_else(String::new, |automation| describe_trigger(&automation.trigger, &zone)),
+            window,
+            cx,
+        );
+        let message = field("What the bot is told then", message, window, cx);
+        name.update(cx, |name, cx| name.focus(window, cx));
+        self.automation_form = Some(AutomationForm {
+            editing: editing.map(|automation| automation.id.clone()),
+            name,
+            trigger,
+            message,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn save_automation(&mut self, bot: &Bot, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.automation_form else { return };
+        let zone = TimeZone::system();
+        let name = form.name.read(cx).value().trim().to_owned();
+        let message = form.message.read(cx).value().trim().to_owned();
+        let trigger = match parse_trigger(&form.trigger.read(cx).value(), &zone) {
+            Ok(trigger) => trigger,
+            Err(err) => {
+                form.error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        if name.is_empty() || message.is_empty() {
+            form.error = Some("An automation needs a name and a message".into());
+            cx.notify();
+            return;
+        }
+        let store = store_of(&self.bot_store.home(&bot.id));
+        let saved = match form.editing.clone() {
+            Some(id) => store
+                .update(&id, |automation| {
+                    automation.name = name;
+                    automation.trigger = trigger;
+                    if let Action::Message { text } = &mut automation.action {
+                        *text = message;
+                    } else if let Action::CreateTask { title, .. } = &mut automation.action {
+                        *title = message;
+                    }
+                })
+                .map(|_| ()),
+            None => store.add(&name, trigger, Action::Message { text: message }, None, now()).map(|_| ()),
+        };
+        match saved {
+            Ok(()) => self.automation_form = None,
+            Err(err) => form.error = Some(format!("Couldn't save it: {err}")),
+        }
+        cx.notify();
+    }
+
+    fn render_bot_automations(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let zone = TimeZone::system();
+        let store = store_of(&self.bot_store.home(&bot.id));
+        let automations = store.list();
+        let names: std::collections::HashMap<String, String> =
+            automations.iter().map(|automation| (automation.id.clone(), automation.name.clone())).collect();
+        let runs = store.runs(8);
+        let form = self.automation_form.as_ref().map(|form| {
+            let saved = bot.clone();
+            v_flex()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .child(Input::new(&form.name))
+                .child(Input::new(&form.trigger))
+                .child(Input::new(&form.message))
+                .when_some(form.error.clone(), |this, error| {
+                    this.child(div().text_color(theme.danger).child(SharedString::from(error)))
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("save-automation")
+                                .label("Save")
+                                .primary()
+                                .small()
+                                .on_click(cx.listener(move |this, _, _, cx| this.save_automation(&saved, cx))),
+                        )
+                        .child(Button::new("cancel-automation").label("Cancel").ghost().small().on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.automation_form = None;
+                                cx.notify();
+                            },
+                        ))),
+                )
+        });
+        let rows: Vec<AnyElement> = automations
+            .iter()
+            .enumerate()
+            .map(|(index, automation)| {
+                let next =
+                    automation.next_run(now(), &zone).and_then(|at| jiff::Timestamp::from_second(at).ok()).map_or_else(
+                        || {
+                            if matches!(automation.trigger, ar_store::automations::Trigger::On { .. })
+                                && automation.enabled
+                            {
+                                "on its event".to_owned()
+                            } else {
+                                "not again".to_owned()
+                            }
+                        },
+                        |at| format!("next {}", at.to_zoned_datetime(zone.clone()).strftime("%a %d %b %H:%M")),
+                    );
+                let (toggled, run, edited, deleted) =
+                    (automation.clone(), automation.clone(), automation.clone(), automation.id.clone());
+                let (bot_run, bot_toggle, bot_delete) = (bot.clone(), bot.clone(), bot.clone());
+                v_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .rounded_md()
+                    .hover(|style| style.bg(theme.sidebar_accent))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(SharedString::from(automation.name.clone())),
+                            )
+                            .child(
+                                Button::new(("run-automation", index))
+                                    .icon(icon(IconName::Play, IconSize::Sm))
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Run now")
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.run_automation(&bot_run, &run, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new(("edit-automation", index))
+                                    .icon(icon(IconName::SquarePen, IconSize::Sm))
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Edit")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_automation_form(Some(&edited), window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(("delete-automation", index))
+                                    .icon(icon(IconName::Trash, IconSize::Sm))
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Delete")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Err(err) =
+                                            store_of(&this.bot_store.home(&bot_delete.id)).remove(&deleted)
+                                        {
+                                            tracing::error!("Could not delete the automation: {err}");
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(Switch::new(("automation-on", index)).checked(automation.enabled).on_click(
+                                cx.listener(move |this, on: &bool, _, cx| {
+                                    let on = *on;
+                                    if let Err(err) = store_of(&this.bot_store.home(&bot_toggle.id))
+                                        .update(&toggled.id, |automation| automation.enabled = on)
+                                    {
+                                        tracing::error!("Could not change the automation: {err}");
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(describe_trigger(&automation.trigger, &zone))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(next))
+                            .child(SharedString::from(match automation.max_runs {
+                                Some(max) => format!("ran {} of {max}", automation.runs),
+                                None => format!("ran {}", automation.runs),
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let history: Vec<AnyElement> = runs
+            .iter()
+            .map(|run| {
+                h_flex()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(div().w(px(36.)).flex_none().child(SharedString::from(relative_time(now(), run.at))))
+                    .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(SharedString::from(
+                        names.get(&run.automation).cloned().unwrap_or_else(|| run.automation.clone()),
+                    )))
+                    .child(SharedString::from(run.outcome.clone()))
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .p_2()
+            .gap_1()
+            .text(Text::Sm, cx)
+            .child(
+                h_flex()
+                    .px_3()
+                    .justify_between()
+                    .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("While Agent Hub is open"))
+                    .when(self.automation_form.is_none(), |this| {
+                        this.child(
+                            Button::new("add-automation")
+                                .icon(icon(IconName::Plus, IconSize::Sm))
+                                .label("Add")
+                                .ghost()
+                                .small()
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.open_automation_form(None, window, cx)),
+                                ),
+                        )
+                    }),
+            )
+            .children(form)
+            .when(rows.is_empty() && self.automation_form.is_none(), |this| {
+                this.child(div().px_3().py_2().text_color(theme.muted_foreground).child("No automations"))
+            })
+            .children(rows)
+            .when(!history.is_empty(), |this| {
+                this.child(div().px_3().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child("Recent runs"))
+                    .children(history)
+            })
+            .into_any_element()
+    }
+
     /// The tasks the bot made or owns, open ones first.
     fn bot_tasks(&self, bot: &Bot) -> Vec<Task> {
         let actor = Actor::Bot { id: bot.id.clone() };
@@ -54,7 +335,7 @@ impl WorkspaceView {
         };
         let body = match self.bot_tab {
             BotTab::Workers => self.render_bot_workers(bot, cx),
-            BotTab::Automations => render_bot_automations(cx),
+            BotTab::Automations => self.render_bot_automations(bot, cx),
             BotTab::Memory => self.render_bot_memory(bot, cx),
         };
         v_flex()
@@ -187,16 +468,6 @@ impl WorkspaceView {
             }))
             .into_any_element()
     }
-}
-
-/// The bot's automations.
-fn render_bot_automations(cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let theme = cx.theme().clone();
-    v_flex()
-        .p_2()
-        .text(Text::Sm, cx)
-        .child(div().px_3().py_2().text_color(theme.muted_foreground).child("No automations"))
-        .into_any_element()
 }
 
 /// A file size the short way: 812 B, 4.2 KB.

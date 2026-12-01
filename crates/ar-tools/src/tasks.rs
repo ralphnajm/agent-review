@@ -66,7 +66,7 @@ const AGENT_TOOLS: [&str; 8] = [
     "task_attach",
     "request_review",
 ];
-const BOT_TOOLS: [&str; 10] = [
+const BOT_TOOLS: [&str; 15] = [
     "task_get",
     "task_list",
     "task_create",
@@ -77,6 +77,11 @@ const BOT_TOOLS: [&str; 10] = [
     "task_assign",
     "task_start",
     "request_review",
+    "automation_create",
+    "automation_list",
+    "automation_update",
+    "automation_pause",
+    "automation_delete",
 ];
 
 /// A task tool's call, read; `None` ids mean the caller's own task.
@@ -325,7 +330,7 @@ fn status(value: &Value) -> Result<Status> {
         .with_context(|| format!("{name} isn't a status: use {}", Status::ALL.map(status_name).join(", ")))
 }
 
-fn status_name(status: Status) -> &'static str {
+pub fn status_name(status: Status) -> &'static str {
     match status {
         Status::Backlog => "backlog",
         Status::ToDo => "to_do",
@@ -666,6 +671,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         },
     }));
     if role == ToolRole::Bot {
+        tools.extend(automation_definitions());
         tools.push(json!({
             "name": "task_assign",
             "description": "Gives a task to someone: the operator, a bot, or an agent with its model and effort. Use it when you decide who does a task, before starting it.",
@@ -690,6 +696,65 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }));
     }
     tools
+}
+
+/// The bot's tools for its automations: what makes it act without being asked.
+fn automation_definitions() -> Vec<Value> {
+    let text = |what: &str| json!({ "type": "string", "description": what });
+    let trigger = "When it runs, as one line: every 30m, every 2h or every 1d; cron <minute> <hour> <day> <month> <weekday> in the user's time zone (cron 0 9 * * 1-5 is weekdays at 9:00); at 2026-12-02 09:00 for once; or on an event: on worker finished (a thread working on one of your tasks ended its turn), on task <status> (one of your tasks moved to it, such as on task done), on review answered, on files changed <project folder> <glob>.";
+    let what = json!({
+        "message": text("What you're told when it runs: a reminder of what to do then."),
+        "task": {
+            "type": "object",
+            "description": "A task to make when it runs, instead of or besides the message: title, purpose and project.",
+            "properties": { "title": text("What to do, in a few words."), "purpose": text("What to do and why."), "project": text("The project's folder.") },
+            "required": ["title"],
+        },
+    });
+    let mut create = serde_json::Map::new();
+    create.insert("name".into(), text("A name for it, in a few words."));
+    create.insert("trigger".into(), text(trigger));
+    create.insert(
+        "max_runs".into(),
+        json!({ "type": "integer", "minimum": 1, "description": "Stop after this many runs, for a loop." }),
+    );
+    if let Value::Object(more) = what.clone() {
+        create.extend(more);
+    }
+    let mut update = create.clone();
+    update.insert("id".into(), text("The automation's id, such as a2."));
+    vec![
+        json!({
+            "name": "automation_create",
+            "description": "Makes an automation: a message to yourself, or a task, at set times, on a loop, or when something happens in Agent Hub. It runs while Agent Hub is open. Use it for work that recurs or that waits for an event, instead of remembering to check.",
+            "inputSchema": { "type": "object", "properties": create, "required": ["name", "trigger"] },
+        }),
+        json!({
+            "name": "automation_list",
+            "description": "Lists your automations: id, name, trigger, whether it's on, how often it ran and when it runs next. Use it to see what's set up before you make another.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true },
+        }),
+        json!({
+            "name": "automation_update",
+            "description": "Changes an automation: its name, trigger, message, task or number of runs. Fields left out stay as they are. Use it when what or when should change, rather than making a second one.",
+            "inputSchema": { "type": "object", "properties": update, "required": ["id"] },
+        }),
+        json!({
+            "name": "automation_pause",
+            "description": "Pauses an automation, or resumes it. Use it when it shouldn't run for a while but will be needed again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": text("The automation's id."), "paused": { "type": "boolean" } },
+                "required": ["id", "paused"],
+            },
+        }),
+        json!({
+            "name": "automation_delete",
+            "description": "Deletes an automation for good. Use it when it's no longer needed.",
+            "inputSchema": { "type": "object", "properties": { "id": text("The automation's id.") }, "required": ["id"] },
+        }),
+    ]
 }
 
 #[cfg(test)]

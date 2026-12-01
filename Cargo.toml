@@ -12,6 +12,7 @@ categories = ["development-tools"]
 publish = false
 
 [dependencies]
+jiff.workspace = true
 anyhow.workspace = true
 ar-agents = { path = "crates/ar-agents" }
 ar-claude = { path = "crates/ar-claude" }
@@ -90,6 +91,7 @@ agent-review = "*"
 members = ["crates/*"]
 
 [workspace.dependencies]
+jiff = "1.0.3"
 anyhow = "1.0.104"
 async-channel = "2.5.0"
 base64 = "0.22.1"

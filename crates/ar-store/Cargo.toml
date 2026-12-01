@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+jiff.workspace = true
 ar-agents = { path = "../ar-agents" }
 ar-repo = { path = "../ar-repo" }
 serde.workspace = true

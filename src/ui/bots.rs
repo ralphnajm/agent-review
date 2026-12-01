@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_
 use super::board::Rail;
 use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
-use crate::runner::{BotLink, ThreadInit};
+use crate::runner::{BotLink, ThreadInit, ThreadRunner};
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
@@ -56,27 +56,34 @@ impl WorkspaceView {
         self.board.rail = Rail::Bots;
         self.bot_form = None;
         self.open_bot_id = Some(bot.id.clone());
-        if !self.runners.contains_key(&bot.thread) {
-            let home = self.bot_store.home(&bot.id);
-            if !self.workspace.has_threads_of(&home) {
-                let threads = self.store.list(&home);
-                self.workspace.set_threads(&home, threads);
-            }
-            let runner = self.load_runner(&home, &bot.thread, cx).unwrap_or_else(|| {
-                let runner =
-                    self.add_runner(&home, ThreadInit { id: bot.thread.clone(), meta: None, items: Vec::new() }, cx);
-                runner.update(cx, |runner, _| {
-                    runner.choose(bot.agent, bot.model.clone(), bot.effort.clone());
-                });
-                runner
-            });
-            let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
-            runner.update(cx, |runner, _| runner.bot = Some(link));
-        }
+        self.bot_runner(&bot, cx);
         if !self.chats.contains_key(&bot.thread) {
             self.add_chat(&bot.thread, window, cx);
         }
         cx.notify();
+    }
+
+    /// The bot's thread, run as the bot: loaded, or made, when it isn't yet.
+    pub(super) fn bot_runner(&mut self, bot: &Bot, cx: &mut Context<Self>) -> Entity<ThreadRunner> {
+        if let Some(runner) = self.runners.get(&bot.thread) {
+            return runner.clone();
+        }
+        let home = self.bot_store.home(&bot.id);
+        if !self.workspace.has_threads_of(&home) {
+            let threads = self.store.list(&home);
+            self.workspace.set_threads(&home, threads);
+        }
+        let runner = self.load_runner(&home, &bot.thread, cx).unwrap_or_else(|| {
+            let runner =
+                self.add_runner(&home, ThreadInit { id: bot.thread.clone(), meta: None, items: Vec::new() }, cx);
+            runner.update(cx, |runner, _| {
+                runner.choose(bot.agent, bot.model.clone(), bot.effort.clone());
+            });
+            runner
+        });
+        let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
+        runner.update(cx, |runner, _| runner.bot = Some(link));
+        runner
     }
 
     fn open_bot_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {

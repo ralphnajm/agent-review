@@ -76,8 +76,9 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_create`, `task_update`, `task_comment`, `task_complete`, `task_attach` | Create or change a task, comment, report an outcome for review, or link a thread, subject to task permissions. |
 | `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
 
-[`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign` and
-`task_start` for its bot role. A bot's thread (its runner has a `BotLink`) starts
+[`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign`,
+`task_start` and the `automation_*` tools (create, list, update, pause, delete)
+for its bot role. A bot's thread (its runner has a `BotLink`) starts
 its sessions with `--role bot` and the bot's instructions and memory index in the
 system prompt; other threads use the agent role. The app derives the caller's role
 from the thread for each task request, and `task_start` keeps a bot within its
@@ -110,6 +111,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
 | `~/.local/share/agent-hub/reviewed/` | Reviewed marks: which versions of each project's files the operator reviewed (a log per project), with those versions kept as blobs | 1 |
 | `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 1 |
+| `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current tasks and ID counter | 1 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
