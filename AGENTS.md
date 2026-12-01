@@ -11,6 +11,7 @@ Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CL
 - `make screenshot NAME=<name> ARGS=<project path>`: run the built app on a private headless display (headless mutter, its own session bus, settings and threads under `target/headless/xdg`), save `target/headless/<name>.png` and stop it again. Options in `scripts/screenshot.sh` (`WAIT`, `SIZE`, `TOOLBOX`, `HEADLESS_XDG`).
 - Never show the app on the user's screen. Agents don't run `make dev`, `make hot`, `make run`, `cargo run`, the built binary or any watcher (`watchexec`, `cargo watch`) on the desktop's display: those are the user's own, started by the user (the make targets refuse in agent shells). To see the app, use `make screenshot` (or another headless display with `DISPLAY` and `WAYLAND_DISPLAY` pointed at it). Toolboxes pass `DISPLAY` and `WAYLAND_DISPLAY` in, so unset them for anything else that could open a window; `make test`, `lint` and `check` do. Stop only the processes you started, never every `agent-hub`.
 - If the build dependencies live in a toolbox, run commands through `toolbox run -c <toolbox> …`.
+- Every worktree builds into its own target folder: leave `CARGO_TARGET_DIR` unset (each checkout's `target/`) or set it to that worktree's own `target`, never another checkout's. Two checkouts sharing one target folder overwrite each other's crates (same crate names, different sources) and break both builds. Scripts and Make targets take paths from the checkout they run in, never a fixed path to one checkout.
 
 ## Fake agent scripts
 

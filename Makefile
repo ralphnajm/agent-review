@@ -119,7 +119,7 @@ check-cross:
 	done
 
 install: release
-	install -Dm755 target/release/$(BIN) $(BINDIR)/$(BIN)
+	install -Dm755 $(or $(CARGO_TARGET_DIR),target)/release/$(BIN) $(BINDIR)/$(BIN)
 	install -Dm644 data/$(APP_ID).desktop $(DATADIR)/applications/$(APP_ID).desktop
 	install -Dm644 data/$(APP_ID).metainfo.xml $(DATADIR)/metainfo/$(APP_ID).metainfo.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg

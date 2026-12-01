@@ -11,7 +11,7 @@
 #   WAIT=8          seconds to wait after the window shows, before the shot
 #   SIZE=1300x900   the virtual monitor
 #   TOOLBOX=name    run the app inside this toolbox (its build dependencies)
-#   BIN=path        the app to run (default target/debug/agent-hub)
+#   BIN=path        the app to run (default target/debug/agent-hub, under CARGO_TARGET_DIR if set)
 #   FRAMES=n        take n shots instead of one, as NAME-00.png and on, to see motion;
 #                   NAME.times lists when each was taken, in ms after the first
 #   EVERY=100       milliseconds between the frames' starts (each shot takes some too)
@@ -58,7 +58,8 @@ shift
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${OUT:-$root/target/headless}
 xdg=${HEADLESS_XDG:-$out/xdg}
-bin=${BIN:-$root/target/debug/agent-hub}
+# This checkout's own build: its CARGO_TARGET_DIR if set, else its target folder.
+bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug/agent-hub}
 mkdir -p "$out" "$xdg/config" "$xdg/data" "$xdg/state" "$xdg/cache"
 run=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-hub-headless.XXXXXX")
 socket="$(basename "$run")-wayland"
