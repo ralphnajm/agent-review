@@ -83,6 +83,64 @@ impl Adapter for ClaudeAdapter {
         config::project_config(project, home)
     }
 
+    fn set_mcp_enabled(
+        &self,
+        project: &Path,
+        home: &Path,
+        server: &ar_agents::config::ConfiguredServer,
+        enabled: bool,
+    ) -> anyhow::Result<()> {
+        config::set_server_enabled(project, home, server, enabled)
+            .map_err(|err| anyhow::anyhow!("Couldn't change Claude Code's settings: {err}"))
+    }
+
+    fn add_mcp_server(
+        &self,
+        agent: &DetectedAgent,
+        project: &Path,
+        server: &ar_agents::config::NewServer,
+    ) -> anyhow::Result<()> {
+        let output = std::process::Command::new(&agent.path)
+            .args(config::add_args(server))
+            .current_dir(project)
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(if output.stderr.is_empty() { &output.stdout } else { &output.stderr });
+        anyhow::bail!("{}", said.trim())
+    }
+
+    fn sign_in_mcp(&self, agent: &DetectedAgent, project: &Path, name: &str) -> anyhow::Result<()> {
+        // Claude Code opens the browser and waits for the sign-in to come back.
+        let mut child = std::process::Command::new(&agent.path)
+            .args(["mcp", "login", name])
+            .current_dir(project)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                if status.success() {
+                    return Ok(());
+                }
+                let mut said = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
+                }
+                anyhow::bail!("{}", if said.trim().is_empty() { "The sign-in didn't finish." } else { said.trim() });
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                anyhow::bail!("The sign-in took too long.");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<ar_agents::Session> {
         // Claude Code makes its worktrees inside the project; keep them out of its git status.
         if options.worktree.is_some()

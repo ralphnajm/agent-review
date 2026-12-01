@@ -115,6 +115,29 @@ pub trait Adapter: Send + Sync {
         config::ProjectConfig::default()
     }
 
+    /// Turns the MCP server `server` on or off for `project`, in the agent's
+    /// own settings, for the sessions started after.
+    fn set_mcp_enabled(
+        &self,
+        _project: &Path,
+        _home: &Path,
+        _server: &config::ConfiguredServer,
+        _enabled: bool,
+    ) -> Result<()> {
+        anyhow::bail!("{} can't turn MCP servers on or off here", self.kind().name())
+    }
+
+    /// Adds the MCP server `server` to the agent's setup, run from `project`.
+    fn add_mcp_server(&self, agent: &DetectedAgent, _project: &Path, _server: &config::NewServer) -> Result<()> {
+        anyhow::bail!("{} can't add MCP servers here", agent.kind.name())
+    }
+
+    /// Signs the user in to the MCP server `name` (in their browser); waits
+    /// until they have, so call it off the UI thread.
+    fn sign_in_mcp(&self, agent: &DetectedAgent, _project: &Path, _name: &str) -> Result<()> {
+        anyhow::bail!("{} can't sign in to MCP servers here", agent.kind.name())
+    }
+
     /// Starts a session with `agent` in `cwd`.
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> Result<Session> {
         Session::start(agent, self.protocol(), cwd, options)

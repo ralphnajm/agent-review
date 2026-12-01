@@ -56,6 +56,14 @@ pub enum Transport {
     Remote { url: String },
 }
 
+/// An MCP server for the user to add.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewServer {
+    pub name: String,
+    pub scope: Scope,
+    pub transport: Transport,
+}
+
 /// A command the agent runs at a point of its work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hook {

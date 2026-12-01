@@ -5,36 +5,192 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui::Entity;
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::switch::Switch;
+use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::config::{ConfiguredServer, Decision, ProjectConfig, Scope, Transport};
-use ar_agents::{AgentKind, Capabilities, McpStatus, Source};
+use ar_agents::config::{ConfiguredServer, Decision, NewServer, ProjectConfig, Scope, Transport};
+use ar_agents::{Capabilities, DetectedAgent, McpStatus, Source};
 
 /// The widest the settings read.
 const COLUMN: f32 = 760.;
 
 pub struct ProjectSettingsView {
     project: PathBuf,
-    agent: AgentKind,
+    agent: DetectedAgent,
     /// The setup, once read.
     config: Option<ProjectConfig>,
     /// What the project's latest session said it offers, for the servers' status.
     live: Option<Capabilities>,
+    /// The servers being changed or signed in to, by name.
+    busy: std::collections::HashSet<String>,
+    /// What went wrong with the last change.
+    error: Option<String>,
+    /// The new server being filled in.
+    adding: Option<AddForm>,
+}
+
+/// The fields of a new MCP server.
+struct AddForm {
+    name: Entity<InputState>,
+    /// A command, or a URL.
+    target: Entity<InputState>,
+    scope: Scope,
 }
 
 impl ProjectSettingsView {
-    pub fn new(project: PathBuf, agent: AgentKind, cx: &mut Context<Self>) -> Self {
-        let mut this = Self { project, agent, config: None, live: None };
+    pub fn new(project: PathBuf, agent: DetectedAgent, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            project,
+            agent,
+            config: None,
+            live: None,
+            busy: std::collections::HashSet::default(),
+            error: None,
+            adding: None,
+        };
         this.reload(cx);
         this
+    }
+
+    /// Runs `change` with the agent's adapter off the UI thread; then reads
+    /// the setup again, or shows what went wrong. `busy` names the server
+    /// being changed, if it's one.
+    fn change(
+        &mut self,
+        busy: Option<String>,
+        change: impl FnOnce(&dyn ar_agents::Adapter, &DetectedAgent, &Path) -> anyhow::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (agent, project) = (self.agent.clone(), self.project.clone());
+        if let Some(name) = &busy {
+            self.busy.insert(name.clone());
+        }
+        self.error = None;
+        let work = cx.background_executor().spawn(async move {
+            let adapter =
+                agents::adapter(agent.kind).ok_or_else(|| anyhow::anyhow!("No adapter for {}", agent.kind.name()))?;
+            change(adapter, &agent, &project)
+        });
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(name) = &busy {
+                    this.busy.remove(name);
+                }
+                match done {
+                    Ok(()) => this.adding = None,
+                    Err(err) => this.error = Some(format!("{err:#}")),
+                }
+                this.reload(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn set_enabled(&mut self, server: ConfiguredServer, enabled: bool, cx: &mut Context<Self>) {
+        let name = server.name.clone();
+        self.change(
+            Some(name),
+            move |adapter, _, project| {
+                let home = std::env::home_dir().unwrap_or_default();
+                adapter.set_mcp_enabled(project, &home, &server, enabled)
+            },
+            cx,
+        );
+    }
+
+    fn sign_in(&mut self, name: String, cx: &mut Context<Self>) {
+        let busy = name.clone();
+        self.change(Some(busy), move |adapter, agent, project| adapter.sign_in_mcp(agent, project, &name), cx);
+    }
+
+    fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        let target = cx.new(|cx| InputState::new(window, cx).placeholder("Command, or URL"));
+        name.update(cx, |name, cx| name.focus(window, cx));
+        self.adding = Some(AddForm { name, target, scope: Scope::Local });
+        cx.notify();
+    }
+
+    fn add(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.adding else { return };
+        let name = form.name.read(cx).value().trim().to_owned();
+        let target = form.target.read(cx).value().trim().to_owned();
+        let Some(server) = new_server(&name, &target, form.scope) else {
+            self.error = Some("A server needs a name, and a command or a URL.".into());
+            cx.notify();
+            return;
+        };
+        self.change(None, move |adapter, agent, project| adapter.add_mcp_server(agent, project, &server), cx);
+    }
+
+    fn render_add(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let form = self.adding.as_ref()?;
+        let scopes = [Scope::Local, Scope::Project, Scope::User].map(|scope| {
+            Button::new(scope_label(scope))
+                .label(scope_label(scope))
+                .small()
+                .ghost()
+                .selected(form.scope == scope)
+                .tooltip(match scope {
+                    Scope::Local => "Only you, in this project",
+                    Scope::Project => "Everyone, in this project's .mcp.json",
+                    Scope::User => "Only you, in every project",
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.adding {
+                        form.scope = scope;
+                    }
+                    cx.notify();
+                }))
+        });
+        Some(
+            v_flex()
+                .px_3()
+                .py_2p5()
+                .gap_2()
+                .border_b_1()
+                .border_color(cx.theme().border.opacity(0.5))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().w(px(160.)).flex_none().child(Input::new(&form.name)))
+                        .child(div().flex_1().child(Input::new(&form.target))),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .children(scopes)
+                        .child(div().flex_1())
+                        .child(Button::new("cancel-add").label("Cancel").ghost().small().on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.adding = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            Button::new("add-server")
+                                .label("Add")
+                                .primary()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn project(&self) -> &Path {
@@ -43,7 +199,7 @@ impl ProjectSettingsView {
 
     /// Reads the setup again, off the UI thread.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let (project, agent) = (self.project.clone(), self.agent);
+        let (project, agent) = (self.project.clone(), self.agent.kind);
         let read = cx.background_executor().spawn(async move {
             let home = std::env::home_dir().unwrap_or_default();
             agents::adapter(agent).map_or_default(|adapter| adapter.project_config(&project, &home))
@@ -78,16 +234,40 @@ impl ProjectSettingsView {
             .text(Text::Sm, cx)
             .child(icon(IconName::Settings, IconSize::Sm).text_color(cx.theme().muted_foreground))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-            .child(div().text_color(cx.theme().muted_foreground).child(self.agent.name()))
+            .child(div().text_color(cx.theme().muted_foreground).child(self.agent.kind.name()))
             .into_any_element()
     }
 
-    fn render_servers(&self, config: &ProjectConfig, cx: &App) -> AnyElement {
-        let rows = config.mcp_servers.iter().map(|server| self.render_server(server, cx));
-        section("MCP servers", config.mcp_servers.is_empty(), rows, cx)
+    fn render_servers(&self, config: &ProjectConfig, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let add = self.render_add(cx);
+        let mut rows: Vec<AnyElement> = add.into_iter().collect();
+        rows.extend(config.mcp_servers.iter().enumerate().map(|(index, server)| self.render_server(index, server, cx)));
+        let empty = rows.is_empty();
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .child(div().flex_1().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("MCP servers"))
+                    .when(self.adding.is_none(), |this| {
+                        this.child(
+                            Button::new("open-add")
+                                .icon(icon(IconName::Plus, IconSize::Sm))
+                                .label("Add")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
+                        )
+                    }),
+            )
+            .when_some(self.error.clone(), |this, error| {
+                this.child(div().text_color(theme.danger).child(SharedString::from(error)))
+            })
+            .child(list(empty, rows.into_iter(), cx))
+            .into_any_element()
     }
 
-    fn render_server(&self, server: &ConfiguredServer, cx: &App) -> AnyElement {
+    fn render_server(&self, index: usize, server: &ConfiguredServer, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let live = self.live.as_ref().and_then(|live| live.mcp_servers.iter().find(|live| live.name == server.name));
         let (status, color) = match (server.enabled, live.map(|live| live.status)) {
@@ -105,6 +285,7 @@ impl ProjectSettingsView {
             Transport::Remote { url } => url.clone(),
         };
         let tools = live.map(|live| live.tools.len()).filter(|count| *count > 0);
+        let busy = self.busy.contains(&server.name);
         row(cx)
             .child(div().size(px(8.)).flex_none().rounded_full().bg(color))
             .child(name(&server.name))
@@ -114,16 +295,35 @@ impl ProjectSettingsView {
                 this.child(muted(if tools == 1 { "1 tool".into() } else { format!("{tools} tools") }, cx))
             })
             .child(div().flex_none().text_color(color).child(status))
+            .when(live.is_some_and(|live| live.status == McpStatus::NeedsSignIn) && server.enabled, |this| {
+                let name = server.name.clone();
+                this.child(
+                    Button::new(("sign-in", index))
+                        .label(if busy { "Signing in" } else { "Sign in" })
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.sign_in(name.clone(), cx))),
+                )
+            })
+            .child({
+                let toggled = server.clone();
+                Switch::new(("server-on", index))
+                    .checked(server.enabled)
+                    .disabled(busy)
+                    .tooltip("For new sessions")
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_enabled(toggled.clone(), *on, cx)))
+            })
             .into_any_element()
     }
 }
 
 impl Render for ProjectSettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let Some(config) = self.config.clone() else {
-            return div().size_full().bg(theme.background).into_any_element();
+            return div().size_full().bg(cx.theme().background).into_any_element();
         };
+        let servers = self.render_servers(&config, cx);
+        let theme = cx.theme();
         let commands = config.commands.iter().map(|command| {
             row(cx)
                 .child(icon(if command.skill { IconName::Sparkles } else { IconName::SquareSlash }, IconSize::Sm))
@@ -197,7 +397,7 @@ impl Render for ProjectSettingsView {
                     .py_8()
                     .gap_8()
                     .text(Text::Sm, cx)
-                    .child(self.render_servers(&config, cx))
+                    .child(servers)
                     .child(section("Commands and skills", config.commands.is_empty(), commands, cx))
                     .child(section("Subagents", config.subagents.is_empty(), subagents, cx))
                     .child(section("Hooks", config.hooks.is_empty(), hooks, cx))
@@ -210,20 +410,66 @@ impl Render for ProjectSettingsView {
 
 /// A titled list, or "None" under the title.
 fn section(title: &'static str, empty: bool, rows: impl Iterator<Item = AnyElement>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
     v_flex()
         .gap_2()
         .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(
-            v_flex()
-                .rounded(cx.theme().radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.secondary.opacity(0.35))
-                .when(empty, |this| this.child(div().px_3().py_2p5().text_color(theme.muted_foreground).child("None")))
-                .children(rows.map(|row| div().border_b_1().border_color(theme.border.opacity(0.5)).child(row))),
-        )
+        .child(list(empty, rows, cx))
         .into_any_element()
+}
+
+/// Rows in a frame, or "None".
+fn list(empty: bool, rows: impl Iterator<Item = AnyElement>, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    v_flex()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary.opacity(0.35))
+        .when(empty, |this| this.child(div().px_3().py_2p5().text_color(theme.muted_foreground).child("None")))
+        .children(rows.map(|row| div().border_b_1().border_color(theme.border.opacity(0.5)).child(row)))
+}
+
+/// The server the form describes: a URL is a remote server, anything else a
+/// command with its arguments (split on spaces, quotes kept together).
+fn new_server(name: &str, target: &str, scope: Scope) -> Option<NewServer> {
+    if name.is_empty() || target.is_empty() {
+        return None;
+    }
+    let transport = if target.starts_with("http://") || target.starts_with("https://") {
+        Transport::Remote { url: target.to_owned() }
+    } else {
+        let mut words = split_words(target).into_iter();
+        Transport::Stdio { command: words.next()?, args: words.collect() }
+    };
+    Some(NewServer { name: name.to_owned(), scope, transport })
+}
+
+/// `text` split on whitespace, with quoted parts kept whole.
+fn split_words(text: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote, mut started) = (Vec::new(), String::new(), None, false);
+    for c in text.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            (_, c) => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
 }
 
 fn row(_cx: &App) -> gpui::Div {
@@ -277,5 +523,23 @@ fn source_label(source: Source) -> &'static str {
         Source::Plugin => "Plugin",
         Source::Account => "Account",
         Source::Unknown => "Other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_form_makes_a_server() {
+        let stdio = new_server("docs", "npx -y \"docs mcp\"", Scope::Local).unwrap();
+        assert_eq!(
+            stdio.transport,
+            Transport::Stdio { command: "npx".into(), args: vec!["-y".into(), "docs mcp".into()] }
+        );
+        let remote = new_server("docs", "https://docs.example.com/mcp", Scope::User).unwrap();
+        assert_eq!(remote.transport, Transport::Remote { url: "https://docs.example.com/mcp".into() });
+        assert!(new_server("", "npx", Scope::Local).is_none());
+        assert!(new_server("docs", "", Scope::Local).is_none());
     }
 }

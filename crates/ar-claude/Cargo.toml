@@ -12,7 +12,7 @@ ar-agents = { path = "../ar-agents" }
 anyhow.workspace = true
 base64.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 
 tracing.workspace = true
 

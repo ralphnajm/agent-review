@@ -309,6 +309,118 @@ fn front_matter(text: &str) -> FrontMatter {
     FrontMatter(fields)
 }
 
+/// The arguments of `claude mcp add` for `server`.
+pub fn add_args(server: &ar_agents::config::NewServer) -> Vec<String> {
+    let scope = match server.scope {
+        Scope::User => "user",
+        Scope::Project => "project",
+        Scope::Local => "local",
+    };
+    let mut args: Vec<String> = ["mcp", "add", "--scope", scope].map(str::to_owned).into();
+    match &server.transport {
+        Transport::Remote { url } => {
+            let transport = if url.trim_end_matches('/').ends_with("/sse") { "sse" } else { "http" };
+            args.extend(["--transport".into(), transport.into(), server.name.clone(), url.clone()]);
+        }
+        Transport::Stdio { command, args: rest } => {
+            args.extend([server.name.clone(), "--".into(), command.clone()]);
+            args.extend(rest.iter().cloned());
+        }
+    }
+    args
+}
+
+/// Turns the MCP server `server` on or off for `project`, where Claude Code
+/// reads it: a project's (`.mcp.json`) server in the project's private
+/// settings (`.claude/settings.local.json`), the user's and the project's
+/// private ones in `~/.claude.json`. Takes effect for sessions started after.
+pub fn set_server_enabled(
+    project: &Path,
+    home: &Path,
+    server: &ConfiguredServer,
+    enabled: bool,
+) -> std::io::Result<()> {
+    let name = server.name.as_str();
+    match server.scope {
+        Scope::Project => {
+            edit_json(&project.join(".claude/settings.local.json"), |settings| {
+                set_listed(settings, "enabledMcpjsonServers", name, enabled);
+                set_listed(settings, "disabledMcpjsonServers", name, !enabled);
+            })?;
+            // A choice the user made in Claude Code before would win over it.
+            if enabled {
+                edit_project_state(project, home, |state| set_listed(state, "disabledMcpjsonServers", name, false))?;
+            }
+            Ok(())
+        }
+        Scope::User | Scope::Local => {
+            edit_project_state(project, home, |state| set_listed(state, "disabledMcpServers", name, !enabled))
+        }
+    }
+}
+
+/// Changes the entry of `project` in `~/.claude.json`, if the file is there.
+fn edit_project_state(project: &Path, home: &Path, change: impl FnOnce(&mut Value)) -> std::io::Result<()> {
+    let path = home.join(".claude.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    edit_json(&path, |state| {
+        let projects = object(state).entry("projects").or_insert_with(|| Value::Object(serde_json::Map::new()));
+        let entry = object(projects)
+            .entry(project.to_string_lossy().into_owned())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        change(entry);
+    })
+}
+
+/// Puts `name` in the list `key` of `value`, or takes it out.
+fn set_listed(value: &mut Value, key: &str, name: &str, listed: bool) {
+    let list = object(value).entry(key).or_insert_with(|| Value::Array(Vec::new()));
+    if !list.is_array() {
+        *list = Value::Array(Vec::new());
+    }
+    let Value::Array(items) = list else { return };
+    items.retain(|item| item.as_str() != Some(name));
+    if listed {
+        items.push(Value::String(name.to_owned()));
+    }
+}
+
+/// `value` as an object, made one if it isn't.
+fn object(value: &mut Value) -> &mut serde_json::Map<String, Value> {
+    if !value.is_object() {
+        *value = Value::Object(serde_json::Map::new());
+    }
+    value.as_object_mut().expect("made an object")
+}
+
+/// Changes the JSON file `path` in place: everything else in it stays as it
+/// was, in its order, and it's replaced whole (a temporary file renamed
+/// over it, with its permissions), so Claude Code never reads half of it.
+fn edit_json(path: &Path, change: impl FnOnce(&mut Value)) -> std::io::Result<()> {
+    let mut value = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|err| std::io::Error::other(format!("{} isn't valid JSON: {err}", path.display())))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Value::Object(serde_json::Map::new()),
+        Err(err) => return Err(err),
+    };
+    change(&mut value);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut text = serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?;
+    text.push('\n');
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".agent-hub.tmp");
+    let temporary = PathBuf::from(temporary);
+    std::fs::write(&temporary, text)?;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        std::fs::set_permissions(&temporary, metadata.permissions())?;
+    }
+    std::fs::rename(&temporary, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,6 +529,50 @@ mod tests {
             subagents,
             [("writer", "Writes release notes.", Source::User), ("reviewer", "Reviews a change.", Source::Project)]
         );
+    }
+
+    #[test]
+    fn servers_turn_on_and_off_where_claude_code_reads_it() {
+        let (_dir, home, project) = fixture();
+        let server =
+            |name: &str| project_config(&project, &home).mcp_servers.into_iter().find(|s| s.name == name).unwrap();
+        let state_before = std::fs::read_to_string(home.join(".claude.json")).unwrap();
+        // A project server turned on, then off again.
+        set_server_enabled(&project, &home, &server("pending"), true).unwrap();
+        assert!(server("pending").enabled);
+        set_server_enabled(&project, &home, &server("demo"), false).unwrap();
+        assert!(!server("demo").enabled);
+        // A user server turned on in the project, a private one off.
+        set_server_enabled(&project, &home, &server("search"), true).unwrap();
+        set_server_enabled(&project, &home, &server("db"), false).unwrap();
+        assert!(server("search").enabled && !server("db").enabled);
+        // The settings kept what they had, in order.
+        let local: Value =
+            serde_json::from_str(&std::fs::read_to_string(project.join(".claude/settings.local.json")).unwrap())
+                .unwrap();
+        let keys: Vec<&String> = local.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["permissions", "model", "enabledMcpjsonServers", "disabledMcpjsonServers"]);
+        assert_eq!(local["model"], "sonnet");
+        let state: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+        let before: Value = serde_json::from_str(&state_before).unwrap();
+        assert_eq!(state["mcpServers"], before["mcpServers"]);
+        assert_eq!(state["projects"]["/home/user/other"], before["projects"]["/home/user/other"]);
+        assert!(!project.join(".claude/settings.local.json.agent-hub.tmp").exists());
+    }
+
+    #[test]
+    fn adding_a_server_runs_claude_mcp_add() {
+        let server = |transport| ar_agents::config::NewServer { name: "docs".into(), scope: Scope::Project, transport };
+        let stdio =
+            add_args(&server(Transport::Stdio { command: "npx".into(), args: vec!["-y".into(), "docs-mcp".into()] }));
+        assert_eq!(stdio, ["mcp", "add", "--scope", "project", "docs", "--", "npx", "-y", "docs-mcp"]);
+        let http = add_args(&server(Transport::Remote { url: "https://docs.example.com/mcp".into() }));
+        assert_eq!(
+            http,
+            ["mcp", "add", "--scope", "project", "--transport", "http", "docs", "https://docs.example.com/mcp"]
+        );
+        let sse = add_args(&server(Transport::Remote { url: "http://localhost:9000/sse".into() }));
+        assert!(sse.windows(2).any(|pair| pair == ["--transport", "sse"]));
     }
 
     #[test]

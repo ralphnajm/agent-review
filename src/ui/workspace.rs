@@ -435,8 +435,8 @@ impl WorkspaceView {
         self.workspace.select(project);
         self.project_settings = match (open, self.agents.first()) {
             (false, Some(agent)) => {
-                let (project, kind) = (project.to_path_buf(), agent.kind);
-                Some(cx.new(|cx| ProjectSettingsView::new(project, kind, cx)))
+                let (project, agent) = (project.to_path_buf(), agent.clone());
+                Some(cx.new(|cx| ProjectSettingsView::new(project, agent, cx)))
             }
             _ => None,
         };

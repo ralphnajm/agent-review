@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- Manage a project's MCP servers in its settings: turn each on or off for new sessions, add one (a command or a URL, for you here, the whole project, or every project), and sign in to one that needs it. Changes go where Claude Code reads them.
 - Project settings (the gear on a project): its MCP servers with where they're set and how they're doing, commands and skills, subagents, hooks, permission rules, permission mode, environment variables and model, as the agent's own files set them.
 - A subagent's work shows in the call that started it: its name, what it's doing while it works, how many tools it used, and when opened each of its calls and its answer.
 - Edits and written files show as a diff in their tool call, open by default, with the lines added and removed beside the call.
