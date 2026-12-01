@@ -219,7 +219,6 @@ name = "ar-agents"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "ar-claude",
  "async-channel",
  "serde",
  "serde_json",

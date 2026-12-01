@@ -13,7 +13,7 @@ Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CL
 
 ## Fake agent scripts
 
-The `ar-agents` integration tests launch `ar-fake-agent` through the Claude adapter. Give each
+The session tests in `ar-claude` (`tests/lifecycle.rs`, `tests/shutdown.rs`) launch `ar-fake-agent` through the Claude adapter, so `ar-agents` keeps depending on no adapter. Give each
 session a working directory with a `fake-agent.jsonl` file, one step per line. The test helper
 prepends the two Claude handshake checks. A `wait` checks the next stdin line against a JSON
 pattern, allowing extra object fields, and an `emit` writes its `line` to stdout. For example:

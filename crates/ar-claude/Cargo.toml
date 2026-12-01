@@ -19,5 +19,12 @@ tracing.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[[bin]]
+name = "ar-fake-agent"
+path = "tests/common/fake_agent.rs"
+test = false
+bench = false
+doc = false
+
 [lints]
 workspace = true
