@@ -20,7 +20,7 @@ use crate::agents;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::config::{ConfiguredServer, Decision, NewServer, ProjectConfig, Scope, Transport};
-use ar_agents::{Capabilities, DetectedAgent, McpStatus, Source};
+use ar_agents::{AgentKind, Capabilities, DetectedAgent, McpStatus, Source};
 
 /// The widest the settings read.
 const COLUMN: f32 = 760.;
@@ -195,6 +195,10 @@ impl ProjectSettingsView {
 
     pub fn project(&self) -> &Path {
         &self.project
+    }
+
+    pub fn agent_kind(&self) -> AgentKind {
+        self.agent.kind
     }
 
     /// Reads the setup again, off the UI thread.

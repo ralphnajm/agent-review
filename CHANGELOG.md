@@ -12,7 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
-- A Codex project's settings show what Codex reads from its `config.toml` files (the user's and the project's): its model and approval mode, MCP servers, environment variable names, hooks and skills. Turn MCP servers on and off (comments in the file are kept), add one for you or for the project, and sign in to one that needs it.
+- A Codex project's settings show what Codex reads from its `config.toml` files (the user's and the project's): its model and approval mode, MCP servers, environment variable names, hooks and skills. Turn MCP servers on and off (comments in the file are kept), add one for you or for the project, and sign in to one that needs it. A project's settings are those of the agent its thread works with.
 - Codex threads offer their skills in the / picker (the project's, the user's and Codex's own; picking one hands it to Codex) and show Codex's MCP servers, with their status and tools, like Claude Code's.
 - Images reach Codex too: pasted images and attached image files go with the message.
 - Codex: Agent Hub now runs Codex (0.172 or later, signed in with `codex login`) as well as Claude Code. Its threads stream replies and reasoning, show commands, edits as diffs, its plan, MCP calls and the context used, ask before what Codex asks about (with Always allow), stop, resume, and can work in a worktree of their own. Codex works freely inside the project and asks for anything outside it. Pick it in setup, from the model menu's agent tabs, as a task's assignee and as a bot's agent.

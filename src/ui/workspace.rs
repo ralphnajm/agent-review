@@ -601,7 +601,10 @@ impl WorkspaceView {
     pub(super) fn toggle_settings(&mut self, project: &Path, cx: &mut Context<Self>) {
         let open = self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() == project);
         self.workspace.select(project);
-        self.project_settings = match (open, self.agents.first()) {
+        // The settings of the agent the project's thread works with.
+        let kind = self.open_chat(project).and_then(|chat| chat.read(cx).runner().read(cx).agent_kind());
+        let agent = kind.and_then(|kind| self.agents.iter().find(|agent| agent.kind == kind)).or(self.agents.first());
+        self.project_settings = match (open, agent) {
             (false, Some(agent)) => {
                 let (project, agent) = (project.to_path_buf(), agent.clone());
                 Some(cx.new(|cx| ProjectSettingsView::new(project, agent, cx)))
@@ -618,7 +621,7 @@ impl WorkspaceView {
         if self.workspace.active() != Some(project.as_path()) {
             return None;
         }
-        let kind = self.agents.first()?.kind;
+        let kind = settings.read(cx).agent_kind();
         let live = self.catalog.read(cx).capabilities.get(&(kind, project.clone())).cloned();
         settings.update(cx, |settings, cx| settings.set_live(live, cx));
         Some(settings)
