@@ -17,6 +17,17 @@ CARGO    ?= cargo
 BINDIR   := $(DESTDIR)$(PREFIX)/bin
 DATADIR  := $(DESTDIR)$(PREFIX)/share
 
+# Checks and tests never reach the desktop's display, even when a toolbox passes it in.
+NO_DISPLAY := env -u DISPLAY -u WAYLAND_DISPLAY
+
+# make run, dev and hot show the app on the desktop: they're for the user, never a coding
+# agent (whose shells set CLAUDECODE or ORCA_AGENT_SESSION_ID). Agents use make screenshot.
+define owner_only
+	@if [ -n "$$CLAUDECODE$$ORCA_AGENT_SESSION_ID" ]; then \
+		echo "make $@ opens the app on the desktop; agents use make screenshot (headless)."; exit 1; \
+	fi
+endef
+
 .PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version check install uninstall rpm deb clean
 
 all: release
@@ -28,16 +39,19 @@ release:
 	$(CARGO) build --release --locked
 
 run:
+	$(owner_only)
 	$(CARGO) run -- $(ARGS)
 
 # Rebuild and restart the app whenever a source file is saved.
 dev:
+	$(owner_only)
 	@command -v watchexec > /dev/null || { echo "make dev needs watchexec: cargo install --locked watchexec-cli"; exit 1; }
 	watchexec --restart --watch src --watch crates --watch themes --watch Cargo.toml --exts rs,toml,json -- $(CARGO) run -- $(ARGS)
 
 # Patch saved changes into the running app without restarting it (Dioxus' subsecond, which GPUI
 # supports). Changes to a struct's fields, or to main, still need a restart.
 hot:
+	$(owner_only)
 	@command -v dx > /dev/null || { echo "make hot needs the Dioxus CLI: cargo install --locked dioxus-cli"; exit 1; }
 	dx serve --hot-patch --features hot-reload --args "$(ARGS)"
 
@@ -48,7 +62,7 @@ screenshot:
 	scripts/screenshot.sh $(NAME) $(ARGS)
 
 test:
-	$(CARGO) test --workspace --locked
+	$(NO_DISPLAY) $(CARGO) test --workspace --locked
 
 fmt:
 	$(CARGO) fmt --all
@@ -57,7 +71,7 @@ fmt-check:
 	$(CARGO) fmt --all --check
 
 lint:
-	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
+	$(NO_DISPLAY) $(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 
 validate:
 	desktop-file-validate data/$(APP_ID).desktop

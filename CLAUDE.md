@@ -8,7 +8,7 @@ Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CL
 - `cargo run -- <project path>`: run in a project.
 - `make dev ARGS=<project path>`: rebuild and restart on every saved change (needs `watchexec`). `make hot ARGS=…` hot-patches changes into the running app instead (needs `dx`, the Dioxus CLI).
 - `make screenshot NAME=<name> ARGS=<project path>`: run the built app on a private headless display (headless mutter, its own session bus, settings and threads under `target/headless/xdg`), save `target/headless/<name>.png` and stop it again. Options in `scripts/screenshot.sh` (`WAIT`, `SIZE`, `TOOLBOX`, `HEADLESS_XDG`).
-- Never show a test or verification instance of the app on the user's screen: run it with `make screenshot` (or another headless display with `DISPLAY` and `WAYLAND_DISPLAY` pointed at it), never in the desktop session. `make dev` and `make hot` are for the user's own testing; don't start them yourself. Stop only the processes you started, never every `agent-review`.
+- Never show the app on the user's screen. Agents don't run `make dev`, `make hot`, `make run`, `cargo run`, the built binary or any watcher (`watchexec`, `cargo watch`) on the desktop's display: those are the user's own, started by the user (the make targets refuse in agent shells). To see the app, use `make screenshot` (or another headless display with `DISPLAY` and `WAYLAND_DISPLAY` pointed at it). Toolboxes pass `DISPLAY` and `WAYLAND_DISPLAY` in, so unset them for anything else that could open a window; `make test`, `lint` and `check` do. Stop only the processes you started, never every `agent-review`.
 - If the build dependencies live in a toolbox, run commands through `toolbox run -c <toolbox> …`.
 
 ## Changelog and releases
