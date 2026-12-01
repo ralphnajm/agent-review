@@ -88,7 +88,7 @@ pub struct WorkspaceView {
     /// The agents the user enabled.
     pub(super) agents: Vec<DetectedAgent>,
     /// Every agent installed, enabled or not.
-    detected: Vec<DetectedAgent>,
+    pub(super) detected: Vec<DetectedAgent>,
     /// Counts the times the agents' commands changed, so only the last finds them.
     detecting: u64,
     pub(super) workspace: Workspace,
@@ -331,8 +331,15 @@ impl WorkspaceView {
 
     /// Starts each agent briefly to learn its models, model and effort.
     fn ask_models(&self, cx: &mut Context<Self>) {
-        let cwd = self.workspace.active().map_or_default(Path::to_path_buf);
         for agent in self.agents.clone() {
+            self.ask_models_of(agent, cx);
+        }
+    }
+
+    /// Asks `agent` what it offers: its readiness, models and capabilities.
+    pub(super) fn ask_models_of(&self, agent: DetectedAgent, cx: &mut Context<Self>) {
+        let cwd = self.workspace.active().map_or_default(Path::to_path_buf);
+        {
             // What the agent said last time shows at once, until it answers again.
             let version = agent.version.clone().unwrap_or_default();
             let cached = agent_cache::load(&agent_cache::dir(), agent.kind, &version);

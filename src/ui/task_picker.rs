@@ -546,6 +546,12 @@ impl WorkspaceView {
         };
         let assignee = match &pick {
             Pick::Agent(kind) => {
+                // Its models, asked now if they weren't yet (an agent not enabled, or still starting).
+                if self.catalog_models(*kind, cx).is_empty()
+                    && let Some(agent) = self.detected.iter().find(|agent| agent.kind == *kind).cloned()
+                {
+                    self.ask_models_of(agent, cx);
+                }
                 reset_search(self, Some(*kind), window, cx);
                 cx.notify();
                 return;
