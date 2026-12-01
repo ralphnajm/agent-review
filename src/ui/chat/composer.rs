@@ -334,7 +334,8 @@ impl ChatView {
                             .tooltip("Attach files")
                             .on_click(cx.listener(|_, _, _, cx| Self::pick_files(cx))),
                     )
-                    .child(self.render_workspace_chips(cx))
+                    // A bot's home isn't a project: no project or branch there.
+                    .when(self.thread(cx).bot.is_none(), |row| row.child(self.render_workspace_chips(cx)))
                     // The thread's task: its status and title, opening it.
                     .children(self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade).and_then(|workspace| {
                         let runner = self.runner.clone();

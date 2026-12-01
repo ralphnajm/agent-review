@@ -562,7 +562,13 @@ impl WorkspaceView {
         if scene == "chips" {
             let mut urgent = FilterSet::default();
             urgent.toggle("priority", "urgent");
-            quick::pin(&mut self.board.quick, &default_quick_filters(), "Urgent".into(), urgent);
+            // Pinned once: the fixture runs again on each start.
+            let pinned = quick::merged(&self.board.quick, &default_quick_filters())
+                .iter()
+                .any(|item| item.name == "Urgent" && item.filters == urgent);
+            if !pinned {
+                quick::pin(&mut self.board.quick, &default_quick_filters(), "Urgent".into(), urgent);
+            }
             quick::edit(&mut self.board.quick, &default_quick_filters(), &QuickEdit::Apply("in_progress".into()));
             return;
         }
