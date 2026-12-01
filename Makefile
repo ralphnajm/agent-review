@@ -4,6 +4,7 @@
 #   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
 #   make screenshot NAME=x ARGS=…      run the built app on a headless display and screenshot it
 #   make check                         format, lint, test, validate data files and release notes
+#   make licenses                      regenerate the bundled third-party notices
 #   make check-cross                   compile-check installed Windows and macOS targets
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
 #   sudo make install                  install system-wide into /usr/local
@@ -17,6 +18,7 @@ OLD_BIN    := agent-review
 PREFIX   ?= /usr/local
 DESTDIR  ?=
 CARGO    ?= cargo
+CARGO_ABOUT_VERSION := 0.9.3
 
 BINDIR   := $(DESTDIR)$(PREFIX)/bin
 DATADIR  := $(DESTDIR)$(PREFIX)/share
@@ -32,7 +34,7 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version check check-cross install uninstall rpm deb clean
+.PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version install-cargo-about licenses check-licenses check check-cross install uninstall rpm deb clean
 
 all: release
 
@@ -85,7 +87,16 @@ validate:
 check-version:
 	scripts/check-version.sh
 
-check: fmt-check lint test validate check-version
+install-cargo-about:
+	$(CARGO) install --locked cargo-about --features cli --version $(CARGO_ABOUT_VERSION)
+
+licenses:
+	scripts/licenses.sh $(CARGO_ABOUT_VERSION)
+
+check-licenses:
+	scripts/licenses.sh $(CARGO_ABOUT_VERSION) --check
+
+check: check-licenses fmt-check lint test validate check-version
 
 check-cross:
 	@set -e; \

@@ -12,8 +12,9 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    ListHorizontalSizingBehavior, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -718,19 +719,40 @@ const NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.md");
 /// The third-party licenses, in a dialog.
 fn show_licenses(window: &mut Window, cx: &mut App) {
     use gpui_component::WindowExt as _;
-    use gpui_component::scroll::ScrollableElement as _;
-    window.open_dialog(cx, |dialog, _, cx| {
+    use gpui_component::scroll::Scrollbar;
+    use std::sync::LazyLock;
+
+    static LINES: LazyLock<Vec<&str>> = LazyLock::new(|| NOTICES.lines().skip(2).collect());
+    static WIDEST_LINE: LazyLock<Option<usize>> =
+        LazyLock::new(|| LINES.iter().enumerate().max_by_key(|(_, line)| line.chars().count()).map(|(index, _)| index));
+    let scroll = UniformListScrollHandle::new();
+    window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();
-        dialog.title("Third-party licenses").width(px(640.)).overlay_closable(true).child(
+        dialog.title("Third-party licenses").width(px(760.)).overlay_closable(true).child(
             div()
-                .id("licenses")
-                .max_h(px(480.))
-                .overflow_y_scrollbar()
+                .relative()
+                .h(px(480.).min(window.viewport_size().height / 2.))
                 .font_family(theme.mono_font_family.clone())
                 .text(Text::Sm, cx)
                 .text_color(theme.foreground)
-                .whitespace_normal()
-                .children(NOTICES.lines().map(|line| div().min_h(px(8.)).child(SharedString::from(line.to_owned())))),
+                .child(
+                    uniform_list("license-lines", LINES.len(), |range, _, _| {
+                        range
+                            .map(|index| {
+                                let line = LINES[index];
+                                let line = if line.is_empty() { " " } else { line };
+                                div().whitespace_nowrap().child(SharedString::new_static(line))
+                            })
+                            .collect()
+                    })
+                    .with_width_from_item(*WIDEST_LINE)
+                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                    .track_scroll(&scroll)
+                    .size_full()
+                    .pr_3()
+                    .pb_3(),
+                )
+                .child(div().absolute().inset_0().child(Scrollbar::new(&scroll).id("licenses-scrollbar"))),
         )
     });
 }

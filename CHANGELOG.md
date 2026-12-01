@@ -132,6 +132,7 @@ same on Linux, macOS and Windows.
 ### Changed
 - Files and diffs open in the main area, in the chat's place, instead of in the narrow panel beside it; the panel stays as the list of changes and files, with the open file highlighted. The file's header has the way back to the chat (or Esc), the previous and next changed file (or [ and ]), unified or side-by-side diffs (side by side when there's room, until you pick one), and Mark reviewed in a review. The chat keeps its place and the message you were writing, the agent keeps working meanwhile, and a pill in the header ("Agent is working", "2 new messages") takes you back.
 - The title bar is quieter: the thread's title and workspace on the left, the file panel toggle and window controls on the right, all aligned. The model shows only in the message box's model picker, and a done thread says how to reopen it above the message box. Start a new thread from a project's + in the sidebar or with Ctrl+N.
+- Settings → About and installed packages include the full third-party license notices for bundled assets and Rust dependencies.
 - Agent Review is now called Agent Hub: the command is `agent-hub`, the app id `io.github.ralphnajm.AgentHub`, and
   the package `agent-hub`, which replaces `agent-review` when installed. The first start moves your settings, threads
   and logs from the `agent-review` folders to the `agent-hub` ones. `AGENT_REVIEW_LOG` and `AGENT_REVIEW_TRACE` still

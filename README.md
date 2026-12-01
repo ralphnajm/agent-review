@@ -132,7 +132,8 @@ toolbox run -c claude-review make check
 | `make dev ARGS=path/to/project` | Rebuild and restart on saved changes with `watchexec` |
 | `make hot ARGS=path/to/project` | Hot-patch changes with the Dioxus CLI (`dx`) |
 | `make screenshot NAME=thread ARGS=path/to/project` | Capture the built app on a private headless display |
-| `make check` | Run `fmt-check`, `lint`, `test`, `validate` and `check-version` |
+| `make check` | Check third-party notices, formatting, lint, tests, desktop files and release metadata |
+| `make licenses` | Regenerate the bundled third-party notices |
 | `make fmt`, `make fmt-check` | Format Rust code or verify its formatting |
 | `make lint`, `make test` | Run workspace Clippy with warnings as errors or run workspace tests |
 | `make validate`, `make check-version` | Validate desktop and AppStream files or verify the changelog and AppStream version entries |
@@ -170,7 +171,7 @@ To release:
 
 1. Bump `version` in `Cargo.toml` following [Semantic Versioning](https://semver.org/): patch
    for fixes, minor for new features, major for breaking changes. Run `cargo build` so
-   `Cargo.lock` picks up the new version.
+   `Cargo.lock` picks up the new version, then run `make licenses`.
 2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD`.
 3. Add a matching `<release version="x.y.z" date="YYYY-MM-DD"/>` entry at the top of
    `<releases>` in `data/io.github.ralphnajm.AgentHub.metainfo.xml`.
@@ -185,6 +186,9 @@ the checks, because that version already has a release.
 Bug reports, ideas and pull requests are welcome. Please run `make check` before opening a
 pull request, and add a line to `CHANGELOG.md` if users will notice the change.
 
+Run `make install-cargo-about` to install the pinned notice generator. Run `make licenses`
+whenever `Cargo.lock`, `about.toml`, or the bundled-asset notices in `about.hbs` change.
+
 ## Who built this?
 
 Agent Hub is written by [Claude](https://claude.com/claude-code), and designed, reviewed
@@ -192,4 +196,4 @@ and managed by humans.
 
 ## License
 
-[MIT](LICENSE). The orbs are ported from [Libraries.dev](https://libraries.dev)'s thinking-orbs (MIT); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+[MIT](LICENSE). See [Third-party notices](THIRD-PARTY-NOTICES.md) for bundled assets and Rust dependencies.

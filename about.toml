@@ -1,0 +1,130 @@
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+]
+
+# Take the union of the native Linux, macOS and Windows dependency graphs.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+private = { ignore = true }
+
+# The Windows crates use lowercase license-mit filenames.
+windows.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-collections.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-core.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-future.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-implement.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-interface.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-link.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-numerics.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-registry.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-result.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-strings.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-sys.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-targets.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-threading.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows-version.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows_aarch64_msvc.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows_x86_64_gnu.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+windows_x86_64_msvc.clarify = { license = "MIT OR Apache-2.0", files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }] }
+
+# The Windows font backend uses dwrote. dirs-sys uses option-ext.
+[dwrote]
+accepted = ["MPL-2.0"]
+
+[option-ext]
+accepted = ["MPL-2.0"]
+
+# Preserve upstream copyright and attribution when the scanner misses a file.
+
+[chrono.clarify]
+license = "MIT OR Apache-2.0"
+[[chrono.clarify.files]]
+path = "LICENSE.txt"
+checksum = "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
+
+[exr.clarify]
+license = "BSD-3-Clause"
+[[exr.clarify.files]]
+path = "LICENSE.md"
+checksum = "97e4d3aa7a9e8ac31979c16ca8bb2b628a9cb72c3362185ad2bf4ad77f43551f"
+
+[granit-parser.clarify]
+license = "MIT OR Apache-2.0"
+[[granit-parser.clarify.files]]
+path = "LICENSE"
+checksum = "1af262e6647807eecaec988ecf2b783fb8fdbdecba396d582c1aab90615f6845"
+[[granit-parser.clarify.files]]
+path = ".licenses/ChenYuheng-MIT"
+checksum = "70480dc70c2fe1d9bbb64dab9a0abce266332905ffef9cabeae26dd027716ecb"
+[[granit-parser.clarify.files]]
+path = ".licenses/Ethiraric-MIT"
+checksum = "90f4ea53f408858ba4886f57b8e3ceac876eefbb59c20f0844f0abbfa59e2749"
+
+[interprocess.clarify]
+license = "0BSD OR Apache-2.0"
+[[interprocess.clarify.files]]
+path = "LICENSE-APACHE.txt"
+checksum = "814fc616d256859d513d7c1a1f76d5a759a6318971cfdc7f9ac934e1d85f58eb"
+
+[libm.clarify]
+license = "MIT"
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+[option-ext.clarify]
+license = "MPL-2.0"
+[[option-ext.clarify.files]]
+path = "LICENSE.txt"
+checksum = "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+
+[ryu.clarify]
+license = "Apache-2.0 OR BSL-1.0"
+[[ryu.clarify.files]]
+path = "LICENSE-APACHE"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
+[sha1_smol.clarify]
+license = "BSD-3-Clause AND MIT"
+[[sha1_smol.clarify.files]]
+path = "LICENSE"
+checksum = "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51"
+[[sha1_smol.clarify.files]]
+path = "AUTHORS"
+checksum = "613ce6df827bdbab4f498700a141548396b6ff26488f263654159ada4b04f78e"
+
+[tauri-winrt-notification.clarify]
+license = "MIT OR Apache-2.0"
+[[tauri-winrt-notification.clarify.files]]
+path = "LICENSE_MIT"
+checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
+[[tauri-winrt-notification.clarify.files]]
+path = "LICENSE.spdx"
+checksum = "a212bb763e1d415210f9d345a4c0bb896571b997f3599a92de16281acafc989b"
+
+[wayland-protocols-plasma.clarify]
+license = "MIT"
+[[wayland-protocols-plasma.clarify.files]]
+path = "LICENSE.txt"
+checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"

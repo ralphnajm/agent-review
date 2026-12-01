@@ -461,7 +461,7 @@ fn build() -> Vec<Def> {
         Def::new("about.logs", About, "Logs folder", Kind::Action { button: "Open" })
             .describe("What the app did, for bug reports"),
         Def::new("about.licenses", About, "Third-party licenses", Kind::Action { button: "Show" })
-            .describe("The orbs, ported from thinking-orbs (MIT), and the icons"),
+            .describe("Bundled assets and Rust dependencies"),
     ]);
     // A stored setting's default is its value in the default settings.
     let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();

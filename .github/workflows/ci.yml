@@ -27,6 +27,7 @@ jobs:
       # rustup installs the toolchain pinned in rust-toolchain.toml.
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
+      - run: make install-cargo-about
       - run: make check
 
   deb:
