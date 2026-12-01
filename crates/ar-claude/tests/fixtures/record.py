@@ -1,4 +1,4 @@
-"""Records one Claude Code stream-json session the way Agent Review drives it.
+"""Records one Claude Code stream-json session the way Agent Hub drives it.
 
     record.py OUT.jsonl PROMPT [PROMPT...] [-- CLAUDE ARGS...]
 

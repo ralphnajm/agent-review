@@ -1,30 +1,30 @@
 # Changelog
 
-All notable changes to Agent Review are documented here. The format follows
+All notable changes to Agent Hub are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/). Each version's section becomes the
 notes of its GitHub release.
 
 ## [Unreleased]
 
-Agent Review changes direction: instead of a review tool beside your coding agent, it becomes the app you work with
-your agents in. It runs on GPUI, the UI framework of the Zed editor, instead of GTK, to look the same on Linux, macOS
-and Windows.
+Agent Review is now Agent Hub, and it changes direction: instead of a review tool beside your coding agent, it becomes
+the app you work with your agents in. It runs on GPUI, the UI framework of the Zed editor, instead of GTK, to look the
+same on Linux, macOS and Windows.
 
 ### Added
 - Paths to the workspace's files in the conversation are links: in the agent's replies (`src/main.rs:12`, `src/main.rs#L12`, in code spans too, not in code blocks), in your messages and in what each tool call is about. Click one to open the file in the file viewer at that line.
 - Type **@** in the message box to pick a file or folder of the thread's workspace by a few letters of its path: the picker lists files, then folders, the letters that matched marked, and before you type it offers the files that changed. Up and Down move, Enter or Tab picks, Escape closes it. The pick becomes a chip in your message, and the agent gets it as `@path`; click a file's chip to open it in the file viewer.
 - A new thread can work in a git worktree of its own: turn on Worktree in the message box before the first message. The agent makes the worktree and its branch, the thread moves there, and it goes back there when resumed. Claude Code's worktree folder is kept out of the project's git status, in the repository's local excludes.
 
-- Agent Review finds the coding agents installed on your machine (Claude Code for now) and opens on a chat: your first
+- Agent Hub finds the coding agents installed on your machine (Claude Code for now) and opens on a chat: your first
   message starts the agent in the project's folder, with your own login and settings.
 - The agent's replies stream in as it writes them, and each tool it uses shows in the conversation. When it asks to run
   a tool your settings don't already allow, **Allow** or **Deny** it in place.
-- The first time it opens, Agent Review asks which of your installed agents to use, each shown with its logo on a card you click to select (Codex is
+- The first time it opens, Agent Hub asks which of your installed agents to use, each shown with its logo on a card you click to select (Codex is
   listed as coming soon),
   then which projects to work on. It finds your projects from where you used those agents before (Claude Code's
   history), most recent first and all selected; worktrees and subfolders count as their repository.
-  `agent-review <folder>` adds the folder to the list.
+  `agent-hub <folder>` adds the folder to the list.
 - The message box starts in the middle of the window, under a welcome from the agent, and slides to the bottom once
   you send your first message. Attach files and images with **+**, by pasting them (screenshots too) or by dropping
   them on the box; images go to the agent with your message, files by their path. Below the box are the project's
@@ -40,12 +40,12 @@ and Windows.
   its first message. Start a new thread, add a project with its folder picker or take one off the list, all without
   going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
   thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
-  shows which ones are working. Agent Review opens on the project you used last.
+  shows which ones are working. Agent Hub opens on the project you used last.
 - Mark a thread done from its header or its row in the sidebar: it moves to the project's Done list, and a new message
   reopens it. A thread that stopped unexpectedly or failed is marked in the sidebar. The agent's plan shows above the
-  message box (and its progress in the sidebar), and errors come with what to do about them when Agent Review knows.
-- A log of what the app and its sessions did, for troubleshooting, under `~/.local/state/agent-review/logs`
-  (`AGENT_REVIEW_LOG=debug` for more; `AGENT_REVIEW_TRACE=1` also records each session's exchange with its agent).
+  message box (and its progress in the sidebar), and errors come with what to do about them when Agent Hub knows.
+- A log of what the app and its sessions did, for troubleshooting, under `~/.local/state/agent-hub/logs`
+  (`AGENT_HUB_LOG=debug` for more; `AGENT_HUB_TRACE=1` also records each session's exchange with its agent).
 - Threads are saved as they go, not only at the end of a turn, in a log a crash can't garble; a thread that was
   working when the app stopped comes back as interrupted. Settings and threads now carry a format version, and files
   from earlier versions are converted when first read; one that can't be read is kept aside instead of overwritten.
@@ -53,23 +53,23 @@ and Windows.
   intermediate files without asking. Agents can share their plan for the work (a list of steps), which the thread
   keeps.
 - Stop the agent: while it works, the send button stops its turn, and the thread notes it stopped.
-- Agents never outlive Agent Review: quitting ends every session, along with what the agent started (such as its
+- Agents never outlive Agent Hub: quitting ends every session, along with what the agent started (such as its
   tools), and if the app crashed, the next start stops the agents it left running. If an agent stops on its own, the
   thread keeps going: your next message resumes its session.
 - A thread tells you when its agent can't be used yet, and what to do: Claude Code isn't signed in (and the command
-  that signs it in), or is older than Agent Review supports.
-- Every session is told it runs in Agent Review, where it works (folder and branch) and about the app's tools, after
+  that signs it in), or is older than Agent Hub supports.
+- Every session is told it runs in Agent Hub, where it works (folder and branch) and about the app's tools, after
   the agent's own system prompt.
-- Agent Review opens maximized and remembers its size and whether it's maximized; F11 (Ctrl+Cmd+F on macOS)
+- Agent Hub opens maximized and remembers its size and whether it's maximized; F11 (Ctrl+Cmd+F on macOS)
   toggles full screen.
-- One title bar across the window, drawn by Agent Review on every platform: the open thread's title, folder, branch,
+- One title bar across the window, drawn by Agent Hub on every platform: the open thread's title, folder, branch,
   agent and model sit in it, beside the file viewer's toggle, so there's no second bar under it. Drag it to move the
   window, double-click it to maximize or restore, right-click it for the window menu. On the right: minimize, full
   screen (or back) and close.
 - A new logo: an A drawn from three connected nodes, in one color. It heads the sidebar beside the app's name, and is
   the window's and the app's icon.
 - Start a new thread from the thread's header or with Ctrl+N (Cmd+N on macOS), as well as from a project's row.
-- The agent sees what you see: each session gets Agent Review's tools to learn the folder and branch it works in,
+- The agent sees what you see: each session gets Agent Hub's tools to learn the folder and branch it works in,
   list what changed, read a file's diff, and open a file or its diff in your file viewer to point you at something.
   They only read, so the agent uses them without asking.
 - A file viewer beside each thread. The thread's header shows the folder it works in and its branch; the panel lists
@@ -80,13 +80,20 @@ and Windows.
 - Larger text and icons: the conversation and the message box read at 16px, the rest of the interface at 14px, and
   nothing is smaller than 12px (text) or 14px (icons).
 - A dark theme in the style of the Zed editor. The whole app is themable: put theme files in
-  `~/.config/agent-review/themes/` and pick one with `"theme"` in `settings.json`; edits to a theme show right away.
+  `~/.config/agent-hub/themes/` and pick one with `"theme"` in `settings.json`; edits to a theme show right away.
+
+### Changed
+
+- Agent Review is now called Agent Hub: the command is `agent-hub`, the app id `io.github.ralphnajm.AgentHub`, and
+  the package `agent-hub`, which replaces `agent-review` when installed. The first start moves your settings, threads
+  and logs from the `agent-review` folders to the `agent-hub` ones. `AGENT_REVIEW_LOG` and `AGENT_REVIEW_TRACE` still
+  work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Removed
 
 - The review views (the code changes, the running product and the whiteboard), which are being rebuilt for the new
   app, and Posted Reviews.
-- The MCP server (`agent-review --mcp`), `agent-review --wait` and the agent skill: Agent Review now runs the agent
+- The MCP server (`agent-review --mcp`), `agent-review --wait` and the agent skill: Agent Hub now runs the agent
   itself.
 - Check for Updates, until the new app has a menu.
 

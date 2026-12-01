@@ -1,6 +1,6 @@
 # Design
 
-How Agent Review looks, moves and speaks. Every screen follows this; when code and this
+How Agent Hub looks, moves and speaks. Every screen follows this; when code and this
 document disagree, one of them is a bug.
 
 ## Feel
@@ -20,7 +20,7 @@ decide (setup, empty states). Flat, sharp edges, no ornament.
 
 ## Color
 
-Dark comes first. All values live in the theme (`themes/agent-review.json`); code never
+Dark comes first. All values live in the theme (`themes/agent-hub.json`); code never
 hard-codes a color.
 
 ### Glass layers
@@ -160,11 +160,11 @@ never for large fills.
 
 | Instead of | Write |
 |---|---|
-| "The coding agents installed on this computer. Agent Review runs them with your own login and settings." | — |
+| "The coding agents installed on this computer. Agent Hub runs them with your own login and settings." | — |
 | "Step 1 of 2" | progress dots |
 | "Ask it to inspect code, explain output or make a change." | — |
 | "Ask Claude Code anything; paste or drop files and images" | "Message Claude Code" |
-| "No coding agents found. Install Claude Code, then open Agent Review again." | "No agents found" and an **Install Claude Code** link |
+| "No coding agents found. Install Claude Code, then open Agent Hub again." | "No agents found" and an **Install Claude Code** link |
 
 ## Components
 

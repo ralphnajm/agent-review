@@ -116,7 +116,7 @@ impl WorkspaceView {
             while let Ok((request, answer)) = requests.recv().await {
                 let response = this
                     .update(cx, |this, cx| this.answer(request, cx))
-                    .unwrap_or(ipc::Response::Error { message: "Agent Review is closing".into() });
+                    .unwrap_or(ipc::Response::Error { message: "Agent Hub is closing".into() });
                 let _ = answer.send(response).await;
             }
         })
@@ -134,14 +134,14 @@ impl WorkspaceView {
                     chat.update(cx, |chat, cx| chat.set_plan(steps, cx));
                     ipc::Response::Done
                 }
-                None => ipc::Response::Error { message: "The thread isn't open in Agent Review".into() },
+                None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
             ipc::Request::Reveal { thread, path, line } => match self.chats.get(&thread).cloned() {
                 Some(chat) => {
                     chat.update(cx, |chat, cx| chat.reveal(path, line, cx));
                     ipc::Response::Done
                 }
-                None => ipc::Response::Error { message: "The thread isn't open in Agent Review".into() },
+                None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
         }
     }

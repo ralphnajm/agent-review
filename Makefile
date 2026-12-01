@@ -1,4 +1,4 @@
-# Build, check, install and package Agent Review.
+# Build, check, install and package Agent Hub.
 #
 #   make dev ARGS=path/to/project      run, and rebuild and restart on every saved change (needs watchexec)
 #   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
@@ -8,8 +8,11 @@
 #   sudo make install                  install system-wide into /usr/local
 #   make rpm / make deb                build a Fedora / Ubuntu package
 
-APP_ID   := io.github.ralphnajm.AgentReview
-BIN      := agent-review
+APP_ID   := io.github.ralphnajm.AgentHub
+BIN      := agent-hub
+# What the app was installed as before it was Agent Hub; install removes it.
+OLD_APP_ID := io.github.ralphnajm.AgentReview
+OLD_BIN    := agent-review
 PREFIX   ?= /usr/local
 DESTDIR  ?=
 CARGO    ?= cargo
@@ -89,6 +92,7 @@ install: release
 	install -Dm644 data/$(APP_ID).metainfo.xml $(DATADIR)/metainfo/$(APP_ID).metainfo.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg
 	install -Dm644 data/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg $(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
+	$(MAKE) --no-print-directory uninstall APP_ID=$(OLD_APP_ID) BIN=$(OLD_BIN)
 	@if [ -z "$(DESTDIR)" ]; then \
 		gtk-update-icon-cache -qtf $(DATADIR)/icons/hicolor 2>/dev/null || true; \
 		update-desktop-database -q $(DATADIR)/applications 2>/dev/null || true; \

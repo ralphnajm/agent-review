@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="data/icons/hicolor/scalable/apps/io.github.ralphnajm.AgentReview.svg" width="96" alt="">
+<img src="data/icons/hicolor/scalable/apps/io.github.ralphnajm.AgentHub.svg" width="96" alt="">
 
-# Agent Review
+# Agent Hub
 
 **One app on top of the coding agents installed on your machine: tell them what to build, follow their work, and review it.**
 
@@ -12,7 +12,7 @@
 
 </div>
 
-Agent Review doesn't bring its own agent. It finds the coding agent CLIs you already use, such
+Agent Hub doesn't bring its own agent. It finds the coding agent CLIs you already use, such
 as Claude Code, and drives them for you, with your own login, subscription, settings, skills
 and plugins. You chat with the agent in a native window instead of a terminal, and review the
 code and the product it builds right where you asked for it.
@@ -21,16 +21,23 @@ It's built with Rust and [GPUI](https://www.gpui.rs), the GPU-accelerated UI fra
 Zed editor, with [gpui-component](https://github.com/longbridge/gpui-component): no Electron,
 and the same look on Linux, macOS and Windows.
 
-> **Early days.** Agent Review is changing from a review tool beside your agent into the app
+> **Formerly Agent Review.** The app was called Agent Review up to 1.0.0-alpha.9. It's now
+> Agent Hub: the command is `agent-hub` (was `agent-review`), the app id
+> `io.github.ralphnajm.AgentHub`, and its folders are `agent-hub` under `~/.config`,
+> `~/.local/share` and `~/.local/state`. The first start moves the old `agent-review` folders
+> over, so settings, threads and logs carry on; `AGENT_REVIEW_*` variables still work beside
+> the new `AGENT_HUB_*` ones. The repository keeps its name.
+
+> **Early days.** Agent Hub is changing from a review tool beside your agent into the app
 > you work with your agents in. Today it chats with Claude Code; the review views (the code
 > changes and the running product) are being rebuilt for the new app, and more agents follow.
 
 ## Usage
 
-Open a project in Agent Review from a terminal:
+Open a project in Agent Hub from a terminal:
 
 ```sh
-agent-review path/to/project
+agent-hub path/to/project
 ```
 
 It finds the agents installed on your machine (Claude Code for now: the `claude` command) and
@@ -42,12 +49,12 @@ right there.
 
 ### Themes
 
-Agent Review opens in its own dark theme, and every color, font size and corner radius comes
+Agent Hub opens in its own dark theme, and every color, font size and corner radius comes
 from the theme, so a theme file restyles the whole app. Put theme files in
-`~/.config/agent-review/themes/`, in [gpui-component's theme
+`~/.config/agent-hub/themes/`, in [gpui-component's theme
 format](https://github.com/longbridge/gpui-component/tree/main/themes) (the built-in one is
-[`themes/agent-review.json`](themes/agent-review.json)), and pick one by name with `"theme"` in
-`~/.config/agent-review/settings.json`. Changes to the files show right away.
+[`themes/agent-hub.json`](themes/agent-hub.json)), and pick one by name with `"theme"` in
+`~/.config/agent-hub/settings.json`. Changes to the files show right away.
 
 ## Installation
 
@@ -56,7 +63,7 @@ format](https://github.com/longbridge/gpui-component/tree/main/themes) (the buil
 With the [build dependencies](#building) installed:
 
 ```sh
-make install PREFIX=~/.local    # just for you; "Agent Review" then shows up in app search
+make install PREFIX=~/.local    # just for you; "Agent Hub" then shows up in app search
 sudo make install               # system-wide, into /usr/local
 ```
 
@@ -98,7 +105,7 @@ crates/         GPUI-free libraries, each unit tested
   ar-agents/      the agent-neutral interface: detection, sessions, events, transcripts
   ar-claude/      the Claude Code adapter: claude -p over stream-json
   ar-repo/        git access, diffs, and a thread's workspace (folder, branch, changes, files)
-  ar-tools/       the tools each agent session gets (agent-review --mcp-tools), and their link to the app
+  ar-tools/       the tools each agent session gets (agent-hub --mcp-tools), and their link to the app
   ar-store/       settings, projects and threads on disk
   ar-orbs/        the orbs' geometry, ported from thinking-orbs
 src/            the app
@@ -128,7 +135,7 @@ To release:
    `Cargo.lock` picks up the new version.
 2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD`.
 3. Add a matching `<release version="x.y.z" date="YYYY-MM-DD"/>` entry at the top of
-   `<releases>` in `data/io.github.ralphnajm.AgentReview.metainfo.xml`.
+   `<releases>` in `data/io.github.ralphnajm.AgentHub.metainfo.xml`.
 4. Run `make check` (it fails if the changelog or metadata entry is missing), commit and push.
 
 When the build succeeds, CI creates the `vx.y.z` tag and a GitHub release with the packages
@@ -142,7 +149,7 @@ pull request, and add a line to `CHANGELOG.md` if users will notice the change.
 
 ## Who built this?
 
-Agent Review is written by [Claude](https://claude.com/claude-code), and designed, reviewed
+Agent Hub is written by [Claude](https://claude.com/claude-code), and designed, reviewed
 and managed by humans. Yes, an app for working with coding agents was itself written by a
 coding agent. The humans decide what gets built, read the diffs and leave the
 comments; Claude writes the code and gets the feedback. That's exactly the loop the app is

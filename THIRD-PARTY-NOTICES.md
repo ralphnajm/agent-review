@@ -1,6 +1,6 @@
 # Third-party notices
 
-Agent Review includes work derived from the projects below.
+Agent Hub includes work derived from the projects below.
 
 ## thinking-orbs and border-beam
 

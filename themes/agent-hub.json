@@ -1,10 +1,10 @@
 {
   "$schema": "https://github.com/longbridge/gpui-kit/raw/refs/heads/main/.theme-schema.json",
-  "name": "Agent Review",
-  "author": "Agent Review",
+  "name": "Agent Hub",
+  "author": "Agent Hub",
   "themes": [
     {
-      "name": "Agent Review Dark",
+      "name": "Agent Hub Dark",
       "mode": "dark",
       "font.size": 16,
       "mono_font.size": 14,

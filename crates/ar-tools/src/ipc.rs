@@ -36,7 +36,7 @@ pub fn socket_path() -> PathBuf {
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .unwrap_or_else(std::env::temp_dir);
-    dir.join(format!("agent-review-{}.sock", std::process::id()))
+    dir.join(format!("agent-hub-{}.sock", std::process::id()))
 }
 
 /// A request the app received, with where its answer goes.

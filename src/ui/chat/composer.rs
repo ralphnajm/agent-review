@@ -117,7 +117,7 @@ impl ChatView {
             }
             Readiness::Unsupported { version, minimum } => {
                 format!(
-                    "{name} {version} is too old for Agent Review, which needs {minimum} or newer. Update it, then reopen the app."
+                    "{name} {version} is too old for Agent Hub, which needs {minimum} or newer. Update it, then reopen the app."
                 )
             }
         };

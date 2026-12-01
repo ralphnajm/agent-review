@@ -45,7 +45,7 @@ jobs:
       - run: make deb
       - uses: actions/upload-artifact@v7
         with:
-          name: agent-review-deb
+          name: agent-hub-deb
           path: target/debian/*.deb
 
   rpm:
@@ -64,7 +64,7 @@ jobs:
       - run: make rpm
       - uses: actions/upload-artifact@v7
         with:
-          name: agent-review-rpm
+          name: agent-hub-rpm
           path: target/generate-rpm/*.rpm
 
   release:
@@ -104,6 +104,6 @@ jobs:
           prerelease=""
           case "$version" in *-*) prerelease="--prerelease" ;; esac
           gh release create "v$version" dist/*.deb dist/*.rpm \
-            --title "Agent Review $version" \
+            --title "Agent Hub $version" \
             --notes-file notes.md \
             --target "$GITHUB_SHA" $prerelease

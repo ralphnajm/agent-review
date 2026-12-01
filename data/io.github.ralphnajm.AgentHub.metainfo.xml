@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.ralphnajm.AgentReview</id>
+  <id>io.github.ralphnajm.AgentHub</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <name>Agent Review</name>
+  <name>Agent Hub</name>
   <summary>Work with the coding agents on your machine</summary>
   <description>
     <p>
-      Agent Review is one app on top of the coding agents installed on your machine, such as
+      Agent Hub is one app on top of the coding agents installed on your machine, such as
       Claude Code. It drives them with your own login and settings: you chat with the agent in a
       native window, follow every tool it uses, and allow or deny what it asks to run.
     </p>
@@ -17,10 +17,13 @@
       <li>See each tool the agent uses, and allow or deny the ones it asks about</li>
     </ul>
   </description>
-  <launchable type="desktop-id">io.github.ralphnajm.AgentReview.desktop</launchable>
+  <launchable type="desktop-id">io.github.ralphnajm.AgentHub.desktop</launchable>
   <provides>
-    <binary>agent-review</binary>
+    <binary>agent-hub</binary>
   </provides>
+  <replaces>
+    <id>io.github.ralphnajm.AgentReview</id>
+  </replaces>
   <url type="homepage">https://github.com/ralphnajm/agent-review</url>
   <developer id="io.github.ralphnajm">
     <name>Ralph Najem</name>

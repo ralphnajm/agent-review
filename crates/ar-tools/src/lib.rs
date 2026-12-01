@@ -1,5 +1,5 @@
 //! The tools the app gives each agent session: an MCP server
-//! (`agent-review --mcp-tools`), and how it reaches the running app.
+//! (`agent-hub --mcp-tools`), and how it reaches the running app.
 
 pub mod ipc;
 pub mod mcp;

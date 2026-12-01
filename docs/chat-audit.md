@@ -122,7 +122,7 @@ Legend: **exists**, **partial**, **missing**. Line numbers are at `6c354b1`.
 | File edits as inline diffs | missing | `ToolCall` carries only a one-line summary | Keep the call's input (`ToolCall.input`, raw JSON). The UI builds an `Edit` diff from `old_string`/`new_string` (MultiEdit: each edit; Write: all added) with `ar_repo::align::runs`, and shows +/- counts on the header. Expanded by default for edits |
 | Shell commands with output | partial (command shown, output not) | same | Command in full in mono, then the output, exit status via `is_error` |
 | Errors visible | partial (status "Failed" only) | same | A failed card opens to its error output by default, in danger color |
-| App's own tools without raw JSON | missing | `set_plan` shows as `mcp__agent-review__set_plan {"steps":[…]}` | `ar_tools::mcp::describe(tool, input)`: `set_plan` hidden (the plan card shows it), `reveal_file` → "Opened `path:line`" (clickable), `workspace_info`/`changed_files`/`file_diff` → short labels |
+| App's own tools without raw JSON | missing | `set_plan` shows as `mcp__agent-hub__set_plan {"steps":[…]}` | `ar_tools::mcp::describe(tool, input)`: `set_plan` hidden (the plan card shows it), `reveal_file` → "Opened `path:line`" (clickable), `workspace_info`/`changed_files`/`file_diff` → short labels |
 
 ### Markdown, copy
 

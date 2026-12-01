@@ -110,7 +110,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-review"
+name = "agent-hub"
 version = "1.0.0-alpha.9"
 dependencies = [
  "anyhow",

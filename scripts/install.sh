@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs (or updates to) the latest Agent Review release: downloads the
+# Installs (or updates to) the latest Agent Hub release: downloads the
 # .deb or .rpm for this distribution from GitHub, installs it with apt or dnf,
 # then deletes the download.
 #
@@ -9,7 +9,7 @@ set -eu
 REPO=ralphnajm/agent-review
 
 fail() {
-    echo "agent-review: $*" >&2
+    echo "agent-hub: $*" >&2
     exit 1
 }
 
@@ -46,7 +46,7 @@ main() {
         fail "installing needs root: run this as root or install sudo"
     fi
 
-    echo "Finding the latest release of Agent Review…"
+    echo "Finding the latest release of Agent Hub…"
     url=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
         sed -n "s/.*\"browser_download_url\": *\"\([^\"]*\.$format\)\".*/\1/p" | head -n 1)
     [ -n "$url" ] || fail "the latest release has no .$format package"
@@ -67,7 +67,7 @@ main() {
         deb) $sudo apt-get install -y "$package" ;;
         rpm) $sudo dnf install -y "$package" ;;
     esac
-    echo "Agent Review is installed: open it from your apps, or run agent-review in a repository."
+    echo "Agent Hub is installed: open it from your apps, or run agent-hub in a repository."
 }
 
 main "$@"

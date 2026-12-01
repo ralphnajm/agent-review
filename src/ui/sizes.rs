@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn the_built_in_theme_keeps_the_base_size() {
-        let themes: serde_json::Value = serde_json::from_str(include_str!("../../themes/agent-review.json")).unwrap();
+        let themes: serde_json::Value = serde_json::from_str(include_str!("../../themes/agent-hub.json")).unwrap();
         for theme in themes["themes"].as_array().unwrap() {
             let base = theme["font.size"].as_f64().unwrap();
             assert!(base >= f64::from(MIN_BASE), "{}", theme["name"]);

@@ -32,7 +32,7 @@ use ar_agents::DetectedAgent;
 use ar_store::settings::{self, Settings, WindowGeometry};
 
 actions!(
-    agent_review,
+    agent_hub,
     [
         /// Shows the window full screen, or back.
         ToggleFullScreen,

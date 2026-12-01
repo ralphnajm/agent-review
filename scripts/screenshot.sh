@@ -11,9 +11,9 @@
 #   WAIT=8          seconds to wait after the window shows, before the shot
 #   SIZE=1300x900   the virtual monitor
 #   TOOLBOX=name    run the app inside this toolbox (its build dependencies)
-#   BIN=path        the app to run (default target/debug/agent-review)
+#   BIN=path        the app to run (default target/debug/agent-hub)
 #
-# AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
+# AGENT_HUB_* and AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
 # reach the app, in a toolbox too.
 #
 #   AR_TEST_MESSAGE=text   a new thread's message starts as text (debug builds)
@@ -29,9 +29,9 @@ shift
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${OUT:-$root/target/headless}
 xdg=${HEADLESS_XDG:-$out/xdg}
-bin=${BIN:-$root/target/debug/agent-review}
-mkdir -p "$out" "$xdg/config" "$xdg/data" "$xdg/state"
-run=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-review-headless.XXXXXX")
+bin=${BIN:-$root/target/debug/agent-hub}
+mkdir -p "$out" "$xdg/config" "$xdg/data" "$xdg/state" "$xdg/cache"
+run=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-hub-headless.XXXXXX")
 socket="$(basename "$run")-wayland"
 
 bus=""
@@ -67,11 +67,11 @@ x() { env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" "$@"; }
 # The app, on that display only.
 forwarded=()
 while IFS= read -r variable; do forwarded+=("$variable=${!variable}"); done \
-    < <(compgen -e | grep -E '^(AGENT_REVIEW_|AR_TEST_)' || true)
+    < <(compgen -e | grep -E '^(AGENT_HUB_|AGENT_REVIEW_|AR_TEST_)' || true)
 launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSION_BUS_ADDRESS="$bus_address"
-    XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" "${forwarded[@]}" "$bin" "$@")
+    XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" XDG_CACHE_HOME="$xdg/cache" "${forwarded[@]}" "$bin" "$@")
 [ -n "${TOOLBOX:-}" ] && launch=(toolbox run -c "$TOOLBOX" "${launch[@]}")
-before=$(pgrep -x agent-review | sort || true)
+before=$(pgrep -x agent-hub | sort || true)
 "${launch[@]}" > "$out/$name.log" 2>&1 &
 
 window=""
@@ -81,7 +81,7 @@ for _ in $(seq 100); do
     sleep 0.2
 done
 # Only the app this script started is stopped, never another one.
-app=$(comm -13 <(echo "$before") <(pgrep -x agent-review | sort) || true)
+app=$(comm -13 <(echo "$before") <(pgrep -x agent-hub | sort) || true)
 [ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
 sleep "${WAIT:-8}"
 x import -window "$window" "$out/$name.png"

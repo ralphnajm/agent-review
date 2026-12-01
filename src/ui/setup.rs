@@ -172,7 +172,7 @@ impl SetupView {
         let body = if self.installed.is_empty() {
             div()
                 .text_color(theme.muted_foreground)
-                .child("No coding agents found. Install Claude Code, then open Agent Review again.")
+                .child("No coding agents found. Install Claude Code, then open Agent Hub again.")
                 .into_any_element()
         } else {
             list.into_any_element()
@@ -180,7 +180,7 @@ impl SetupView {
 
         step(
             "Choose your agents",
-            "The coding agents installed on this computer. Agent Review runs them with your own login and settings.",
+            "The coding agents installed on this computer. Agent Hub runs them with your own login and settings.",
             body,
             h_flex().justify_end().child(
                 Button::new("next")

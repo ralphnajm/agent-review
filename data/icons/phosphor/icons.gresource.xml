@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Phosphor icons, bold (https://phosphoricons.com, MIT), registered as an icon theme path. -->
 <gresources>
-  <gresource prefix="/io/github/ralphnajm/AgentReview/icons/scalable/actions">
+  <gresource prefix="/io/github/ralphnajm/AgentHub/icons/scalable/actions">
     <file>ph-arrow-up-right-symbolic.svg</file>
     <file>ph-arrow-u-up-left-symbolic.svg</file>
     <file>ph-arrow-u-up-right-symbolic.svg</file>

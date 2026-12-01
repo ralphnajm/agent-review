@@ -978,7 +978,7 @@ mod tests {
             effort: None,
             mcp_servers: vec![("tools".into(), json!({"type": "stdio", "command": "x"}))],
             allowed_tools: vec!["mcp__tools__a".into(), "mcp__tools__b".into()],
-            system_prompt: Some("You're in Agent Review.".into()),
+            system_prompt: Some("You're in Agent Hub.".into()),
             extra_dirs: vec![PathBuf::from("/scratch/t1")],
             worktree: None,
         });
@@ -994,7 +994,7 @@ mod tests {
                 "--allowedTools",
                 "mcp__tools__a,mcp__tools__b,Read(//scratch/t1/**),Edit(//scratch/t1/**),Write(//scratch/t1/**)"
             ]));
-        assert!(args.windows(2).any(|pair| pair == ["--append-system-prompt", "You're in Agent Review."]));
+        assert!(args.windows(2).any(|pair| pair == ["--append-system-prompt", "You're in Agent Hub."]));
         assert!(args.windows(2).any(|pair| pair == ["--add-dir", "/scratch/t1"]));
     }
 

@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Agent Review
+Name=Agent Hub
 GenericName=Coding Agents
 Comment=Work with the coding agents on your machine and review their work
-Exec=agent-review %f
-Icon=io.github.ralphnajm.AgentReview
+Exec=agent-hub %f
+Icon=io.github.ralphnajm.AgentHub
 Terminal=false
 Categories=Development;
 Keywords=agent;ai;claude;chat;code;review;git;

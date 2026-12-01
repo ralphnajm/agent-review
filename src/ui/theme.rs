@@ -14,10 +14,10 @@ use gpui_component::{Theme, ThemeConfig, ThemeRegistry};
 use crate::ui::sizes;
 
 /// The themes that ship with the app.
-const BUILT_IN: &str = include_str!("../../themes/agent-review.json");
+const BUILT_IN: &str = include_str!("../../themes/agent-hub.json");
 
 /// The theme used unless the settings pick another.
-pub const DEFAULT: &str = "Agent Review Dark";
+pub const DEFAULT: &str = "Agent Hub Dark";
 
 /// Installs the theme named `name`, or the default one, and keeps it up to
 /// date with the files in `dir`.

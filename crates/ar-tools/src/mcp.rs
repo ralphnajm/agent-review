@@ -1,5 +1,5 @@
 //! The tools the app gives each agent session, as a Model Context Protocol
-//! server run with `agent-review --mcp-tools`: what the thread's workspace is,
+//! server run with `agent-hub --mcp-tools`: what the thread's workspace is,
 //! what changed in it, a file's diff, and showing a file to the user.
 //!
 //! The agent starts the server and talks to it over stdio, one JSON-RPC
@@ -18,13 +18,13 @@ use crate::ipc::{self, Request, Response};
 use ar_agents::{PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
 
-/// The name the agent knows the server by; its tools are `mcp__agent-review__<tool>`.
-pub const SERVER_NAME: &str = "agent-review";
+/// The name the agent knows the server by; its tools are `mcp__agent-hub__<tool>`.
+pub const SERVER_NAME: &str = "agent-hub";
 /// The tools, all read-only apart from showing a file to the user.
 pub const TOOLS: [&str; 5] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_plan"];
 
 /// How the agent shows the server to the user.
-const TITLE: &str = "Agent Review";
+const TITLE: &str = "Agent Hub";
 
 const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
@@ -33,7 +33,7 @@ const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", 
 /// describe themselves. Each agent keeps its own prompt.
 pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
     let mut text = String::from(
-        "You're running inside Agent Review, a desktop app where the user chats with you and sees a file viewer \
+        "You're running inside Agent Hub, a desktop app where the user chats with you and sees a file viewer \
          of the folder you work in beside the conversation.",
     );
     let _ = write!(text, "\nYou work in {}", info.folder.display());
@@ -94,8 +94,8 @@ impl Host for AppHost {
 
 impl AppHost {
     fn ask(&self, request: &Request) -> Result<()> {
-        let socket = self.socket.as_deref().context("Agent Review isn't running")?;
-        match ipc::ask(socket, request).context("Agent Review isn't reachable")? {
+        let socket = self.socket.as_deref().context("Agent Hub isn't running")?;
+        match ipc::ask(socket, request).context("Agent Hub isn't reachable")? {
             Response::Done | Response::Workspace { .. } => Ok(()),
             Response::Error { message } => bail!(message),
         }
@@ -115,7 +115,7 @@ pub fn serve(workspace: PathBuf, host: impl Host, version: &str) -> Result<()> {
     Ok(())
 }
 
-/// The arguments `agent-review --mcp-tools` takes: `--workspace <folder>
+/// The arguments `agent-hub --mcp-tools` takes: `--workspace <folder>
 /// --thread <id> [--app <socket>]`.
 pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(PathBuf, AppHost)> {
     let (mut workspace, mut thread, mut socket) = (None, None, None);
@@ -312,7 +312,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "workspace_info",
-            "description": "The folder you work in, as the user's file viewer in Agent Review shows it beside your conversation: its repository, whether it's a worktree, the branch, the main branch, what the user's review measures changes from, and how many files changed. Use it when you need to know where your work lands.",
+            "description": "The folder you work in, as the user's file viewer in Agent Hub shows it beside your conversation: its repository, whether it's a worktree, the branch, the main branch, what the user's review measures changes from, and how many files changed. Use it when you need to know where your work lands.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
@@ -334,7 +334,7 @@ fn tools() -> Value {
         },
         {
             "name": "reveal_file",
-            "description": "Opens a file in the user's file viewer, beside your conversation in Agent Review: its diff if it changed, else its contents, scrolled to the line you give. Use it whenever you want the user to look at something specific, such as a change you made, code you're asking about, or the line an error points to, instead of quoting it at length.",
+            "description": "Opens a file in the user's file viewer, beside your conversation in Agent Hub: its diff if it changed, else its contents, scrolled to the line you give. Use it whenever you want the user to look at something specific, such as a change you made, code you're asking about, or the line an error points to, instead of quoting it at length.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -347,7 +347,7 @@ fn tools() -> Value {
         },
         {
             "name": "set_plan",
-            "description": "Sets your plan for the work in this conversation, which the user follows in Agent Review: the whole list of steps, each pending, in progress or done. Use it for work of more than a couple of steps: set the plan when you start, and call it again with the whole list each time a step starts or finishes, so the user sees where you are.",
+            "description": "Sets your plan for the work in this conversation, which the user follows in Agent Hub: the whole list of steps, each pending, in progress or done. Use it for work of more than a couple of steps: set the plan when you start, and call it again with the whole list each time a step starts or finishes, so the user sees where you are.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

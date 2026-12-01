@@ -33,7 +33,9 @@ impl Channel {
 /// The current version of the settings file.
 const SETTINGS_VERSION: u64 = 1;
 
-const APP_DIR: &str = "agent-review";
+const APP_DIR: &str = "agent-hub";
+/// What the app's folders were called before it was Agent Hub.
+const OLD_APP_DIR: &str = "agent-review";
 const MAX_RECENT_PROJECTS: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +233,93 @@ fn data_dir() -> PathBuf {
     xdg_dir("XDG_DATA_HOME", ".local/share").join(APP_DIR)
 }
 
+/// The XDG base folders the app keeps a folder of its own in.
+fn base_dirs() -> [PathBuf; 4] {
+    [
+        xdg_dir("XDG_CONFIG_HOME", ".config"),
+        xdg_dir("XDG_DATA_HOME", ".local/share"),
+        xdg_dir("XDG_STATE_HOME", ".local/state"),
+        xdg_dir("XDG_CACHE_HOME", ".cache"),
+    ]
+}
+
+/// A folder of the app's moved over from its name before the app was Agent Hub.
+#[derive(Debug)]
+pub struct MovedDir {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// Whether it moved, or why it couldn't.
+    pub result: std::io::Result<()>,
+}
+
+/// Moves the app's config, data, state and cache folders from their names
+/// before the app was Agent Hub (`agent-review`) to the new ones, where only
+/// the old one exists, so settings, threads and logs carry over. Runs before
+/// anything reads them; returns the folders it moved or tried to.
+pub fn move_old_dirs() -> Vec<MovedDir> {
+    base_dirs().iter().filter_map(|base| move_old_dir(base)).collect()
+}
+
+/// Moves `base`'s old app folder to the new one, unless there's no old one or
+/// already a new one.
+fn move_old_dir(base: &Path) -> Option<MovedDir> {
+    let (from, to) = (base.join(OLD_APP_DIR), base.join(APP_DIR));
+    if to.symlink_metadata().is_ok() || !from.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let result = move_dir(&from, &to);
+    Some(MovedDir { from, to, result })
+}
+
+/// Renames `from` to `to` in one step, or else, across file systems, copies
+/// it next to `to`, renames the copy into place and then removes `from`.
+fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => copy_over(from, to),
+        moved => moved,
+    }
+}
+
+fn copy_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    let name = to.file_name().map_or_default(|name| name.to_string_lossy().into_owned());
+    let partial = to.with_file_name(format!(".{name}.moving"));
+    // Left behind by a copy cut short.
+    if partial.exists() {
+        std::fs::remove_dir_all(&partial)?;
+    }
+    copy_tree(from, &partial)?;
+    std::fs::rename(&partial, to)?;
+    std::fs::remove_dir_all(from)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&source, &target)?;
+        } else if kind.is_symlink() {
+            copy_link(&source, &target)?;
+        } else {
+            std::fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn copy_link(source: &Path, target: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(source)?, target)
+}
+
+/// Copies what the link points to where links need privileges to make.
+#[cfg(not(unix))]
+fn copy_link(source: &Path, target: &Path) -> std::io::Result<()> {
+    if source.is_dir() { copy_tree(source, target) } else { std::fs::copy(source, target).map(drop) }
+}
+
 fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
     std::env::var_os(variable)
         .map(PathBuf::from)
@@ -280,6 +369,65 @@ mod tests {
         let settings = Settings { agents: vec![AgentKind::Claude], ..Settings::default() };
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["agents"], serde_json::json!(["claude"]));
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn the_old_folder_moves_to_the_new_name() {
+        let base = tempfile::tempdir().unwrap();
+        write(&base.path().join("agent-review/settings.json"), "{}");
+        write(&base.path().join("agent-review/threads/a.jsonl"), "line");
+
+        let moved = move_old_dir(base.path()).unwrap();
+        assert!(moved.result.is_ok());
+        assert_eq!(moved.to, base.path().join("agent-hub"));
+        assert!(!base.path().join("agent-review").exists());
+        assert_eq!(std::fs::read_to_string(base.path().join("agent-hub/threads/a.jsonl")).unwrap(), "line");
+        assert!(move_old_dir(base.path()).is_none(), "moves once");
+    }
+
+    #[test]
+    fn a_new_folder_is_kept_as_it_is() {
+        let base = tempfile::tempdir().unwrap();
+        write(&base.path().join("agent-review/settings.json"), "old");
+        write(&base.path().join("agent-hub/settings.json"), "new");
+
+        assert!(move_old_dir(base.path()).is_none());
+        assert_eq!(std::fs::read_to_string(base.path().join("agent-hub/settings.json")).unwrap(), "new");
+        assert!(base.path().join("agent-review/settings.json").exists());
+    }
+
+    #[test]
+    fn nothing_moves_without_an_old_folder() {
+        let base = tempfile::tempdir().unwrap();
+        assert!(move_old_dir(base.path()).is_none());
+        // A file of that name isn't the app's folder.
+        write(&base.path().join("agent-review"), "");
+        assert!(move_old_dir(base.path()).is_none());
+        assert!(!base.path().join("agent-hub").exists());
+    }
+
+    #[test]
+    fn copying_over_moves_everything_and_replaces_a_partial_copy() {
+        let base = tempfile::tempdir().unwrap();
+        let (from, to) = (base.path().join("agent-review"), base.path().join("agent-hub"));
+        write(&from.join("settings.json"), "{}");
+        write(&from.join("logs/agent-review.log"), "log");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("settings.json", from.join("link")).unwrap();
+        write(&base.path().join(".agent-hub.moving/stale"), "");
+
+        copy_over(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert!(!base.path().join(".agent-hub.moving").exists());
+        assert_eq!(std::fs::read_to_string(to.join("logs/agent-review.log")).unwrap(), "log");
+        assert!(!to.join("stale").exists());
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_link(to.join("link")).unwrap(), Path::new("settings.json"));
     }
 
     #[test]

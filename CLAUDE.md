@@ -1,4 +1,4 @@
-# Agent Review
+# Agent Hub
 
 Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CLIs installed on the machine: it detects them, runs them and lets the user chat with them and review their work. See README.md.
 
@@ -8,7 +8,7 @@ Native app (Rust, GPUI + gpui-component) that sits on top of the coding agent CL
 - `cargo run -- <project path>`: run in a project.
 - `make dev ARGS=<project path>`: rebuild and restart on every saved change (needs `watchexec`). `make hot ARGS=…` hot-patches changes into the running app instead (needs `dx`, the Dioxus CLI).
 - `make screenshot NAME=<name> ARGS=<project path>`: run the built app on a private headless display (headless mutter, its own session bus, settings and threads under `target/headless/xdg`), save `target/headless/<name>.png` and stop it again. Options in `scripts/screenshot.sh` (`WAIT`, `SIZE`, `TOOLBOX`, `HEADLESS_XDG`).
-- Never show the app on the user's screen. Agents don't run `make dev`, `make hot`, `make run`, `cargo run`, the built binary or any watcher (`watchexec`, `cargo watch`) on the desktop's display: those are the user's own, started by the user (the make targets refuse in agent shells). To see the app, use `make screenshot` (or another headless display with `DISPLAY` and `WAYLAND_DISPLAY` pointed at it). Toolboxes pass `DISPLAY` and `WAYLAND_DISPLAY` in, so unset them for anything else that could open a window; `make test`, `lint` and `check` do. Stop only the processes you started, never every `agent-review`.
+- Never show the app on the user's screen. Agents don't run `make dev`, `make hot`, `make run`, `cargo run`, the built binary or any watcher (`watchexec`, `cargo watch`) on the desktop's display: those are the user's own, started by the user (the make targets refuse in agent shells). To see the app, use `make screenshot` (or another headless display with `DISPLAY` and `WAYLAND_DISPLAY` pointed at it). Toolboxes pass `DISPLAY` and `WAYLAND_DISPLAY` in, so unset them for anything else that could open a window; `make test`, `lint` and `check` do. Stop only the processes you started, never every `agent-hub`.
 - If the build dependencies live in a toolbox, run commands through `toolbox run -c <toolbox> …`.
 
 ## Changelog and releases
@@ -17,7 +17,7 @@ Describe every user-facing change in `CHANGELOG.md` under `## [Unreleased]` (`Ad
 
 1. Bump `version` in `Cargo.toml` (semver: patch for fixes, minor for features, major for breaking changes) and run `cargo build` to update `Cargo.lock`.
 2. Rename `## [Unreleased]` to `## [x.y.z] - YYYY-MM-DD`. It becomes the release notes.
-3. Add `<release version="x.y.z" date="YYYY-MM-DD"/>` at the top of `<releases>` in `data/io.github.ralphnajm.AgentReview.metainfo.xml`.
+3. Add `<release version="x.y.z" date="YYYY-MM-DD"/>` at the top of `<releases>` in `data/io.github.ralphnajm.AgentHub.metainfo.xml`.
 4. `make check` verifies steps 2 and 3.
 
 A version with a pre-release suffix (`1.0.0-alpha.1`) is published as a GitHub pre-release, which the install script skips and Check for Updates only offers on its Pre-releases channel; give its AppStream `<release>` `type="development"`.
@@ -26,7 +26,7 @@ A version with a pre-release suffix (`1.0.0-alpha.1`) is published as a GitHub p
 
 - The code is a Cargo workspace. Everything but the UI lives in GPUI-free crates under `crates/`, each with one job and unit tests: `ar-repo` (git, diffs, workspaces), `ar-agents` (the agent-neutral interface: sessions, events, transcripts), one adapter crate per agent CLI (`ar-claude`), `ar-tools` (the MCP server the app gives sessions), `ar-store` (settings and threads on disk), `ar-orbs`. The app crate (`src/`) holds the UI (`src/ui/`) and `src/agents.rs`, the only place that maps an agent to its adapter. Crates depend downward only: adapters on `ar-agents`, never on each other or on the app.
 - Agents are driven through their structured stdin/stdout protocol (Claude Code: `claude -p` with stream-json), never by scraping a terminal. Each agent is a `Protocol` in its own adapter crate (`crates/ar-claude`) translating to the agent-neutral `Event`s the UI shows; the UI never sees agent-specific JSON. Keep user-facing text agent-neutral except where it names the agent. An adapter implements `ar_agents::Adapter` (launch sessions, check readiness: supported version, signed in) and reads the CLI's output as typed messages that ignore what they don't know (`crates/ar-claude/src/wire.rs`); test it against real output recorded under `tests/fixtures/<cli version>/` (see the README there), with personal data removed.
-- Log with `tracing` (never `eprintln!`/`println!` outside `main`'s argument errors); the app writes it to `~/.local/state/agent-review/logs`. Errors the user can act on show in the thread (an error card, with a hint from the adapter's `Adapter::hint`).
+- Log with `tracing` (never `eprintln!`/`println!` outside `main`'s argument errors); the app writes it to `~/.local/state/agent-hub/logs`. Errors the user can act on show in the thread (an error card, with a hint from the adapter's `Adapter::hint`).
 - Agent processes run under `ar_agents::supervisor`: each in its own process group, recorded on disk while it runs, ended with the app (and reaped after a crash). Don't spawn agent CLIs any other way.
 - Use the user's installed agent CLIs with their own login and settings; don't bundle an agent or call model APIs directly.
 - Git is accessed through the `git` CLI with `--no-optional-locks` so refreshes never touch the index (which would retrigger the watcher).

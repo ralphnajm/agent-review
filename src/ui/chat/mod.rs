@@ -427,7 +427,7 @@ impl ChatView {
                 .then(|| worktree_name(&self.id, message)),
         };
         let Some(adapter) = agents::adapter(agent.kind) else {
-            let changed = self.push_error(format!("Agent Review can't run {} yet", agent.kind.name()));
+            let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));
             self.changed(changed, cx);
             return false;
         };
@@ -595,9 +595,7 @@ impl Render for ChatView {
                 .gap_2()
                 .child(div().text(Text::Lg, cx).font_weight(FontWeight::SEMIBOLD).child("No coding agents found"))
                 .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Install Claude Code, then open Agent Review again."),
+                    div().text_color(theme.muted_foreground).child("Install Claude Code, then open Agent Hub again."),
                 )
                 .into_any_element()
         } else {
