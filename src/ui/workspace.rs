@@ -644,6 +644,8 @@ impl WorkspaceView {
     ) -> Option<Entity<ChatView>> {
         let runner = self.runners.get(id)?.clone();
         let chat = cx.new(|cx| ChatView::new(runner, window, cx));
+        let workspace = cx.weak_entity();
+        chat.update(cx, |chat, _| chat.set_workspace(workspace));
         self.chats.insert(id.to_owned(), chat.clone());
         Some(chat)
     }
@@ -970,11 +972,7 @@ impl Render for WorkspaceView {
             ),
             _ if bots => Some(self.render_bots_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
-            None => chat.as_ref().map(|chat| {
-                let runner = chat.read(cx).runner().clone();
-                let task = self.render_task_chip(&runner, cx);
-                chat.update(cx, |chat, cx| chat.render_header(task, cx))
-            }),
+            None => chat.as_ref().map(|chat| chat.update(cx, ChatView::render_header)),
         };
         let leading = title_bar::leading(self.navigation_width(window, cx), cx)
             .when(!self.sidebar_visible(), |bar| bar.justify_center().px_0())

@@ -111,6 +111,8 @@ pub struct ChatView {
     scroller: Entity<MessageScrollerState>,
     /// Saves the message being written once typing pauses.
     draft_save: Option<Task<()>>,
+    /// The workspace, which draws the chip of the thread's task.
+    workspace: Option<gpui::WeakEntity<crate::ui::workspace::WorkspaceView>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -248,6 +250,7 @@ impl ChatView {
             folder_observer,
             scroller,
             draft_save: None,
+            workspace: None,
             _subscriptions: subscriptions,
         }
     }
@@ -310,6 +313,10 @@ impl ChatView {
         if let Err(err) = self.thread(cx).save_draft(started, &draft) {
             tracing::error!("Could not keep the message being written: {err}");
         }
+    }
+
+    pub fn set_workspace(&mut self, workspace: gpui::WeakEntity<crate::ui::workspace::WorkspaceView>) {
+        self.workspace = Some(workspace);
     }
 
     pub fn runner(&self) -> &Entity<ThreadRunner> {

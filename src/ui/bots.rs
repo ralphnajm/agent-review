@@ -449,13 +449,11 @@ impl WorkspaceView {
     /// The Bots side's part of the title bar.
     pub(super) fn render_bots_header(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(chat) = self.open_worker.as_ref().and_then(|thread| self.chats.get(&thread.id)).cloned() {
-            let runner = chat.read(cx).runner().clone();
-            let task = self.render_task_chip(&runner, cx);
             return h_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(chat.update(cx, |chat, cx| chat.render_header(task, cx)))
+                .child(chat.update(cx, crate::ui::chat::ChatView::render_header))
                 .child(pane_toggle(Pane::BotPanel, Side::Right, "bot panel"))
                 .into_any_element();
         }

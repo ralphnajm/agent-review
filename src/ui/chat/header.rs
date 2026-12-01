@@ -11,7 +11,7 @@ use crate::ui::sizes::{IconSize, TITLE_BAR_CONTROL_SIZE};
 
 impl ChatView {
     /// The chat's part of the title bar.
-    pub fn render_header(&self, _task: Option<gpui::AnyElement>, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub fn render_header(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let changed = self.folder.read(cx).changes.files.len();
         let files_tip = if self.show_panel {
             "Hide files".to_owned()
