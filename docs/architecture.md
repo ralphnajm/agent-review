@@ -118,6 +118,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_create`, `task_update`, `task_comment`, `task_complete`, `task_attach` | Create or change a task, comment, report an outcome for review, or link a thread, subject to task permissions. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Agents and bots act only on tasks they created, and can't delete a task that tasks they didn't create wait for or are subtasks of. |
 | `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
+| `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign`,
 `task_start` and the `automation_*` tools (create, list, update, pause, delete)
@@ -136,6 +137,25 @@ named `agent-hub-<pid>.sock` in `XDG_RUNTIME_DIR` (or the system temp directory)
 or a Windows named pipe at `\\.\pipe\agent-hub-<pid>`. The app routes requests
 by thread ID. Reveals use its chat view, plan updates use its runner, and task
 requests go through the app's task store and role checks.
+
+## Usage limits
+
+Each adapter reads its agent's plan usage from the CLI, never from a web page, as
+agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
+
+| | Whole (`Adapter::usage`, a short process of its own) | During a session (`Event::Usage`) | A refused turn |
+| --- | --- | --- | --- |
+| Claude Code | `get_usage` control request with `skip_behaviors`: 5-hour, weekly and per-model weekly windows (percent, ISO reset), usage credits, the plan | `rate_limit_event` each turn: the 5-hour and weekly windows (fractions, Unix resets) and whether requests are refused | Assistant message with `api_error: usage_limit_reached` and its `rate_limit_info` (which window, when it resets), then an error result |
+| Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
+
+The app's [`UsageBook`](../src/usage.rs) applies them to one `UsageStatus` per agent, saves
+it to `usage.json` and reads every agent again every 5 minutes and just after a window
+resets. The status bar, Settings > Agents and the `usage_status` tool read only that local
+copy. A turn the limit refuses pauses its thread (`ThreadState::Paused`, with the reset time
+in its metadata): its delivery holds, and at the reset (or, without one, once a read says
+the agent takes work again) it delivers "carry on" before what waited. Tasks tell their
+watchers, so a bot can move the task to another agent; starting it then opens a new
+thread and the paused one stops waiting.
 
 ## Settings
 
@@ -178,6 +198,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/reviewed/` | Reviewed marks: which versions of each project's files the operator reviewed (a log per project), with those versions kept as blobs | 1 |
 | `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 1 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
+| `~/.local/share/agent-hub/usage.json` | Each agent's plan usage as last read: windows, limit, credits, when read | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 2 |
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task and bot, the board's filters, scroll positions and the window's position. Written in the background once changes settle. | 1 |

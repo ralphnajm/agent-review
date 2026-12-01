@@ -1,7 +1,8 @@
 //! The tools the app gives each agent session, as a Model Context Protocol
 //! server run with `agent-hub --mcp-tools`: what the thread's workspace is,
 //! what changed in it, a file's diff, showing a file to the user, the plan,
-//! and the tasks (see [`crate::tasks`]), which only the app can answer.
+//! the tasks (see [`crate::tasks`]), which only the app can answer, and the
+//! agents' plan usage (see [`crate::usage`]), from the app's local copy.
 //!
 //! The agent starts the server and talks to it over stdio, one JSON-RPC
 //! message per line. The server asks the running app which folder the thread
@@ -17,13 +18,14 @@ use serde_json::{Value, json};
 
 use crate::ipc::{self, Request, Response};
 use crate::tasks::{self as task_tools, ToolRole};
+use crate::usage;
 use ar_agents::{PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
 
 /// The name the agent knows the server by; its tools are `mcp__agent-hub__<tool>`.
 pub const SERVER_NAME: &str = "agent-hub";
-/// The workspace tools, all read-only apart from showing a file to the user.
-pub const TOOLS: [&str; 5] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_plan"];
+/// The tools of every role, all read-only apart from showing a file to the user and the plan.
+pub const TOOLS: [&str; 6] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_plan", usage::TOOL];
 
 /// Every tool a session of `role` gets, by name: the workspace's and the tasks'.
 pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
@@ -66,6 +68,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "automation_pause" => shown("Paused or resumed an automation", None),
         "automation_delete" => shown("Deleted an automation", None),
         "request_review" => Some(Described::Review),
+        "usage_status" => shown("Checked the agents' usage", None),
         "workspace_info" => shown("Looked at the workspace", None),
         "changed_files" => shown("Listed the changes", None),
         "file_diff" => shown("Read the changes to", path),
@@ -122,6 +125,8 @@ pub trait Host {
     fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()>;
     /// Carries out a task tool's call; what it answers.
     fn task(&self, tool: &str, arguments: Value) -> Result<String>;
+    /// Every agent's plan usage, as the app last saved it.
+    fn usage(&self) -> Vec<ar_agents::usage::UsageStatus>;
 }
 
 /// The running app, over its socket.
@@ -150,6 +155,12 @@ impl Host for AppHost {
     fn task(&self, tool: &str, arguments: Value) -> Result<String> {
         let request = Request::Task { thread: self.thread.clone(), tool: tool.to_owned(), arguments };
         self.ask(&request).map(Option::unwrap_or_default)
+    }
+
+    /// Read from disk, so it answers at once and without the app too.
+    fn usage(&self) -> Vec<ar_agents::usage::UsageStatus> {
+        let store = ar_store::usage::UsageStore::new(ar_store::settings::usage_file());
+        store.load().all().to_vec()
     }
 }
 
@@ -275,6 +286,12 @@ impl<H: Host> Server<H> {
                 self.host.set_plan(steps)?;
                 Ok(format!("The plan has {count} steps; the user sees it in the conversation."))
             }),
+            Some(usage::TOOL) => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
+                Ok(usage::report(&self.host.usage(), now))
+            }
             Some(tool) if self.role.tools().contains(&tool) => self.host.task(tool, arguments.clone()),
             other => Err(anyhow!("Unknown tool {}", other.unwrap_or("(none)"))),
         };
@@ -446,6 +463,7 @@ fn tools() -> Value {
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false },
         },
+        usage::definition(),
     ])
 }
 
@@ -497,6 +515,10 @@ mod tests {
 
         fn task(&self, tool: &str, arguments: Value) -> Result<String> {
             Ok(format!("{tool} {arguments}"))
+        }
+
+        fn usage(&self) -> Vec<ar_agents::usage::UsageStatus> {
+            Vec::new()
         }
     }
 

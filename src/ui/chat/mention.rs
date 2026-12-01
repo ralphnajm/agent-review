@@ -745,6 +745,7 @@ mod tests {
             state: ThreadState::Idle,
             plan: Vec::new(),
             checkpoint: None,
+            paused: None,
         }
     }
 

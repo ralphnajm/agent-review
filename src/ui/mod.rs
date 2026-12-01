@@ -20,6 +20,7 @@ pub(crate) mod settings;
 mod setup;
 mod sidebar;
 mod sizes;
+mod status_bar;
 mod task_detail;
 mod tasks;
 mod theme;

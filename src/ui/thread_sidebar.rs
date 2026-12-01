@@ -498,6 +498,7 @@ impl WorkspaceView {
             let (glyph, color, label) = match state {
                 ThreadState::Interrupted => (IconName::CircleAlert, theme.warning, "Interrupted"),
                 ThreadState::Failed => (IconName::CircleX, theme.danger, "Failed"),
+                ThreadState::Paused => (IconName::CirclePause, theme.warning, "Paused: usage limit"),
                 ThreadState::NeedsReview => (IconName::Eye, theme.warning, "Needs review"),
                 ThreadState::Done => (IconName::CircleCheck, theme.success, "Done"),
                 ThreadState::Idle => (IconName::Circle, theme.muted_foreground, "Idle"),

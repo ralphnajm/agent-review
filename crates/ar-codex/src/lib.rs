@@ -123,8 +123,9 @@ impl Adapter for CodexAdapter {
 
     fn hint(&self, error: &str) -> Option<String> {
         let error = error.to_lowercase();
-        let hint = if error.contains("usage limit") || error.contains("rate limit") {
-            "You've reached Codex's usage limit for now; it resets later, or use another agent meanwhile."
+        let hint = if error.contains("usage limit") || error.contains("rate limit") || error.contains("out of credits")
+        {
+            "You've reached Codex's usage limit. The thread goes on by itself when it resets, or use another agent meanwhile."
         } else if error.contains("not logged in") || error.contains("unauthorized") || error.contains("sign in") {
             "Sign in to Codex with `codex login` in a terminal, then send your message again."
         } else if error.contains("model") && (error.contains("not found") || error.contains("not supported")) {

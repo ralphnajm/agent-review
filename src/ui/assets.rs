@@ -28,6 +28,7 @@ gpui_kit_assets::icon_assets!(
         CircleCheck,
         CircleDashed,
         CircleDot,
+        CirclePause,
         CircleUser,
         Clock,
         CornerDownRight,

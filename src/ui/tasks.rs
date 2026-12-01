@@ -152,8 +152,22 @@ impl WorkspaceView {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
         let message = sync::task_message(self.tasks.tasks(), id).ok_or_else(|| format!("There's no task {id}"))?;
-        // An existing thread: the one given, or the one already working on it.
-        let existing = start.thread.clone().or_else(|| task.threads.executing.clone());
+        // An existing thread: the one given, or the one already working on it, unless the task
+        // moved to another agent since (such as away from one whose usage limit paused it).
+        let executing = task.threads.executing.clone().filter(|thread| {
+            let agent = match self.runners.get(&thread.id) {
+                Some(runner) => runner.read(cx).agent_kind(),
+                None => self.workspace.thread(&thread.project, &thread.id).map(|meta| meta.agent),
+            };
+            agent.is_none_or(|agent| agent == kind)
+        });
+        if let Some(left) = task.threads.executing.as_ref().filter(|_| executing.is_none() && start.thread.is_none())
+            && let Some(runner) = self.load_runner(&left.project, &left.id, cx)
+        {
+            // The thread it leaves stops waiting for its agent's limit; what it held stays for the user.
+            runner.update(cx, ThreadRunner::cancel_pause);
+        }
+        let existing = start.thread.clone().or(executing);
         let thread = if let Some(thread) = existing {
             thread
         } else {

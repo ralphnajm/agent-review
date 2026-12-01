@@ -294,7 +294,7 @@ fn a_turn_the_limit_refused_says_until_when() {
     let refused = updates.iter().find(|update| update.reason.is_some()).expect("the API error's update");
     assert_eq!(refused.limited, Some(true));
     assert_eq!(refused.limited_until, Some(1_796_144_400));
-    assert_eq!(refused.reason.as_deref(), Some("You've hit your session limit · resets 4:20pm"));
+    assert_eq!(refused.reason.as_deref(), Some("You've hit your session limit · resets 5pm (UTC)"));
     // The turn still ends with the error, after the limit is known.
     let at = |pred: &dyn Fn(&Event) -> bool| events.iter().position(pred).unwrap();
     assert!(

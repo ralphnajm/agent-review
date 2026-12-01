@@ -26,12 +26,15 @@
 #   AR_TEST_FILE=path      the open thread's file viewer shows path (debug builds)
 #   AR_TEST_HELD=1         ... with two messages held, as after a stopped turn
 #   AR_TEST_PROMPT=1       ... with a question and a plan the agent asks about
+#   AR_TEST_PAUSED=1       ... paused by its agent's usage limit
 #   AR_TEST_REVIEW="title|summary|path:line,path"   the open thread's agent asks for a review
 #                          of those files, and it opens (debug builds); with AR_TEST_FOLLOW_UP=1
 #                          it follows up on one answered with changes requested, with
 #                          AR_TEST_PREVIOUS=t2 on that review; AR_TEST_REVIEW_FILE=1 opens its
 #                          first file, AR_TEST_PICK=1 with the comment box on its line;
 #                          AR_TEST_TASKS=1 shows the Tasks view instead
+#   AR_TEST_USAGE=1        made-up usage in the status bar and Settings (Codex limited);
+#                          AR_TEST_USAGE_TIP=codex pins that agent's tooltip above the bar
 #   AR_TEST_SETTINGS=tab   the settings open on that tab (its label's start: general, agents...)
 #   AR_TEST_SETTINGS_SEARCH=text   ... with text in their search box (debug builds)
 #   AR_TEST_TASK_DELETE=menu|list-menu|dialog|deleted   show a task's context menu, delete

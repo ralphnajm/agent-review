@@ -7,6 +7,7 @@ mod controls;
 pub(crate) use controls::keys_element;
 mod page;
 mod sections;
+mod usage;
 
 use gpui::{App, AppContext as _, Entity, EventEmitter, Global};
 

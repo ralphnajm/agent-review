@@ -27,6 +27,9 @@ pub enum ThreadEvent {
     Interrupted,
     /// The user marked the thread done.
     MarkedDone,
+    /// The agent's usage limit stopped the turn: the thread goes on by itself
+    /// when it resets, at `until` (Unix seconds) if the agent said.
+    Paused { agent: String, until: Option<i64> },
 }
 
 /// What the app does to threads for the tasks.
@@ -74,6 +77,16 @@ pub fn thread_notices(tasks: &Tasks, thread: &ThreadRef, event: &ThreadEvent) ->
     let text = match event {
         ThreadEvent::Failed { error } => format!("{} ({}) failed: {error}", task.id, task.title),
         ThreadEvent::Interrupted => format!("{} ({}) was interrupted", task.id, task.title),
+        ThreadEvent::Paused { agent, until } => {
+            let when = until
+                .and_then(|until| jiff::Timestamp::from_second(until).ok())
+                .map_or_else(|| "when it resets".to_owned(), |until| format!("at {until}"));
+            format!(
+                "{} ({}) is paused: {agent}'s usage limit is reached. It goes on by itself {when}; to go on sooner, \
+                 assign the task to another agent and start it again (usage_status shows which has room).",
+                task.id, task.title
+            )
+        }
         _ => return Vec::new(),
     };
     watchers(tasks, task, &Actor::App).into_iter().map(|to| Effect::Notify { to, text: text.clone() }).collect()
@@ -321,6 +334,10 @@ mod tests {
         let child = NewTask { parent: Some(parent), ..new("Split") };
         let child = tasks.apply(&Role::Agent { thread: thread("a") }, Op::Create(child), 3).unwrap().created.unwrap();
         tasks.apply(&Role::Operator, Op::Start { id: child, thread: thread("b") }, 4).unwrap();
+        let paused = ThreadEvent::Paused { agent: "Codex".into(), until: Some(1_796_144_400) };
+        let effects = follow(&mut tasks, &thread("b"), &paused);
+        assert!(matches!(&effects[..], [Effect::Notify { text, .. }]
+            if text.starts_with("t2 (Split) is paused: Codex's usage limit is reached. It goes on by itself at 2026-12-01T17:00:00Z")));
         let effects = follow(&mut tasks, &thread("b"), &ThreadEvent::Failed { error: "Overloaded".into() });
         assert_eq!(
             effects,

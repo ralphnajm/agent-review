@@ -139,7 +139,8 @@ impl ChatView {
 /// user's last message again.
 fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Button> {
     let transcript = view.read(cx).transcript(cx);
-    if transcript.busy || index + 1 != transcript.items.len() {
+    // A thread a usage limit paused goes on by itself, or with the banner's Resume now.
+    if transcript.busy || index + 1 != transcript.items.len() || view.read(cx).runner.read(cx).pause().is_some() {
         return None;
     }
     let view = view.clone();

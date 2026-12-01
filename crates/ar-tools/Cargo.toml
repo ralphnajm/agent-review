@@ -11,8 +11,10 @@ publish = false
 anyhow.workspace = true
 ar-agents = { path = "../ar-agents" }
 ar-repo = { path = "../ar-repo" }
+ar-store = { path = "../ar-store" }
 ar-tasks = { path = "../ar-tasks" }
 async-channel.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

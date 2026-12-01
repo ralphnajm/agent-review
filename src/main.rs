@@ -12,6 +12,7 @@ mod runner;
 mod ui;
 #[allow(dead_code)]
 mod update;
+mod usage;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

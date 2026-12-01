@@ -27,10 +27,12 @@ use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, AgentDefaults};
-use ar_store::threads::{Draft, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
+use ar_store::threads::{Draft, Pause, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
 use ar_tools::tasks::ToolRole;
+
+use crate::usage::UsageBook;
 
 /// What every thread shares: the agents, their models, where the app
 /// listens for the tool server it gives them, and where threads and the
@@ -119,6 +121,18 @@ pub struct ThreadRunner {
     fresh_session: bool,
     /// Whether a bot is saving its memory before its session gives way to a fresh one.
     rolling_over: bool,
+    /// Set by the agent saying its usage limit refused the running turn.
+    limit_hit: Option<LimitHit>,
+    /// Set while the agent's usage limit holds the thread; it goes on when the limit resets.
+    pause: Option<Pause>,
+    /// Goes on after a pause once its time comes, or checks the agent's usage again.
+    resume_timer: Option<Task<()>>,
+}
+
+/// The usage limit that refused a turn, as the agent said: when it resets, if it did.
+#[derive(Debug, Clone, Copy)]
+struct LimitHit {
+    until: Option<i64>,
 }
 
 /// A bot's thread: its sessions start with the bot's instructions and
@@ -181,9 +195,13 @@ impl ThreadRunner {
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
         transcript.checkpoint = meta.as_ref().and_then(|meta| meta.checkpoint.clone());
         transcript.plan = meta.as_ref().map_or_default(|meta| meta.plan.clone());
-        // Messages still waiting from before the app stopped go on now.
+        // Messages still waiting from before the app stopped go on now, unless a usage limit holds them.
         let pending = store.queue(&cwd, &thread.id);
-        let resume = !pending.is_empty();
+        let pause = meta
+            .as_ref()
+            .and_then(|meta| meta.paused)
+            .filter(|_| meta.as_ref().is_some_and(|meta| meta.state != ThreadState::Done));
+        let resume = !pending.is_empty() && pause.is_none();
         let mut this = Self {
             id: thread.id,
             created: meta.as_ref().map_or_else(now, |meta| meta.created),
@@ -214,9 +232,16 @@ impl ThreadRunner {
             bot: None,
             fresh_session: false,
             rolling_over: false,
+            limit_hit: None,
+            pause,
+            resume_timer: None,
         };
         if this.is_done() {
             this.check_worktree(cx);
+        }
+        if this.pause.is_some() {
+            this.delivery.stopped();
+            this.schedule_resume(cx);
         }
         if resume {
             let steps = this.delivery.release();
@@ -323,6 +348,7 @@ impl ThreadRunner {
             state: self.state(),
             plan: self.transcript.plan.clone(),
             checkpoint: self.transcript.checkpoint.clone(),
+            paused: self.pause,
         })
     }
 
@@ -333,6 +359,9 @@ impl ThreadRunner {
         }
         if self.transcript.busy {
             return ThreadState::Running;
+        }
+        if self.pause.is_some() {
+            return ThreadState::Paused;
         }
         match self.transcript.items.last() {
             Some(Item::Error { .. }) => ThreadState::Failed,
@@ -357,6 +386,7 @@ impl ThreadRunner {
             return;
         }
         self.finished_at = Some(now());
+        self.end_pause();
         cx.emit(SaveThread);
         cx.emit(ThreadEvent::MarkedDone);
         self.check_worktree(cx);
@@ -505,8 +535,9 @@ impl ThreadRunner {
         images: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) -> bool {
-        // A new message reopens a thread marked done.
+        // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
+        self.end_pause();
         let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
         for queued in &waiting {
             self.delivery.take(&queued.id);
@@ -620,10 +651,117 @@ impl ThreadRunner {
         cx.notify();
     }
 
-    /// Sends what waits again, after a failed or stopped turn held it.
+    /// Sends what waits again, after a failed or stopped turn held it; after
+    /// a usage limit's pause, tells the agent to go on first.
     pub fn resume(&mut self, cx: &mut Context<Self>) {
+        if self.pause.is_some() {
+            self.resume_after_limit(cx);
+            return;
+        }
         let steps = self.delivery.release();
         self.run(steps, cx);
+    }
+
+    /// The usage limit that holds the thread, while one does.
+    pub fn pause(&self) -> Option<Pause> {
+        self.pause
+    }
+
+    /// Holds the thread until its agent's usage limit resets: at `until`, or
+    /// when the agent's usage says it has.
+    fn pause_for_limit(&mut self, until: Option<i64>, cx: &mut Context<Self>) {
+        let until = until.or_else(|| {
+            let (book, kind) = (UsageBook::global(cx)?, self.agent_kind()?);
+            book.read(cx).status(kind)?.limited_until(now())
+        });
+        self.pause = Some(Pause { since: now(), until });
+        tracing::info!(thread = %self.id, ?until, "Paused by the agent's usage limit");
+        self.delivery.stopped();
+        self.schedule_resume(cx);
+        cx.emit(SaveThread);
+        cx.notify();
+    }
+
+    /// Wakes up when the pause's time comes, or, without one, every few
+    /// minutes to see whether the agent's usage says the limit is gone.
+    fn schedule_resume(&mut self, cx: &mut Context<Self>) {
+        let Some(pause) = self.pause else { return };
+        // A little after the reset, so the agent has reset it too.
+        let wait = pause.until.map_or(LIMIT_CHECK, |until| (until - now() + LIMIT_GRACE).clamp(1, i64::MAX));
+        let wait = std::time::Duration::from_secs(u64::try_from(wait).unwrap_or(1));
+        self.resume_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, Self::check_pause);
+        }));
+    }
+
+    /// Goes on if the limit is gone; else waits again.
+    fn check_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(pause) = self.pause else { return };
+        let now = now();
+        let status = UsageBook::global(cx)
+            .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()));
+        let reset = match pause.until {
+            Some(until) => now >= until,
+            // The agent's usage, read since the pause, says it takes work again.
+            None => status.is_some_and(|status| status.read_at > pause.since && !status.is_limited(now)),
+        };
+        if reset {
+            self.resume_after_limit(cx);
+        } else {
+            if let Some(book) = UsageBook::global(cx) {
+                book.update(cx, UsageBook::refresh);
+            }
+            self.schedule_resume(cx);
+        }
+    }
+
+    /// Ends the pause and tells the agent to go on, before what waits.
+    fn resume_after_limit(&mut self, cx: &mut Context<Self>) {
+        self.end_pause();
+        tracing::info!(thread = %self.id, "Going on after the usage limit");
+        let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
+        for queued in &waiting {
+            self.delivery.take(&queued.id);
+        }
+        let mut steps = self.delivery.release();
+        let message = Queued {
+            id: message_id(),
+            text: LIMIT_RESET_MESSAGE.to_owned(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::App,
+        };
+        steps.extend(self.delivery.deliver(message));
+        for queued in waiting {
+            steps.extend(self.delivery.deliver(queued));
+        }
+        cx.emit(SaveThread);
+        self.run(steps, cx);
+    }
+
+    /// Forgets the pause, such as when the user goes on or the task moved to another agent.
+    fn end_pause(&mut self) {
+        self.pause = None;
+        self.resume_timer = None;
+    }
+
+    /// Stops waiting for the usage limit; what waits stays held for the user.
+    pub fn cancel_pause(&mut self, cx: &mut Context<Self>) {
+        if self.pause.is_some() {
+            self.end_pause();
+            cx.emit(SaveThread);
+            cx.notify();
+        }
+    }
+
+    /// Pauses the thread as a usage limit would, for screenshots.
+    #[cfg(debug_assertions)]
+    pub fn test_pause(&mut self, cx: &mut Context<Self>) {
+        let changed = self.push_error("You've hit your session limit · resets 5pm (UTC)".to_owned());
+        self.add_hint();
+        self.changed(changed, cx);
+        self.pause_for_limit(Some(now() + 2 * 3600 + 10 * 60), cx);
     }
 
     /// The user's last message, with its files when it was sent in this run
@@ -851,9 +989,28 @@ impl ThreadRunner {
         if let Event::Started { folder: Some(folder), .. } = &event {
             self.follow_folder(folder, cx);
         }
+        // What the agent says about its usage goes to the app's book; a limit that refuses the turn pauses it.
+        if let Event::Usage(update) = &event {
+            if update.is_limited() && self.transcript.busy {
+                self.limit_hit = Some(LimitHit { until: update.limited_until });
+            }
+            if let (Some(book), Some(kind)) = (UsageBook::global(cx), self.agent_kind()) {
+                let update = update.clone();
+                book.update(cx, |book, cx| book.record(kind, update, cx));
+            }
+        }
+        let limited = match &event {
+            Event::TurnFinished { error: Some(_) } if !self.stopping => self.limit_hit.take(),
+            Event::TurnFinished { .. } | Event::Exited { .. } => {
+                self.limit_hit = None;
+                None
+            }
+            _ => None,
+        };
         let steps = self.delivery.observe(&event);
         let thread_event = match &event {
             Event::TurnFinished { .. } if self.stopping => Some(ThreadEvent::Interrupted),
+            Event::TurnFinished { error: Some(_) } if limited.is_some() => None,
             Event::TurnFinished { error: Some(error) } => Some(ThreadEvent::Failed { error: error.clone() }),
             Event::Exited { .. } if self.transcript.busy => Some(ThreadEvent::Interrupted),
             _ => None,
@@ -921,6 +1078,12 @@ impl ThreadRunner {
         }
         if let Some(thread_event) = thread_event {
             cx.emit(thread_event);
+        }
+        if let Some(LimitHit { until }) = limited {
+            self.pause_for_limit(until, cx);
+            let until = self.pause.and_then(|pause| pause.until);
+            let agent = self.agent_kind().map_or_default(|kind| kind.name().to_owned());
+            cx.emit(ThreadEvent::Paused { agent, until });
         }
         self.run(steps, cx);
     }
@@ -1099,6 +1262,13 @@ impl ThreadRunner {
         cx.notify();
     }
 }
+
+/// What a thread paused by a usage limit tells its agent when the limit resets.
+const LIMIT_RESET_MESSAGE: &str = "Your usage limit has reset. Carry on where you left off.";
+/// How often a pause without a time checks the agent's usage, in seconds.
+const LIMIT_CHECK: i64 = 300;
+/// How long after a limit's reset a paused thread goes on, in seconds.
+const LIMIT_GRACE: i64 = 15;
 
 /// An id for a message on its way to the agent.
 fn message_id() -> String {

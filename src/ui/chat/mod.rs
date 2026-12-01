@@ -174,6 +174,11 @@ impl ChatView {
         if std::env::var_os("AR_TEST_HELD").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_hold);
         }
+        // And for a thread its agent's usage limit paused.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("AR_TEST_PAUSED").is_some() && !empty {
+            runner.update(cx, ThreadRunner::test_pause);
+        }
         // And for what the agent asks: a question and a plan.
         #[cfg(debug_assertions)]
         if std::env::var_os("AR_TEST_PROMPT").is_some() && !empty {

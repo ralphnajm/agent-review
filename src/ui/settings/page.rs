@@ -27,7 +27,7 @@ use ar_agents::{AgentKind, DetectedAgent, Readiness};
 use ar_store::settings::schema::{self, Def, Kind, Tab};
 
 /// The widest the settings read.
-const COLUMN: f32 = 720.;
+pub(super) const COLUMN: f32 = 720.;
 /// The width of the tab list.
 const NAV: f32 = 232.;
 
@@ -175,6 +175,10 @@ impl SettingsPage {
             fields.insert(def.id.as_str(), field);
         }
         Self::measure(cx);
+        // The Agents tab shows each agent's usage, as it changes.
+        if let Some(book) = crate::usage::UsageBook::global(cx) {
+            subscriptions.push(cx.observe(&book, |_, _, cx| cx.notify()));
+        }
         Self {
             profiles,
             profiles_seen: HashMap::new(),
@@ -294,6 +298,16 @@ impl SettingsPage {
             self.scroll.scroll_to_item(1 + groups + index);
         }
         cx.notify();
+    }
+
+    /// Opens Settings > Agents at `agent`'s usage.
+    pub fn open_usage(&mut self, agent: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(Tab::Agents, window, cx);
+        // After the tab's title and the usage's own, a card per agent.
+        let index = crate::usage::UsageBook::global(cx)
+            .and_then(|book| book.read(cx).agents().position(|kind| kind == agent))
+            .unwrap_or_default();
+        self.scroll.scroll_to_item(2 + index);
     }
 
     fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,6 +545,9 @@ impl SettingsPage {
                 .child(self.tab.label())
                 .into_any_element(),
         ];
+        if self.tab == Tab::Agents {
+            children.extend(Self::render_usage(cx));
+        }
         let mut group: Option<&str> = None;
         for def in schema::of_tab(self.tab) {
             if def.group.is_some() && def.group.as_deref() != group {
@@ -572,7 +589,7 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    fn render_group(def: &Def, cx: &App) -> AnyElement {
+    pub(super) fn render_group(def: &Def, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let kind = AgentKind::ALL.into_iter().find(|kind| Some(kind.name()) == def.group.as_deref());
         div()

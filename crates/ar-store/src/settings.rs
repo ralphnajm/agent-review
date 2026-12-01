@@ -432,6 +432,11 @@ pub fn reviewed_dir() -> PathBuf {
     data_dir().join("reviewed")
 }
 
+/// Where the agents' plan usage, as last read, is kept.
+pub fn usage_file() -> PathBuf {
+    data_dir().join("usage.json")
+}
+
 /// Where the projects' threads are kept.
 pub fn threads_dir() -> PathBuf {
     data_dir().join("threads")

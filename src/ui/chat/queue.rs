@@ -134,6 +134,48 @@ impl ChatView {
     }
 }
 
+impl ChatView {
+    /// The usage limit that holds the thread, while one does: when it goes on, and a way to go on now.
+    pub(super) fn render_paused(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let thread = self.thread(cx);
+        let pause = thread.pause()?;
+        let agent = thread.agent_kind().map_or("The agent", |kind| kind.name());
+        let theme = cx.theme().clone();
+        let now = crate::clock::now();
+        let when: SharedString = match pause.until {
+            Some(until) => format!(
+                "{agent}'s usage limit · resumes at {} (in {})",
+                crate::usage::clock_time(until, now),
+                crate::usage::span(until - now)
+            )
+            .into(),
+            None => format!("{agent}'s usage limit · resumes when it resets").into(),
+        };
+        Some(
+            h_flex()
+                .id("paused")
+                .gap_2()
+                .px_3()
+                .min_h(px(36.))
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .border_color(theme.warning)
+                .text(Text::Sm, cx)
+                .child(icon(IconName::Pause, IconSize::Sm).text_color(theme.warning))
+                .child(div().font_weight(FontWeight::MEDIUM).child("Paused"))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(when))
+                .child(
+                    Button::new("resume-now")
+                        .icon(icon(IconName::Play, IconSize::Sm))
+                        .label("Resume now")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::resume))),
+                ),
+        )
+    }
+}
+
 /// The first line of `text`, to show a message on one row.
 fn first_line(text: &str) -> String {
     let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();

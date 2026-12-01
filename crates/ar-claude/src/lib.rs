@@ -170,8 +170,11 @@ impl Adapter for ClaudeAdapter {
             "Sign Claude Code in: run `claude auth login` in a terminal, then send your message again."
         } else if error.contains("selected model") {
             "Pick another model from the model menu, then send your message again."
-        } else if error.contains("usage limit") || error.contains("rate limit") {
-            "Your plan's limit is reached; it resets later. Your thread keeps its place."
+        } else if ["usage limit", "rate limit", "session limit", "weekly limit"]
+            .iter()
+            .any(|limit| error.contains(limit))
+        {
+            "Your plan's limit is reached. The thread goes on by itself when it resets."
         } else if error.contains("overloaded") {
             "Claude is busy right now; send your message again in a moment."
         } else {

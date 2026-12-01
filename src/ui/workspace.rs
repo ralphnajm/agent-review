@@ -29,6 +29,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::settings::{self as app_settings, Change, PageEvent, SettingsPage};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::status_bar::{OpenUsage, StatusBar};
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
     FocusComposer, NewThread, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
@@ -36,6 +37,7 @@ use crate::ui::{
     ToggleSidebar,
 };
 use crate::ui::{places, sidebar};
+use crate::usage::UsageBook;
 use ar_agents::policy::ToolPolicy;
 use ar_agents::{
     AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
@@ -144,6 +146,8 @@ pub struct WorkspaceView {
     pub(super) seen_changes: SeenChanges,
     /// An automation being added or changed in a bot's panel.
     pub(super) automation_form: Option<AutomationForm>,
+    /// The bar along the bottom: the agents' usage.
+    status_bar: Entity<StatusBar>,
 }
 
 impl WorkspaceView {
@@ -157,6 +161,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Self {
         let agents = enabled(&detected, &settings);
+        let enabled_agents = agents.clone();
         let mut workspace = Workspace::new(settings.projects.clone(), settings.start_project());
         if let Some(project) = project {
             workspace.add_project(project);
@@ -170,7 +175,15 @@ impl WorkspaceView {
         }
         let sidebar = places::store().read(|state| state.sidebar.clone());
         let sidebar_search = sidebar::search_inputs(&sidebar, window, cx);
+        // The agents' usage, from disk at once, then read again in the background.
+        UsageBook::init(enabled_agents.clone(), cx);
+        let status_bar = cx.new(StatusBar::new);
+        cx.subscribe_in(&status_bar, window, |this: &mut Self, _, open: &OpenUsage, window, cx| {
+            this.open_usage(open.0, window, cx);
+        })
+        .detach();
         let mut this = Self {
+            status_bar,
             agents,
             detected,
             detecting: 0,
@@ -239,6 +252,11 @@ impl WorkspaceView {
             this.test_places(&active, window, cx);
             #[cfg(debug_assertions)]
             this.test_task_delete(window, cx);
+        }
+        // A test hook for screenshots: made-up usage, Codex limited.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("AR_TEST_USAGE").is_some() {
+            crate::usage::test_usage(cx);
         }
         // A test hook for screenshots: open the settings on the tab `AR_TEST_SETTINGS`.
         #[cfg(debug_assertions)]
@@ -622,7 +640,8 @@ impl WorkspaceView {
                 .workspace
                 .threads(&project)
                 .iter()
-                .filter(|thread| !self.store.queue(&project, &thread.id).is_empty())
+                // Paused ones too, to go on when their agent's usage limit resets.
+                .filter(|thread| thread.paused.is_some() || !self.store.queue(&project, &thread.id).is_empty())
                 .map(|thread| thread.id.clone())
                 .collect();
             for id in waiting {
@@ -764,6 +783,17 @@ impl WorkspaceView {
             self.app_settings_events = Some(cx.subscribe_in(&page, window, Self::settings_page_event));
             Some(page)
         };
+        cx.notify();
+    }
+
+    /// Opens Settings > Agents at `agent`'s usage.
+    fn open_usage(&mut self, agent: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_settings.is_none() {
+            self.toggle_app_settings(window, cx);
+        }
+        if let Some(page) = self.app_settings.clone() {
+            page.update(cx, |page, cx| page.open_usage(agent, window, cx));
+        }
         cx.notify();
     }
 
@@ -956,6 +986,7 @@ impl Render for WorkspaceView {
                     .when(self.sidebar_visible(), |row| row.child(self.render_sidebar(window, cx)))
                     .child(main),
             )
+            .child(self.status_bar.clone())
     }
 }
 

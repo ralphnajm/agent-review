@@ -49,6 +49,20 @@ pub struct ThreadMeta {
     /// The agent's last message the conversation can be rewound to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<String>,
+    /// Set while the thread waits for its agent's usage limit to reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Pause>,
+}
+
+/// A thread paused by its agent's usage limit: it goes on by itself once the
+/// limit resets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pause {
+    /// When the limit stopped it, in Unix seconds.
+    pub since: i64,
+    /// When the limit resets, if the agent said; else the app checks the agent's usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 impl ThreadMeta {
@@ -72,6 +86,8 @@ pub enum ThreadState {
     Interrupted,
     /// The agent's turn ended with an error.
     Failed,
+    /// The agent's usage limit stopped it; it goes on when the limit resets.
+    Paused,
     /// Marked done: archived, out of the project's active list.
     Done,
 }
@@ -558,6 +574,7 @@ mod tests {
             state: ThreadState::Idle,
             plan: Vec::new(),
             checkpoint: None,
+            paused: None,
         }
     }
 

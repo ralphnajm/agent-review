@@ -243,6 +243,7 @@ impl ChatView {
             .gap_1p5()
             .children(self.render_readiness(cx))
             .children(self.render_plan(cx))
+            .children(self.render_paused(cx))
             .children(self.render_waiting(cx))
             .children(self.render_mention(cx))
             .when(self.thread(cx).is_done(), |composer| {
