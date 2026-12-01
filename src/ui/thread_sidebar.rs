@@ -229,6 +229,20 @@ impl WorkspaceView {
         let (select_project, new_project, settings_project, remove_project) =
             (project.to_path_buf(), project.to_path_buf(), project.to_path_buf(), project.to_path_buf());
         let id = SharedString::from(format!("project-{}", project.display()));
+        // The bots with work running here, by a mark the names show on.
+        let working: Vec<String> = self.bots_working_in(project).iter().map(|bot| bot.name.clone()).collect();
+        let bots_here = (!working.is_empty()).then(|| {
+            let names = format!("Bots working here: {}", working.join(", "));
+            h_flex()
+                .id("bots-here")
+                .flex_none()
+                .gap_0p5()
+                .text(Text::Xs, cx)
+                .text_color(theme.muted_foreground)
+                .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx))
+                .child(icon(IconName::Bot, IconSize::Sm))
+                .child(SharedString::from(working.len().to_string()))
+        });
         let mut workspaces = if open { group_checkouts(threads) } else { Vec::new() };
         let mut current = self.current_checkout(project, cx);
         let draft = show_draft
@@ -291,7 +305,8 @@ impl WorkspaceView {
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(SharedString::from(name)),
-                            ),
+                            )
+                            .children(bots_here),
                     )
                     .child(
                         Button::new("project-settings")
@@ -512,6 +527,7 @@ impl WorkspaceView {
                 .into_any_element()
         };
         let title = SharedString::from(thread.title.clone());
+        let started_by = self.bot_starting(&project, &thread.id).map(|bot| bot.name.clone());
         let workspace = cx.entity();
         let open_project = project.clone();
         let open_id = id.clone();
@@ -548,7 +564,12 @@ impl WorkspaceView {
                                 row.child(div().min_w_0().truncate().child(SharedString::from(label)))
                             })
                             .child(agent_icon(agent).size(IconSize::Sm.px()).flex_none())
-                            .child(div().min_w_0().truncate().child(SharedString::from(model))),
+                            .child(div().min_w_0().truncate().child(SharedString::from(model)))
+                            // A bot's task thread says whose.
+                            .when_some(started_by, |row, bot| {
+                                row.child(icon(IconName::Bot, IconSize::Sm).flex_none())
+                                    .child(div().flex_none().child(SharedString::from(format!("started by {bot}"))))
+                            }),
                     ),
             )
             .child(

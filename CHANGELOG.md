@@ -12,7 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
-- Bots belong to the app, not to a project: each works from its own home and may work in every project (the default, new projects included) or in the ones you choose. Making a bot no longer asks for a project. Bots made before keep their projects as the ones they may work in; a bot that had none may work in all.
+- Bots belong to the app, not to a project: each works from its own home and may work in every project (the default, new projects included) or in the ones you choose. Making a bot no longer asks for a project. A bot's panel has a Settings tab to change the projects it works in. Threads a bot started for its tasks show "started by" the bot under their project, and a project shows how many bots have work running in it. Bots made before keep their projects as the ones they may work in; a bot that had none may work in all.
 - Drag the edges of the section sidebar, side panels, task properties, Settings tabs and side-by-side diffs to resize them. Double-click an edge to restore its default. Drag a sidebar or side panel past its minimum to hide it, then use its toggle to reopen at the previous width. Pane widths are remembered separately for compact, regular and wide windows.
 
 

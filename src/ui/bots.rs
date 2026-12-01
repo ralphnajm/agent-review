@@ -51,6 +51,32 @@ impl WorkspaceView {
             .count()
     }
 
+    /// The bot whose task thread `thread` of `project` works on: the bot that started it.
+    pub(super) fn bot_starting(&self, project: &std::path::Path, thread: &str) -> Option<&Bot> {
+        let task = self.tasks.tasks().all().find(|task| {
+            task.threads
+                .executing
+                .as_ref()
+                .is_some_and(|executing| executing.id == thread && executing.project == project)
+        })?;
+        let Actor::Bot { id } = &task.created_by else { return None };
+        self.bots.iter().find(|bot| bot.id == *id)
+    }
+
+    /// The bots with work running in `project` now.
+    pub(super) fn bots_working_in(&self, project: &std::path::Path) -> Vec<&Bot> {
+        self.bots
+            .iter()
+            .filter(|bot| {
+                self.tasks.tasks().all().any(|task| {
+                    task.created_by == Actor::Bot { id: bot.id.clone() }
+                        && task.status == Status::InProgress
+                        && task.threads.executing.as_ref().is_some_and(|thread| thread.project == project)
+                })
+            })
+            .collect()
+    }
+
     /// The bot whose thread `thread` is, if it's one's.
     pub(crate) fn bot_of_thread(&self, thread: &str) -> Option<&Bot> {
         self.bots.iter().find(|bot| bot.thread == thread)

@@ -38,6 +38,7 @@ pub enum BotTab {
     Workers,
     Automations,
     Memory,
+    Settings,
 }
 
 impl WorkspaceView {
@@ -335,6 +336,7 @@ impl WorkspaceView {
             BotTab::Workers => self.render_bot_workers(bot, cx),
             BotTab::Automations => self.render_bot_automations(bot, cx),
             BotTab::Memory => self.render_bot_memory(bot, cx),
+            BotTab::Settings => self.render_bot_settings(bot, cx),
         };
         v_flex()
             .w(width)
@@ -350,9 +352,41 @@ impl WorkspaceView {
                     .gap_1()
                     .child(tab("bot-workers", "Workers", BotTab::Workers, cx))
                     .child(tab("bot-automations", "Automations", BotTab::Automations, cx))
-                    .child(tab("bot-memory", "Memory", BotTab::Memory, cx)),
+                    .child(tab("bot-memory", "Memory", BotTab::Memory, cx))
+                    .child(tab("bot-settings", "Settings", BotTab::Settings, cx)),
             )
             .child(div().id("bot-panel").flex_1().min_h_0().overflow_y_scrollbar().child(body))
+            .into_any_element()
+    }
+
+    /// The bot's settings: the projects it may work in.
+    fn render_bot_settings(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = bot.id.clone();
+        let access = self.render_access(
+            "bot-access",
+            &bot.access,
+            move |this, access| {
+                let Some(mut bot) = this.bots.iter().find(|bot| bot.id == id).cloned() else { return };
+                bot.access = access;
+                if let Err(err) = this.bot_store.save(&bot) {
+                    tracing::error!("Could not save {}: {err}", bot.name);
+                }
+                this.bots = this.bot_store.list();
+            },
+            cx,
+        );
+        v_flex()
+            .p_3()
+            .gap_2()
+            .text(Text::Sm, cx)
+            .child(div().font_weight(FontWeight::MEDIUM).child("Works in"))
+            .child(
+                div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(
+                    "The projects it may start or attach work in. It works from its own home, not from a project.",
+                ),
+            )
+            .child(access)
             .into_any_element()
     }
 

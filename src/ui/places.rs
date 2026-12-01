@@ -134,11 +134,14 @@ fn bot_tab_name(tab: BotTab) -> &'static str {
         BotTab::Workers => "workers",
         BotTab::Automations => "automations",
         BotTab::Memory => "memory",
+        BotTab::Settings => "settings",
     }
 }
 
 fn bot_tab_named(name: &str) -> Option<BotTab> {
-    [BotTab::Workers, BotTab::Automations, BotTab::Memory].into_iter().find(|tab| bot_tab_name(*tab) == name)
+    [BotTab::Workers, BotTab::Automations, BotTab::Memory, BotTab::Settings]
+        .into_iter()
+        .find(|tab| bot_tab_name(*tab) == name)
 }
 
 /// The task views whose filters the board keeps.
@@ -208,7 +211,7 @@ mod tests {
         store.update(|state| note_board(&Board::default(), state));
         let state = store.get();
         assert!(state.filters.is_empty() && state.quick_filters.is_empty());
-        for tab in [BotTab::Workers, BotTab::Automations, BotTab::Memory] {
+        for tab in [BotTab::Workers, BotTab::Automations, BotTab::Memory, BotTab::Settings] {
             assert_eq!(bot_tab_named(bot_tab_name(tab)), Some(tab));
         }
     }
