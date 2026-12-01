@@ -430,6 +430,11 @@ pub fn bots_dir() -> PathBuf {
     data_dir().join("bots")
 }
 
+/// Where deleted bots wait, a folder each, until they're restored or expire.
+pub fn bots_trash_dir() -> PathBuf {
+    data_dir().join("trash").join("bots")
+}
+
 /// Where the tool calls each project always allows are kept.
 pub fn policies_dir() -> PathBuf {
     data_dir().join("policies")

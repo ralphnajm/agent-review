@@ -41,6 +41,8 @@
 #   AR_TEST_TASK_DELETE=menu|list-menu|dialog|deleted   show a task's context menu, delete
 #                          confirmation, or the Recently deleted view
 #                          (debug builds, use a configured HEADLESS_XDG)
+#   AR_TEST_BOT_DELETE=dialog|restore   a bot with a running worker and its delete dialog, or
+#                          a deleted bot in Settings > Storage (debug builds)
 #   AR_TEST_TASK_FILTERS=menu|submenu|chips   tasks with filters set on the board, and its
 #                          filter menu open, its Assignee submenu
 #                          searched, or a quick filter applied (debug builds, use a fresh

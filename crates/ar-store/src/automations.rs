@@ -238,6 +238,18 @@ impl AutomationStore {
         Ok(true)
     }
 
+    /// Turns every automation off, such as for a bot brought back from the trash.
+    pub fn pause_all(&self) -> std::io::Result<()> {
+        let mut file = self.file();
+        if file.items.iter().all(|automation| !automation.enabled) {
+            return Ok(());
+        }
+        for automation in &mut file.items {
+            automation.enabled = false;
+        }
+        self.save(file)
+    }
+
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {
         let mut file = self.file();
         let before = file.items.len();

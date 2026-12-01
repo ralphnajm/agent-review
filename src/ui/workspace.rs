@@ -134,6 +134,10 @@ pub struct WorkspaceView {
     pub(super) bot_store: BotStore,
     /// Every bot, by name.
     pub(super) bots: Vec<Bot>,
+    /// The deleted bots in the trash, for the threads they started.
+    pub(super) deleted_bots: Vec<Bot>,
+    /// The Bots side's main area, which takes Delete for the bot it shows.
+    pub(super) bot_focus: gpui::FocusHandle,
     /// The bot shown on the Bots side.
     pub(super) open_bot_id: Option<String>,
     /// The bot worker whose chat is open in the main area.
@@ -211,8 +215,10 @@ impl WorkspaceView {
             profiles: Profiles::new(settings::cache_dir().join("profiles")),
             operator: None,
             board: Board::default(),
-            bot_store: BotStore::new(settings::bots_dir()),
-            bots: BotStore::new(settings::bots_dir()).list(),
+            bot_store: BotStore::new(settings::bots_dir(), settings::bots_trash_dir()),
+            bots: BotStore::new(settings::bots_dir(), settings::bots_trash_dir()).list(),
+            deleted_bots: Vec::new(),
+            bot_focus: cx.focus_handle(),
             open_bot_id: None,
             open_worker: None,
             bot_form: None,
@@ -229,6 +235,7 @@ impl WorkspaceView {
         this.listen(cx);
         this.resume_waiting(cx);
         this.load_bot_homes();
+        this.purge_deleted_bots(cx);
         if let Some(id) = places::store().read(|state| state.bot.clone()) {
             this.restore_bot(&id, window, cx);
             if this.open_bot_id.is_some()
@@ -259,6 +266,8 @@ impl WorkspaceView {
             #[cfg(debug_assertions)]
             this.test_task_page(window, cx);
         }
+        #[cfg(debug_assertions)]
+        this.test_bot_delete(window, cx);
         // A test hook for screenshots: made-up usage, Codex limited.
         #[cfg(debug_assertions)]
         if std::env::var_os("AR_TEST_USAGE").is_some() {
@@ -818,7 +827,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Does what the settings page asks: shows a bot, or forgets a project's reviewed marks.
+    /// Does what the settings page asks: shows or restores a bot, or forgets a project's reviewed marks.
     fn settings_page_event(
         &mut self,
         _: &Entity<SettingsPage>,
@@ -830,6 +839,7 @@ impl WorkspaceView {
             PageEvent::OpenBot(id) => {
                 self.open_bot(id, window, cx);
             }
+            PageEvent::RestoreBot(id) => self.restore_deleted_bot(id, cx),
             PageEvent::ClearReviewed(project) => {
                 let cleared = self.reviews.update(cx, |reviews, cx| reviews.clear_marks(project, cx));
                 if let Err(err) = cleared {
@@ -979,7 +989,13 @@ impl Render for WorkspaceView {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
             _ if tasks => self.render_tasks_main(window, cx),
-            _ if bots => self.render_bots_main(cx),
+            _ if bots => h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .track_focus(&self.bot_focus)
+                .child(self.render_bots_main(cx))
+                .into_any_element(),
             (Some(settings), _) => div().flex_1().min_w_0().h_full().child(settings).into_any_element(),
             (None, Some(chat)) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
             (None, None) => v_flex()
@@ -1029,6 +1045,20 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_app_settings(window, cx)))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                // Delete asks to delete the selected bot.
+                if bots
+                    && event.keystroke.key == "delete"
+                    && !event.keystroke.modifiers.modified()
+                    && !event.is_held
+                    && !window.has_focused_input(cx)
+                    && !window.has_active_dialog(cx)
+                {
+                    if let Some(id) = this.selected_bot() {
+                        cx.stop_propagation();
+                        this.confirm_bot_delete(&id, window, cx);
+                    }
+                    return;
+                }
                 if !tasks
                     || event.is_held
                     || window.has_active_dialog(cx)

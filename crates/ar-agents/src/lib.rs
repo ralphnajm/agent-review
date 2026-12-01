@@ -652,6 +652,8 @@ pub struct Session {
     child: Arc<Mutex<Child>>,
     writer: Arc<Mutex<Writer>>,
     events: async_channel::Receiver<Event>,
+    /// Set once the agent's process has ended.
+    exited: Arc<AtomicBool>,
     /// The rules the session answers permission requests by itself with.
     policy: Arc<RwLock<policy::ToolPolicy>>,
 }
@@ -821,7 +823,7 @@ impl Session {
             })
             .context("Could not read the agent's output")?;
 
-        Ok(Self { kind: agent.kind, pid, ending, child, writer, events, policy })
+        Ok(Self { kind: agent.kind, pid, ending, child, writer, events, exited, policy })
     }
 
     /// Allows without asking what `policy` allows: the session answers those
@@ -874,6 +876,20 @@ impl Session {
         let mut writer = self.writer.lock().unwrap();
         let lines = writer.protocol.interrupt();
         writer.write(&lines).context("Could not stop the agent")
+    }
+
+    /// Ends the session as the supervisor ends every session when the app
+    /// quits: closes the agent's input, which asks it to finish, waits up to
+    /// `grace` for it, then stops its process group. Blocks; nothing of it
+    /// runs afterwards.
+    pub fn shutdown(self, grace: std::time::Duration) {
+        self.ending.store(true, Ordering::Relaxed);
+        self.writer.lock().unwrap().stdin = None;
+        let deadline = std::time::Instant::now() + grace;
+        while std::time::Instant::now() < deadline && !self.exited.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Dropping it stops what's left of the process group.
     }
 
     /// Asks how full the context window is; the answer comes as [`Event::ContextUsage`].

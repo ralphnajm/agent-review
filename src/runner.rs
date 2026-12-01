@@ -1255,6 +1255,20 @@ impl ThreadRunner {
         }
     }
 
+    /// Ends the thread's session for good, such as when its bot is deleted:
+    /// what waits stays unsent, and the agent goes through the supervisor's
+    /// shutdown in the background (asked to finish, then stopped). Its exit
+    /// still reaches the thread, which notes a turn it cut short.
+    pub fn end_session(&mut self, cx: &mut Context<Self>) {
+        self.delivery.stopped();
+        self.delivery.ended();
+        self.rolling_over = false;
+        if let Some(session) = self.session.take() {
+            cx.background_spawn(async move { session.shutdown(SHUTDOWN_GRACE) }).detach();
+        }
+        cx.notify();
+    }
+
     pub fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
         self.model_choice = Some(id.to_owned());
         if let Some(session) = &self.session
@@ -1320,6 +1334,8 @@ const LIMIT_CHECK: i64 = 300;
 const MAX_AUTO_RESUMES: u32 = 5;
 /// How long after a limit's reset a paused thread goes on, in seconds.
 const LIMIT_GRACE: i64 = 15;
+/// How long an agent whose session ends for good has to finish, as when the app quits.
+pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// An id for a message on its way to the agent.
 fn message_id() -> String {

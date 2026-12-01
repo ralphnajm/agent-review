@@ -1,5 +1,5 @@
 //! A bot's settings, in the main area: its name, the projects it may work
-//! in, its automations and its memory. Its workers are its threads in the
+//! in, its automations, its memory, and deleting it. Its workers are its threads in the
 //! sidebar.
 
 use gpui::{
@@ -422,7 +422,7 @@ impl WorkspaceView {
         let Some(bot) = self.bots.iter().find(|bot| bot.id == settings.bot).cloned() else {
             return div().into_any_element();
         };
-        let id = bot.id.clone();
+        let (id, delete_id) = (bot.id.clone(), bot.id.clone());
         let access = self.render_access(
             "bot-access",
             &bot.access,
@@ -484,7 +484,20 @@ impl WorkspaceView {
                     .child(section("Automations"))
                     .child(self.render_bot_automations(&bot, cx))
                     .child(section("Memory"))
-                    .child(self.render_bot_memory(&bot, settings, cx)),
+                    .child(self.render_bot_memory(&bot, settings, cx))
+                    .child(
+                        h_flex().pt_8().child(
+                            Button::new("delete-bot")
+                                .icon(icon(IconName::Trash, IconSize::Sm))
+                                .label("Delete bot")
+                                .danger()
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_bot_delete(&delete_id, window, cx);
+                                })),
+                        ),
+                    ),
             )
             .into_any_element()
     }

@@ -1,6 +1,7 @@
 //! The parts of the settings tabs the app draws itself, after the tab's
 //! declared settings: each project's own defaults and setup, every bot's
-//! automations, the reviewed marks of each project, and who the user is.
+//! automations, the reviewed marks of each project, the deleted bots to
+//! restore, and who the user is.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,8 @@ use ar_store::automations::{describe_trigger, store_of};
 use ar_store::bots::BotStore;
 use ar_store::reviewed::ReviewedStore;
 use ar_store::settings::schema::Tab;
-use ar_store::settings::{ProjectDefaults, bots_dir, reviewed_dir};
+use ar_store::settings::{ProjectDefaults, bots_dir, bots_trash_dir, reviewed_dir};
+use ar_store::threads::relative_time;
 
 /// The widest the rows read, as the declared settings.
 const COLUMN: f32 = 720.;
@@ -38,6 +40,7 @@ impl SettingsPage {
             Tab::Automations => Self::render_automations(cx),
             Tab::Tasks => Self::render_reviewed(cx),
             Tab::Profile => self.render_profiles(cx),
+            Tab::Storage => Self::render_deleted_bots(cx),
             _ => Vec::new(),
         }
     }
@@ -221,7 +224,7 @@ impl SettingsPage {
     fn render_automations(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let zone = TimeZone::system();
-        let bots = BotStore::new(bots_dir());
+        let bots = BotStore::new(bots_dir(), bots_trash_dir());
         let mut rows = vec![group("Automations", cx)];
         let mut any = false;
         for bot in bots.list() {
@@ -278,6 +281,39 @@ impl SettingsPage {
         }
         if !any {
             rows.push(column(muted("No automations. Bots set them up themselves.", cx)).into_any_element());
+        }
+        rows
+    }
+
+    /// The deleted bots, kept for a while to restore. Nothing when there are none.
+    fn render_deleted_bots(cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let now = crate::clock::now();
+        let deleted = BotStore::new(bots_dir(), bots_trash_dir()).deleted(now);
+        if deleted.is_empty() {
+            return Vec::new();
+        }
+        let mut rows = vec![group("Deleted bots", cx)];
+        for bot in deleted {
+            let days_left = bot.purged_at().map_or(0, |at| u64::try_from(at - now).unwrap_or(0).div_ceil(24 * 60 * 60));
+            let description = format!(
+                "Deleted {} · removed in {days_left} {}",
+                match relative_time(now, bot.deleted.unwrap_or(now)).as_str() {
+                    "now" => "just now".to_owned(),
+                    ago => format!("{ago} ago"),
+                },
+                if days_left == 1 { "day" } else { "days" },
+            );
+            let id = bot.id.clone();
+            let restore = Button::new(SharedString::from(format!("restore-bot-{}", bot.id)))
+                .icon(icon(IconName::RotateCcw, IconSize::Sm))
+                .label("Restore")
+                .small()
+                .outline()
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(PageEvent::RestoreBot(id.clone()));
+                    cx.notify();
+                }));
+            rows.push(column(row(&bot.name, &description, restore.into_any_element(), cx)).into_any_element());
         }
         rows
     }

@@ -4,6 +4,7 @@ mod assets;
 mod automations;
 mod avatar;
 mod board;
+mod bot_delete;
 mod bot_settings;
 mod bots;
 mod chat;
@@ -166,7 +167,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         }
         supervisor::record_in(record);
         cx.on_app_quit(|_| {
-            supervisor::shutdown_all(std::time::Duration::from_secs(2));
+            supervisor::shutdown_all(crate::runner::SHUTDOWN_GRACE);
             if let Err(err) = settings::store().flush() {
                 tracing::error!("Could not save the settings: {err}");
             }

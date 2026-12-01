@@ -527,7 +527,10 @@ impl WorkspaceView {
                 .into_any_element()
         };
         let title = SharedString::from(thread.title.clone());
-        let started_by = self.bot_starting(&project, &thread.id).map(|bot| bot.name.clone());
+        let started_by = self
+            .bot_starting(&project, &thread.id)
+            .map(|bot| format!("started by {}", bot.name))
+            .or_else(|| self.deleted_bot_starting(&project, &thread.id).map(|_| "bot deleted".to_owned()));
         let workspace = cx.entity();
         let open_project = project.clone();
         let open_id = id.clone();
@@ -565,10 +568,10 @@ impl WorkspaceView {
                             })
                             .child(agent_icon(agent).size(IconSize::Sm.px()).flex_none())
                             .child(div().min_w_0().truncate().child(SharedString::from(model)))
-                            // A bot's task thread says whose.
-                            .when_some(started_by, |row, bot| {
+                            // A bot's task thread says whose, or that its bot was deleted.
+                            .when_some(started_by, |row, label| {
                                 row.child(icon(IconName::Bot, IconSize::Sm).flex_none())
-                                    .child(div().flex_none().child(SharedString::from(format!("started by {bot}"))))
+                                    .child(div().flex_none().child(SharedString::from(label)))
                             }),
                     ),
             )

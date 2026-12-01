@@ -654,3 +654,30 @@ fn history_says_who_changed_what() {
     );
     assert_eq!(tasks.get(id).unwrap().updated, 7);
 }
+
+#[test]
+fn a_deleted_bots_open_tasks_become_unassigned_with_a_history_entry() {
+    let mut tasks = Tasks::default();
+    let operator = Role::Operator;
+    let planner = || Assignee::Bot { id: "planner".into() };
+    let open = create(&mut tasks, &operator, NewTask { assignee: planner(), ..new("Open") });
+    let done = create(&mut tasks, &operator, NewTask { assignee: planner(), ..new("Done") });
+    set(&mut tasks, &operator, done, Status::Done).unwrap();
+    let other = create(&mut tasks, &operator, NewTask { assignee: Assignee::Bot { id: "other".into() }, ..new("B") });
+    let ops = tasks.unassigning_bot("planner");
+    assert_eq!(ops.len(), 1);
+    for op in ops {
+        let applied = tasks.apply(&operator, op, 300).unwrap();
+        let (id, entry) = &applied.entries[0];
+        assert_eq!(*id, open);
+        assert_eq!(entry.actor, Actor::Operator);
+        assert!(matches!(
+            &entry.change,
+            Change::Set { field: crate::history::Field::Assignee, to, .. } if *to == serde_json::json!({"type": "unassigned"})
+        ));
+    }
+    assert_eq!(tasks.get(open).unwrap().assignee, Assignee::Unassigned);
+    assert_eq!(tasks.get(done).unwrap().assignee, planner());
+    assert_eq!(tasks.get(other).unwrap().assignee, Assignee::Bot { id: "other".into() });
+    assert_eq!(tasks.unassigning_bot("planner"), []);
+}

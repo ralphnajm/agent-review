@@ -8,6 +8,10 @@
 //! a project's: its one long-running thread runs in its home (which the
 //! thread store keys it by, as it would a project's, though it's never shown
 //! as one), and it works in the projects its [`Access`] allows.
+//!
+//! Deleting a bot moves its folder to the trash (`settings::bots_trash_dir()`),
+//! stamped with when, where it's kept [`TRASH_DAYS`] and can be restored
+//! from; [`BotStore::purge_expired`] removes it after that.
 
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -18,10 +22,10 @@ use ar_agents::AgentKind;
 
 use crate::durable::{self, Loaded};
 
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 
 /// Turns each version of `bot.json` into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [durable::Migration; 2] = [
+const MIGRATIONS: [durable::Migration; 3] = [
     // Version 1 only added the version.
     |mut value| {
         value["version"] = 1.into();
@@ -39,7 +43,14 @@ const MIGRATIONS: [durable::Migration; 2] = [
         value["version"] = 2.into();
         value
     },
+    // Version 3 added `deleted`, unset for a bot in use.
+    |mut value| {
+        value["version"] = 3.into();
+        value
+    },
 ];
+/// How long a deleted bot is kept in the trash, in days.
+pub const TRASH_DAYS: i64 = 30;
 /// How much of `MEMORY.md` a session starts with.
 pub const MEMORY_CAP: usize = 8 * 1024;
 /// Tasks a bot may have running at once, unless it says otherwise.
@@ -88,6 +99,16 @@ pub struct Bot {
     /// When its current session started (Unix seconds), to give it way after a while.
     #[serde(default)]
     pub session_started: Option<i64>,
+    /// When it was deleted (Unix seconds), while it waits in the trash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<i64>,
+}
+
+impl Bot {
+    /// When it leaves the trash for good, if it's deleted.
+    pub fn purged_at(&self) -> Option<i64> {
+        self.deleted.map(|deleted| deleted + TRASH_DAYS * 24 * 60 * 60)
+    }
 }
 
 fn default_workers() -> usize {
@@ -135,31 +156,109 @@ impl Access {
 #[derive(Debug, Clone)]
 pub struct BotStore {
     dir: PathBuf,
+    /// Where deleted bots' folders wait.
+    trash: PathBuf,
+}
+
+/// Writes `bot.json` of `bot`'s folder in `dir`.
+fn save_in(dir: &Path, bot: &Bot) -> std::io::Result<()> {
+    let json = serde_json::to_vec_pretty(bot).map_err(std::io::Error::other)?;
+    durable::write_atomic(&dir.join(&bot.id).join("bot.json"), &json)
+}
+
+/// The bots with a folder in `dir`.
+fn read_bots(dir: &Path) -> Vec<Bot> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| match durable::read_versioned::<Bot>(&entry.path().join("bot.json"), &MIGRATIONS) {
+            Loaded::Read(bot) if entry.file_name().to_str() == Some(bot.id.as_str()) => Some(bot),
+            Loaded::Read(_) | Loaded::Missing => None,
+            Loaded::SetAside(path) => {
+                tracing::warn!("Couldn't read a bot and kept it as {}", path.display());
+                None
+            }
+        })
+        .collect()
 }
 
 impl BotStore {
-    /// The bots kept in `dir` (`settings::bots_dir()` for the app's own).
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    /// The bots kept in `dir`, and deleted to `trash` (`settings::bots_dir()`
+    /// and `settings::bots_trash_dir()` for the app's own).
+    pub fn new(dir: PathBuf, trash: PathBuf) -> Self {
+        Self { dir, trash }
     }
 
     /// Every bot, by name.
     pub fn list(&self) -> Vec<Bot> {
-        let mut bots: Vec<Bot> = std::fs::read_dir(&self.dir)
+        let mut bots: Vec<Bot> = read_bots(&self.dir).into_iter().filter(|bot| bot.deleted.is_none()).collect();
+        bots.sort_by_key(|bot| (bot.name.to_lowercase(), bot.id.clone()));
+        bots
+    }
+
+    /// The deleted bots in the trash, the last deleted first. One whose
+    /// deletion wasn't stamped (the app stopped halfway) counts as deleted `now`.
+    pub fn deleted(&self, now: i64) -> Vec<Bot> {
+        let mut bots = read_bots(&self.trash);
+        for bot in bots.iter_mut().filter(|bot| bot.deleted.is_none()) {
+            bot.deleted = Some(now);
+            if let Err(err) = save_in(&self.trash, bot) {
+                tracing::warn!("Couldn't stamp the deleted bot {}: {err}", bot.id);
+            }
+        }
+        bots.sort_by_key(|bot| (std::cmp::Reverse(bot.deleted), bot.id.clone()));
+        bots
+    }
+
+    /// Deletes the bot `id`: its folder (instructions, memory, automations)
+    /// moves to the trash, stamped `now`. Its threads and tasks are kept
+    /// elsewhere and stay.
+    pub fn delete(&self, id: &str, now: i64) -> std::io::Result<Bot> {
+        let mut bot = self.get(id).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No such bot"))?;
+        let trashed = self.trash.join(id);
+        if trashed.exists() {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "A deleted bot has its id"));
+        }
+        std::fs::create_dir_all(&self.trash)?;
+        std::fs::rename(self.home(id), &trashed)?;
+        bot.deleted = Some(now);
+        save_in(&self.trash, &bot)?;
+        Ok(bot)
+    }
+
+    /// Brings the deleted bot `id` back from the trash, with its home, its
+    /// automations paused.
+    pub fn restore(&self, id: &str) -> std::io::Result<Bot> {
+        let trashed = self.trash.join(id);
+        let mut bot = match durable::read_versioned::<Bot>(&trashed.join("bot.json"), &MIGRATIONS) {
+            Loaded::Read(bot) if bot.id == id => bot,
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "No such deleted bot")),
+        };
+        if self.home(id).exists() {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "Another bot has its id"));
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::rename(&trashed, self.home(id))?;
+        bot.deleted = None;
+        self.save(&bot)?;
+        crate::automations::store_of(&self.home(id)).pause_all()?;
+        Ok(bot)
+    }
+
+    /// Removes the deleted bots kept past [`TRASH_DAYS`]; their ids.
+    pub fn purge_expired(&self, now: i64) -> Vec<String> {
+        self.deleted(now)
             .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| match durable::read_versioned::<Bot>(&entry.path().join("bot.json"), &MIGRATIONS) {
-                Loaded::Read(bot) => Some(bot),
-                Loaded::Missing => None,
-                Loaded::SetAside(path) => {
-                    tracing::warn!("Couldn't read a bot and kept it as {}", path.display());
+            .filter(|bot| bot.purged_at().is_some_and(|at| at <= now))
+            .filter_map(|bot| match std::fs::remove_dir_all(self.trash.join(&bot.id)) {
+                Ok(()) => Some(bot.id),
+                Err(err) => {
+                    tracing::warn!("Couldn't remove the deleted bot {}: {err}", bot.id);
                     None
                 }
             })
-            .collect();
-        bots.sort_by_key(|bot| (bot.name.to_lowercase(), bot.id.clone()));
-        bots
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<Bot> {
@@ -182,6 +281,7 @@ impl BotStore {
             thread,
             created: now,
             session_started: None,
+            deleted: None,
         };
         let home = self.home(&bot.id);
         std::fs::create_dir_all(home.join("memory"))?;
@@ -195,8 +295,7 @@ impl BotStore {
     }
 
     pub fn save(&self, bot: &Bot) -> std::io::Result<()> {
-        let json = serde_json::to_vec_pretty(bot).map_err(std::io::Error::other)?;
-        durable::write_atomic(&self.home(&bot.id).join("bot.json"), &json)
+        save_in(&self.dir, bot)
     }
 
     /// The bot's folder: where its session works.
@@ -281,7 +380,7 @@ impl BotStore {
         files
     }
 
-    /// An id from `name` no other bot has.
+    /// An id from `name` no other bot has, deleted ones included.
     fn free_id(&self, name: &str) -> String {
         let base: String = name
             .split(|c: char| !c.is_ascii_alphanumeric())
@@ -292,7 +391,7 @@ impl BotStore {
         let base = if base.is_empty() { "bot".to_owned() } else { base };
         (1..=10_000)
             .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
-            .find(|id| !self.home(id).exists())
+            .find(|id| !self.home(id).exists() && !self.trash.join(id).exists())
             .unwrap_or(base)
     }
 }
@@ -366,7 +465,7 @@ mod tests {
     #[test]
     fn bots_have_a_home_with_instructions_and_a_memory() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_path_buf());
+        let store = BotStore::new(dir.path().to_path_buf(), dir.path().join(".trash"));
         let bot = store.create(&new("Docs Keeper"), AgentKind::Claude, "t1".into(), 5).unwrap();
         assert_eq!(bot.id, "docs-keeper");
         assert_eq!(store.instructions(&bot.id), "Check the README weekly.");
@@ -384,7 +483,7 @@ mod tests {
     #[test]
     fn memory_documents_open_and_save_only_inside_the_folder_and_unchanged() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_path_buf());
+        let store = BotStore::new(dir.path().to_path_buf(), dir.path().join(".trash"));
         let bot = store.create(&new("Keeper"), AgentKind::Claude, "t".into(), 0).unwrap();
         let original = store.memory_document(&bot.id, "MEMORY.md").unwrap();
         store.save_memory_document(&bot.id, "MEMORY.md", &original, "# Memory\n\n- one\n").unwrap();
@@ -409,7 +508,7 @@ mod tests {
     #[test]
     fn a_long_memory_is_cut_and_the_prompt_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_path_buf());
+        let store = BotStore::new(dir.path().to_path_buf(), dir.path().join(".trash"));
         let bot = store.create(&new("Big"), AgentKind::Claude, "t".into(), 0).unwrap();
         std::fs::write(store.memory_dir(&bot.id).join("MEMORY.md"), "é".repeat(MEMORY_CAP)).unwrap();
         let (memory, cut) = store.memory_index(&bot.id);
@@ -429,7 +528,7 @@ mod tests {
     #[test]
     fn a_bot_of_a_project_becomes_the_apps_with_access_to_it() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_path_buf());
+        let store = BotStore::new(dir.path().to_path_buf(), dir.path().join(".trash"));
         let write = |id: &str, projects: &str| {
             std::fs::create_dir_all(dir.path().join(id)).unwrap();
             let bot = format!(
@@ -446,5 +545,64 @@ mod tests {
         assert_eq!(open.access, Access::All);
         let all = [PathBuf::from("/work/a"), PathBuf::from("/work/b")];
         assert_eq!(open.access.projects(&all), all);
+    }
+
+    #[test]
+    fn a_deleted_bot_waits_in_the_trash_and_comes_back_with_its_automations_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path().join("bots"), dir.path().join("trash"));
+        let bot = store.create(&new("Keeper"), AgentKind::Claude, "t".into(), 0).unwrap();
+        let automations = crate::automations::store_of(&store.home(&bot.id));
+        let trigger = crate::automations::parse_trigger("every 30m", &jiff::tz::TimeZone::UTC).unwrap();
+        let action = crate::automations::Action::Message { text: "Look".into() };
+        automations.add("Check", trigger, action, None, 0).unwrap();
+        store.set_checkpoint(&bot.id, "Halfway").unwrap();
+
+        let deleted = store.delete(&bot.id, 100).unwrap();
+        assert_eq!(deleted.deleted, Some(100));
+        assert!(store.list().is_empty() && store.get(&bot.id).is_none());
+        assert!(!store.home(&bot.id).exists());
+        assert_eq!(store.deleted(200), std::slice::from_ref(&deleted));
+        // Its id stays taken while it's in the trash.
+        assert_eq!(store.create(&new("Keeper"), AgentKind::Claude, "t2".into(), 1).unwrap().id, "keeper-2");
+        assert!(store.delete("missing", 100).is_err());
+
+        let restored = store.restore(&bot.id).unwrap();
+        assert_eq!(restored, Bot { deleted: None, ..bot.clone() });
+        assert_eq!(store.deleted(200), []);
+        assert_eq!(store.get(&bot.id), Some(restored));
+        assert_eq!(store.checkpoint(&bot.id).as_deref(), Some("Halfway"));
+        let automations = crate::automations::store_of(&store.home(&bot.id)).list();
+        assert_eq!(automations.len(), 1);
+        assert!(!automations[0].enabled);
+        assert!(store.restore(&bot.id).is_err());
+    }
+
+    #[test]
+    fn a_deleted_bot_is_removed_after_thirty_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path().join("bots"), dir.path().join("trash"));
+        let old = store.create(&new("Old"), AgentKind::Claude, "t1".into(), 0).unwrap();
+        let recent = store.create(&new("Recent"), AgentKind::Claude, "t2".into(), 0).unwrap();
+        let day = 24 * 60 * 60;
+        store.delete(&old.id, 0).unwrap();
+        store.delete(&recent.id, 10 * day).unwrap();
+        assert_eq!(store.purge_expired(TRASH_DAYS * day - 1), Vec::<String>::new());
+        assert_eq!(store.purge_expired(TRASH_DAYS * day), ["old"]);
+        assert_eq!(store.deleted(TRASH_DAYS * day).iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>(), ["recent"]);
+        assert!(!dir.path().join("trash/old").exists() && dir.path().join("trash/recent").exists());
+        // Its id is free again.
+        assert_eq!(store.create(&new("Old"), AgentKind::Claude, "t3".into(), 0).unwrap().id, "old");
+    }
+
+    #[test]
+    fn a_bot_moved_to_the_trash_without_its_stamp_counts_as_deleted_when_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path().join("bots"), dir.path().join("trash"));
+        let bot = store.create(&new("Halfway"), AgentKind::Claude, "t".into(), 0).unwrap();
+        std::fs::create_dir_all(dir.path().join("trash")).unwrap();
+        std::fs::rename(store.home(&bot.id), dir.path().join("trash").join(&bot.id)).unwrap();
+        assert_eq!(store.deleted(50)[0].deleted, Some(50));
+        assert_eq!(store.deleted(80)[0].deleted, Some(50));
     }
 }

@@ -194,3 +194,55 @@ fn delivers_queued_messages_after_success_and_holds_them_after_failure() {
     assert_eq!(delivery.observe(&FINISHED), []);
     assert_eq!(delivery.pending().count(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn shutting_one_session_down_ends_it_gracefully_or_stops_its_process_group() {
+    use std::time::{Duration, Instant};
+    let alive = |pid: &str| {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    let read_pid = |path: std::path::PathBuf| {
+        let deadline = Instant::now() + common::TIMEOUT;
+        loop {
+            if let Ok(pid) = std::fs::read_to_string(&path)
+                && !pid.is_empty()
+            {
+                return pid;
+            }
+            assert!(Instant::now() < deadline, "waiting for {}", path.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    // Asked to finish, it does.
+    let polite = FakeAgent::new(&[prompt("hi"), text("hi"), finished(None), json!({"step": "wait_eof"})]);
+    let session = polite.start(None);
+    session.send("hi", &[]).unwrap();
+    assert_eq!(next(&session), Event::TextDelta("hi".into()));
+    assert_eq!(next(&session), Event::TurnFinished { error: None });
+    let events = session.events();
+    session.shutdown(Duration::from_secs(2));
+    assert_eq!(events.recv_blocking(), Ok(Event::Exited { error: None }));
+
+    // A hung agent and what it started are stopped after the grace period.
+    let hung_agent = FakeAgent::new(&[prompt("hang"), text("busy"), json!({"step": "hang", "child": true})]);
+    let hung = hung_agent.start(None);
+    hung.send("hang", &[]).unwrap();
+    assert_eq!(next(&hung), Event::TextDelta("busy".into()));
+    let pids = [hung_agent.dir.path().join("fake-agent.pid"), hung_agent.dir.path().join("fake-agent-child.pid")]
+        .map(read_pid);
+    let events = hung.events();
+    let started = Instant::now();
+    hung.shutdown(Duration::from_millis(300));
+    assert!(matches!(events.recv_blocking(), Ok(Event::Exited { error: Some(_) })));
+    while pids.iter().any(|pid| alive(pid)) {
+        assert!(started.elapsed() < common::TIMEOUT, "processes left after shutdown: {pids:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

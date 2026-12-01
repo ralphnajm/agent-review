@@ -323,6 +323,16 @@ impl Tasks {
         })
     }
 
+    /// What unassigns the open tasks assigned to the bot `bot`, as when it's
+    /// deleted; each leaves an entry in its task's history.
+    pub fn unassigning_bot(&self, bot: &str) -> Vec<Op> {
+        let assignee = Assignee::Bot { id: bot.to_owned() };
+        self.all()
+            .filter(|task| task.is_open() && task.assignee == assignee)
+            .map(|task| Op::Assign { id: task.id, assignee: Assignee::Unassigned })
+            .collect()
+    }
+
     /// The tasks `thread` is attached to for context.
     pub fn attached_to<'a>(&'a self, thread: &'a ThreadRef) -> impl Iterator<Item = &'a Task> {
         self.all().filter(move |task| task.threads.attached.contains(thread))

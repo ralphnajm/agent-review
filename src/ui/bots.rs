@@ -379,7 +379,10 @@ impl WorkspaceView {
                                 .rounded_md()
                                 .cursor_pointer()
                                 .hover(|style| style.bg(theme.sidebar_accent))
-                                .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&bot_id, window, cx)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_bot(&bot_id, window, cx);
+                                    this.bot_focus.focus(window, cx);
+                                }))
                                 .child(
                                     div()
                                         .flex_none()
@@ -438,12 +441,27 @@ impl WorkspaceView {
                         )
                         .context_menu(move |menu, _, _| {
                             let (view, id) = (view.clone(), menu_id.clone());
+                            let (delete_view, delete_id) = (view.clone(), id.clone());
                             menu.item(
                                 PopupMenuItem::new("Settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
                                     move |_, window, cx| {
                                         let _ = view.update(cx, |this, cx| this.open_bot_settings(&id, window, cx));
                                     },
                                 ),
+                            )
+                            .separator()
+                            .item(
+                                PopupMenuItem::new("Delete")
+                                    .icon(icon(IconName::Trash, IconSize::Sm))
+                                    .danger()
+                                    .on_click(move |_, window, cx| {
+                                        // Let the menu dismiss and restore focus before opening the dialog.
+                                        let (view, id) = (delete_view.clone(), delete_id.clone());
+                                        window.defer(cx, move |window, cx| {
+                                            let _ =
+                                                view.update(cx, |this, cx| this.confirm_bot_delete(&id, window, cx));
+                                        });
+                                    }),
                             )
                         }),
                 )

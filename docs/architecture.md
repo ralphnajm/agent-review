@@ -208,7 +208,8 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
 | `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet; removed once it's answered or closed | 1 |
 | `~/.local/share/agent-hub/reviewed/` | Reviewed marks: which versions of each project's files the operator reviewed (a log per project), with those versions kept as blobs | 1 |
-| `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 1 |
+| `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 3 |
+| `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's folder, moved here whole with `deleted` (Unix seconds) set in its `bot.json`. Restoring moves it back with its automations paused; it's removed at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage as last read: windows, limit, credits, when read | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |

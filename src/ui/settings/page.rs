@@ -64,6 +64,8 @@ pub(super) struct Conflict {
 pub enum PageEvent {
     /// Show the bot `id`.
     OpenBot(String),
+    /// Bring the deleted bot `id` back from the trash.
+    RestoreBot(String),
     /// Forget which files of the project were reviewed.
     ClearReviewed(PathBuf),
 }
