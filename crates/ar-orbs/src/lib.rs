@@ -17,6 +17,8 @@
     clippy::similar_names
 )]
 
+pub mod beam;
+
 use std::f64::consts::PI;
 
 /// What the agent is doing, each shown by its own animation.

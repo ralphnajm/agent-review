@@ -117,6 +117,7 @@ same on Linux, macOS and Windows.
   `~/.config/agent-hub/themes/` and pick one with `"theme"` in `settings.json`; edits to a theme show right away.
 
 ### Changed
+- The beam around the message box now mirrors border-beam (libraries.dev/beam) exactly: its colorful light fixed around the edge, uncovered by a spinning mask, with the white highlight, the bloom at its head, the soft glow inside the edge and the slow hue swing, and the same fade in and out. It stays smooth in debug builds too.
 
 - Agent Review is now called Agent Hub: the command is `agent-hub`, the app id `io.github.ralphnajm.AgentHub`, and
   the package `agent-hub`, which replaces `agent-review` when installed. The first start moves your settings, threads

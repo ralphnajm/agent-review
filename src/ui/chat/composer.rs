@@ -279,7 +279,7 @@ impl ChatView {
                     }))
                     .child(toolbar)
                     // The beam runs around the box while the agent works.
-                    .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript(cx).busy)),
+                    .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript(cx).busy || test_beam())),
             )
     }
 }
@@ -352,4 +352,9 @@ pub(super) fn media_type(format: ImageFormat) -> Option<&'static str> {
     };
     debug_assert!(Image::MEDIA_TYPES.contains(&media_type));
     Some(media_type)
+}
+
+/// A test hook for screenshots: `AR_TEST_BEAM=1` keeps the beam running (debug builds).
+fn test_beam() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("AR_TEST_BEAM").is_some()
 }

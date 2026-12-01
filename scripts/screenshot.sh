@@ -12,6 +12,12 @@
 #   SIZE=1300x900   the virtual monitor
 #   TOOLBOX=name    run the app inside this toolbox (its build dependencies)
 #   BIN=path        the app to run (default target/debug/agent-hub)
+#   FRAMES=n        take n shots instead of one, as NAME-00.png and on, to see motion;
+#                   NAME.times lists when each was taken, in ms after the first
+#   EVERY=100       milliseconds between the frames' starts (each shot takes some too)
+#                   A window that redraws every frame can show as one still frame (the X
+#                   capture reads a stale buffer); for the beam, ar-orbs' write_frames test
+#                   renders its frames instead.
 #
 # AGENT_HUB_* and AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
 # reach the app, in a toolbox too.
@@ -19,6 +25,7 @@
 #   AR_TEST_MESSAGE=text   a new thread's message starts as text (debug builds)
 #   AR_TEST_CHIPS=1        ... with its @path words as chips
 #   AR_TEST_THREAD=id      the project's thread id opens (debug builds)
+#   AR_TEST_BEAM=1         the message box's beam runs, as while the agent works (debug builds)
 #   AR_TEST_HELD=1         ... with two messages held, as after a stopped turn
 #   AR_TEST_PROMPT=1       ... with a question and a plan the agent asks about
 #   AR_TEST_REVIEW="title|summary|path:line,path"   the open thread's agent asks for a review
@@ -93,5 +100,19 @@ app=$(comm -13 <(echo "$before") <(pgrep -x agent-hub | sort) || true)
 [ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
 sleep "${WAIT:-8}"
 # A window that stopped answering mustn't hang the run.
-x timeout 30 import -window "$window" "$out/$name.png" || { echo "The window didn't answer; see $out/$name.log" >&2; exit 1; }
-echo "$out/$name.png"
+if [ -n "${FRAMES:-}" ]; then
+    start=$(date +%s%3N)
+    : >"$out/$name.times"
+    for ((i = 0; i < FRAMES; i++)); do
+        frame=$(printf '%s/%s-%02d.png' "$out" "$name" "$i")
+        taken=$(date +%s%3N)
+        x timeout 30 import -window "$window" "$frame" || { echo "The window didn't answer; see $out/$name.log" >&2; exit 1; }
+        echo "$((taken - start))" >>"$out/$name.times"
+        wait_ms=$((start + (i + 1) * ${EVERY:-100} - $(date +%s%3N)))
+        if ((wait_ms > 0)); then sleep "$((wait_ms / 1000)).$(printf '%03d' $((wait_ms % 1000)))"; fi
+    done
+    echo "$out/$name-00.png … $(printf '%s-%02d.png' "$name" $((FRAMES - 1)))"
+else
+    x timeout 30 import -window "$window" "$out/$name.png" || { echo "The window didn't answer; see $out/$name.log" >&2; exit 1; }
+    echo "$out/$name.png"
+fi

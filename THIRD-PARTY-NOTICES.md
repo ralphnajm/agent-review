@@ -5,7 +5,7 @@ Agent Hub includes work derived from the projects below.
 ## thinking-orbs and border-beam
 
 `crates/ar-orbs` and `src/ui/orb.rs` are ported from
-[thinking-orbs](https://libraries.dev/orbs), and `src/ui/beam.rs` follows
+[thinking-orbs](https://libraries.dev/orbs), and `crates/ar-orbs/src/beam.rs` (painted by `src/ui/beam.rs`) mirrors
 [border-beam](https://libraries.dev/beam), both by Jakub Antalik
 (<https://github.com/Jakubantalik/Libraries.dev>):
 
