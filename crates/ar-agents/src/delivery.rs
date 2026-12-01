@@ -47,6 +47,8 @@ pub enum Origin {
     Task,
     /// A worker's report to the thread that started it.
     Worker,
+    /// Agent Hub itself, such as asking a bot to save its memory.
+    App,
 }
 
 /// What the caller does for the delivery, in order.

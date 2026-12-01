@@ -21,6 +21,23 @@ const VERSION: u64 = 1;
 pub const MEMORY_CAP: usize = 8 * 1024;
 /// Tasks a bot may have running at once, unless it says otherwise.
 pub const DEFAULT_WORKERS: usize = 3;
+/// A bot's session gives way to a fresh one past this share of its context, in percent…
+pub const ROLLOVER_PERCENT: u64 = 80;
+/// …or after this long, in seconds.
+pub const ROLLOVER_AGE: i64 = 7 * 24 * 60 * 60;
+
+/// What a bot is asked before its session gives way to a fresh one.
+pub const CHECKPOINT_REQUEST: &str = "Your session is about to start over fresh, from your instructions and your memory. \
+     Before it does, update your memory with what you'll need to carry on: what you're working on, what you decided \
+     and why, what you're waiting for. Then reply with a short note of where you are, for your next session.";
+
+/// Whether a bot's session should give way to a fresh one: its context is
+/// `used` of `max` tokens, and it started at `started` (Unix seconds).
+pub fn needs_rollover(used: u64, max: u64, started: Option<i64>, now: i64) -> bool {
+    let full = max > 0 && used.saturating_mul(100) >= max.saturating_mul(ROLLOVER_PERCENT);
+    let old = started.is_some_and(|started| now - started >= ROLLOVER_AGE);
+    full || old
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bot {
@@ -45,6 +62,9 @@ pub struct Bot {
     /// Its thread's id.
     pub thread: String,
     pub created: i64,
+    /// When its current session started (Unix seconds), to give it way after a while.
+    #[serde(default)]
+    pub session_started: Option<i64>,
 }
 
 fn default_workers() -> usize {
@@ -111,6 +131,7 @@ impl BotStore {
             max_workers: DEFAULT_WORKERS,
             thread,
             created: now,
+            session_started: None,
         };
         let home = self.home(&bot.id);
         std::fs::create_dir_all(home.join("memory"))?;
@@ -143,6 +164,15 @@ impl BotStore {
 
     pub fn set_instructions(&self, id: &str, text: &str) -> std::io::Result<()> {
         durable::write_atomic(&self.home(id).join("instructions.md"), text.trim().as_bytes())
+    }
+
+    /// Where the bot's last session left off, in its own words.
+    pub fn checkpoint(&self, id: &str) -> Option<String> {
+        std::fs::read_to_string(self.home(id).join("checkpoint.md")).ok().filter(|text| !text.trim().is_empty())
+    }
+
+    pub fn set_checkpoint(&self, id: &str, text: &str) -> std::io::Result<()> {
+        durable::write_atomic(&self.home(id).join("checkpoint.md"), text.trim().as_bytes())
     }
 
     /// `MEMORY.md`, cut at [`MEMORY_CAP`]; and whether it was cut.
@@ -192,7 +222,14 @@ impl BotStore {
 
 /// What a bot's sessions start with, after the app's own context: who it
 /// is, its instructions, its memory index, and how it works.
-pub fn bot_prompt(bot: &Bot, instructions: &str, memory: &str, memory_cut: bool, home: &Path) -> String {
+pub fn bot_prompt(
+    bot: &Bot,
+    instructions: &str,
+    memory: &str,
+    memory_cut: bool,
+    checkpoint: Option<&str>,
+    home: &Path,
+) -> String {
     let mut text = format!(
         "You are {name}, a bot in Agent Hub: a standing agent with a role, a memory and the projects it looks after.",
         name = bot.name
@@ -224,6 +261,10 @@ pub fn bot_prompt(bot: &Bot, instructions: &str, memory: &str, memory_cut: bool,
     text.push_str(memory.trim());
     if memory_cut {
         text.push_str("\n\n(MEMORY.md is longer than this and was cut; make it shorter.)");
+    }
+    if let Some(checkpoint) = checkpoint {
+        text.push_str("\n\n# Where your last session left off\n\n");
+        text.push_str(checkpoint.trim());
     }
     text
 }
@@ -261,6 +302,15 @@ mod tests {
     }
 
     #[test]
+    fn a_session_gives_way_when_its_context_is_full_or_it_is_old() {
+        assert!(!needs_rollover(790, 1000, Some(0), 10));
+        assert!(needs_rollover(800, 1000, Some(0), 10));
+        assert!(!needs_rollover(10, 0, None, 10));
+        assert!(needs_rollover(10, 1000, Some(0), ROLLOVER_AGE));
+        assert!(!needs_rollover(10, 1000, None, ROLLOVER_AGE * 5));
+    }
+
+    #[test]
     fn a_long_memory_is_cut_and_the_prompt_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path().to_path_buf());
@@ -268,7 +318,11 @@ mod tests {
         std::fs::write(store.memory_dir(&bot.id).join("MEMORY.md"), "é".repeat(MEMORY_CAP)).unwrap();
         let (memory, cut) = store.memory_index(&bot.id);
         assert!(cut && memory.len() <= MEMORY_CAP);
-        let prompt = bot_prompt(&bot, &store.instructions(&bot.id), &memory, cut, &store.home(&bot.id));
+        store.set_checkpoint(&bot.id, "Waiting on t3.").unwrap();
+        let checkpoint = store.checkpoint(&bot.id);
+        let prompt =
+            bot_prompt(&bot, &store.instructions(&bot.id), &memory, cut, checkpoint.as_deref(), &store.home(&bot.id));
+        assert!(prompt.ends_with("Waiting on t3."));
         assert!(
             prompt.contains("You are Big") && prompt.contains("Check the README weekly.") && prompt.contains("was cut")
         );

@@ -24,7 +24,7 @@ use ar_agents::{
     AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PlanStep, PromptAnswer, Session, StartOptions,
 };
 use ar_repo::worktree::{self, Landed, Removal};
-use ar_store::bots::{BotStore, bot_prompt};
+use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
 use ar_store::policy::PolicyStore;
 use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
@@ -114,6 +114,10 @@ pub struct ThreadRunner {
     worktree_removal: Option<Removal>,
     /// The bot whose thread this is, if it's one's.
     pub bot: Option<BotLink>,
+    /// Whether the session was started fresh, rather than resumed.
+    fresh_session: bool,
+    /// Whether a bot is saving its memory before its session gives way to a fresh one.
+    rolling_over: bool,
 }
 
 /// A bot's thread: its sessions start with the bot's instructions and
@@ -129,7 +133,29 @@ impl BotLink {
     fn prompt(&self) -> Option<String> {
         let bot = self.store.get(&self.id)?;
         let (memory, cut) = self.store.memory_index(&self.id);
-        Some(bot_prompt(&bot, &self.store.instructions(&self.id), &memory, cut, &self.store.home(&self.id)))
+        let checkpoint = self.store.checkpoint(&self.id);
+        Some(bot_prompt(
+            &bot,
+            &self.store.instructions(&self.id),
+            &memory,
+            cut,
+            checkpoint.as_deref(),
+            &self.store.home(&self.id),
+        ))
+    }
+
+    /// Notes when the bot's session started, or that it has none.
+    fn set_session_started(&self, started: Option<i64>) {
+        if let Some(mut bot) = self.store.get(&self.id) {
+            bot.session_started = started;
+            if let Err(err) = self.store.save(&bot) {
+                tracing::error!("Could not save the bot {}: {err}", self.id);
+            }
+        }
+    }
+
+    fn session_started(&self) -> Option<i64> {
+        self.store.get(&self.id).and_then(|bot| bot.session_started)
     }
 }
 
@@ -181,6 +207,8 @@ impl ThreadRunner {
             events_task: None,
             worktree_removal: None,
             bot: None,
+            fresh_session: false,
+            rolling_over: false,
         };
         if this.done {
             this.check_worktree(cx);
@@ -717,6 +745,7 @@ impl ThreadRunner {
         // The scratch pad is the thread's own, outside the repository.
         let scratch = self.store.scratch_dir(&self.cwd, &self.id);
         let _ = std::fs::create_dir_all(&scratch);
+        self.fresh_session = self.transcript.session_id.is_none();
         let options = StartOptions {
             resume: self.transcript.session_id.clone(),
             model: self.model_choice.clone(),
@@ -730,7 +759,8 @@ impl ThreadRunner {
                 let context = mcp::session_prompt(&self.folder.read(cx).info, &scratch);
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
-            extra_dirs: vec![scratch],
+            // A bot keeps its memory in its home, without asking each time.
+            extra_dirs: std::iter::once(scratch).chain(self.bot.as_ref().map(|bot| bot.store.home(&bot.id))).collect(),
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),
             resume_at: self.resume_at.take(),
@@ -781,6 +811,11 @@ impl ThreadRunner {
             _ => None,
         };
         let finished = matches!(event, Event::TurnFinished { error: None }) && !self.stopping;
+        let started_fresh = matches!(event, Event::Started { .. }) && self.fresh_session;
+        let usage = match &event {
+            Event::ContextUsage(usage) => Some((usage.used, usage.max)),
+            _ => None,
+        };
         // The agent's process ended; the next message resumes its session.
         let exited = matches!(event, Event::Exited { .. });
         let ready = matches!(event, Event::Models(_) | Event::TurnFinished { .. });
@@ -811,6 +846,25 @@ impl ThreadRunner {
             self.session = None;
         }
         self.add_hint();
+        // A bot's session gives way to a fresh one when it's full or old, after saving its memory.
+        let mut steps = steps;
+        if let Some(bot) = self.bot.clone() {
+            if started_fresh {
+                bot.set_session_started(Some(now()));
+            }
+            if finished && self.rolling_over {
+                self.finish_rollover(&bot, cx);
+                steps = self.delivery.release();
+            } else if let Some((used, max)) = usage
+                && !self.transcript.busy
+                && !self.rolling_over
+                && self.delivery.pending().next().is_none()
+                && needs_rollover(used, max, bot.session_started(), now())
+            {
+                self.rolling_over = true;
+                self.deliver(CHECKPOINT_REQUEST.to_owned(), Origin::App, cx);
+            }
+        }
         if finished {
             cx.emit(ThreadEvent::TurnEnded {
                 last_reply: self.last_reply(),
@@ -821,6 +875,29 @@ impl ThreadRunner {
             cx.emit(thread_event);
         }
         self.run(steps, cx);
+    }
+
+    /// Ends a bot's session after it saved its memory: its reply is kept as
+    /// where it left off, and the next message starts a fresh session.
+    fn finish_rollover(&mut self, bot: &BotLink, cx: &mut Context<Self>) {
+        self.rolling_over = false;
+        if let Some(reply) = self.last_reply()
+            && let Err(err) = bot.store.set_checkpoint(&bot.id, &reply)
+        {
+            tracing::error!("Could not save the bot {}'s checkpoint: {err}", bot.id);
+        }
+        bot.set_session_started(None);
+        // The old session's exit isn't news: stop listening before ending it.
+        self.events_task = None;
+        self.session = None;
+        self.delivery.ended();
+        self.transcript.session_id = None;
+        self.transcript.context = None;
+        let at = self.transcript.items.len();
+        self.transcript.items.push(Item::Notice { text: "New session, from memory".into() });
+        self.changed(at, cx);
+        cx.emit(SaveThread);
+        tracing::info!(bot = %bot.id, "Bot session rolled over");
     }
 
     /// The agent's last reply in the conversation.

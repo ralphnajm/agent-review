@@ -76,6 +76,7 @@ impl ChatView {
                 Origin::Review => Some("Review"),
                 Origin::Task => Some("Task"),
                 Origin::Worker => Some("Worker"),
+                Origin::App => Some("Agent Hub"),
             };
             let attached = message.attachments.len() + message.images.len();
             h_flex()
