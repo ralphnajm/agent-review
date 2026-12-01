@@ -6,20 +6,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    App, ClipboardEntry, Context, ExternalPaths, FontWeight, ImageFormat, ImageSource, InteractiveElement as _,
+    Anchor, App, ClipboardEntry, Context, ExternalPaths, FontWeight, ImageFormat, ImageSource, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea};
-use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme as _, Disableable as _, Side, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
+use crate::runner::ThreadRunner;
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::transcript::pasted_paths;
 use ar_agents::{Attachment, Image, Readiness, StepStatus};
+use ar_repo::worktree::Landed;
 
 impl ChatView {
     /// What shows above the message box before the first message.
@@ -159,8 +164,107 @@ impl ChatView {
         )
     }
 
-    /// The message box: the attachments, the text, and its buttons, with
-    /// where the agent works below it.
+    /// The project and workspace controls beside the attachment button.
+    fn render_workspace_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let info = &self.folder.read(cx).info;
+        let thread = self.thread(cx);
+        let project_path = self.cwd.display().to_string();
+        let folder_path = info.folder.display().to_string();
+        let current_branch = info.branch.clone().unwrap_or_else(|| {
+            if info.root.is_some() { "Detached HEAD".to_owned() } else { "Local folder".to_owned() }
+        });
+        let can_pick = info.root.is_some()
+            && thread.transcript.items.is_empty()
+            && thread.transcript.session_id.is_none()
+            && thread.agent_kind().and_then(agents::adapter).is_some_and(ar_agents::Adapter::worktrees);
+        let new_worktree = can_pick && thread.in_worktree;
+        let label = if new_worktree {
+            "New worktree".to_owned()
+        } else if info.worktree_of.is_some() && info.folder != self.cwd {
+            info.name()
+        } else {
+            current_branch.clone()
+        };
+        let project = h_flex()
+            .id("workspace-project")
+            .h_7()
+            .min_w_0()
+            .max_w(px(144.))
+            .gap_1p5()
+            .px_2()
+            .rounded(theme.radius)
+            .bg(theme.secondary)
+            .text(Text::Sm, cx)
+            .tooltip(move |window, cx| Tooltip::new(project_path.clone()).build(window, cx))
+            .child(icon(IconName::Folder, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+            .child(div().min_w_0().truncate().child(SharedString::from(path_name(&self.cwd))));
+        let branch = Button::new("workspace-branch")
+            .secondary()
+            .h_7()
+            .min_w_0()
+            .max_w(px(184.))
+            .px_2()
+            .flex_shrink_1()
+            .accessibility_label(format!("{}: {label}", if can_pick { "Choose workspace" } else { "Show files" }))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_1p5()
+                    .text(Text::Sm, cx)
+                    .child(icon(IconName::GitBranch, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(SharedString::from(label)),
+                    )
+                    .when(can_pick, |row| {
+                        row.child(
+                            icon(IconName::ChevronDown, IconSize::Sm).flex_none().text_color(theme.muted_foreground),
+                        )
+                    }),
+            );
+        let branch = if can_pick {
+            let runner = self.runner.downgrade();
+            branch
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    let option = |label: SharedString, worktree| {
+                        let runner = runner.clone();
+                        PopupMenuItem::new(label).checked(new_worktree == worktree).on_click(move |_, _, cx| {
+                            let _ = runner.update(cx, |runner, cx| {
+                                if runner.transcript.items.is_empty() && runner.transcript.session_id.is_none() {
+                                    runner.in_worktree = worktree;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                    };
+                    menu.check_side(Side::Right)
+                        .item(
+                            option(current_branch.clone().into(), false).icon(icon(IconName::GitBranch, IconSize::Sm)),
+                        )
+                        .item(option("New worktree".into(), true).icon(icon(IconName::FolderPlus, IconSize::Sm)))
+                })
+                .into_any_element()
+        } else {
+            branch
+                .tooltip(folder_path)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_panel_open(true, cx);
+                    this.panel.update(cx, |panel, cx| {
+                        let mut place = panel.place(false);
+                        "files".clone_into(&mut place.tab);
+                        panel.go_to(&place, cx);
+                    });
+                }))
+                .into_any_element()
+        };
+        h_flex().min_w_0().gap_1().child(project).child(branch)
+    }
+
+    /// The message box: the attachments, the text, and its toolbar.
     pub(super) fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let attachments =
@@ -195,31 +299,32 @@ impl ChatView {
                     .child(remove)
             }));
 
-        // Before its first message, a thread can start in a worktree of its own.
         let thread = self.thread(cx);
-        let in_worktree = thread.in_worktree;
-        let can_branch = thread.transcript.items.is_empty()
-            && thread.transcript.session_id.is_none()
-            && thread.agent_kind().and_then(agents::adapter).is_some_and(ar_agents::Adapter::worktrees);
-        let worktree = can_branch.then(|| {
-            Button::new("worktree")
-                .icon(icon(IconName::GitBranch, IconSize::Md))
-                .label("Worktree")
+        let can_mark_done = !thread.is_done() && !thread.transcript.items.is_empty() && !thread.transcript.busy;
+        let landed = thread.removable_worktree().map(|landed| match landed {
+            Landed::Merged(base) => format!("Remove worktree (merged into {base})"),
+            Landed::Pushed => "Remove worktree (pushed)".to_owned(),
+        });
+        let mark_done = can_mark_done.then(|| {
+            Button::new("mark-done")
+                .icon(icon(IconName::CircleCheck, IconSize::Md))
                 .ghost()
-                .rounded_full()
-                .selected(in_worktree)
-                .tooltip(if in_worktree { "Works in a new worktree" } else { "Work in a new worktree" })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.runner.update(cx, |runner, cx| {
-                        runner.in_worktree = !runner.in_worktree;
-                        cx.notify();
-                    });
-                }))
+                .tooltip("Mark done")
+                .on_click(cx.listener(|this, _, _, cx| this.mark_done(cx)))
+        });
+        let remove_worktree = landed.map(|tooltip| {
+            Button::new("remove-worktree")
+                .icon(icon(IconName::FolderX, IconSize::Md))
+                .ghost()
+                .tooltip(tooltip)
+                .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::remove_worktree)))
         });
         let toolbar = h_flex()
-            .justify_between()
+            .flex_wrap()
+            .gap_1()
             .child(
                 h_flex()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         Button::new("attach")
@@ -229,34 +334,43 @@ impl ChatView {
                             .tooltip("Attach files")
                             .on_click(cx.listener(|_, _, _, cx| Self::pick_files(cx))),
                     )
-                    .children(worktree),
+                    .child(self.render_workspace_chips(cx))
+                    .children(mark_done)
+                    .children(remove_worktree),
             )
-            .child(h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
-                // While the agent works, the send button stops it; with a message
-                // written, Stop steps aside and Send queues the message.
-                {
-                    let busy = self.transcript(cx).busy && self.thread(cx).has_session();
-                    let can_send = self.can_send(cx);
-                    let stop = busy.then(|| {
-                        let stop = Button::new("stop")
-                            .icon(icon(IconName::Square, IconSize::Md))
-                            .rounded_full()
-                            .tooltip("Stop")
-                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)));
-                        if can_send { stop.ghost() } else { stop.primary() }
-                    });
-                    let send = (!busy || can_send).then(|| {
-                        Button::new("send")
-                            .icon(icon(IconName::ArrowUp, IconSize::Lg))
-                            .primary()
-                            .rounded_full()
-                            .tooltip(if busy { "Send after this turn" } else { "Send" })
-                            .disabled(!can_send)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                    });
-                    h_flex().gap_1().children(stop).children(send)
-                },
-            ));
+            .child(
+                h_flex()
+                    .ml_auto()
+                    .gap_1()
+                    .children(self.render_model_picker(cx))
+                    .children(self.render_context(cx))
+                    .child(
+                        // While the agent works, the send button stops it; with a message
+                        // written, Stop steps aside and Send queues the message.
+                        {
+                            let busy = self.transcript(cx).busy && self.thread(cx).has_session();
+                            let can_send = self.can_send(cx);
+                            let stop = busy.then(|| {
+                                let stop = Button::new("stop")
+                                    .icon(icon(IconName::Square, IconSize::Md))
+                                    .rounded_full()
+                                    .tooltip("Stop")
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx)));
+                                if can_send { stop.ghost() } else { stop.primary() }
+                            });
+                            let send = (!busy || can_send).then(|| {
+                                Button::new("send")
+                                    .icon(icon(IconName::ArrowUp, IconSize::Lg))
+                                    .primary()
+                                    .rounded_full()
+                                    .tooltip(if busy { "Send after this turn" } else { "Send" })
+                                    .disabled(!can_send)
+                                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                            });
+                            h_flex().gap_1().children(stop).children(send)
+                        },
+                    ),
+            );
 
         v_flex()
             .w_full()

@@ -1,5 +1,5 @@
-//! The window's one top bar: what the screen shows on the left, its state and
-//! actions on the right, then the window's controls (minimize, full screen,
+//! The window's one top bar: the navigation brand, the active view's header,
+//! then the window's controls (minimize, full screen,
 //! close). Dragging it moves the window, double-clicking it maximizes or
 //! restores the window, and right-clicking it opens the window menu.
 //!
