@@ -105,7 +105,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.jsonl` | Thread metadata and transcript item updates, with the version in the first record | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.queue.json` | Pending messages. The file is removed when the queue is empty. | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
-| `~/.local/share/agent-hub/reviewed/` | Reviewed marks on files and lines, with the reviewed contents kept as blobs | 1 |
+| `~/.local/share/agent-hub/reviewed/` | Reviewed marks: which versions of each project's files the operator reviewed (a log per project), with those versions kept as blobs | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current tasks and ID counter | 1 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
