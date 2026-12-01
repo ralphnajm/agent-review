@@ -4,7 +4,7 @@ mod assets;
 mod beam;
 mod chat;
 mod empty;
-mod files;
+pub(crate) mod files;
 mod icons;
 // Keeps the port's options (speed, pause) that nothing sets yet.
 #[allow(dead_code)]
@@ -15,7 +15,7 @@ mod sidebar;
 mod sizes;
 mod theme;
 mod title_bar;
-mod workspace;
+pub(crate) mod workspace;
 
 use std::path::PathBuf;
 

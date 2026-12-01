@@ -1,0 +1,622 @@
+//! A thread at work, whether or not anyone is looking at it: its agent's
+//! session, the conversation, the messages on their way to the agent, and
+//! the rules the session answers permission requests with.
+//!
+//! The chat view shows a runner; tasks start runners nobody has open. All
+//! that reaches the agent goes through the runner's [`Delivery`]: the
+//! user's messages, task messages, comments and review answers, one per
+//! turn, the waiting ones saved with the thread. The runner reports where
+//! its thread stands as [`ThreadEvent`]s, which keep its task in step.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{App, Context, Entity, EventEmitter, Task};
+
+use crate::agents;
+use crate::clock::{now, now_millis};
+use crate::ui::files::Folder;
+use crate::ui::workspace::Catalog;
+use ar_agents::delivery::{Delivery, Origin, Queued, Step};
+use ar_agents::policy::ToolPolicy;
+use ar_agents::transcript::{Activity, Item, ToolStatus, Transcript};
+use ar_agents::{AgentKind, Attachment, DetectedAgent, Event, ModelOption, PlanStep, Session, StartOptions};
+use ar_store::policy::PolicyStore;
+use ar_store::threads::{ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
+use ar_tasks::sync::ThreadEvent;
+use ar_tools::mcp;
+
+/// What every thread shares: the agents, their models, where the app
+/// listens for the tool server it gives them, and where threads and the
+/// projects' rules are kept.
+#[derive(Clone)]
+pub struct SharedContext {
+    pub agents: Vec<DetectedAgent>,
+    pub catalog: Entity<Catalog>,
+    pub app_socket: Option<PathBuf>,
+    pub store: ThreadStore,
+    pub policies: PolicyStore,
+}
+
+/// A thread to run: a new one, or one from an earlier run.
+pub struct ThreadInit {
+    pub id: String,
+    pub meta: Option<ThreadMeta>,
+    pub items: Vec<Item>,
+}
+
+/// The thread changed in a way worth saving: a message was sent, the agent
+/// gave its session id, or a turn ended.
+#[derive(Debug, Clone, Copy)]
+pub struct SaveThread;
+
+/// The agent moved to another folder, such as a worktree; `None` for the project's.
+#[derive(Debug, Clone)]
+pub struct MoveWorkspace(pub Option<PathBuf>);
+
+/// The conversation changed from this item on (an item past the end means
+/// only what the agent is doing changed).
+#[derive(Debug, Clone, Copy)]
+pub struct ItemsChanged(pub usize);
+
+impl EventEmitter<SaveThread> for ThreadRunner {}
+impl EventEmitter<MoveWorkspace> for ThreadRunner {}
+impl EventEmitter<ItemsChanged> for ThreadRunner {}
+impl EventEmitter<ThreadEvent> for ThreadRunner {}
+
+/// One thread: a conversation with one agent, in one project.
+pub struct ThreadRunner {
+    id: String,
+    created: i64,
+    pub agents: Vec<DetectedAgent>,
+    /// The agent of the thread, among `agents`; fixed once it has started.
+    active: usize,
+    /// The model and effort picked for the thread, passed on when its session starts.
+    model_choice: Option<String>,
+    effort_choice: Option<String>,
+    pub catalog: Entity<Catalog>,
+    app_socket: Option<PathBuf>,
+    store: ThreadStore,
+    policies: PolicyStore,
+    /// The rules the project's sessions answer permission requests with.
+    policy: ToolPolicy,
+    /// The project folder.
+    cwd: PathBuf,
+    /// The folder the thread works in.
+    folder: Entity<Folder>,
+    /// Whether the user asked to stop the turn, which then ends as stopped.
+    stopping: bool,
+    /// Whether the thread is marked done; a new message reopens it.
+    done: bool,
+    /// Whether the thread's first session starts in a new git worktree, which its agent makes.
+    pub in_worktree: bool,
+    /// The first item changed since the thread was last saved.
+    unsaved_from: Option<usize>,
+    session: Option<Session>,
+    pub transcript: Transcript,
+    delivery: Delivery,
+    events_task: Option<Task<()>>,
+}
+
+impl ThreadRunner {
+    pub fn new(
+        app: SharedContext,
+        cwd: PathBuf,
+        thread: ThreadInit,
+        folder: Entity<Folder>,
+        policy: ToolPolicy,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let SharedContext { agents, catalog, app_socket, store, policies } = app;
+        let meta = thread.meta;
+        let active =
+            meta.as_ref().and_then(|meta| agents.iter().position(|agent| agent.kind == meta.agent)).unwrap_or_default();
+        let mut transcript = Transcript::restore(thread.items);
+        transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
+        transcript.plan = meta.as_ref().map_or_default(|meta| meta.plan.clone());
+        // Messages still waiting from before the app stopped go on now.
+        let pending = store.queue(&cwd, &thread.id);
+        let resume = !pending.is_empty();
+        let mut this = Self {
+            id: thread.id,
+            created: meta.as_ref().map_or_else(now, |meta| meta.created),
+            agents,
+            active,
+            model_choice: meta.as_ref().and_then(|meta| meta.model.clone()),
+            effort_choice: meta.as_ref().and_then(|meta| meta.effort.clone()),
+            catalog,
+            app_socket,
+            store,
+            policies,
+            policy,
+            cwd,
+            folder,
+            stopping: false,
+            done: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Done),
+            in_worktree: false,
+            unsaved_from: None,
+            session: None,
+            transcript,
+            delivery: Delivery::restore(pending),
+            events_task: None,
+        };
+        if resume {
+            let steps = this.delivery.release();
+            this.run(steps, cx);
+        }
+        this
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The project folder the thread works in.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    /// The thread's private folder for notes, drafts and intermediate files.
+    pub fn scratch(&self) -> PathBuf {
+        self.store.scratch_dir(&self.cwd, &self.id)
+    }
+
+    pub fn folder(&self) -> &Entity<Folder> {
+        &self.folder
+    }
+
+    pub fn activity(&self) -> Option<Activity> {
+        self.transcript.activity()
+    }
+
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    pub fn agent_kind(&self) -> Option<AgentKind> {
+        self.agents.get(self.active).map(|agent| agent.kind)
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    pub fn has_session(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// The thread as its project's list shows it; `None` before its first message.
+    pub fn meta(&self, cx: &App) -> Option<ThreadMeta> {
+        let first = self.transcript.items.iter().find_map(|item| match item {
+            Item::User { text, attachments } => {
+                Some(if text.is_empty() { attachments.join(", ") } else { text.clone() })
+            }
+            _ => None,
+        })?;
+        Some(ThreadMeta {
+            id: self.id.clone(),
+            agent: self.agent_kind()?,
+            title: title_from(&first),
+            created: self.created,
+            updated: now(),
+            session_id: self.transcript.session_id.clone(),
+            model: self.model_choice.clone(),
+            effort: self.effort_choice.clone().or_else(|| self.transcript.effort.clone()),
+            workspace: Some(self.folder.read(cx).path().to_path_buf()).filter(|folder| *folder != self.cwd),
+            branch: self.folder.read(cx).info.branch.clone(),
+            state: self.state(),
+            plan: self.transcript.plan.clone(),
+        })
+    }
+
+    /// Where the thread stands.
+    pub fn state(&self) -> ThreadState {
+        if self.done {
+            return ThreadState::Done;
+        }
+        if self.transcript.busy {
+            return ThreadState::Running;
+        }
+        match self.transcript.items.last() {
+            Some(Item::Error { .. }) => ThreadState::Failed,
+            Some(Item::Tool(tool)) if tool.status == ToolStatus::Interrupted => ThreadState::Interrupted,
+            _ => ThreadState::Idle,
+        }
+    }
+
+    /// The agent's plan for its work.
+    pub fn plan(&self) -> &[PlanStep] {
+        &self.transcript.plan
+    }
+
+    /// Marks the thread done, archiving it; a new message reopens it.
+    pub fn mark_done(&mut self, cx: &mut Context<Self>) {
+        if self.transcript.busy || self.done {
+            return;
+        }
+        self.done = true;
+        cx.emit(SaveThread);
+        cx.emit(ThreadEvent::MarkedDone);
+        cx.notify();
+    }
+
+    /// The items changed since the thread was last saved, to save now.
+    pub fn take_unsaved(&mut self) -> Vec<(usize, Item)> {
+        let Some(first) = self.unsaved_from.take() else { return Vec::new() };
+        self.transcript.items.iter().cloned().enumerate().skip(first).collect()
+    }
+
+    /// Sets the agent's plan, as it gave it through the app's tool.
+    pub fn set_plan(&mut self, steps: Vec<PlanStep>, cx: &mut Context<Self>) {
+        self.transcript.plan = steps;
+        cx.emit(SaveThread);
+        cx.notify();
+    }
+
+    /// Follows the thread to the workspace `folder`.
+    pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
+        self.folder = folder;
+        cx.notify();
+    }
+
+    /// Moves the thread to `folder`, where its session says it works, if it's
+    /// not there yet.
+    fn follow_folder(&self, folder: &Path, cx: &mut Context<Self>) {
+        let same =
+            |a: &Path, b: &Path| a == b || a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
+        if same(folder, self.folder.read(cx).path()) {
+            return;
+        }
+        let project = same(folder, &self.cwd);
+        cx.emit(MoveWorkspace((!project).then(|| folder.to_path_buf())));
+    }
+
+    /// The models the user can pick: the session's, or before it starts, the catalog's.
+    pub fn models(&self, cx: &App) -> Vec<ModelOption> {
+        if !self.transcript.models.is_empty() {
+            return self.transcript.models.clone();
+        }
+        let kind = self.agent_kind();
+        kind.and_then(|kind| self.catalog.read(cx).models.get(&kind).cloned()).unwrap_or_default()
+    }
+
+    /// The model the thread uses, or will use once it starts.
+    pub fn current_model(&self, cx: &App) -> Option<ModelOption> {
+        if self.session.is_some() && self.transcript.model.is_some() {
+            return self.transcript.current_model().cloned();
+        }
+        let models = self.models(cx);
+        if let Some(choice) = &self.model_choice {
+            return models.into_iter().find(|option| &option.id == choice);
+        }
+        let default = self.agent_kind().and_then(|kind| self.catalog.read(cx).model.get(&kind).cloned())?;
+        models.into_iter().find(|option| option.model.as_deref() == Some(default.as_str()) || option.id == default)
+    }
+
+    pub fn current_effort(&self, cx: &App) -> Option<String> {
+        if self.session.is_some() && self.transcript.effort.is_some() {
+            return self.transcript.effort.clone();
+        }
+        self.effort_choice
+            .clone()
+            .or_else(|| self.agent_kind().and_then(|kind| self.catalog.read(cx).effort.get(&kind).cloned()))
+    }
+
+    /// Sends the user's message. It goes first: what waited for the agent
+    /// (held after a failed or stopped turn) goes after it. False when the
+    /// session couldn't start, so the message stays with the user.
+    pub fn send_user(&mut self, text: String, attachments: Vec<Attachment>, cx: &mut Context<Self>) -> bool {
+        // A new message reopens a thread marked done.
+        self.done = false;
+        let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
+        for queued in &waiting {
+            self.delivery.take(&queued.id);
+        }
+        let mut steps = self.delivery.release();
+        let message = Queued { id: message_id(), text, attachments: Vec::new(), origin: Origin::User };
+        steps.extend(self.delivery.deliver(message));
+        for queued in waiting {
+            steps.extend(self.delivery.deliver(queued));
+        }
+        self.run_with(steps, attachments, cx)
+    }
+
+    fn run(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
+        self.run_with(steps, Vec::new(), cx);
+    }
+
+    /// Carries out the delivery's steps; `images` go with the user's message.
+    /// False when the session couldn't start.
+    fn run_with(&mut self, steps: Vec<Step>, mut images: Vec<Attachment>, cx: &mut Context<Self>) -> bool {
+        let mut started = true;
+        let mut steps = steps.into_iter().peekable();
+        while let Some(step) = steps.next() {
+            match step {
+                Step::Start => {
+                    let first = match steps.peek() {
+                        Some(Step::Send(message)) => message.text.clone(),
+                        _ => String::new(),
+                    };
+                    if !self.start_session(&first, cx) {
+                        started = false;
+                        // What the app had for the agent waits for the user to try again;
+                        // the user's own message stays in the message box.
+                        self.delivery.ended();
+                        self.delivery.stopped();
+                        if let Some(Step::Send(message)) = steps.next()
+                            && message.origin != Origin::User
+                        {
+                            let mut waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
+                            for queued in &waiting {
+                                self.delivery.take(&queued.id);
+                            }
+                            waiting.insert(0, message);
+                            for queued in waiting {
+                                self.delivery.deliver(queued);
+                            }
+                        }
+                        break;
+                    }
+                }
+                Step::Send(message) => {
+                    let attachments = if message.origin == Origin::User { std::mem::take(&mut images) } else { vec![] };
+                    self.send_now(message, &attachments, cx);
+                }
+            }
+        }
+        self.save_queue();
+        cx.notify();
+        started
+    }
+
+    fn send_now(&mut self, message: Queued, attachments: &[Attachment], cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        self.done = false;
+        let sent = session.send(&message.text, attachments);
+        self.transcript.push_user(message.text, attachments.iter().map(Attachment::label).collect());
+        let mut changed = self.transcript.items.len() - 1;
+        match sent {
+            Ok(()) => cx.emit(ThreadEvent::Running),
+            Err(err) => {
+                self.transcript.busy = false;
+                changed = changed.min(self.push_error(format!("{err:#}")));
+                // The turn never started: hold what waits, as after a failed turn.
+                self.delivery.observe(&Event::TurnFinished { error: Some(String::new()) });
+            }
+        }
+        self.changed(changed, cx);
+        cx.emit(SaveThread);
+    }
+
+    /// Keeps the waiting messages with the thread, so a restart doesn't lose them.
+    fn save_queue(&self) {
+        if let Err(err) = self.store.save_queue(&self.cwd, &self.id, self.delivery.pending()) {
+            tracing::error!("Could not save the thread's waiting messages: {err}");
+        }
+    }
+
+    /// Starts the thread's session, or resumes it; `message` is the one it
+    /// starts with. Reports why it couldn't.
+    fn start_session(&mut self, message: &str, cx: &mut Context<Self>) -> bool {
+        let Some(agent) = self.agents.get(self.active).cloned() else { return false };
+        // The app's tools for the agent: the workspace, its changes, and showing files.
+        let tools = std::env::current_exe().ok().map(|program| {
+            let folder = self.folder.read(cx).path().to_path_buf();
+            mcp::server_command(&program, &folder, &self.id, self.app_socket.as_deref())
+        });
+        // The scratch pad is the thread's own, outside the repository.
+        let scratch = self.store.scratch_dir(&self.cwd, &self.id);
+        let _ = std::fs::create_dir_all(&scratch);
+        let options = StartOptions {
+            resume: self.transcript.session_id.clone(),
+            model: self.model_choice.clone(),
+            effort: self.effort_choice.clone(),
+            mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
+            allowed_tools: mcp::TOOLS.iter().map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME)).collect(),
+            system_prompt: Some(mcp::session_prompt(&self.folder.read(cx).info, &scratch)),
+            extra_dirs: vec![scratch],
+            worktree: (self.in_worktree && self.transcript.session_id.is_none())
+                .then(|| worktree_name(&self.id, message)),
+        };
+        let Some(adapter) = agents::adapter(agent.kind) else {
+            let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));
+            self.changed(changed, cx);
+            return false;
+        };
+        match adapter.launch(&agent, &self.cwd, &options) {
+            Ok(session) => {
+                // What the user always allows in the project is answered without asking.
+                session.follow_policy(self.policy.clone());
+                let events = session.events();
+                self.session = Some(session);
+                self.events_task = Some(cx.spawn(async move |this, cx| {
+                    while let Ok(event) = events.recv().await {
+                        if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
+                            break;
+                        }
+                    }
+                }));
+                true
+            }
+            Err(err) => {
+                let changed = self.push_error(format!("{err:#}"));
+                self.changed(changed, cx);
+                cx.emit(ThreadEvent::Failed { error: format!("{err:#}") });
+                false
+            }
+        }
+    }
+
+    fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        // The agent answers about its context once it's ready, and after each turn.
+        if let Event::WorkspaceChanged { folder } = &event {
+            cx.emit(MoveWorkspace(folder.clone()));
+        }
+        // A session started in a worktree, or resumed in one, works there.
+        if let Event::Started { folder: Some(folder), .. } = &event {
+            self.follow_folder(folder, cx);
+        }
+        let steps = self.delivery.observe(&event);
+        let thread_event = match &event {
+            Event::TurnFinished { .. } if self.stopping => Some(ThreadEvent::Interrupted),
+            Event::TurnFinished { error: Some(error) } => Some(ThreadEvent::Failed { error: error.clone() }),
+            Event::Exited { .. } if self.transcript.busy => Some(ThreadEvent::Interrupted),
+            _ => None,
+        };
+        let finished = matches!(event, Event::TurnFinished { error: None }) && !self.stopping;
+        // The agent's process ended; the next message resumes its session.
+        let exited = matches!(event, Event::Exited { .. });
+        let ready = matches!(event, Event::Models(_) | Event::TurnFinished { .. });
+        // Saved as it goes: a crash loses at most what the agent is writing.
+        let save = matches!(
+            event,
+            Event::Started { .. }
+                | Event::TurnFinished { .. }
+                | Event::Exited { .. }
+                | Event::ToolCall { .. }
+                | Event::ToolResult { .. }
+                | Event::PermissionRequest(_)
+                | Event::Plan(_)
+        );
+        let changed = match event {
+            Event::TurnFinished { .. } if std::mem::take(&mut self.stopping) => Some(self.transcript.stopped()),
+            event => self.transcript.apply(event),
+        };
+        // What the agent is doing comes after the items, and changes with every event.
+        self.changed(changed.unwrap_or(self.transcript.items.len()), cx);
+        if ready && let Some(session) = &self.session {
+            let _ = session.request_context_usage();
+        }
+        if save {
+            cx.emit(SaveThread);
+        }
+        if exited {
+            self.session = None;
+        }
+        self.add_hint();
+        if finished {
+            cx.emit(ThreadEvent::TurnEnded {
+                last_reply: self.last_reply(),
+                more_waiting: steps.iter().any(|step| matches!(step, Step::Send(_))),
+            });
+        }
+        if let Some(thread_event) = thread_event {
+            cx.emit(thread_event);
+        }
+        self.run(steps, cx);
+    }
+
+    /// The agent's last reply in the conversation.
+    fn last_reply(&self) -> Option<String> {
+        self.transcript.items.iter().rev().find_map(|item| match item {
+            Item::Agent { text } if !text.trim().is_empty() => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    fn push_error(&mut self, error: String) -> usize {
+        self.transcript.items.push(Item::Error { text: error, hint: None });
+        self.transcript.items.len() - 1
+    }
+
+    /// Answers the permission request of the tool call at `index`.
+    pub fn answer(&mut self, index: usize, allow: bool, cx: &mut Context<Self>) {
+        let Some(request) = self.transcript.answer(index, allow) else { return };
+        if let Some(session) = &self.session
+            && let Err(err) = session.answer(&request, allow)
+        {
+            let changed = self.push_error(format!("{err:#}"));
+            self.changed(changed, cx);
+        }
+        self.changed(index, cx);
+    }
+
+    /// The rule "Always allow" would add for the tool call at `index`, if it asks.
+    pub fn always_rule(&self, index: usize) -> Option<&ar_agents::policy::AllowRule> {
+        let Some(Item::Tool(tool)) = self.transcript.items.get(index) else { return None };
+        let ToolStatus::Asking(request) = &tool.status else { return None };
+        request.always.as_deref()
+    }
+
+    /// Allows the tool call at `index`, and from now on what its rule covers in the project.
+    pub fn answer_always(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(rule) = self.always_rule(index).cloned()
+            && let Err(err) = self.policies.allow(&self.cwd, &self.policy, rule)
+        {
+            tracing::error!("Could not save the project's rules: {err}");
+        }
+        self.answer(index, true, cx);
+    }
+
+    /// Adds what to do to the latest error the agent reported, if its adapter knows.
+    fn add_hint(&mut self) {
+        let adapter = self.agent_kind().and_then(agents::adapter);
+        if let (Some(adapter), Some(Item::Error { text, hint: hint @ None })) =
+            (adapter, self.transcript.items.last_mut())
+        {
+            *hint = adapter.hint(text);
+        }
+    }
+
+    /// Stops the agent's turn. The agent ends it with an error, which the
+    /// thread shows as stopped instead; what waits stays until the next message.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        match session.interrupt() {
+            Ok(()) => {
+                self.stopping = true;
+                self.delivery.stopped();
+            }
+            Err(err) => {
+                let changed = self.push_error(format!("{err:#}"));
+                self.changed(changed, cx);
+            }
+        }
+    }
+
+    pub fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.model_choice = Some(id.to_owned());
+        if let Some(session) = &self.session
+            && session.set_model(id).is_ok()
+        {
+            let option = self.transcript.models.iter().find(|option| option.id == id);
+            self.transcript.model =
+                Some(option.and_then(|option| option.model.clone()).unwrap_or_else(|| id.to_owned()));
+        }
+        cx.notify();
+    }
+
+    pub fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+        self.effort_choice = Some(effort.to_owned());
+        if let Some(session) = &self.session
+            && session.set_effort(effort).is_ok()
+        {
+            self.transcript.effort = Some(effort.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Switches the thread to another of the agents, before its first message.
+    pub fn select_agent(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index == self.active || !self.transcript.items.is_empty() || self.session.is_some() {
+            return;
+        }
+        self.active = index;
+        self.model_choice = None;
+        self.effort_choice = None;
+        cx.notify();
+    }
+
+    /// Marks the items from `first` on as changed, to save and show.
+    fn changed(&mut self, first: usize, cx: &mut Context<Self>) {
+        if first < self.transcript.items.len() {
+            self.unsaved_from = Some(self.unsaved_from.map_or(first, |from| from.min(first)));
+        }
+        cx.emit(ItemsChanged(first));
+        cx.notify();
+    }
+}
+
+/// An id for a message on its way to the agent.
+fn message_id() -> String {
+    ar_store::threads::new_thread_id(now_millis())
+}

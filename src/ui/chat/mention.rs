@@ -334,10 +334,10 @@ impl ChatView {
     /// the agent offered in the project, or in another one (without that
     /// project's own).
     fn capabilities(&self, cx: &App) -> Capabilities {
-        if let Some(capabilities) = &self.transcript.capabilities {
+        if let Some(capabilities) = &self.transcript(cx).capabilities {
             return capabilities.clone();
         }
-        let Some(kind) = self.agent_kind() else { return Capabilities::default() };
+        let Some(kind) = self.agent_kind(cx) else { return Capabilities::default() };
         let catalog = self.catalog.read(cx);
         if let Some(capabilities) = catalog.capabilities.get(&(kind, self.cwd.clone())) {
             return capabilities.clone();

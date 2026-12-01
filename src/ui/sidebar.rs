@@ -135,7 +135,7 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         // An open thread's state is its chat's; the others', as saved.
         let state_of = |thread: &ThreadMeta, cx: &App| {
-            self.chats.get(&thread.id).map_or(thread.state, |chat| chat.read(cx).state())
+            self.runners.get(&thread.id).map_or(thread.state, |runner| runner.read(cx).state())
         };
         let (active, archived): (Vec<_>, Vec<_>) =
             self.workspace.threads(project).iter().partition(|thread| state_of(thread, cx) != ThreadState::Done);
@@ -144,7 +144,7 @@ impl WorkspaceView {
             rows.push(self.render_thread(project, thread, index, cx));
         }
         // A new thread has no row until its first message; show where it is.
-        let draft = self.open_chat(project).is_some_and(|chat| chat.read(cx).meta(cx).is_none());
+        let draft = self.open_chat(project).is_some_and(|chat| chat.read(cx).runner().read(cx).meta(cx).is_none());
         let archive_open = self.archive_open.contains(project);
         let mut done_rows = Vec::new();
         if archive_open {
@@ -207,13 +207,14 @@ impl WorkspaceView {
     ) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let is_open = self.open.get(project).map(String::as_str) == Some(thread.id.as_str());
-        let chat = self.chats.get(&thread.id);
-        let state = chat.map_or(thread.state, |chat| chat.read(cx).state());
-        let activity = chat.and_then(|chat| chat.read(cx).activity());
-        let plan = chat.map_or_else(|| thread.plan.clone(), |chat| chat.read(cx).plan().to_vec());
+        let runner = self.runners.get(&thread.id);
+        let state = runner.map_or(thread.state, |runner| runner.read(cx).state());
+        let activity = runner.and_then(|runner| runner.read(cx).activity());
+        let plan = runner.map_or_else(|| thread.plan.clone(), |runner| runner.read(cx).plan().to_vec());
         // A thread on another branch than the project's shows it.
         let project_branch = self.folders.get(project).and_then(|folder| folder.read(cx).info.branch.clone());
-        let branch = chat.map_or_else(|| thread.branch.clone(), |chat| chat.read(cx).branch(cx));
+        let branch = runner
+            .map_or_else(|| thread.branch.clone(), |runner| runner.read(cx).folder().read(cx).info.branch.clone());
         let branch = branch.filter(|branch| Some(branch) != project_branch.as_ref());
         let group: SharedString = format!("thread-{index}").into();
         let (open_project, open_id) = (project.clone(), thread.id.clone());

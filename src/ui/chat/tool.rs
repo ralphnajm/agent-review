@@ -58,7 +58,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     // A change to files shows as a diff.
     let edits = view
         .read(cx)
-        .agent_kind()
+        .agent_kind(cx)
         .and_then(agents::adapter)
         .map_or_default(|adapter| adapter.edits(&tool.name, &tool.input));
     let failed = tool.status == ToolStatus::Failed;
@@ -128,13 +128,21 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         .when(!open, |this| this.children(run.and_then(|run| subagent::render_progress(run, cx))))
         .children(body.filter(|_| open || asking))
         .when(asking, |this| {
-            let (allow_view, deny_view) = (view.clone(), view.clone());
+            let (allow_view, always_view, deny_view) = (view.clone(), view.clone(), view.clone());
+            let always = matches!(&tool.status, ToolStatus::Asking(request) if request.always.is_some());
             this.child(
                 h_flex()
                     .gap_2()
                     .child(Button::new(("allow", index)).label("Allow").primary().small().on_click(move |_, _, cx| {
                         allow_view.update(cx, |this, cx| this.answer(index, true, cx));
                     }))
+                    .when(always, |this| {
+                        this.child(
+                            Button::new(("always", index)).label("Always allow").ghost().small().on_click(
+                                move |_, _, cx| always_view.update(cx, |this, cx| this.answer_always(index, cx)),
+                            ),
+                        )
+                    })
                     .child(Button::new(("deny", index)).label("Deny").ghost().small().on_click(move |_, _, cx| {
                         deny_view.update(cx, |this, cx| this.answer(index, false, cx));
                     })),

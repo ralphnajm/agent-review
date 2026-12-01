@@ -27,10 +27,12 @@ impl ChatView {
         let changed = folder.changes.files.len();
         let worktree_of =
             info.worktree_of.as_ref().and_then(|main| main.file_name()).map(|name| name.to_string_lossy().into_owned());
-        let title: SharedString = self.meta(cx).map_or_else(|| "New thread".into(), |meta| meta.title.into());
+        let thread = self.thread(cx);
+        let (done, started, busy) = (thread.is_done(), !thread.transcript.items.is_empty(), thread.transcript.busy);
+        let title: SharedString = thread.meta(cx).map_or_else(|| "New thread".into(), |meta| meta.title.into());
         // The agent, or its orb while it works, and the model.
-        let agent = self.agent_kind().map(|kind| {
-            let mark = match self.activity() {
+        let agent = thread.agent_kind().map(|kind| {
+            let mark = match thread.activity() {
                 Some(activity) => {
                     orb("header-orb", activity_orb(activity).0, OrbSize::Small).tint(theme.primary).into_any_element()
                 }
@@ -71,7 +73,7 @@ impl ChatView {
             })
             .child(div().flex_1())
             .children(agent)
-            .when(self.done, |this| {
+            .when(done, |this| {
                 this.child(
                     h_flex()
                         .gap_1()
@@ -79,7 +81,7 @@ impl ChatView {
                         .child("Done. A new message reopens it."),
                 )
             })
-            .when(!self.done && !self.transcript.items.is_empty() && !self.transcript.busy, |this| {
+            .when(!done && started && !busy, |this| {
                 this.child(
                     Button::new("mark-done")
                         .icon(icon(IconName::CircleCheck, IconSize::Md))

@@ -119,6 +119,7 @@ dependencies = [
  "ar-orbs",
  "ar-repo",
  "ar-store",
+ "ar-tasks",
  "ar-tools",
  "async-channel",
  "gpui-component",

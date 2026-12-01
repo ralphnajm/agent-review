@@ -16,17 +16,20 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::clock::now_millis;
+use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
 use crate::ui::NewThread;
-use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, ThreadInit};
+use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sidebar;
 use crate::ui::sizes::IconSize;
 use crate::ui::title_bar::{self, TitleBar};
+use ar_agents::policy::ToolPolicy;
 use ar_agents::{
     AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
 };
+use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
 use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_tools::ipc;
@@ -67,8 +70,13 @@ pub struct WorkspaceView {
     store: ThreadStore,
     settings: Settings,
     catalog: Entity<Catalog>,
+    /// The threads at work or opened so far, by thread id.
+    pub(super) runners: HashMap<String, Entity<ThreadRunner>>,
     /// The chats of the threads opened so far, by thread id.
     pub(super) chats: HashMap<String, Entity<ChatView>>,
+    policies: PolicyStore,
+    /// Each project's "Always allow" rules, shared by its sessions.
+    policy: HashMap<PathBuf, ToolPolicy>,
     /// The thread open in each project.
     pub(super) open: HashMap<PathBuf, String>,
     /// The workspace folders threads work in, shared by the threads in the same one.
@@ -77,8 +85,8 @@ pub struct WorkspaceView {
     app_socket: Option<(PathBuf, ipc::Listener)>,
     /// The projects whose archive of done threads is unfolded.
     pub(super) archive_open: std::collections::HashSet<PathBuf>,
-    /// What each chat is listened to with, by thread id.
-    subscriptions: HashMap<String, [Subscription; 4]>,
+    /// What each thread and chat is listened to with, by thread id.
+    subscriptions: HashMap<String, Vec<Subscription>>,
     /// A project's settings, shown instead of its thread while open.
     pub(super) project_settings: Option<Entity<ProjectSettingsView>>,
 }
@@ -104,7 +112,10 @@ impl WorkspaceView {
             store: ThreadStore::new(settings::threads_dir()),
             settings,
             catalog,
+            runners: HashMap::new(),
             chats: HashMap::new(),
+            policies: PolicyStore::new(settings::policies_dir()),
+            policy: HashMap::new(),
             open: HashMap::new(),
             folders: HashMap::new(),
             archive_open: std::collections::HashSet::new(),
@@ -114,6 +125,7 @@ impl WorkspaceView {
         };
         this.ask_models(cx);
         this.listen(cx);
+        this.resume_waiting(cx);
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
             this.show_project(&active, window, cx);
             // A test hook for screenshots, which can't click: open the thread `AR_TEST_THREAD`.
@@ -150,13 +162,15 @@ impl WorkspaceView {
 
     fn answer(&mut self, request: ipc::Request, cx: &mut Context<Self>) -> ipc::Response {
         match request {
-            ipc::Request::Workspace { thread } => match self.chats.get(&thread) {
-                Some(chat) => ipc::Response::Workspace { folder: chat.read(cx).workspace(cx) },
-                None => ipc::Response::Error { message: "No such thread is open".into() },
+            ipc::Request::Workspace { thread } => match self.runners.get(&thread) {
+                Some(runner) => {
+                    ipc::Response::Workspace { folder: runner.read(cx).folder().read(cx).path().to_path_buf() }
+                }
+                None => ipc::Response::Error { message: "No such thread is running".into() },
             },
-            ipc::Request::Plan { thread, steps } => match self.chats.get(&thread).cloned() {
-                Some(chat) => {
-                    chat.update(cx, |chat, cx| chat.set_plan(steps, cx));
+            ipc::Request::Plan { thread, steps } => match self.runners.get(&thread).cloned() {
+                Some(runner) => {
+                    runner.update(cx, |runner, cx| runner.set_plan(steps, cx));
                     ipc::Response::Done
                 }
                 None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
@@ -257,16 +271,15 @@ impl WorkspaceView {
         self.project_settings = None;
         self.workspace.select(project);
         if let Some(chat) = self.open_chat(project)
-            && chat.read(cx).meta(cx).is_none()
+            && chat.read(cx).runner().read(cx).meta(cx).is_none()
         {
             cx.notify();
             return;
         }
         let id = new_thread_id(now_millis());
-        let scratch = self.store.scratch_dir(project, &id);
-        let init = ThreadInit { id, meta: None, items: Vec::new(), scratch };
-        let chat = self.add_chat(project, init, window, cx);
-        self.open.insert(project.to_path_buf(), chat.read(cx).id().to_owned());
+        self.add_runner(project, ThreadInit { id: id.clone(), meta: None, items: Vec::new() }, cx);
+        self.add_chat(&id, window, cx);
+        self.open.insert(project.to_path_buf(), id);
         self.save_settings();
         cx.notify();
     }
@@ -281,8 +294,8 @@ impl WorkspaceView {
     /// Marks thread `id` of `project` done, archiving it. If it was open, the
     /// project's most recent other thread opens, or a new one.
     pub(super) fn mark_done(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chats.get(id).cloned() {
-            chat.update(cx, ChatView::mark_done);
+        if let Some(runner) = self.runners.get(id).cloned() {
+            runner.update(cx, ThreadRunner::mark_done);
         } else {
             {
                 let Some(mut meta) = self.workspace.thread(project, id).cloned() else { return };
@@ -318,45 +331,99 @@ impl WorkspaceView {
         self.project_settings = None;
         self.workspace.select(project);
         if !self.chats.contains_key(id) {
-            let meta = self.workspace.thread(project, id).cloned();
-            let items = self.store.items(project, id);
-            let scratch = self.store.scratch_dir(project, id);
-            self.add_chat(project, ThreadInit { id: id.to_owned(), meta, items, scratch }, window, cx);
+            if self.load_runner(project, id, cx).is_none() {
+                return;
+            }
+            self.add_chat(id, window, cx);
         }
         self.open.insert(project.to_path_buf(), id.to_owned());
         self.save_settings();
         cx.notify();
     }
 
-    fn add_chat(
+    /// The runner of thread `id` of `project`, loaded from where it was left if needed.
+    pub(crate) fn load_runner(
+        &mut self,
+        project: &Path,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ThreadRunner>> {
+        if let Some(runner) = self.runners.get(id) {
+            return Some(runner.clone());
+        }
+        let meta = self.workspace.thread(project, id).cloned()?;
+        let items = self.store.items(project, id);
+        Some(self.add_runner(project, ThreadInit { id: id.to_owned(), meta: Some(meta), items }, cx))
+    }
+
+    /// Starts following a thread: its session, saving it, and its folder.
+    pub(crate) fn add_runner(
         &mut self,
         project: &Path,
         init: ThreadInit,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<ChatView> {
-        let (agents, catalog, cwd) = (self.agents.clone(), self.catalog.clone(), project.to_path_buf());
+    ) -> Entity<ThreadRunner> {
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
         let folder = self.folder(workspace.as_deref().unwrap_or(project), cx);
-        let app_socket = self.app_socket.as_ref().map(|(path, _)| path.clone());
-        let app = SharedContext { agents, catalog, app_socket };
-        let chat = cx.new(|cx| ChatView::new(app, cwd, init, folder, window, cx));
-        let id = chat.read(cx).id().to_owned();
-        let subscriptions = [
-            cx.subscribe(&chat, |this, chat, _: &SaveThread, cx| this.save_thread(&chat, cx)),
-            cx.subscribe_in(&chat, window, |this, _, _: &NewThread, window, cx| this.new_thread_here(window, cx)),
-            cx.subscribe(&chat, |this, chat, MoveWorkspace(folder): &MoveWorkspace, cx| {
-                let project = chat.read(cx).cwd().to_path_buf();
+        let app = SharedContext {
+            agents: self.agents.clone(),
+            catalog: self.catalog.clone(),
+            app_socket: self.app_socket.as_ref().map(|(path, _)| path.clone()),
+            store: self.store.clone(),
+            policies: self.policies.clone(),
+        };
+        let policy = self.policy.entry(project.to_path_buf()).or_insert_with(|| self.policies.policy(project)).clone();
+        let cwd = project.to_path_buf();
+        let id = init.id.clone();
+        let runner = cx.new(|cx| ThreadRunner::new(app, cwd, init, folder, policy, cx));
+        let subscriptions = vec![
+            cx.subscribe(&runner, |this, runner, _: &SaveThread, cx| this.save_thread(&runner, cx)),
+            cx.subscribe(&runner, |this, runner, MoveWorkspace(folder): &MoveWorkspace, cx| {
+                let (project, id) = (runner.read(cx).cwd().to_path_buf(), runner.read(cx).id().to_owned());
                 let folder = this.folder(folder.as_deref().unwrap_or(&project), cx);
-                chat.update(cx, |chat, cx| chat.set_folder(folder, cx));
-                this.save_thread(&chat, cx);
+                runner.update(cx, |runner, cx| runner.set_folder(folder.clone(), cx));
+                if let Some(chat) = this.chats.get(&id) {
+                    chat.update(cx, |chat, cx| chat.set_folder(folder, cx));
+                }
+                this.save_thread(&runner, cx);
             }),
             // The sidebar shows which threads are working.
-            cx.observe(&chat, |_, _, cx| cx.notify()),
+            cx.observe(&runner, |_, _, cx| cx.notify()),
         ];
         self.subscriptions.insert(id.clone(), subscriptions);
-        self.chats.insert(id, chat.clone());
-        chat
+        self.runners.insert(id, runner.clone());
+        runner
+    }
+
+    /// Shows thread `id`, whose runner is there.
+    fn add_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<ChatView>> {
+        let runner = self.runners.get(id)?.clone();
+        let chat = cx.new(|cx| ChatView::new(runner, window, cx));
+        let subscription =
+            cx.subscribe_in(&chat, window, |this, _, _: &NewThread, window, cx| this.new_thread_here(window, cx));
+        self.subscriptions.entry(id.to_owned()).or_default().push(subscription);
+        self.chats.insert(id.to_owned(), chat.clone());
+        Some(chat)
+    }
+
+    /// Resumes the threads that have messages waiting for their agents from before the app stopped.
+    fn resume_waiting(&mut self, cx: &mut Context<Self>) {
+        for project in self.workspace.projects().to_vec() {
+            if !self.workspace.has_threads_of(&project) {
+                let threads = self.store.list(&project);
+                self.workspace.set_threads(&project, threads);
+            }
+            let waiting: Vec<String> = self
+                .workspace
+                .threads(&project)
+                .iter()
+                .filter(|thread| !self.store.queue(&project, &thread.id).is_empty())
+                .map(|thread| thread.id.clone())
+                .collect();
+            for id in waiting {
+                self.load_runner(&project, &id, cx);
+            }
+        }
     }
 
     /// The model of the workspace `path`, made when first needed.
@@ -364,10 +431,10 @@ impl WorkspaceView {
         self.folders.entry(path.to_path_buf()).or_insert_with(|| cx.new(|cx| Folder::new(path, cx))).clone()
     }
 
-    fn save_thread(&mut self, chat: &Entity<ChatView>, cx: &mut Context<Self>) {
-        let Some(meta) = chat.read(cx).meta(cx) else { return };
-        let project = chat.read(cx).cwd().to_path_buf();
-        let changed = chat.update(cx, |chat, _| chat.take_unsaved());
+    fn save_thread(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
+        let Some(meta) = runner.read(cx).meta(cx) else { return };
+        let project = runner.read(cx).cwd().to_path_buf();
+        let changed = runner.update(cx, |runner, _| runner.take_unsaved());
         self.workspace.save_thread(&project, meta.clone());
         let saved = self
             .store
@@ -402,8 +469,9 @@ impl WorkspaceView {
     pub(super) fn remove_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.remove_project(project);
         self.open.remove(project);
-        self.chats.retain(|_, chat| chat.read(cx).cwd() != project);
-        self.subscriptions.retain(|id, _| self.chats.contains_key(id));
+        self.runners.retain(|_, runner| runner.read(cx).cwd() != project);
+        self.chats.retain(|id, _| self.runners.contains_key(id));
+        self.subscriptions.retain(|id, _| self.runners.contains_key(id));
         if let Some(active) = self.workspace.active().map(Path::to_path_buf) {
             self.show_project(&active, window, cx);
         }

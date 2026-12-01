@@ -18,6 +18,7 @@ ar-claude = { path = "crates/ar-claude" }
 ar-orbs = { path = "crates/ar-orbs" }
 ar-repo = { path = "crates/ar-repo" }
 ar-store = { path = "crates/ar-store" }
+ar-tasks = { path = "crates/ar-tasks" }
 ar-tools = { path = "crates/ar-tools" }
 async-channel.workspace = true
 gpui = { version = "=0.3.15", package = "gpui-pre" }

@@ -26,7 +26,7 @@ impl ChatView {
     /// What shows above the message box before the first message.
     pub(super) fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let agent = self.agents.get(self.active);
+        let agent = self.agents.get(self.active(cx));
         let name = agent.map_or("the agent", |agent| agent.kind.name());
         v_flex()
             .items_center()
@@ -57,7 +57,7 @@ impl ChatView {
 
     /// The agent's plan, above the message box: its steps and how far along it is.
     fn render_plan(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let plan = &self.transcript.plan;
+        let plan = self.transcript(cx).plan.clone();
         if plan.is_empty() {
             return None;
         }
@@ -108,7 +108,7 @@ impl ChatView {
 
     /// Why the thread's agent can't be used, and what to do, if it can't.
     fn render_readiness(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let agent = self.agents.get(self.active)?;
+        let agent = self.agents.get(self.active(cx))?;
         let name = agent.kind.name();
         let message = match self.catalog.read(cx).readiness.get(&agent.kind)? {
             Readiness::Ready | Readiness::Unknown(_) => return None,
@@ -172,20 +172,24 @@ impl ChatView {
             }));
 
         // Before its first message, a thread can start in a worktree of its own.
-        let can_branch = self.transcript.items.is_empty()
-            && self.transcript.session_id.is_none()
-            && self.agent_kind().and_then(agents::adapter).is_some_and(ar_agents::Adapter::worktrees);
+        let thread = self.thread(cx);
+        let in_worktree = thread.in_worktree;
+        let can_branch = thread.transcript.items.is_empty()
+            && thread.transcript.session_id.is_none()
+            && thread.agent_kind().and_then(agents::adapter).is_some_and(ar_agents::Adapter::worktrees);
         let worktree = can_branch.then(|| {
             Button::new("worktree")
                 .icon(icon(IconName::GitBranch, IconSize::Md))
                 .label("Worktree")
                 .ghost()
                 .rounded_full()
-                .selected(self.in_worktree)
-                .tooltip(if self.in_worktree { "Works in a new worktree" } else { "Work in a new worktree" })
+                .selected(in_worktree)
+                .tooltip(if in_worktree { "Works in a new worktree" } else { "Work in a new worktree" })
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.in_worktree = !this.in_worktree;
-                    cx.notify();
+                    this.runner.update(cx, |runner, cx| {
+                        runner.in_worktree = !runner.in_worktree;
+                        cx.notify();
+                    });
                 }))
         });
         let toolbar = h_flex()
@@ -205,7 +209,7 @@ impl ChatView {
             )
             .child(h_flex().gap_1().children(self.render_model_picker(cx)).children(self.render_context(cx)).child(
                 // While the agent works, the send button stops it.
-                if self.transcript.busy && self.session.is_some() {
+                if self.transcript(cx).busy && self.thread(cx).has_session() {
                     Button::new("stop")
                         .icon(icon(IconName::Square, IconSize::Md))
                         .primary()
@@ -264,7 +268,7 @@ impl ChatView {
                     }))
                     .child(toolbar)
                     // The beam runs around the box while the agent works.
-                    .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript.busy)),
+                    .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript(cx).busy)),
             )
     }
 }

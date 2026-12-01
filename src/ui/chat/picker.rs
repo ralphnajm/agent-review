@@ -21,7 +21,7 @@ use ar_agents::{ContextKind, ContextUsage};
 impl ChatView {
     /// The model and effort, which open a picker of the agent, its models and their effort.
     pub(super) fn render_model_picker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let agent = self.agents.get(self.active)?;
+        let agent = self.agents.get(self.active(cx))?;
         let model = self.current_model(cx)?;
         let effort = self.current_effort(cx);
         let theme = cx.theme();
@@ -47,7 +47,7 @@ impl ChatView {
                 let models = this.models(cx);
                 let heading =
                     |text: &'static str| div().text(Text::Sm, cx).text_color(theme.muted_foreground).child(text);
-                let started = !this.transcript.items.is_empty();
+                let (started, active) = (!this.transcript(cx).items.is_empty(), this.active(cx));
                 // The agents as tabs, when there's more than one to pick from.
                 let tabs = (this.agents.len() > 1).then(|| {
                     h_flex().gap_1().children(this.agents.iter().enumerate().map(|(index, agent)| {
@@ -56,8 +56,8 @@ impl ChatView {
                             .ghost()
                             .small()
                             .rounded_full()
-                            .selected(index == this.active)
-                            .disabled(started && index != this.active)
+                            .selected(index == active)
+                            .disabled(started && index != active)
                             .child(
                                 h_flex()
                                     .gap_1p5()
@@ -111,7 +111,7 @@ impl ChatView {
 
     /// How full the context window is, as a ring with the breakdown on hover.
     pub(super) fn render_context(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let usage = self.transcript.context.clone()?;
+        let usage = self.transcript(cx).context.clone()?;
         if usage.max == 0 {
             return None;
         }
