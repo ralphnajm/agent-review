@@ -4,8 +4,10 @@
 //! Each bot has a folder of its own under the app's data, never in a
 //! repository: `bot.json` (its definition, versioned), `instructions.md`
 //! (what it's for, in its own words to itself) and `memory/`, with
-//! `MEMORY.md` as the index its sessions start with. Its one long-running
-//! thread is kept like any thread, with its home as the thread's project.
+//! `MEMORY.md` as the index its sessions start with. A bot is the app's, not
+//! a project's: its one long-running thread runs in its home (which the
+//! thread store keys it by, as it would a project's, though it's never shown
+//! as one), and it works in the projects its [`Access`] allows.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -16,7 +18,28 @@ use ar_agents::AgentKind;
 
 use crate::durable::{self, Loaded};
 
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
+
+/// Turns each version of `bot.json` into the next: the one at index `n` reads version `n`.
+const MIGRATIONS: [durable::Migration; 2] = [
+    // Version 1 only added the version.
+    |mut value| {
+        value["version"] = 1.into();
+        value
+    },
+    // Version 2: bots are the app's, not a project's. The projects a bot had
+    // become the ones it may work in; none (which meant none yet) becomes all.
+    |mut value| {
+        let projects = value.as_object_mut().and_then(|bot| bot.remove("projects"));
+        let chosen = projects.filter(|projects| projects.as_array().is_some_and(|list| !list.is_empty()));
+        value["access"] = match chosen {
+            Some(projects) => serde_json::json!({ "chosen": projects }),
+            None => serde_json::json!("all"),
+        };
+        value["version"] = 2.into();
+        value
+    },
+];
 /// How much of `MEMORY.md` a session starts with.
 pub const MEMORY_CAP: usize = 8 * 1024;
 /// Tasks a bot may have running at once, unless it says otherwise.
@@ -55,7 +78,7 @@ pub struct Bot {
     pub effort: Option<String>,
     /// The projects it may work in.
     #[serde(default)]
-    pub projects: Vec<PathBuf>,
+    pub access: Access,
     /// Tasks it may have running at once.
     #[serde(default = "default_workers")]
     pub max_workers: usize,
@@ -78,7 +101,34 @@ pub struct NewBot {
     pub purpose: String,
     pub instructions: String,
     pub agent: Option<AgentKind>,
-    pub projects: Vec<PathBuf>,
+    pub access: Access,
+}
+
+/// The projects a bot may work in. It isn't any project's: it works from
+/// its own home, and in these projects when its work takes it there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Every project, including ones added later.
+    #[default]
+    All,
+    /// Only these.
+    Chosen(Vec<PathBuf>),
+}
+
+impl Access {
+    /// Whether it may work in `project`.
+    pub fn allows(&self, project: &Path) -> bool {
+        match self {
+            Self::All => true,
+            Self::Chosen(projects) => projects.iter().any(|chosen| chosen == project),
+        }
+    }
+
+    /// The projects it may work in, of the user's `projects`.
+    pub fn projects(&self, projects: &[PathBuf]) -> Vec<PathBuf> {
+        projects.iter().filter(|project| self.allows(project)).cloned().collect()
+    }
 }
 
 /// The bots, one folder each.
@@ -99,7 +149,7 @@ impl BotStore {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|entry| match durable::read_versioned::<Bot>(&entry.path().join("bot.json"), &[]) {
+            .filter_map(|entry| match durable::read_versioned::<Bot>(&entry.path().join("bot.json"), &MIGRATIONS) {
                 Loaded::Read(bot) => Some(bot),
                 Loaded::Missing => None,
                 Loaded::SetAside(path) => {
@@ -127,7 +177,7 @@ impl BotStore {
             agent,
             model: None,
             effort: None,
-            projects: new.projects.clone(),
+            access: new.access.clone(),
             max_workers: DEFAULT_WORKERS,
             thread,
             created: now,
@@ -239,13 +289,16 @@ pub fn bot_prompt(
     }
     let _ = write!(
         text,
-        "\n\nYou work from your home folder, {home}. You don't change projects yourself: you plan the work, \
-         hand it out to agents, follow it and look at what comes back. Your projects: {projects}.",
+        "\n\nYou work from your home folder, {home}, not from a project. You don't change projects yourself: \
+         you plan the work, hand it out to agents in the projects it's for, follow it and look at what comes \
+         back. You may work in {projects}.",
         home = home.display(),
-        projects = if bot.projects.is_empty() {
-            "none yet".to_owned()
-        } else {
-            bot.projects.iter().map(|project| project.display().to_string()).collect::<Vec<_>>().join(", ")
+        projects = match &bot.access {
+            Access::All => "every project in Agent Hub".to_owned(),
+            Access::Chosen(projects) if projects.is_empty() => "no project yet".to_owned(),
+            Access::Chosen(projects) => {
+                projects.iter().map(|project| project.display().to_string()).collect::<Vec<_>>().join(", ")
+            }
         },
     );
     text.push_str(
@@ -279,7 +332,7 @@ mod tests {
             purpose: "Keeps the docs right".into(),
             instructions: "Check the README weekly.".into(),
             agent: None,
-            projects: vec![PathBuf::from("/p")],
+            access: Access::Chosen(vec![PathBuf::from("/p")]),
         }
     }
 
@@ -328,5 +381,27 @@ mod tests {
         );
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
+    }
+
+    #[test]
+    fn a_bot_of_a_project_becomes_the_apps_with_access_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path().to_path_buf());
+        let write = |id: &str, projects: &str| {
+            std::fs::create_dir_all(dir.path().join(id)).unwrap();
+            let bot = format!(
+                r#"{{"version":1,"id":"{id}","name":"{id}","agent":"claude","projects":{projects},"thread":"t","created":0}}"#
+            );
+            std::fs::write(dir.path().join(id).join("bot.json"), bot).unwrap();
+        };
+        write("kept", r#"["/work/a"]"#);
+        write("open", "[]");
+        let kept = store.get("kept").unwrap();
+        assert_eq!(kept.access, Access::Chosen(vec![PathBuf::from("/work/a")]));
+        assert!(kept.access.allows(Path::new("/work/a")) && !kept.access.allows(Path::new("/work/b")));
+        let open = store.get("open").unwrap();
+        assert_eq!(open.access, Access::All);
+        let all = [PathBuf::from("/work/a"), PathBuf::from("/work/b")];
+        assert_eq!(open.access.projects(&all), all);
     }
 }

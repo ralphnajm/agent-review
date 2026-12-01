@@ -216,7 +216,7 @@ impl WorkspaceView {
         let caller = ThreadRef { project: runner.read(cx).cwd().to_path_buf(), id: thread.to_owned() };
         // A bot's thread acts as the bot, within its projects; any other as its agent.
         let role = match self.bot_of_thread(thread) {
-            Some(bot) => Role::Bot { id: bot.id.clone(), projects: bot.projects.clone() },
+            Some(bot) => Role::Bot { id: bot.id.clone(), projects: bot.access.projects(self.workspace.projects()) },
             None => Role::Agent { thread: caller.clone() },
         };
         // A bot's automations have tools of their own.

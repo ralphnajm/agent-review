@@ -135,11 +135,12 @@ impl WorkspaceView {
                 "Sent".to_owned()
             }
             Action::CreateTask { title, purpose, project } => {
-                let role = Role::Bot { id: bot.id.clone(), projects: bot.projects.clone() };
+                let role = Role::Bot { id: bot.id.clone(), projects: bot.access.projects(self.workspace.projects()) };
                 let new = NewTask {
                     title: title.clone(),
                     purpose: purpose.clone(),
-                    project: project.clone().or_else(|| bot.projects.first().cloned()),
+                    // The project the automation names; a bot belongs to none.
+                    project: project.clone(),
                     ready: true,
                     ..NewTask::default()
                 };
@@ -186,7 +187,7 @@ impl WorkspaceView {
                 }
                 let project = Some(field("project")).filter(|project| !project.is_empty()).map(PathBuf::from);
                 if let Some(project) = &project
-                    && !bot.projects.contains(project)
+                    && !bot.access.allows(project)
                 {
                     return Err(format!("{} isn't one of your projects", project.display()));
                 }
