@@ -21,7 +21,7 @@ use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, SharedContext, Thread
 use crate::ui::files::Folder;
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::{AgentKind, DetectedAgent, Event, ModelOption, Session, StartOptions};
+use ar_agents::{AgentKind, DetectedAgent, Event, ModelOption, Readiness, StartOptions};
 use ar_orbs::OrbSize;
 use ar_store::settings::{self, Settings};
 use ar_store::threads::{ThreadStore, Workspace, new_thread_id};
@@ -31,6 +31,8 @@ use ar_tools::ipc;
 /// asked once at startup so a thread can pick before its session starts.
 #[derive(Debug, Default)]
 pub struct Catalog {
+    /// Whether each agent can be used, once checked.
+    pub readiness: HashMap<AgentKind, Readiness>,
     pub models: HashMap<AgentKind, Vec<ModelOption>>,
     pub model: HashMap<AgentKind, String>,
     pub effort: HashMap<AgentKind, String>,
@@ -134,8 +136,22 @@ impl WorkspaceView {
         for agent in self.agents.clone() {
             let (catalog, cwd) = (self.catalog.clone(), cwd.clone());
             cx.spawn(async move |_, cx| {
-                let Some(protocol) = agents::protocol(agent.kind) else { return };
-                let Ok(session) = Session::start(&agent, protocol, &cwd, &StartOptions::default()) else { return };
+                let Some(adapter) = agents::adapter(agent.kind) else { return };
+                // Whether it can be used: a supported version, signed in.
+                let readiness = cx.background_spawn({
+                    let agent = agent.clone();
+                    async move { adapter.check(&agent) }
+                });
+                let readiness = readiness.await;
+                let ready = readiness == Readiness::Ready || matches!(readiness, Readiness::Unknown(_));
+                catalog.update(cx, |catalog, cx| {
+                    catalog.readiness.insert(agent.kind, readiness);
+                    cx.notify();
+                });
+                if !ready {
+                    return;
+                }
+                let Ok(session) = adapter.launch(&agent, &cwd, &StartOptions::default()) else { return };
                 let events = session.events();
                 let (mut models, mut settings) = (None, None);
                 while let Ok(event) = events.recv().await {

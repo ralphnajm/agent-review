@@ -36,8 +36,8 @@ use ar_agents::transcript::{
     Activity, Item, Tool, ToolStatus, Transcript, pasted_paths, percent_label, relative_paths, tokens_label,
 };
 use ar_agents::{
-    AgentKind, Attachment, ContextKind, ContextUsage, DetectedAgent, Event, Image, ModelOption, Session, StartOptions,
-    ToolKind,
+    AgentKind, Attachment, ContextKind, ContextUsage, DetectedAgent, Event, Image, ModelOption, Readiness, Session,
+    StartOptions, ToolKind,
 };
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::{ThreadMeta, title_from};
@@ -317,13 +317,14 @@ impl ChatView {
             effort: self.effort_choice.clone(),
             mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
             allowed_tools: mcp::TOOLS.iter().map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME)).collect(),
+            system_prompt: Some(mcp::session_prompt(&self.folder.read(cx).info)),
         };
-        let Some(protocol) = agents::protocol(agent.kind) else {
+        let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Review can't run {} yet", agent.kind.name()));
             self.changed(changed, cx);
             return false;
         };
-        match Session::start(agent, protocol, &self.cwd, &options) {
+        match adapter.launch(agent, &self.cwd, &options) {
             Ok(session) => {
                 let events = session.events();
                 self.session = Some(session);
@@ -627,6 +628,36 @@ impl ChatView {
             )
     }
 
+    /// Why the thread's agent can't be used, and what to do, if it can't.
+    fn render_readiness(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let agent = self.agents.get(self.active)?;
+        let name = agent.kind.name();
+        let message = match self.catalog.read(cx).readiness.get(&agent.kind)? {
+            Readiness::Ready | Readiness::Unknown(_) => return None,
+            Readiness::SignedOut { command } => {
+                format!("{name} isn't signed in. Run `{command}` in a terminal, then send your message.")
+            }
+            Readiness::Unsupported { version, minimum } => {
+                format!(
+                    "{name} {version} is too old for Agent Review, which needs {minimum} or newer. Update it, then reopen the app."
+                )
+            }
+        };
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .border_color(theme.warning)
+                .text(Text::Sm, cx)
+                .child(Icon::new(IconName::TriangleAlert).size(IconSize::Md.px()).text_color(theme.warning))
+                .child(SharedString::from(message)),
+        )
+    }
+
     /// The message box: the attachments, the text, and its buttons, with
     /// where the agent works below it.
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -688,7 +719,7 @@ impl ChatView {
                 ),
             );
 
-        v_flex().w_full().max_w(px(COLUMN)).mx_auto().px_4().pb_3().gap_1p5().child(
+        v_flex().w_full().max_w(px(COLUMN)).mx_auto().px_4().pb_3().gap_1p5().children(self.render_readiness(cx)).child(
             v_flex()
                 .id("composer")
                 .relative()

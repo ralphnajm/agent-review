@@ -53,6 +53,56 @@ impl AgentKind {
     }
 }
 
+/// Whether an installed agent can be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    /// Its version is older than its adapter supports.
+    Unsupported {
+        version: String,
+        minimum: String,
+    },
+    /// It isn't signed in; `command` signs in.
+    SignedOut {
+        command: String,
+    },
+    /// It couldn't be checked, so it may still work.
+    Unknown(String),
+}
+
+/// How the app drives one agent CLI. Each lives in its own crate; the app
+/// maps an [`AgentKind`] to its adapter.
+pub trait Adapter: Send + Sync {
+    fn kind(&self) -> AgentKind;
+
+    /// A fresh protocol for one session.
+    fn protocol(&self) -> Box<dyn Protocol>;
+
+    /// Whether `agent` can be used: a supported version, signed in. It runs
+    /// the CLI, so call it off the UI thread.
+    fn check(&self, agent: &DetectedAgent) -> Readiness;
+
+    /// The folders the user used the agent in, with when they last did (Unix
+    /// seconds, 0 when unknown), from the agent's own records in `home`.
+    fn used_folders(&self, home: &Path) -> Vec<(PathBuf, u64)>;
+
+    /// Starts a session with `agent` in `cwd`.
+    fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> Result<Session> {
+        Session::start(agent, self.protocol(), cwd, options)
+    }
+}
+
+/// The `major.minor.patch` at the start of a version line such as `2.1.332 (Claude Code)`.
+pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+    let word = text.split_whitespace().find(|word| word.starts_with(|c: char| c.is_ascii_digit()))?;
+    let mut parts = word.split(|c: char| !c.is_ascii_digit()).filter(|part| !part.is_empty());
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next().and_then(|p| p.parse().ok()).unwrap_or(0),
+    ))
+}
+
 /// An agent found on the machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedAgent {
@@ -258,6 +308,8 @@ pub trait Protocol: Send {
     fn set_model(&mut self, id: &str) -> Vec<String>;
     fn set_effort(&mut self, effort: &str) -> Vec<String>;
     fn request_context_usage(&mut self) -> Vec<String>;
+    /// Stops the turn the agent is working on.
+    fn interrupt(&mut self) -> Vec<String>;
     fn decode(&mut self, line: &str) -> Decoded;
 }
 
@@ -273,6 +325,8 @@ pub struct StartOptions {
     pub mcp_servers: Vec<(String, serde_json::Value)>,
     /// Tools the session may use without asking, by the agent's names.
     pub allowed_tools: Vec<String>,
+    /// Added to the agent's own system prompt: what the app tells every session.
+    pub system_prompt: Option<String>,
 }
 
 /// A conversation with an agent running in `cwd`. Ends the agent's process when dropped.
@@ -413,6 +467,13 @@ impl Session {
         writer.write(&lines).context("Could not change the effort")
     }
 
+    /// Stops the turn the agent is working on; it ends with [`Event::TurnFinished`].
+    pub fn interrupt(&self) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.interrupt();
+        writer.write(&lines).context("Could not stop the agent")
+    }
+
     /// Asks how full the context window is; the answer comes as [`Event::ContextUsage`].
     pub fn request_context_usage(&self) -> Result<()> {
         let mut writer = self.writer.lock().unwrap();
@@ -438,6 +499,15 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    #[test]
+    fn reads_versions() {
+        assert_eq!(parse_version("2.1.332 (Claude Code)"), Some((2, 1, 332)));
+        assert_eq!(parse_version("codex-cli 0.172.0"), Some((0, 172, 0)));
+        assert_eq!(parse_version("v1.2"), None);
+        assert_eq!(parse_version("1.2"), Some((1, 2, 0)));
+        assert_eq!(parse_version("no version"), None);
+    }
+
     #[test]
     fn finds_executables_on_path_then_in_extra_locations() {
         use std::os::unix::fs::PermissionsExt as _;

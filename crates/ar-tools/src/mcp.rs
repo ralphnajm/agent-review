@@ -33,6 +33,30 @@ learn the folder, branch and what changes are measured from; changed_files and f
 the user sees it; and reveal_file to open a file, or its diff, in the user's viewer when you want them to look at \
 something, such as a change you made or a line you're asking about.";
 
+/// What the app adds to every session's system prompt: where the agent
+/// works and the app's tools, in a few lines. Each agent keeps its own prompt.
+pub fn session_prompt(info: &WorkspaceInfo) -> String {
+    let mut text = String::from(
+        "You're running inside Agent Review, a desktop app where the user chats with you and sees a file viewer \
+         of the folder you work in, beside the conversation.",
+    );
+    let _ = write!(text, "\nYou work in {}", info.folder.display());
+    if let Some(branch) = &info.branch {
+        let _ = write!(text, ", on the branch {branch}");
+    }
+    if let Some(main) = &info.worktree_of {
+        let _ = write!(text, ", a git worktree of {}", main.display());
+    }
+    text.push('.');
+    let _ = write!(
+        text,
+        "\nThe {SERVER_NAME} tools show you what the user sees: workspace_info, changed_files and file_diff report the \
+         folder, its branch and the work so far; call reveal_file to open a file or its diff in the user's viewer \
+         when you want them to look at something."
+    );
+    text
+}
+
 /// The app, as the server sees it.
 pub trait Host {
     /// The folder the thread works in now, if the app says.
@@ -381,6 +405,21 @@ mod tests {
         assert_eq!(*server.host.revealed.borrow(), [("a.txt".to_owned(), Some(2))]);
         let (outside, is_error) = call(&server, "reveal_file", &json!({"path": "../x"}));
         assert!(is_error, "{outside}");
+    }
+
+    #[test]
+    fn tells_every_session_where_it_works_and_about_the_tools() {
+        let info = WorkspaceInfo {
+            folder: PathBuf::from("/p/app-fix"),
+            root: Some(PathBuf::from("/p/app-fix")),
+            worktree_of: Some(PathBuf::from("/p/app")),
+            branch: Some("fix".into()),
+            base_branch: Some("main".into()),
+        };
+        let prompt = session_prompt(&info);
+        assert!(prompt.contains("You work in /p/app-fix, on the branch fix, a git worktree of /p/app."), "{prompt}");
+        assert!(prompt.contains("reveal_file"));
+        assert!(prompt.lines().count() <= 4);
     }
 
     #[test]

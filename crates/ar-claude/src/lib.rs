@@ -12,11 +12,64 @@ use serde_json::{Value, json};
 
 use base64::Engine as _;
 
+pub mod wire;
+
+use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
+
+use ar_agents::{Adapter, AgentKind, DetectedAgent, Readiness, parse_version};
 use ar_agents::{
     Attachment, ContextCategory, ContextKind, ContextUsage, Decoded, Event, ModelOption, PermissionRequest, Protocol,
     StartOptions, ToolKind,
 };
 
+/// The oldest Claude Code the adapter speaks to; it's tested with the
+/// version its fixtures were recorded from (`tests/fixtures/`).
+pub const MINIMUM_VERSION: (u32, u32, u32) = (2, 1, 0);
+
+/// Claude Code, as the app drives it.
+#[derive(Debug, Default)]
+pub struct ClaudeAdapter;
+
+impl Adapter for ClaudeAdapter {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn protocol(&self) -> Box<dyn Protocol> {
+        Box::new(Claude::default())
+    }
+
+    fn check(&self, agent: &DetectedAgent) -> Readiness {
+        let version = agent.version.as_deref().unwrap_or_default();
+        match parse_version(version) {
+            Some(found) if found < MINIMUM_VERSION => {
+                let (major, minor, patch) = MINIMUM_VERSION;
+                return Readiness::Unsupported {
+                    version: version.to_owned(),
+                    minimum: format!("{major}.{minor}.{patch}"),
+                };
+            }
+            Some(_) => {}
+            None => return Readiness::Unknown(format!("Couldn't read the version of {}", agent.path.display())),
+        }
+        let output = std::process::Command::new(&agent.path)
+            .args(["auth", "status"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        match output.ok().and_then(|output| serde_json::from_slice::<wire::AuthStatus>(&output.stdout).ok()) {
+            Some(status) if status.logged_in => Readiness::Ready,
+            Some(_) => Readiness::SignedOut { command: "claude auth login".to_owned() },
+            None => Readiness::Unknown("Couldn't ask Claude Code whether it's signed in".to_owned()),
+        }
+    }
+
+    fn used_folders(&self, home: &Path) -> Vec<(PathBuf, u64)> {
+        used_folders(home)
+    }
+}
+
+/// The stream-json protocol of one session.
 #[derive(Debug, Default)]
 pub struct Claude {
     /// The calls of the worktree tools waiting for their results, by id:
@@ -41,7 +94,13 @@ impl Protocol for Claude {
         .into_iter()
         .map(OsString::from)
         .collect();
-        let flags = [("--resume", &options.resume), ("--model", &options.model), ("--effort", &options.effort)];
+        let flags = [
+            ("--resume", &options.resume),
+            ("--model", &options.model),
+            ("--effort", &options.effort),
+            // After Claude Code's own system prompt, which stays.
+            ("--append-system-prompt", &options.system_prompt),
+        ];
         for (flag, value) in flags {
             if let Some(value) = value {
                 args.extend([OsString::from(flag), OsString::from(value)]);
@@ -100,102 +159,103 @@ impl Protocol for Claude {
     }
 
     fn decode(&mut self, line: &str) -> Decoded {
-        let Ok(message) = serde_json::from_str::<Value>(line) else {
+        let Ok(message) = serde_json::from_str::<Message>(line) else {
             return Decoded::default();
         };
         let mut decoded = Decoded::default();
-        // Messages of subagents the agent started carry the tool call that started them.
-        let top_level = message.get("parent_tool_use_id").is_none_or(Value::is_null);
-        match str_at(&message, "type") {
-            "system" if str_at(&message, "subtype") == "init" => decoded.events.push(Event::Started {
-                id: str_at(&message, "session_id").to_owned(),
-                model: message.get("model").and_then(Value::as_str).map(str::to_owned),
-            }),
-            "stream_event" if top_level => {
-                let event = &message["event"];
-                match str_at(event, "type") {
-                    "content_block_start" if str_at(&event["content_block"], "type") == "text" => {
-                        decoded.events.push(Event::TextStarted);
-                    }
-                    "content_block_delta" if str_at(&event["delta"], "type") == "text_delta" => {
-                        decoded.events.push(Event::TextDelta(str_at(&event["delta"], "text").to_owned()));
-                    }
-                    _ => {}
-                }
+        match message {
+            Message::System(system) if system.subtype == "init" => {
+                decoded.events.push(Event::Started { id: system.session_id, model: system.model });
             }
-            "assistant" if top_level => {
-                for block in blocks(&message) {
-                    if str_at(block, "type") == "tool_use" {
-                        let name = str_at(block, "name");
-                        if let Some(enters) = match name {
-                            "EnterWorktree" => Some(true),
-                            "ExitWorktree" => Some(false),
-                            _ => None,
-                        } {
-                            self.worktree_calls.insert(str_at(block, "id").to_owned(), enters);
-                        }
+            // Messages of subagents carry the tool call that started them; the chat shows the top level.
+            Message::StreamEvent(stream) if stream.parent_tool_use_id.is_none() => match stream.event {
+                Streamed::ContentBlockStart { content_block: BlockStart::Text } => {
+                    decoded.events.push(Event::TextStarted);
+                }
+                Streamed::ContentBlockDelta { delta: Delta::TextDelta { text } } => {
+                    decoded.events.push(Event::TextDelta(text));
+                }
+                _ => {}
+            },
+            Message::Assistant(turn) if turn.parent_tool_use_id.is_none() => {
+                for block in turn.message.blocks() {
+                    if let Block::ToolUse { id, name, input } = block {
+                        self.note_worktree_call(&id, &name);
                         decoded.events.push(Event::ToolCall {
-                            id: str_at(block, "id").to_owned(),
-                            name: name.to_owned(),
-                            kind: kind(name),
-                            summary: summary(name, &block["input"]),
+                            kind: kind(&name),
+                            summary: summary(&name, &input),
+                            id,
+                            name,
                         });
                     }
                 }
             }
-            "user" if top_level => {
-                for block in blocks(&message) {
-                    if str_at(block, "type") == "tool_result" {
-                        let id = str_at(block, "tool_use_id").to_owned();
-                        let output = result_text(&block["content"]);
-                        let is_error = block["is_error"].as_bool().unwrap_or(false);
-                        if let Some(enters) = self.worktree_calls.remove(&id)
-                            && !is_error
-                        {
-                            match (enters, worktree_path(&output)) {
-                                (true, Some(folder)) => {
-                                    decoded.events.push(Event::WorkspaceChanged { folder: Some(folder) });
-                                }
-                                (false, _) => decoded.events.push(Event::WorkspaceChanged { folder: None }),
-                                (true, None) => {}
-                            }
-                        }
-                        decoded.events.push(Event::ToolResult { id, output, is_error });
+            Message::User(turn) if turn.parent_tool_use_id.is_none() => {
+                for block in turn.message.blocks() {
+                    if let Block::ToolResult { tool_use_id, content, is_error } = block {
+                        let output = result_text(&content);
+                        decoded.events.extend(self.worktree_move(&tool_use_id, &output, is_error));
+                        decoded.events.push(Event::ToolResult { id: tool_use_id, output, is_error });
                     }
                 }
             }
-            "result" => {
-                let error = message["is_error"].as_bool().unwrap_or(false).then(|| {
-                    let text = message.get("result").and_then(Value::as_str).unwrap_or_default();
-                    if text.is_empty() { str_at(&message, "subtype").replace('_', " ") } else { text.to_owned() }
+            Message::Result(result) => {
+                let error = result.is_error.then(|| match result.result.filter(|text| !text.is_empty()) {
+                    Some(text) => text,
+                    None => result.subtype.replace('_', " "),
                 });
                 decoded.events.push(Event::TurnFinished { error });
             }
-            "control_response" => decoded.events.extend(decode_response(&message["response"])),
-            "control_request" => {
-                let id = str_at(&message, "request_id");
-                let request = &message["request"];
-                if str_at(request, "subtype") == "can_use_tool" {
-                    let tool = str_at(request, "tool_name");
+            Message::ControlResponse(answer) => decoded.events.extend(decode_response(answer.response)),
+            Message::ControlRequest(asked) => match asked.request {
+                Request::CanUseTool { tool_name, input, tool_use_id } => {
                     decoded.events.push(Event::PermissionRequest(PermissionRequest {
-                        id: id.to_owned(),
-                        tool_call_id: request.get("tool_use_id").and_then(Value::as_str).map(str::to_owned),
-                        tool: tool.to_owned(),
-                        kind: kind(tool),
-                        summary: summary(tool, &request["input"]),
-                        input: request["input"].to_string(),
+                        id: asked.request_id,
+                        tool_call_id: tool_use_id,
+                        kind: kind(&tool_name),
+                        summary: summary(&tool_name, &input),
+                        input: input.to_string(),
+                        tool: tool_name,
                     }));
-                } else {
-                    // Answer what the app doesn't handle, so the agent doesn't wait forever.
-                    decoded.replies.push(
-                        json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "Not supported"}})
-                            .to_string(),
-                    );
                 }
-            }
+                // Answer what the app doesn't handle, so the agent doesn't wait forever.
+                Request::Other => decoded.replies.push(
+                    json!({"type": "control_response", "response": {"subtype": "error", "request_id": asked.request_id, "error": "Not supported"}})
+                        .to_string(),
+                ),
+            },
             _ => {}
         }
         decoded
+    }
+
+    fn interrupt(&mut self) -> Vec<String> {
+        vec![control_request(INTERRUPT, &json!({"subtype": "interrupt"}))]
+    }
+}
+
+impl Claude {
+    /// Remembers a call of a worktree tool, to follow the agent once it's done.
+    fn note_worktree_call(&mut self, id: &str, name: &str) {
+        let enters = match name {
+            "EnterWorktree" => true,
+            "ExitWorktree" => false,
+            _ => return,
+        };
+        self.worktree_calls.insert(id.to_owned(), enters);
+    }
+
+    /// Where the agent moved, when `id` is a worktree tool's successful call.
+    fn worktree_move(&mut self, id: &str, output: &str, is_error: bool) -> Option<Event> {
+        let enters = self.worktree_calls.remove(id)?;
+        if is_error {
+            return None;
+        }
+        if enters {
+            worktree_path(output).map(|folder| Event::WorkspaceChanged { folder: Some(folder) })
+        } else {
+            Some(Event::WorkspaceChanged { folder: None })
+        }
     }
 }
 
@@ -290,57 +350,65 @@ const SETTINGS: &str = "settings";
 const SET_MODEL: &str = "set-model";
 const SET_EFFORT: &str = "set-effort";
 const CONTEXT: &str = "context";
+const INTERRUPT: &str = "interrupt";
 
 fn control_request(id: &str, request: &Value) -> String {
     json!({"type": "control_request", "request_id": id, "request": request}).to_string()
 }
 
+/// An answer's body as `T`, or `T`'s default if it doesn't fit.
+fn read<T: serde::de::DeserializeOwned + Default>(body: Value) -> T {
+    serde_json::from_value(body).unwrap_or_default()
+}
+
 /// The events in the answer to one of the app's requests.
-fn decode_response(response: &Value) -> Option<Event> {
-    if str_at(response, "subtype") != "success" {
+fn decode_response(response: wire::Response) -> Option<Event> {
+    if response.subtype != "success" {
         return None;
     }
-    let body = &response["response"];
-    let text = |value: &Value| value.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
-    match str_at(response, "request_id") {
+    let named = |text: Option<String>| text.filter(|text| !text.is_empty());
+    match response.request_id.as_str() {
         INITIALIZE => {
-            let models = body["models"].as_array()?;
+            let initialized: wire::Initialized = read(response.response);
             Some(Event::Models(
-                models
-                    .iter()
-                    .filter(|model| str_at(model, "value") != "default")
+                initialized
+                    .models
+                    .into_iter()
+                    .filter(|model| model.value != "default")
                     .map(|model| ModelOption {
-                        id: str_at(model, "value").to_owned(),
-                        model: text(&model["resolvedModel"]),
-                        name: text(&model["displayName"]).unwrap_or_else(|| str_at(model, "value").to_owned()),
-                        efforts: model["supportedEffortLevels"]
-                            .as_array()
-                            .map_or_default(|levels| levels.iter().filter_map(text).collect()),
+                        name: named(model.display_name).unwrap_or_else(|| model.value.clone()),
+                        model: named(model.resolved_model),
+                        efforts: model.supported_effort_levels,
+                        id: model.value,
                     })
                     .collect(),
             ))
         }
         SETTINGS => {
-            let applied = &body["applied"];
-            Some(Event::Settings { model: text(&applied["model"]), effort: text(&applied["effort"]) })
+            let settings: wire::Settings = read(response.response);
+            Some(Event::Settings { model: named(settings.applied.model), effort: named(settings.applied.effort) })
         }
-        SET_MODEL => Some(Event::Settings { model: text(&body["model"]), effort: None }),
+        SET_MODEL => {
+            let set: wire::ModelSet = read(response.response);
+            Some(Event::Settings { model: named(set.model), effort: None })
+        }
         CONTEXT => {
-            let categories = body["categories"].as_array()?;
+            let context: wire::Context = read(response.response);
             Some(Event::ContextUsage(ContextUsage {
-                used: body["totalTokens"].as_u64().unwrap_or_default(),
-                max: body["maxTokens"].as_u64().unwrap_or_default(),
-                categories: categories
-                    .iter()
+                used: context.total_tokens,
+                max: context.max_tokens,
+                categories: context
+                    .categories
+                    .into_iter()
                     .map(|category| ContextCategory {
-                        name: str_at(category, "name").to_owned(),
-                        tokens: category["tokens"].as_u64().unwrap_or_default(),
-                        kind: match str_at(category, "kind") {
+                        kind: match category.kind.as_str() {
                             "free" => ContextKind::Free,
                             "buffer" => ContextKind::Buffer,
                             "deferred" => ContextKind::Deferred,
                             _ => ContextKind::Used,
                         },
+                        name: category.name,
+                        tokens: category.tokens,
                     })
                     .collect(),
             }))
@@ -352,14 +420,6 @@ fn decode_response(response: &Value) -> Option<Event> {
 fn control_response(id: &str, response: &Value) -> String {
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}})
         .to_string()
-}
-
-fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn blocks(message: &Value) -> &[Value] {
-    message["message"]["content"].as_array().map_or_default(Vec::as_slice)
 }
 
 /// A tool result's text: a string, or the text of its blocks.
@@ -421,6 +481,42 @@ mod tests {
         Claude::default().decode(&line.to_string())
     }
 
+    /// A stand-in for the CLI that answers `auth status` with `status`.
+    #[cfg(unix)]
+    fn fake_cli(dir: &Path, status: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\ncat <<'END'\n{status}\nEND\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checks_the_version_and_the_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = |path: PathBuf, version: &str| DetectedAgent {
+            kind: AgentKind::Claude,
+            path,
+            version: Some(version.into()),
+        };
+        let signed_in = fake_cli(dir.path(), r#"{"loggedIn": true, "authMethod": "claude.ai"}"#);
+        assert_eq!(ClaudeAdapter.check(&agent(signed_in.clone(), "2.1.332 (Claude Code)")), Readiness::Ready);
+        assert!(matches!(
+            ClaudeAdapter.check(&agent(signed_in.clone(), "2.0.9 (Claude Code)")),
+            Readiness::Unsupported { minimum, .. } if minimum == "2.1.0"
+        ));
+        assert!(matches!(ClaudeAdapter.check(&agent(signed_in, "unknown")), Readiness::Unknown(_)));
+        let signed_out = fake_cli(dir.path(), r#"{"loggedIn": false}"#);
+        assert!(matches!(ClaudeAdapter.check(&agent(signed_out, "2.1.332")), Readiness::SignedOut { .. }));
+    }
+
+    #[test]
+    fn asks_to_stop_the_turn() {
+        let line: Value = serde_json::from_str(&Claude::default().interrupt()[0]).unwrap();
+        assert_eq!(line["request"]["subtype"], "interrupt");
+    }
+
     #[test]
     fn follows_the_agent_into_a_worktree_and_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -454,6 +550,7 @@ mod tests {
             effort: None,
             mcp_servers: vec![("tools".into(), json!({"type": "stdio", "command": "x"}))],
             allowed_tools: vec!["mcp__tools__a".into(), "mcp__tools__b".into()],
+            system_prompt: Some("You're in Agent Review.".into()),
         });
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
@@ -463,6 +560,7 @@ mod tests {
             serde_json::from_str(args[args.iter().position(|a| *a == "--mcp-config").unwrap() + 1]).unwrap();
         assert_eq!(config["mcpServers"]["tools"]["command"], "x");
         assert!(args.windows(2).any(|pair| pair == ["--allowedTools", "mcp__tools__a,mcp__tools__b"]));
+        assert!(args.windows(2).any(|pair| pair == ["--append-system-prompt", "You're in Agent Review."]));
     }
 
     #[test]
