@@ -67,7 +67,7 @@ impl AgentKind {
 
     fn protocol(self) -> Option<Box<dyn Protocol>> {
         match self {
-            Self::Claude => Some(Box::new(claude::Claude)),
+            Self::Claude => Some(Box::new(claude::Claude::default())),
             Self::Codex => None,
         }
     }
@@ -241,6 +241,9 @@ pub enum Event {
     Settings { model: Option<String>, effort: Option<String> },
     /// How full the context window is; ask with [`Session::request_context_usage`].
     ContextUsage(ContextUsage),
+    /// The agent moved to work in another folder, such as a git worktree it
+    /// made; `None` when it went back to where the session started.
+    WorkspaceChanged { folder: Option<PathBuf> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

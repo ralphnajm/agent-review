@@ -117,10 +117,15 @@ impl WorkspaceView {
     fn render_threads(&self, project: &PathBuf, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let open = self.open.get(project).cloned();
+        let project_branch = self.folders.get(project).and_then(|folder| folder.read(cx).info.branch.clone());
         let now = now();
         let threads = self.workspace.threads(project).iter().enumerate().map(|(index, thread)| {
             let is_open = open.as_deref() == Some(thread.id.as_str());
             let activity = self.chats.get(&thread.id).and_then(|chat| chat.read(cx).activity());
+            // A thread on another branch than the project's shows it.
+            let branch =
+                self.chats.get(&thread.id).map_or_else(|| thread.branch.clone(), |chat| chat.read(cx).branch(cx));
+            let branch = branch.filter(|branch| Some(branch) != project_branch.as_ref());
             let (project, id) = (project.clone(), thread.id.clone());
             h_flex()
                 .id(("thread", index))
@@ -135,6 +140,18 @@ impl WorkspaceView {
                 .hover(|style| style.bg(theme.sidebar_accent))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&project, &id, window, cx)))
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(thread.title.clone())))
+                .when_some(branch, |this, branch| {
+                    this.child(
+                        h_flex()
+                            .flex_none()
+                            .max_w(px(80.))
+                            .gap_0p5()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(Lucide::GitBranch).size(IconSize::Sm.px()))
+                            .child(div().truncate().child(SharedString::from(branch))),
+                    )
+                })
                 .child(match activity {
                     // A thread whose agent is working shows its orb instead of its age.
                     Some(activity) => orb(("thread-orb", index), activity_orb(activity).0, OrbSize::Small)
@@ -149,7 +166,7 @@ impl WorkspaceView {
                 })
         });
         // A new thread has no row until its first message; show where it is.
-        let draft = self.open_chat(project).is_some_and(|chat| chat.read(cx).meta().is_none());
+        let draft = self.open_chat(project).is_some_and(|chat| chat.read(cx).meta(cx).is_none());
         v_flex()
             .gap_0p5()
             .when(draft, |this| {

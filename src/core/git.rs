@@ -177,9 +177,16 @@ impl Repo {
     /// The uncommitted changes: everything in the working directory that
     /// differs from `HEAD`, untracked files included.
     pub fn worktree_snapshot(&self) -> Result<Snapshot> {
-        let mut args = DIFF_ARGS.to_vec();
         let head = self.head();
-        args.push(head.as_deref().unwrap_or(EMPTY_TREE));
+        self.snapshot_since(head.as_deref().unwrap_or(EMPTY_TREE))
+    }
+
+    /// Everything in the working directory that differs from commit `base`:
+    /// the commits since, and what isn't committed yet, untracked files included.
+    pub fn snapshot_since(&self, base: &str) -> Result<Snapshot> {
+        check_id(base)?;
+        let mut args = DIFF_ARGS.to_vec();
+        args.push(base);
         let mut diffs = parse_diffs(&self.run(&args)?);
         let untracked = self.run(&["ls-files", "-z", "--others", "--exclude-standard"])?;
         for path in untracked.split(|b| *b == 0).filter(|p| !p.is_empty()) {
@@ -306,6 +313,51 @@ impl Repo {
             }
         }
         Ok(dirs)
+    }
+
+    /// The repository's main branch: the remote's default branch, or else a
+    /// local `main` or `master`.
+    pub fn main_branch(&self) -> Option<String> {
+        let remote = self.command().args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).output();
+        if let Ok(output) = remote
+            && output.status.success()
+        {
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if let Some(branch) = name.strip_prefix("origin/").filter(|b| !b.is_empty()) {
+                return Some(branch.to_owned());
+            }
+        }
+        ["main", "master"]
+            .into_iter()
+            .find(|branch| self.rev_parse(&format!("refs/heads/{branch}")).is_some())
+            .map(str::to_owned)
+    }
+
+    /// Which of `paths`, relative to the top-level folder, git ignores.
+    pub fn ignored(&self, paths: &[String]) -> BTreeSet<String> {
+        use std::io::Write as _;
+        if paths.is_empty() {
+            return BTreeSet::new();
+        }
+        let child = self
+            .command()
+            .args(["check-ignore", "-z", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else { return BTreeSet::new() };
+        if let Some(mut stdin) = child.stdin.take() {
+            let input: Vec<u8> = paths.iter().flat_map(|path| path.bytes().chain([0])).collect();
+            let _ = stdin.write_all(&input);
+        }
+        let Ok(output) = child.wait_with_output() else { return BTreeSet::new() };
+        output
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect()
     }
 
     /// Whether git ignores `path`.

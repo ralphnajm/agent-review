@@ -20,7 +20,8 @@ use crate::core::orbs::OrbSize;
 use crate::core::store::{self, Settings};
 use crate::core::workspace::{ThreadStore, Workspace, new_thread_id};
 use crate::ui::assets::agent_icon;
-use crate::ui::chat::{ChatView, SaveThread, ThreadInit, activity_orb};
+use crate::ui::chat::{ChatView, MoveWorkspace, SaveThread, ThreadInit, activity_orb};
+use crate::ui::files::Folder;
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
@@ -43,8 +44,10 @@ pub struct WorkspaceView {
     pub(super) chats: HashMap<String, Entity<ChatView>>,
     /// The thread open in each project.
     pub(super) open: HashMap<PathBuf, String>,
+    /// The workspace folders threads work in, shared by the threads in the same one.
+    pub(super) folders: HashMap<PathBuf, Entity<Folder>>,
     /// What each chat is listened to with, by thread id.
-    subscriptions: HashMap<String, [Subscription; 2]>,
+    subscriptions: HashMap<String, [Subscription; 3]>,
 }
 
 impl WorkspaceView {
@@ -70,6 +73,7 @@ impl WorkspaceView {
             catalog,
             chats: HashMap::new(),
             open: HashMap::new(),
+            folders: HashMap::new(),
             subscriptions: HashMap::new(),
         };
         this.ask_models(cx);
@@ -139,7 +143,7 @@ impl WorkspaceView {
     pub(super) fn new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.select(project);
         if let Some(chat) = self.open_chat(project)
-            && chat.read(cx).meta().is_none()
+            && chat.read(cx).meta(cx).is_none()
         {
             cx.notify();
             return;
@@ -172,10 +176,18 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Entity<ChatView> {
         let (agents, catalog, cwd) = (self.agents.clone(), self.catalog.clone(), project.to_path_buf());
-        let chat = cx.new(|cx| ChatView::new(agents, cwd, init, catalog, window, cx));
+        let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
+        let folder = self.folder(workspace.as_deref().unwrap_or(project), cx);
+        let chat = cx.new(|cx| ChatView::new(agents, cwd, init, folder, catalog, window, cx));
         let id = chat.read(cx).id().to_owned();
         let subscriptions = [
             cx.subscribe(&chat, |this, chat, _: &SaveThread, cx| this.save_thread(&chat, cx)),
+            cx.subscribe(&chat, |this, chat, MoveWorkspace(folder): &MoveWorkspace, cx| {
+                let project = chat.read(cx).cwd().to_path_buf();
+                let folder = this.folder(folder.as_deref().unwrap_or(&project), cx);
+                chat.update(cx, |chat, cx| chat.set_folder(folder, cx));
+                this.save_thread(&chat, cx);
+            }),
             // The sidebar shows which threads are working.
             cx.observe(&chat, |_, _, cx| cx.notify()),
         ];
@@ -184,9 +196,14 @@ impl WorkspaceView {
         chat
     }
 
+    /// The model of the workspace `path`, made when first needed.
+    pub(super) fn folder(&mut self, path: &Path, cx: &mut Context<Self>) -> Entity<Folder> {
+        self.folders.entry(path.to_path_buf()).or_insert_with(|| cx.new(|cx| Folder::new(path, cx))).clone()
+    }
+
     fn save_thread(&mut self, chat: &Entity<ChatView>, cx: &mut Context<Self>) {
         let chat = chat.read(cx);
-        let Some(meta) = chat.meta() else { return };
+        let Some(meta) = chat.meta(cx) else { return };
         let project = chat.cwd().to_path_buf();
         let id = meta.id.clone();
         self.workspace.save_thread(&project, meta);
@@ -255,7 +272,7 @@ impl Render for WorkspaceView {
         let theme = cx.theme().clone();
         let chat = self.active_chat().cloned();
         let title = chat.as_ref().map_or_else(SharedString::default, |chat| {
-            chat.read(cx).meta().map_or_else(|| "New thread".into(), |meta| meta.title.into())
+            chat.read(cx).meta(cx).map_or_else(|| "New thread".into(), |meta| meta.title.into())
         });
         // The agent of the open thread, or its orb while it works.
         let agent = chat.as_ref().and_then(|chat| {

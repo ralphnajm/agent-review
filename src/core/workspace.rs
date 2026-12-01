@@ -30,6 +30,13 @@ pub struct ThreadMeta {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The folder the thread works in when it isn't the project's, such as a
+    /// worktree the agent moved to.
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
+    /// The branch it last worked on.
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 /// The projects and their threads, and which project is open.
@@ -208,6 +215,8 @@ mod tests {
             session_id: None,
             model: None,
             effort: None,
+            workspace: None,
+            branch: None,
         }
     }
 

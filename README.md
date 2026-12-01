@@ -102,6 +102,7 @@ src/
     chat.rs       a conversation as the chat shows it, built from a session's events
     projects.rs   the user's projects, found from where they used their agents
     workspace.rs  projects and their threads, and where threads are saved
+    files.rs      a thread's workspace: its folder, branch, changes and files
     orbs.rs       the orbs' geometry, ported from thinking-orbs
     git.rs, diff.rs, split.rs, align.rs, review.rs, ...
                   git access, diffs and review state, for the review views being rebuilt
@@ -110,6 +111,7 @@ src/
     beam.rs       the beam that travels around where the agent is working
     orb.rs        the orbs that show what the agent is doing
     chat.rs       a thread: conversation, tool calls and their permission prompts, message box
+    files.rs      the file viewer: a workspace's changes, files, and a file's diff or contents
     sidebar.rs    the projects and their threads
     workspace.rs  the window: sidebar, open thread, and a session per thread
     setup.rs      first-run setup: the agents to use, then the projects

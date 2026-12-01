@@ -31,18 +31,20 @@ use crate::core::agent::{
 use crate::core::chat::{
     Activity, Item, Tool, ToolStatus, Transcript, pasted_paths, percent_label, relative_paths, tokens_label,
 };
-use crate::core::git::Repo;
 use crate::core::now;
 use crate::core::orbs::{OrbSize, OrbState};
 use crate::core::workspace::{ThreadMeta, title_from};
 use crate::ui::assets::agent_icon;
 use crate::ui::beam::beam;
+use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 
 /// The width of the conversation and the message box.
 const COLUMN: f32 = 760.;
+/// The width of the file viewer beside the conversation.
+const PANEL_WIDTH: f32 = 420.;
 /// The corner radius of the message box.
 const COMPOSER_RADIUS: f32 = 10.;
 /// The corner radius of a tool call's card.
@@ -68,6 +70,12 @@ pub struct SaveThread;
 
 impl gpui::EventEmitter<SaveThread> for ChatView {}
 
+/// The agent moved to another folder, such as a worktree; `None` for the project's.
+#[derive(Debug, Clone)]
+pub struct MoveWorkspace(pub Option<PathBuf>);
+
+impl gpui::EventEmitter<MoveWorkspace> for ChatView {}
+
 /// One thread: a conversation with one agent, in one project.
 pub struct ChatView {
     id: String,
@@ -82,8 +90,10 @@ pub struct ChatView {
     /// Whether the thread was empty when it opened, so the message box starts in the middle.
     opened_empty: bool,
     cwd: PathBuf,
-    /// The branch checked out in `cwd`, if it's a git repository.
-    branch: Option<String>,
+    /// The folder the thread works in, followed by its file viewer.
+    folder: Entity<Folder>,
+    panel: Entity<FilesPanel>,
+    show_panel: bool,
     attachments: Vec<Pending>,
     session: Option<Session>,
     transcript: Transcript,
@@ -98,6 +108,7 @@ impl ChatView {
         agents: Vec<DetectedAgent>,
         cwd: PathBuf,
         thread: ThreadInit,
+        folder: Entity<Folder>,
         catalog: Entity<Catalog>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -125,7 +136,7 @@ impl ChatView {
             }
         })];
         input.update(cx, |input, cx| input.focus(window, cx));
-        let branch = Repo::discover(&cwd).ok().and_then(|repo| repo.branch());
+        let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cx));
         // Redraw when the models arrive, for the model picker.
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.observe(&catalog, |_, _, cx| cx.notify()));
@@ -139,7 +150,9 @@ impl ChatView {
             catalog,
             opened_empty: transcript.items.is_empty(),
             cwd,
-            branch,
+            folder,
+            panel,
+            show_panel: false,
             attachments: Vec::new(),
             session: None,
             transcript,
@@ -168,7 +181,7 @@ impl ChatView {
     }
 
     /// The thread as its project's list shows it; `None` before its first message.
-    pub fn meta(&self) -> Option<ThreadMeta> {
+    pub fn meta(&self, cx: &App) -> Option<ThreadMeta> {
         let first = self.transcript.items.iter().find_map(|item| match item {
             Item::User { text, attachments } => {
                 Some(if text.is_empty() { attachments.join(", ") } else { text.clone() })
@@ -184,7 +197,21 @@ impl ChatView {
             session_id: self.transcript.session_id.clone(),
             model: self.model_choice.clone(),
             effort: self.effort_choice.clone().or_else(|| self.transcript.effort.clone()),
+            workspace: Some(self.folder.read(cx).path().to_path_buf()).filter(|folder| *folder != self.cwd),
+            branch: self.folder.read(cx).info.branch.clone(),
         })
+    }
+
+    /// The branch the thread works on.
+    pub fn branch(&self, cx: &App) -> Option<String> {
+        self.folder.read(cx).info.branch.clone()
+    }
+
+    /// Follows the thread to the workspace `folder`.
+    pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
+        self.panel.update(cx, |panel, cx| panel.set_folder(folder.clone(), cx));
+        self.folder = folder;
+        cx.notify();
     }
 
     pub fn items(&self) -> &[Item] {
@@ -266,6 +293,9 @@ impl ChatView {
                     while let Ok(event) = events.recv().await {
                         let updated = this.update(cx, |this, cx| {
                             // The agent answers about its context once it's ready, and after each turn.
+                            if let Event::WorkspaceChanged { folder } = &event {
+                                cx.emit(MoveWorkspace(folder.clone()));
+                            }
                             let ready = matches!(event, Event::Models(_) | Event::TurnFinished { .. });
                             let save = matches!(
                                 event,
@@ -620,57 +650,27 @@ impl ChatView {
                 ),
             );
 
-        let folder =
-            self.cwd.file_name().map_or_else(|| self.cwd.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let context = h_flex()
-            .px_2()
-            .gap_3()
-            .text(Text::Sm, cx)
-            .text_color(theme.muted_foreground)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(Icon::new(IconName::Folder).size(IconSize::Sm.px()))
-                    .child(SharedString::from(folder)),
-            )
-            .when_some(self.branch.clone(), |this, branch| {
-                this.child(
-                    h_flex()
-                        .gap_1()
-                        .child(Icon::new(Lucide::GitBranch).size(IconSize::Sm.px()))
-                        .child(SharedString::from(branch)),
-                )
-            });
-
-        v_flex()
-            .w_full()
-            .max_w(px(COLUMN))
-            .mx_auto()
-            .px_4()
-            .pb_3()
-            .gap_1p5()
-            .child(
-                v_flex()
-                    .id("composer")
-                    .relative()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(COMPOSER_RADIUS))
-                    .border_1()
-                    .border_color(theme.input)
-                    .bg(theme.muted)
-                    .capture_action(cx.listener(Self::paste))
-                    .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                        this.attach_paths(paths.paths().to_vec(), cx);
-                    }))
-                    .when(!self.attachments.is_empty(), |this| this.child(attachments))
-                    .child(Textarea::new(&self.input).appearance(false).large().disabled(self.transcript.ended))
-                    .child(toolbar)
-                    // The beam runs around the box while the agent works.
-                    .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript.busy)),
-            )
-            .child(context)
+        v_flex().w_full().max_w(px(COLUMN)).mx_auto().px_4().pb_3().gap_1p5().child(
+            v_flex()
+                .id("composer")
+                .relative()
+                .gap_1()
+                .p_2()
+                .rounded(px(COMPOSER_RADIUS))
+                .border_1()
+                .border_color(theme.input)
+                .bg(theme.muted)
+                .capture_action(cx.listener(Self::paste))
+                .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    this.attach_paths(paths.paths().to_vec(), cx);
+                }))
+                .when(!self.attachments.is_empty(), |this| this.child(attachments))
+                .child(Textarea::new(&self.input).appearance(false).large().disabled(self.transcript.ended))
+                .child(toolbar)
+                // The beam runs around the box while the agent works.
+                .child(beam("composer-beam", px(COMPOSER_RADIUS), self.transcript.busy)),
+        )
     }
 }
 
@@ -838,6 +838,56 @@ fn context_breakdown(usage: &ContextUsage, percent: f32, cx: &App) -> impl IntoE
         })
 }
 
+impl ChatView {
+    /// The thread's workspace and branch, and the file viewer's toggle.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let folder = self.folder.read(cx);
+        let info = folder.info.clone();
+        let changed = folder.changes.files.len();
+        let worktree_of =
+            info.worktree_of.as_ref().and_then(|main| main.file_name()).map(|name| name.to_string_lossy().into_owned());
+        h_flex()
+            .h_10()
+            .flex_none()
+            .px_4()
+            .gap_3()
+            .text(Text::Sm, cx)
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(Icon::new(IconName::Folder).size(IconSize::Sm.px()))
+                    .child(div().text_color(theme.foreground).child(SharedString::from(info.name())))
+                    .when_some(worktree_of, |this, main| this.child(SharedString::from(format!("worktree of {main}")))),
+            )
+            .when_some(info.branch.clone(), |this, branch| {
+                this.child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(Icon::new(Lucide::GitBranch).size(IconSize::Sm.px()))
+                        .child(SharedString::from(branch)),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("toggle-files")
+                    .icon(Icon::new(IconName::PanelRight).size(IconSize::Md.px()))
+                    .when(changed > 0, |this| this.label(SharedString::from(changed.to_string())))
+                    .ghost()
+                    .small()
+                    .selected(self.show_panel)
+                    .tooltip(if self.show_panel { "Hide files" } else { "Show files and changes" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_panel = !this.show_panel;
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
 /// An effort level the short way.
 fn effort_label(effort: &str) -> SharedString {
     match effort {
@@ -955,6 +1005,13 @@ impl Render for ChatView {
                 .into_any_element()
         };
 
-        v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(body)
+        let panel = self.show_panel.then(|| div().w(px(PANEL_WIDTH)).flex_none().h_full().child(self.panel.clone()));
+        v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(self.render_header(cx)).child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(body))
+                .children(panel),
+        )
     }
 }

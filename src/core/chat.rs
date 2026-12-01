@@ -173,6 +173,8 @@ impl Transcript {
                 self.context = Some(usage);
                 None
             }
+            // The thread follows the move; the conversation doesn't change.
+            Event::WorkspaceChanged { .. } => None,
             Event::Exited { error } => {
                 self.busy = false;
                 self.ended = true;

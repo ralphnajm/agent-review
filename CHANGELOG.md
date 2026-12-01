@@ -38,6 +38,11 @@ and Windows.
   going through setup again. Threads are saved: reopen one after a restart and it continues where it left off. Each
   thread keeps its own agent session, so a thread keeps working while you read or start another, and the sidebar
   shows which ones are working. Agent Review opens on the project you used last.
+- A file viewer beside each thread. The thread's header shows the folder it works in and its branch; the panel lists
+  what changed there, with line counts (uncommitted changes, plus a branch's commits since it left the main branch),
+  and the folder's files with the changed ones marked. Click a file to see its diff or its contents. It updates as the
+  agent edits. When the agent moves into a git worktree, the thread follows it, and a thread on another branch than
+  its project shows that branch in the sidebar.
 - Larger text and icons: the conversation and the message box read at 16px, the rest of the interface at 14px, and
   nothing is smaller than 12px (text) or 14px (icons).
 - A dark theme in the style of the Zed editor. The whole app is themable: put theme files in

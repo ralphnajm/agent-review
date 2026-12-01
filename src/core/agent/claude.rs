@@ -18,7 +18,11 @@ use super::{
 };
 
 #[derive(Debug, Default)]
-pub struct Claude;
+pub struct Claude {
+    /// The calls of the worktree tools waiting for their results, by id:
+    /// whether each enters a worktree or leaves it.
+    worktree_calls: HashMap<String, bool>,
+}
 
 impl Protocol for Claude {
     fn args(&self, options: &StartOptions) -> Vec<OsString> {
@@ -115,6 +119,13 @@ impl Protocol for Claude {
                 for block in blocks(&message) {
                     if str_at(block, "type") == "tool_use" {
                         let name = str_at(block, "name");
+                        if let Some(enters) = match name {
+                            "EnterWorktree" => Some(true),
+                            "ExitWorktree" => Some(false),
+                            _ => None,
+                        } {
+                            self.worktree_calls.insert(str_at(block, "id").to_owned(), enters);
+                        }
                         decoded.events.push(Event::ToolCall {
                             id: str_at(block, "id").to_owned(),
                             name: name.to_owned(),
@@ -127,11 +138,21 @@ impl Protocol for Claude {
             "user" if top_level => {
                 for block in blocks(&message) {
                     if str_at(block, "type") == "tool_result" {
-                        decoded.events.push(Event::ToolResult {
-                            id: str_at(block, "tool_use_id").to_owned(),
-                            output: result_text(&block["content"]),
-                            is_error: block["is_error"].as_bool().unwrap_or(false),
-                        });
+                        let id = str_at(block, "tool_use_id").to_owned();
+                        let output = result_text(&block["content"]);
+                        let is_error = block["is_error"].as_bool().unwrap_or(false);
+                        if let Some(enters) = self.worktree_calls.remove(&id)
+                            && !is_error
+                        {
+                            match (enters, worktree_path(&output)) {
+                                (true, Some(folder)) => {
+                                    decoded.events.push(Event::WorkspaceChanged { folder: Some(folder) });
+                                }
+                                (false, _) => decoded.events.push(Event::WorkspaceChanged { folder: None }),
+                                (true, None) => {}
+                            }
+                        }
+                        decoded.events.push(Event::ToolResult { id, output, is_error });
                     }
                 }
             }
@@ -242,6 +263,17 @@ fn content_blocks(text: &str, attachments: &[Attachment]) -> Value {
         }
     }
     Value::Array(blocks)
+}
+
+/// The folder a worktree tool's result names: the first absolute path in it
+/// that is a folder.
+fn worktree_path(output: &str) -> Option<PathBuf> {
+    output
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']'))
+        .map(|word| word.trim_end_matches(['.', ',', ':', ';']))
+        .filter(|word| Path::new(word).is_absolute())
+        .map(PathBuf::from)
+        .find(|path| path.is_dir())
 }
 
 /// The ids of the requests the app sends, which their answers carry.
@@ -378,12 +410,41 @@ mod tests {
     use super::*;
 
     fn decode(line: &Value) -> Decoded {
-        Claude.decode(&line.to_string())
+        Claude::default().decode(&line.to_string())
+    }
+
+    #[test]
+    fn follows_the_agent_into_a_worktree_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let mut claude = Claude::default();
+        let call = |id: &str, name: &str| {
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": {}}]}})
+                .to_string()
+        };
+        let result = |id: &str, text: &str| {
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": text}]}})
+                .to_string()
+        };
+        claude.decode(&call("w1", "EnterWorktree"));
+        let entered = claude.decode(&result("w1", &format!("Created worktree at {} on branch fix.", folder.display())));
+        assert_eq!(entered.events[0], Event::WorkspaceChanged { folder: Some(folder.clone()) });
+        claude.decode(&call("w2", "ExitWorktree"));
+        let left = claude.decode(&result("w2", "Back in the original directory"));
+        assert_eq!(left.events[0], Event::WorkspaceChanged { folder: None });
+        // Other tools' results don't move the workspace.
+        claude.decode(&call("b1", "Bash"));
+        let other = claude.decode(&result("b1", &folder.display().to_string()));
+        assert!(matches!(other.events.as_slice(), [Event::ToolResult { .. }]));
     }
 
     #[test]
     fn resumes_with_the_model_and_effort() {
-        let args = Claude.args(&StartOptions { resume: Some("abc".into()), model: Some("opus".into()), effort: None });
+        let args = Claude::default().args(&StartOptions {
+            resume: Some("abc".into()),
+            model: Some("opus".into()),
+            effort: None,
+        });
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
         assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]));
@@ -468,14 +529,14 @@ mod tests {
 
     #[test]
     fn sends_plain_text_or_blocks_with_attachments() {
-        let plain: Value = serde_json::from_str(&Claude.user_message("hi", &[])[0]).unwrap();
+        let plain: Value = serde_json::from_str(&Claude::default().user_message("hi", &[])[0]).unwrap();
         assert_eq!(plain["message"]["content"], json!("hi"));
 
         let attachments = [
             Attachment::Path("/tmp/notes.md".into()),
             Attachment::Image(super::super::Image { media_type: "image/png", data: vec![1, 2, 3] }),
         ];
-        let line: Value = serde_json::from_str(&Claude.user_message("Look", &attachments)[0]).unwrap();
+        let line: Value = serde_json::from_str(&Claude::default().user_message("Look", &attachments)[0]).unwrap();
         assert_eq!(
             line["message"]["content"],
             json!([
@@ -485,7 +546,7 @@ mod tests {
         );
 
         let image_only = [Attachment::Image(super::super::Image { media_type: "image/png", data: vec![1] })];
-        let line: Value = serde_json::from_str(&Claude.user_message("", &image_only)[0]).unwrap();
+        let line: Value = serde_json::from_str(&Claude::default().user_message("", &image_only)[0]).unwrap();
         assert_eq!(line["message"]["content"].as_array().unwrap().len(), 1);
     }
 
@@ -552,10 +613,10 @@ mod tests {
         assert_eq!(request.tool_call_id.as_deref(), Some("toolu_1"));
         assert_eq!(request.summary, "ls");
 
-        let allow: Value = serde_json::from_str(&Claude.answer(request, true)[0]).unwrap();
+        let allow: Value = serde_json::from_str(&Claude::default().answer(request, true)[0]).unwrap();
         assert_eq!(allow["response"]["request_id"], "req-1");
         assert_eq!(allow["response"]["response"], json!({"behavior": "allow", "updatedInput": {"command": "ls"}}));
-        let deny: Value = serde_json::from_str(&Claude.answer(request, false)[0]).unwrap();
+        let deny: Value = serde_json::from_str(&Claude::default().answer(request, false)[0]).unwrap();
         assert_eq!(deny["response"]["response"]["behavior"], "deny");
     }
 
