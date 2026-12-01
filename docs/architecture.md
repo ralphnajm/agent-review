@@ -3,6 +3,24 @@
 Agent Hub is a Cargo workspace with a native GPUI app and eight GPUI-free libraries.
 The app runs the user's installed agent CLIs: Claude Code and Codex.
 
+## Local first
+
+The app is stateful and local first (the owner's standing principle, 2026-12-01):
+
+- **The local store is the source of truth.** The UI reads only local data and never waits on the
+  network or on an agent CLI to show something it has seen before.
+- **App state persists and restores fully**: open projects, the thread open in each, the rail and
+  its panels with their sizes, selected files, scroll positions, unsent drafts, filters and the
+  window. Quitting and reopening comes back to the same place.
+- **Integrations sync in the background** (GitHub, Linear, Sentry and later others): one sync
+  engine with a connector per service, pulling incrementally (cursors, ETags, updated-since),
+  aware of rate limits and backing off on errors; webhooks or events later.
+- **Writes go local first**, then out through an outbox: queued, retried and idempotent. Remote
+  wins for remote-owned fields, and the user is shown when that overrides a local change.
+- **It works fully offline.** Each integration shows a small sync status: synced, syncing,
+  offline, error or needs sign-in.
+- Profiles and avatars follow the same pattern.
+
 ## Workspace crates
 
 The dependencies column lists direct dependencies within this workspace.
