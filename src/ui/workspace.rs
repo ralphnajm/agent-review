@@ -601,9 +601,6 @@ impl WorkspaceView {
     ) -> Option<Entity<ChatView>> {
         let runner = self.runners.get(id)?.clone();
         let chat = cx.new(|cx| ChatView::new(runner, window, cx));
-        let subscription =
-            cx.subscribe_in(&chat, window, |this, _, _: &NewThread, window, cx| this.new_thread_here(window, cx));
-        self.subscriptions.entry(id.to_owned()).or_default().push(subscription);
         self.chats.insert(id.to_owned(), chat.clone());
         Some(chat)
     }
@@ -855,11 +852,13 @@ impl Render for WorkspaceView {
                 chat.update(cx, |chat, cx| chat.render_header(task, cx))
             }),
         };
-        let leading = title_bar::leading(self.navigation_width(window), cx).child(if self.sidebar_visible() {
-            title_bar::brand(cx).into_any_element()
-        } else {
-            crate::ui::assets::app_mark().size(IconSize::Lg.px()).into_any_element()
-        });
+        let leading = title_bar::leading(self.navigation_width(window), cx)
+            .when(!self.sidebar_visible(), |bar| bar.justify_center().px_0())
+            .child(if self.sidebar_visible() {
+                title_bar::brand(cx).into_any_element()
+            } else {
+                crate::ui::assets::app_mark().size(IconSize::Md.px()).into_any_element()
+            });
         let title_bar = TitleBar::new().child(leading).children(header);
 
         let main = match (settings, chat) {

@@ -16,12 +16,8 @@ use gpui_component::{ActiveTheme as _, InteractiveElementExt as _, h_flex, toolt
 use crate::config;
 use crate::ui::assets::app_mark;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, TITLE_BAR_CONTROL_SIZE, TITLE_BAR_HEIGHT, Text};
 
-/// The bar's height.
-pub const HEIGHT: Pixels = px(40.);
-/// The width of a window control, so it's easy to hit.
-const CONTROL_WIDTH: Pixels = px(44.);
 /// Room for macOS's traffic lights.
 #[cfg(target_os = "macos")]
 const TRAFFIC_LIGHTS: Pixels = px(80.);
@@ -62,7 +58,7 @@ impl RenderOnce for TitleBar {
         h_flex()
             .id("title-bar")
             .flex_none()
-            .h(HEIGHT)
+            .h(TITLE_BAR_HEIGHT)
             .w_full()
             .rounded_tl(radii.top_left)
             .rounded_tr(radii.top_right)
@@ -137,23 +133,25 @@ impl Control {
 fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
     let can = window.window_controls();
     let full_screen = window.is_fullscreen();
-    let radii = window_corner_radii(window, cx);
     h_flex()
         .h_full()
         .flex_none()
-        .when(can.minimize, |this| this.child(control(Control::Minimize, IconName::Minus, "Minimize", px(0.), cx)))
+        .gap_1()
+        .pr_1()
+        .child(div().h(IconSize::Md.px()).border_l_1().border_color(cx.theme().sidebar_border))
+        .when(can.minimize, |this| this.child(control(Control::Minimize, IconName::Minus, "Minimize", cx)))
         .when(can.fullscreen, |this| {
             let (glyph, tip) = if full_screen {
                 (IconName::Minimize, "Exit full screen")
             } else {
                 (IconName::Maximize, "Full screen")
             };
-            this.child(control(Control::FullScreen, glyph, tip, px(0.), cx))
+            this.child(control(Control::FullScreen, glyph, tip, cx))
         })
-        .child(control(Control::Close, IconName::X, "Close", radii.top_right, cx))
+        .child(control(Control::Close, IconName::X, "Close", cx))
 }
 
-fn control(which: Control, glyph: IconName, tip: &'static str, corner: Pixels, cx: &App) -> impl IntoElement {
+fn control(which: Control, glyph: IconName, tip: &'static str, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let (hovered, hovered_text, pressed) = if which == Control::Close {
         (theme.danger, theme.danger_foreground, theme.danger_active)
@@ -165,11 +163,12 @@ fn control(which: Control, glyph: IconName, tip: &'static str, corner: Pixels, c
         .flex()
         .items_center()
         .justify_center()
-        .w(CONTROL_WIDTH)
-        .h_full()
-        .rounded_tr(corner)
+        .size(TITLE_BAR_CONTROL_SIZE)
+        .rounded_md()
+        .tab_index(0)
         .text_color(theme.muted_foreground)
         .hover(|style| style.bg(hovered).text_color(hovered_text))
+        .focus_visible(|style| style.bg(hovered).text_color(hovered_text))
         .active(|style| style.bg(pressed).text_color(hovered_text))
         // Windows handles its own minimize and close areas; full screen is the app's.
         .when(cfg!(target_os = "windows"), |this| match which {
@@ -203,7 +202,7 @@ pub fn brand(cx: &App) -> impl IntoElement {
         .text(Text::Sm, cx)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.foreground)
-        .child(app_mark().size(IconSize::Lg.px()).text_color(theme.foreground))
+        .child(app_mark().size(IconSize::Md.px()).text_color(theme.foreground))
         .child(config::APP_NAME)
 }
 

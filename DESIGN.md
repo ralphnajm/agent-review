@@ -113,7 +113,7 @@ never for large fills.
   screen's mark. Size icons with `.size(IconSize::….px())`; buttons no smaller than `.small()`,
   never `.xsmall()`.
 - The app's mark (`assets/icons/app/mark.svg`, `ui::assets::app_mark`) is an A of three connected nodes, one
-  color, the text color in the app. It heads the sidebar at 20px beside the app's name, and is the app icon.
+  color, the text color in the app. It sits at 16px beside the app's name in the title bar and is the app icon.
 - Agents show their own logo (`assets/icons/agents/`) in their brand's color (`ui::assets::agent_icon`), or the
   text color when the brand is monochrome. The only colors outside the theme.
 - Every icon-only button has a tooltip naming its action.
@@ -145,7 +145,7 @@ never for large fills.
 - Direct manipulation over dialogs: drop and paste files where they're used, remove with one
   click. Undo instead of confirming; confirm only what can't be undone.
 - A disabled control says why on hover, unless the reason is in plain sight.
-- State lives in one place: the title bar's right side (agent, model, what's running).
+- The thread list shows state at a glance. In a chat, a bar above the composer shows when the thread is done, and the composer holds the model picker.
 
 ## Copy
 
@@ -166,7 +166,7 @@ never for large fills.
 
 ## Components
 
-- **Title bar** (Surface, 36px): project on the left; state and actions on the right. It is
+- **Title bar** (Surface, 40px): thread and workspace on the left; panel toggle and window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is
   the only bar.
 - **Message box** (Raised, radius 10): attachments as chips, the text, then a row with
   **+** on the left and a round accent **Send** on the right. The project's folder and branch

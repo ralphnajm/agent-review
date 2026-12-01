@@ -11,6 +11,8 @@ pub const SIDEBAR_MIN_WIDTH: i32 = 248;
 pub const SIDEBAR_MAX_WIDTH: i32 = 560;
 pub const SIDEBAR_MAIN_MIN_WIDTH: Pixels = px(300.);
 pub const SIDEBAR_RESIZE_GRIP: Pixels = px(6.);
+pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
+pub const TITLE_BAR_CONTROL_SIZE: Pixels = px(32.);
 
 /// No text is smaller than this.
 pub const MIN_TEXT: f32 = 12.;

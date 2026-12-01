@@ -245,6 +245,20 @@ impl ChatView {
             .children(self.render_plan(cx))
             .children(self.render_waiting(cx))
             .children(self.render_mention(cx))
+            .when(self.thread(cx).is_done(), |composer| {
+                composer.child(
+                    h_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.muted)
+                        .text(Text::Sm, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(icon(IconName::Archive, IconSize::Sm))
+                        .child("Done. Send a message to reopen."),
+                )
+            })
             .child(
                 v_flex()
                     .id("composer")

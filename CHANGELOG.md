@@ -121,6 +121,7 @@ same on Linux, macOS and Windows.
   `~/.config/agent-hub/themes/` and pick one with `"theme"` in `settings.json`; edits to a theme show right away.
 
 ### Changed
+- The title bar is quieter: the thread's title and workspace on the left, the file panel toggle and window controls on the right, all aligned. The model shows only in the message box's model picker, and a done thread says how to reopen it above the message box. Start a new thread from a project's + in the sidebar or with Ctrl+N.
 - Agent Review is now called Agent Hub: the command is `agent-hub`, the app id `io.github.ralphnajm.AgentHub`, and
   the package `agent-hub`, which replaces `agent-review` when installed. The first start moves your settings, threads
   and logs from the `agent-review` folders to the `agent-hub` ones. `AGENT_REVIEW_LOG` and `AGENT_REVIEW_TRACE` still

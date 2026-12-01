@@ -34,7 +34,6 @@ use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::runner::{ItemsChanged, ThreadRunner};
-use crate::ui::NewThread;
 use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::sizes::{SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
@@ -58,8 +57,6 @@ struct Pending {
     attachment: Attachment,
     preview: Option<ImageSource>,
 }
-
-impl gpui::EventEmitter<NewThread> for ChatView {}
 
 /// One thread on screen: its [`ThreadRunner`]'s conversation, and the
 /// message box.
