@@ -4,6 +4,7 @@
 
 mod composer;
 mod export;
+mod fold;
 mod header;
 mod history;
 mod items;
@@ -25,7 +26,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, ImageSource, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, ease_out_quint, px,
+    ParentElement as _, Render, StyleRefinement, Styled as _, Subscription, Task, Window, div, ease_out_quint, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -87,6 +88,8 @@ pub struct ChatView {
     /// The items the user opened or closed, against how they start (see
     /// [`ChatView::is_open`]), such as a tool call's card.
     toggled: std::collections::HashSet<usize>,
+    /// The runs of reads and searches the user opened, by their first item.
+    unfolded: std::collections::HashSet<usize>,
     /// The tool calls whose whole output the user asked to see.
     full_output: std::collections::HashSet<usize>,
     /// What was just copied, such as a message, to show it did; and the task
@@ -184,6 +187,7 @@ impl ChatView {
             mention_dismissed: None,
             history_at: None,
             toggled: std::collections::HashSet::new(),
+            unfolded: std::collections::HashSet::new(),
             full_output: std::collections::HashSet::new(),
             copied: None,
             picks: std::collections::HashMap::new(),
@@ -329,7 +333,10 @@ impl ChatView {
     /// Shows the items from `first` on, which were added or changed.
     fn changed(&mut self, first: usize, cx: &mut Context<Self>) {
         // The items, then what the agent is doing.
-        let count = self.transcript(cx).items.len() + 1;
+        let items = &self.transcript(cx).items;
+        let count = items.len() + 1;
+        // A call that joins a run of reads changes how the run's first row looks.
+        let first = fold::run_at(items, first).map_or(first, |run| run.start.min(first));
         self.scroller.update(cx, |scroller, cx| {
             let known = scroller.item_count();
             if known < count {
@@ -374,7 +381,9 @@ impl Render for ChatView {
                         Some(item) => render_item(&item, index, &cwd, cx, &view),
                         None => render_activity(transcript.activity(), cx),
                     }
-                });
+                })
+                // Items keep the space after them themselves, so a folded one takes none.
+                .with_row_style(StyleRefinement::default().pb(px(0.)));
                 v_flex().child(div().flex_1().min_h_0().child(scroller))
             } else {
                 v_flex().justify_end().items_center().pb_6().child(self.render_welcome(cx))

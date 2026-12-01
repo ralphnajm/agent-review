@@ -1,5 +1,6 @@
 //! The conversation's items: messages, notices, errors, and what the agent is doing.
 
+use super::fold;
 use super::links::{self, link_markdown, linked_text, parse_url};
 use super::marks::{render_compacted, render_thinking};
 use super::tool::render_tool;
@@ -163,7 +164,8 @@ pub(super) fn render_item(
 ) -> gpui::AnyElement {
     let theme = cx.theme();
     // The conversation reads at the size of the message box.
-    let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().py_1p5().text(Text::Base, cx);
+    // The space after each item is its own, so a folded one takes none.
+    let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().pt_1p5().pb(px(38.)).text(Text::Base, cx);
     match item {
         Item::User { text, attachments, images, .. } => row
             .child(
@@ -253,7 +255,26 @@ pub(super) fn render_item(
             ))))
             .into_any_element()
         }
-        Item::Tool(tool) => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
+        Item::Tool(tool) => {
+            // A run of finished reads and searches shows as one row until opened.
+            let chat = view.read(cx);
+            let items = &chat.transcript(cx).items;
+            match fold::run_at(items, index) {
+                Some(run) if run.start == index => {
+                    let open = chat.unfolded.contains(&run.start);
+                    let header = fold::render_header(run, items, open, view, cx);
+                    row.child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(header)
+                            .when(open, |this| this.child(render_tool(tool, index, cwd, cx, view))),
+                    )
+                    .into_any_element()
+                }
+                Some(run) if !chat.unfolded.contains(&run.start) => div().into_any_element(),
+                _ => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
+            }
+        }
         Item::Thinking { text, seconds } => {
             row.child(render_thinking(text, *seconds, index, cx, view)).into_any_element()
         }
