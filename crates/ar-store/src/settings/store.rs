@@ -7,6 +7,7 @@
 //! store's listeners hear of it, and the file is written once changes stop
 //! for a moment ([`DEBOUNCE`]), atomically, through [`durable`].
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -52,6 +53,11 @@ pub enum SetError {
         id: String,
         reason: String,
     },
+    /// The keys are another shortcut's, `with`.
+    Conflict {
+        id: String,
+        with: String,
+    },
 }
 
 impl std::fmt::Display for SetError {
@@ -60,6 +66,7 @@ impl std::fmt::Display for SetError {
             Self::Unknown(id) => write!(f, "No setting {id}"),
             Self::NotStored(id) => write!(f, "{id} can't be set"),
             Self::Invalid { id, reason } => write!(f, "{id}: {reason}"),
+            Self::Conflict { id, with } => write!(f, "{id}: the keys are {with}'s"),
         }
     }
 }
@@ -80,13 +87,16 @@ pub struct Store {
     next_listener: AtomicU64,
     /// Where changes are written; nowhere for a store kept in memory.
     saver: Option<Saver>,
+    path: Option<PathBuf>,
 }
 
 impl Store {
     /// The settings in the file at `path`, written back there `debounce` after they change.
     pub fn open(path: PathBuf, debounce: Duration) -> Self {
         let settings = Settings::read(&path).or_default();
-        Self::new(settings, Some(Saver::start(path, debounce)))
+        let mut store = Self::new(settings, Some(Saver::start(path.clone(), debounce)));
+        store.path = Some(path);
+        store
     }
 
     /// `settings`, kept only in memory.
@@ -101,6 +111,7 @@ impl Store {
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(0),
             saver,
+            path: None,
         }
     }
 
@@ -134,7 +145,36 @@ impl Store {
     pub fn set(&self, id: &str, value: Value) -> Result<bool, SetError> {
         let def = schema::def(id).ok_or_else(|| SetError::Unknown(id.to_owned()))?;
         let value = check(def, value)?;
+        if let (Some(shortcut), Some(keys)) = (id.strip_prefix("shortcuts."), value.as_str()) {
+            let changed = self.read(|settings| settings.shortcuts.clone());
+            if let Some(with) = schema::shortcut_with(&changed, shortcut, keys) {
+                return Err(SetError::Conflict { id: id.to_owned(), with: format!("shortcuts.{with}") });
+            }
+        }
         self.put(def, Some(value))
+    }
+
+    /// Gives the shortcut `id` the keys `keys`, which another shortcut has,
+    /// and that one the keys `id` had, so no two share them.
+    pub fn swap_shortcut(&self, id: &str, keys: &str) -> Result<(), SetError> {
+        let def = schema::def(id).ok_or_else(|| SetError::Unknown(id.to_owned()))?;
+        let shortcut = id.strip_prefix("shortcuts.").ok_or_else(|| SetError::NotStored(id.to_owned()))?;
+        let keys = check(def, Value::from(keys))?;
+        let changed = self.read(|settings| settings.shortcuts.clone());
+        let Some(other) = schema::shortcut_with(&changed, shortcut, keys.as_str().unwrap_or_default()) else {
+            return self.set(id, keys).map(drop);
+        };
+        let other_id = format!("shortcuts.{other}");
+        let other_def = schema::def(&other_id).filter(|other| other.stored());
+        let Some(other_def) = other_def else { return Err(SetError::Conflict { id: id.to_owned(), with: other_id }) };
+        let mine = schema::effective_shortcuts(&changed)
+            .into_iter()
+            .find(|(each, _, _)| *each == shortcut)
+            .and_then(|(_, _, keys)| keys);
+        // The other's first, so neither is refused for the keys the other still has.
+        self.put(other_def, mine.map(Value::from))?;
+        self.put(def, Some(keys))?;
+        Ok(())
     }
 
     /// Puts the setting `id` back to its default. Returns whether it changed.
@@ -167,30 +207,67 @@ impl Store {
             state.settings = settings;
             state.json.clone()
         };
-        self.changed(&Change::Setting(def.id.clone()), json);
+        self.changed(&Change::Setting(def.id.clone()), json, vec![def.pointer()]);
         Ok(true)
     }
 
-    /// Changes the settings with `change`.
+    /// Changes the settings with `change`, saving them soon after.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) {
-        let json = {
+        let (json, dirty) = {
             let mut state = self.state();
             let mut settings = state.settings.clone();
             change(&mut settings);
             if settings == state.settings {
                 return;
             }
-            state.json = to_json(&settings);
+            let json = to_json(&settings);
+            let dirty = changed_fields(&state.json, &json);
+            state.json = json;
             state.settings = settings;
-            state.json.clone()
+            (state.json.clone(), dirty)
         };
-        self.changed(&Change::State, json);
+        self.changed(&Change::State, json, dirty);
     }
 
-    fn changed(&self, change: &Change, json: Value) {
-        if let Some(saver) = &self.saver {
-            saver.save(json);
+    /// Changes the settings with `change` and writes them now, starting
+    /// from the file as it is: another instance of the app may have changed
+    /// it (its projects, its window) since this one read it.
+    pub fn update_file(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+        let Some(path) = self.path.clone() else {
+            self.update(change);
+            return Ok(());
+        };
+        // This instance's own changes waiting to be written go first.
+        self.flush()?;
+        let changed = {
+            let mut state = self.state();
+            let mut settings = match Settings::read(&path) {
+                durable::Loaded::Read(settings) => settings,
+                durable::Loaded::Missing | durable::Loaded::SetAside(_) => state.settings.clone(),
+            };
+            change(&mut settings);
+            let json = to_json(&settings);
+            let bytes = serde_json::to_vec_pretty(&json).map_err(std::io::Error::other)?;
+            durable::write_atomic(&path, &bytes)?;
+            let changed = settings != state.settings;
+            state.json = json;
+            state.settings = settings;
+            changed
+        };
+        if changed {
+            self.notify(&Change::State);
         }
+        Ok(())
+    }
+
+    fn changed(&self, change: &Change, json: Value, dirty: Vec<String>) {
+        if let Some(saver) = &self.saver {
+            saver.save(json, dirty);
+        }
+        self.notify(change);
+    }
+
+    fn notify(&self, change: &Change) {
         // Copied out, so a listener may use the store.
         let listeners: Vec<Listener> = self.listeners().iter().map(|(_, listener)| listener.clone()).collect();
         for listener in listeners {
@@ -214,10 +291,8 @@ impl Store {
     }
 
     /// Writes changes not written yet, and waits until they are.
-    pub fn flush(&self) {
-        if let Some(saver) = &self.saver {
-            saver.flush();
-        }
+    pub fn flush(&self) -> std::io::Result<()> {
+        self.saver.as_ref().map_or(Ok(()), Saver::flush)
     }
 }
 
@@ -251,6 +326,10 @@ fn check(def: &Def, value: Value) -> Result<Value, SetError> {
         Kind::Text { .. } if value.is_string() => Ok(value),
         Kind::Text { .. } => invalid("expected text"),
         Kind::Shortcut { rebindable: true } => match value.as_str().map(str::trim) {
+            // Typing a letter or pressing Enter mustn't run a shortcut; the defaults are the app's choice.
+            Some(keys) if !schema::pickable_keys(keys) && def.default != keys => {
+                invalid("needs Ctrl, Alt or another modifier, unless it's a function key")
+            }
             Some(keys) if !keys.is_empty() => Ok(Value::String(keys.to_owned())),
             _ => invalid("expected keys"),
         },
@@ -288,10 +367,36 @@ fn remove(json: &mut Value, pointer: &str) {
     }
 }
 
+/// The top-level fields that differ between `before` and `after`, as pointers.
+fn changed_fields(before: &Value, after: &Value) -> Vec<String> {
+    let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else { return vec![String::new()] };
+    let keys = before.keys().chain(after.keys()).collect::<BTreeSet<_>>();
+    keys.into_iter().filter(|key| before.get(*key) != after.get(*key)).map(|key| format!("/{key}")).collect()
+}
+
+/// Writes the parts of `snapshot` at `dirty` into the settings file at
+/// `path`, keeping what another instance of the app wrote to the rest.
+fn write_merged(path: &std::path::Path, snapshot: &Value, dirty: &BTreeSet<String>) -> std::io::Result<()> {
+    let mut json = match Settings::read(path) {
+        durable::Loaded::Read(settings) if !dirty.contains("") => to_json(&settings),
+        _ => snapshot.clone(),
+    };
+    for pointer in dirty.iter().filter(|pointer| !pointer.is_empty()) {
+        match snapshot.pointer(pointer) {
+            Some(value) => place(&mut json, pointer, value.clone()),
+            None => remove(&mut json, pointer),
+        }
+    }
+    json["version"] = SETTINGS_VERSION.into();
+    let bytes = serde_json::to_vec_pretty(&json).map_err(std::io::Error::other)?;
+    durable::write_atomic(path, &bytes)
+}
+
 enum Message {
-    Save(Value),
+    /// The settings now, and where they changed.
+    Save(Value, Vec<String>),
     /// Write now, then answer.
-    Flush(mpsc::Sender<()>),
+    Flush(mpsc::Sender<std::io::Result<()>>),
 }
 
 /// Writes the settings on a thread of its own, once they stop changing.
@@ -303,21 +408,22 @@ impl Saver {
     fn start(path: PathBuf, debounce: Duration) -> Self {
         let (sender, receiver) = mpsc::channel::<Message>();
         let spawned = std::thread::Builder::new().name("settings".into()).spawn(move || {
-            let write = |json: Value| {
-                let written = serde_json::to_vec_pretty(&json)
-                    .map_err(std::io::Error::other)
-                    .and_then(|bytes| durable::write_atomic(&path, &bytes));
-                if let Err(err) = written {
+            let write = |(json, dirty): (Value, BTreeSet<String>)| {
+                let written = write_merged(&path, &json, &dirty);
+                if let Err(err) = &written {
                     tracing::error!("Could not save the settings: {err}");
                 }
+                written
             };
-            let mut pending: Option<Value> = None;
+            let mut pending: Option<(Value, BTreeSet<String>)> = None;
             loop {
                 let message = if pending.is_some() {
                     match receiver.recv_timeout(debounce) {
                         Ok(message) => message,
                         Err(RecvTimeoutError::Timeout) => {
-                            write(pending.take().unwrap_or_default());
+                            if let Some(pending) = pending.take() {
+                                let _ = write(pending);
+                            }
                             continue;
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -329,17 +435,19 @@ impl Saver {
                     }
                 };
                 match message {
-                    Message::Save(json) => pending = Some(json),
+                    Message::Save(json, dirty) => {
+                        let mut all = pending.take().map_or_else(BTreeSet::new, |(_, dirty)| dirty);
+                        all.extend(dirty);
+                        pending = Some((json, all));
+                    }
                     Message::Flush(done) => {
-                        if let Some(json) = pending.take() {
-                            write(json);
-                        }
-                        let _ = done.send(());
+                        let written = pending.take().map_or(Ok(()), write);
+                        let _ = done.send(written);
                     }
                 }
             }
-            if let Some(json) = pending {
-                write(json);
+            if let Some(pending) = pending {
+                let _ = write(pending);
             }
         });
         if let Err(err) = spawned {
@@ -348,15 +456,16 @@ impl Saver {
         Self { sender }
     }
 
-    fn save(&self, json: Value) {
-        let _ = self.sender.send(Message::Save(json));
+    fn save(&self, json: Value, dirty: Vec<String>) {
+        let _ = self.sender.send(Message::Save(json, dirty));
     }
 
-    fn flush(&self) {
+    fn flush(&self) -> std::io::Result<()> {
         let (done, wait) = mpsc::channel();
         if self.sender.send(Message::Flush(done)).is_ok() {
-            let _ = wait.recv();
+            return wait.recv().unwrap_or(Ok(()));
         }
+        Ok(())
     }
 }
 
@@ -480,7 +589,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         assert!(path.exists(), "written after the pause");
         store.update(|settings| settings.setup_done = true);
-        store.flush();
+        store.flush().unwrap();
 
         let again = Store::open(path.clone(), Duration::from_millis(50));
         assert_eq!(again.get("appearance.text_scale"), 130);
@@ -492,6 +601,74 @@ mod tests {
     }
 
     #[test]
+    fn two_instances_keep_each_others_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let (one, two) = (
+            Store::open(path.clone(), Duration::from_millis(10)),
+            Store::open(path.clone(), Duration::from_millis(10)),
+        );
+        one.update_file(|settings| settings.projects.push("/one".into())).unwrap();
+        two.update_file(|settings| settings.projects.push("/two".into())).unwrap();
+        assert_eq!(two.read(|settings| settings.projects.clone()), [PathBuf::from("/one"), PathBuf::from("/two")]);
+        // A setting changed in one, written later, keeps what the other wrote.
+        one.set("appearance.theme", "light".into()).unwrap();
+        two.update_file(|settings| settings.main_window = Some(super::super::WindowGeometry::default())).unwrap();
+        one.flush().unwrap();
+
+        let again = Store::open(path.clone(), Duration::from_millis(10));
+        let settings = again.settings();
+        assert_eq!(settings.projects, [PathBuf::from("/one"), PathBuf::from("/two")]);
+        assert_eq!(settings.appearance.theme, ThemeMode::Light);
+        assert!(settings.main_window.is_some());
+    }
+
+    #[test]
+    fn update_file_reports_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the settings' folder should be.
+        let blocker = dir.path().join("config");
+        std::fs::write(&blocker, "").unwrap();
+        let store = Store::open(blocker.join("settings.json"), Duration::from_millis(10));
+        assert!(store.update_file(|settings| settings.setup_done = true).is_err());
+    }
+
+    #[test]
+    fn shortcuts_refuse_taken_keys_and_bare_keys() {
+        let store = Store::in_memory(Settings::default());
+        let taken = store.set("shortcuts.focus_composer", schema::secondary("n").into());
+        assert_eq!(
+            taken,
+            Err(SetError::Conflict { id: "shortcuts.focus_composer".into(), with: "shortcuts.new_thread".into() })
+        );
+        for bare in ["a", "enter", "backspace", "shift-x"] {
+            assert!(matches!(store.set("shortcuts.new_thread", bare.into()), Err(SetError::Invalid { .. })), "{bare}");
+        }
+        assert_eq!(store.set("shortcuts.new_thread", "f6".into()), Ok(true));
+        // The default stays allowed, though it has no modifier.
+        assert!(store.set("shortcuts.stop_turn", "escape".into()).is_ok());
+        // The fixed thread shortcuts can't be taken.
+        assert!(matches!(
+            store.swap_shortcut("shortcuts.new_thread", &schema::secondary("3")),
+            Err(SetError::Conflict { .. })
+        ));
+    }
+
+    #[test]
+    fn swapping_gives_each_the_others_keys() {
+        let store = Store::in_memory(Settings::default());
+        store.swap_shortcut("shortcuts.focus_composer", &schema::secondary("n")).unwrap();
+        assert_eq!(store.get("shortcuts.focus_composer"), Value::from(schema::secondary("n")));
+        assert_eq!(store.get("shortcuts.new_thread"), Value::from(schema::secondary("l")));
+        let effective = schema::effective_shortcuts(&store.settings().shortcuts);
+        let mut keys: Vec<_> = effective.iter().filter_map(|(_, _, keys)| keys.clone()).collect();
+        let count = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), count, "no two share keys");
+    }
+
+    #[test]
     fn an_old_file_opens_migrated() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -499,7 +676,7 @@ mod tests {
         let store = Store::open(path.clone(), Duration::from_millis(10));
         assert_eq!(store.read(|settings| settings.projects.clone()), [PathBuf::from("/p")]);
         store.set("appearance.animations", false.into()).unwrap();
-        store.flush();
+        store.flush().unwrap();
         let json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(json["version"], 2);
         assert!(json.get("sidebar_width").is_none());

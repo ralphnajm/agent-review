@@ -86,13 +86,13 @@ fn shortcut_action(id: &str) -> Option<Box<dyn Action>> {
     })
 }
 
-/// The app's shortcuts as the user has them: what each does, and its keys.
-pub fn shortcuts(cx: &App) -> Vec<(&'static str, String)> {
+/// The app's shortcuts as the user has them: id, what each does, and its
+/// keys (none when another took them). No two share keys.
+pub fn shortcuts(cx: &App) -> Vec<(&'static str, &'static str, Option<String>)> {
     let changed = settings::store().read(|settings| settings.shortcuts.clone());
-    schema::shortcuts()
-        .into_iter()
-        .map(|(id, label, keys)| (label, changed.get(id).filter(|keys| keys_read(keys, cx)).cloned().unwrap_or(keys)))
-        .collect()
+    // Keys the platform can't read are left out, so their shortcuts keep their defaults.
+    let readable = changed.into_iter().filter(|(_, keys)| keys_read(keys, cx)).collect();
+    schema::effective_shortcuts(&readable)
 }
 
 /// Whether the platform reads `keys`, one keystroke or several.
@@ -102,17 +102,12 @@ pub fn keys_read(keys: &str, cx: &App) -> bool {
 
 /// The app's key bindings, with the keys the user chose.
 fn key_bindings(cx: &App) -> Vec<KeyBinding> {
-    let changed = settings::store().read(|settings| settings.shortcuts.clone());
     let mut bindings = Vec::new();
-    for (id, _, default) in schema::shortcuts() {
-        let Some(action) = shortcut_action(id) else { continue };
-        let keys = changed.get(id).map_or(default.as_str(), String::as_str);
-        match KeyBinding::load(keys, action.boxed_clone(), None, false, None, cx) {
+    for (id, _, keys) in shortcuts(cx) {
+        let (Some(action), Some(keys)) = (shortcut_action(id), keys) else { continue };
+        match KeyBinding::load(&keys, action, None, false, None, cx) {
             Ok(binding) => bindings.push(binding),
-            Err(err) => {
-                tracing::warn!("Can't read the keys {keys} for {id}: {err}");
-                bindings.extend(KeyBinding::load(&default, action, None, false, None, cx).ok());
-            }
+            Err(err) => tracing::warn!("Can't read the keys {keys} for {id}: {err}"),
         }
     }
     #[cfg(target_os = "macos")]
@@ -166,7 +161,9 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         supervisor::record_in(record);
         cx.on_app_quit(|_| {
             supervisor::shutdown_all(std::time::Duration::from_secs(2));
-            settings::store().flush();
+            if let Err(err) = settings::store().flush() {
+                tracing::error!("Could not save the settings: {err}");
+            }
             async {}
         })
         .detach();

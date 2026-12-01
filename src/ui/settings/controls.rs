@@ -13,11 +13,11 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use serde_json::Value;
 
-use super::page::{Field, SettingsPage, size_label};
+use super::page::{Conflict, Field, SettingsPage, size_label};
 use super::{prefs, store};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::settings::schema::{Choice, Def, Kind, Source};
+use ar_store::settings::schema::{self, Choice, Def, Kind, Source};
 
 /// The width of single-line fields.
 const FIELD: f32 = 280.;
@@ -53,6 +53,7 @@ impl SettingsPage {
                 .tooltip("Back to the default")
                 .on_click(cx.listener(move |this, _, window, cx| this.reset(def, window, cx)))
         });
+        let note = self.render_note(def, cx);
         let row = if wide {
             v_flex().gap_2().child(h_flex().gap_3().child(text).children(reset)).child(control).into_any_element()
         } else {
@@ -71,7 +72,67 @@ impl SettingsPage {
             .border_color(if highlighted { theme.primary.opacity(0.6) } else { gpui::transparent_black() })
             .when(highlighted, |this| this.bg(theme.primary.opacity(0.12)))
             .child(row)
+            .children(note)
             .into_any_element()
+    }
+
+    /// What a row says under its control, when there's something to say: a
+    /// shortcut's keys that another has, or the risk of full access.
+    fn render_note(&self, def: &'static Def, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        if let Some(conflict) = self.conflict.as_ref().filter(|conflict| conflict.def.id == def.id) {
+            let keys = conflict.keys.clone();
+            return Some(
+                h_flex()
+                    .pt_2()
+                    .gap_2()
+                    .text(Text::Sm, cx)
+                    .child(keys_element(&keys, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(theme.warning)
+                            .child(SharedString::from(format!("is {}'s", conflict.with.label))),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("swap-{}", def.id)))
+                            .label("Swap")
+                            .small()
+                            .outline()
+                            .tooltip(SharedString::from(format!("{} gets these keys' old ones", conflict.with.label)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.swap(cx))),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("keep-{}", def.id)))
+                            .label("Cancel")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.conflict = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let full_access = def.id.ends_with(".permission_mode") && store().get(&def.id) == "full_access";
+        full_access.then(|| {
+            h_flex()
+                .pt_2()
+                .gap_1p5()
+                .text(Text::Xs, cx)
+                .text_color(theme.warning)
+                .child(icon(IconName::TriangleAlert, IconSize::Sm))
+                .child("Every session runs without asking, bots and resumed threads included")
+                .into_any_element()
+        })
+    }
+
+    /// Gives the conflicting keys to their new shortcut, and its old keys to the other.
+    fn swap(&mut self, cx: &mut Context<Self>) {
+        let Some(conflict) = self.conflict.take() else { return };
+        self.error = store().swap_shortcut(&conflict.def.id, &conflict.keys).err().map(|err| err.to_string());
+        cx.notify();
     }
 
     fn render_control(&self, def: &'static Def, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -147,9 +208,10 @@ impl SettingsPage {
                     )
                     .into_any_element()
             }
-            Kind::Shortcut { rebindable } => self.render_shortcut(def, *rebindable, &value, cx),
+            Kind::Shortcut { rebindable } => self.render_shortcut(def, *rebindable, cx),
             Kind::Action { button } => {
                 let id_text = def.id.clone();
+                let confirming = def.id == "storage.caches" && self.confirm_clear;
                 let detail = Self::folder(&def.id).map(|folder| {
                     let size = self.sizes.get(def.id.as_str()).map(|bytes| size_label(*bytes));
                     let path = folder.display().to_string();
@@ -171,13 +233,30 @@ impl SettingsPage {
                                 .child(SharedString::from(detail)),
                         )
                     })
-                    .child(
-                        Button::new(id("action"))
-                            .label(*button)
-                            .small()
-                            .outline()
-                            .on_click(cx.listener(move |this, _, _, cx| this.act(&id_text, cx))),
-                    )
+                    .when(confirming, |this| {
+                        this.child(div().text_color(theme.warning).child("Clear them?")).child(
+                            Button::new(id("cancel")).label("Cancel").small().ghost().on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.confirm_clear = false;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .child({
+                        let button = Button::new(id("action")).label(*button).small();
+                        let button = if confirming { button.danger() } else { button.outline() };
+                        button.on_click(cx.listener(move |this, _, _, cx| {
+                            // Clearing asks to be sure first.
+                            if id_text == "storage.caches" && !this.confirm_clear {
+                                this.confirm_clear = true;
+                                cx.notify();
+                                return;
+                            }
+                            this.confirm_clear = false;
+                            this.act(&id_text, cx);
+                        }))
+                    })
                     .into_any_element()
             }
             Kind::Info => div()
@@ -265,16 +344,16 @@ impl SettingsPage {
     }
 
     /// The shortcut's keys: click, then press the new ones.
-    fn render_shortcut(
-        &self,
-        def: &'static Def,
-        rebindable: bool,
-        value: &Value,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let keys = value.as_str().unwrap_or_default().to_owned();
+    fn render_shortcut(&self, def: &'static Def, rebindable: bool, cx: &mut Context<Self>) -> AnyElement {
+        // The keys the app binds: none when another shortcut took them.
+        let shortcut = def.id.strip_prefix("shortcuts.").unwrap_or_default();
+        let keys =
+            crate::ui::shortcuts(cx).into_iter().find(|(id, _, _)| *id == shortcut).and_then(|(_, _, keys)| keys);
         let recording = self.recording.as_ref().is_some_and(|(id, _)| *id == def.id);
-        let kbd = keys_element(&keys, cx);
+        let kbd = match &keys {
+            Some(keys) => keys_element(keys, cx),
+            None => div().text_color(cx.theme().muted_foreground).child("None").into_any_element(),
+        };
         if !rebindable {
             return kbd;
         }
@@ -310,14 +389,31 @@ impl SettingsPage {
 
     fn recorded(&mut self, def: &'static Def, keystroke: &Keystroke, cx: &mut Context<Self>) {
         self.recording = None;
+        self.conflict = None;
         let plain = !keystroke.modifiers.modified();
-        if !(plain && keystroke.key == "escape") {
-            let keys = keystroke.unparse(cx.platform_info().os);
-            if crate::ui::keys_read(&keys, cx) {
-                self.set(def, Value::from(keys), cx);
-            } else {
-                self.error = Some(format!("{keys} can't be a shortcut"));
+        if plain && keystroke.key == "escape" {
+            cx.notify();
+            return;
+        }
+        let keys = keystroke.unparse(cx.platform_info().os);
+        let shortcut = def.id.strip_prefix("shortcuts.").unwrap_or_default();
+        let changed = store().read(|settings| settings.shortcuts.clone());
+        let label = Kbd::format(keystroke);
+        if !crate::ui::keys_read(&keys, cx) {
+            self.error = Some(format!("{label} can't be a shortcut"));
+        } else if !schema::pickable_keys(&keys) {
+            self.error = Some(format!("{label} would run as you type: add Ctrl, Alt or another modifier"));
+        } else if let Some(with) = schema::shortcut_with(&changed, shortcut, &keys) {
+            let with = schema::def(&format!("shortcuts.{with}"));
+            match with {
+                Some(with) if with.stored() => self.conflict = Some(Conflict { def, keys, with }),
+                with => {
+                    let name = with.map_or("another shortcut", |with| with.label.as_str());
+                    self.error = Some(format!("{label} is {name}'s, which can't change"));
+                }
             }
+        } else {
+            self.set(def, Value::from(keys), cx);
         }
         cx.notify();
     }

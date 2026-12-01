@@ -70,8 +70,10 @@ impl Clock {
 
 impl RenderOnce for Orb {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let animate = !self.paused && !cx.reduce_motion();
-        let frame = if cx.reduce_motion() {
+        // The system's reduced motion, or the Animations setting off, keeps orbs still.
+        let still = cx.reduce_motion() || !crate::ui::settings::prefs(cx).animations;
+        let animate = !self.paused && !still;
+        let frame = if still {
             ar_orbs::still(self.state, self.size)
         } else {
             let clock = window.use_keyed_state(self.id, cx, |_, _| Clock { elapsed: 0., running_since: None });

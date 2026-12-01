@@ -53,6 +53,13 @@ impl Field {
     }
 }
 
+/// Keys pressed for `def` that the shortcut `with` has.
+pub(super) struct Conflict {
+    pub def: &'static Def,
+    pub keys: String,
+    pub with: &'static Def,
+}
+
 pub struct SettingsPage {
     pub(super) tab: Tab,
     search: Entity<InputState>,
@@ -64,6 +71,10 @@ pub struct SettingsPage {
     pub(super) fields: HashMap<&'static str, Field>,
     /// The shortcut waiting for its new keys, and what listens for them.
     pub(super) recording: Option<(&'static str, Subscription)>,
+    /// Keys just pressed for a shortcut that another one has, waiting for Swap or Cancel.
+    pub(super) conflict: Option<Conflict>,
+    /// Whether Clear asks to be sure, for the caches.
+    pub(super) confirm_clear: bool,
     /// The setting the search jumped to.
     pub(super) highlight: Option<&'static str>,
     scroll: ScrollHandle,
@@ -153,6 +164,8 @@ impl SettingsPage {
             catalog,
             fields,
             recording: None,
+            conflict: None,
+            confirm_clear: false,
             highlight: None,
             scroll: ScrollHandle::new(),
             sizes: HashMap::new(),

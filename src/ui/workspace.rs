@@ -806,13 +806,18 @@ fn show_shortcuts(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, _, cx| {
         let theme = cx.theme();
         dialog.title("Shortcuts").width(px(420.)).overlay_closable(true).child(
-            v_flex().gap_1().text(Text::Sm, cx).children(crate::ui::shortcuts(cx).into_iter().map(|(what, keys)| {
-                h_flex()
-                    .py_1()
-                    .justify_between()
-                    .child(div().text_color(theme.foreground).child(what))
-                    .child(app_settings::keys_element(&keys, cx))
-            })),
+            v_flex().gap_1().text(Text::Sm, cx).children(crate::ui::shortcuts(cx).into_iter().filter_map(
+                |(_, what, keys)| {
+                    let keys = keys?;
+                    Some(
+                        h_flex()
+                            .py_1()
+                            .justify_between()
+                            .child(div().text_color(theme.foreground).child(what))
+                            .child(app_settings::keys_element(&keys, cx)),
+                    )
+                },
+            )),
         )
     });
 }

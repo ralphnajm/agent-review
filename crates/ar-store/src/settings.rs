@@ -201,10 +201,29 @@ pub const MIGRATIONS: [Migration; 2] = [
                 fields.remove(dead);
             }
         }
+        // A named light theme stays: the app now picks the theme by mode, dark unless set.
+        let named = value.get("theme").and_then(serde_json::Value::as_str).map(str::to_owned);
+        if let Some(name) = named
+            && theme_is_light(&name, &themes_dir())
+        {
+            value["appearance"] = serde_json::json!({ "theme": "light" });
+        }
         value["version"] = 2.into();
         value
     },
 ];
+
+/// Whether the theme `name` is a light one: as its file in `dir` says, or
+/// else as its name does ("… Light").
+fn theme_is_light(name: &str, dir: &Path) -> bool {
+    let from_files = std::fs::read_dir(dir).into_iter().flatten().flatten().find_map(|entry| {
+        let set: serde_json::Value = read_json(&entry.path())?;
+        let themes = set.get("themes")?.as_array()?;
+        let theme = themes.iter().find(|theme| theme.get("name").and_then(serde_json::Value::as_str) == Some(name))?;
+        Some(theme.get("mode").and_then(serde_json::Value::as_str) == Some("light"))
+    });
+    from_files.unwrap_or_else(|| name.to_lowercase().split_whitespace().any(|word| word == "light"))
+}
 
 impl Settings {
     /// The settings as they are now: the app's settings store's.
@@ -217,10 +236,11 @@ impl Settings {
         durable::read_versioned(path, &MIGRATIONS)
     }
 
-    /// Changes the settings with `change`, saving them soon after, in the background.
+    /// Changes the settings with `change` and saves them now. It starts from
+    /// the file as it is, so two instances of the app don't undo each other's
+    /// projects or window.
     pub fn update(change: impl FnOnce(&mut Self)) -> std::io::Result<()> {
-        store::global().update(change);
-        Ok(())
+        store::global().update_file(change)
     }
 
     /// What new threads with `kind` start with.
@@ -606,6 +626,30 @@ mod tests {
         assert_eq!(settings.appearance, Appearance::default());
         let saved = serde_json::to_value(&settings).unwrap();
         assert!(saved.get("sidebar_width").is_none() && saved.get("side_by_side").is_none());
+    }
+
+    #[test]
+    fn a_named_light_theme_keeps_light() {
+        let dir = tempfile::tempdir().unwrap();
+        let themes = dir.path().join("themes");
+        write(
+            &themes.join("mine.json"),
+            r#"{"themes": [{"name": "Paper", "mode": "light"}, {"name": "Ink", "mode": "dark"}]}"#,
+        );
+        assert!(theme_is_light("Paper", &themes));
+        assert!(!theme_is_light("Ink", &themes));
+        assert!(theme_is_light("Solarized Light", &themes), "by its name");
+        assert!(!theme_is_light("Agent Hub Dark", &themes));
+
+        // The migration itself, with a name that says light.
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"version": 1, "theme": "Default Light"}"#).unwrap();
+        let durable::Loaded::Read(settings) = Settings::read(&file) else { panic!("unread") };
+        assert_eq!(settings.appearance.theme, ThemeMode::Light);
+        assert_eq!(settings.theme.as_deref(), Some("Default Light"));
+        std::fs::write(&file, r#"{"version": 1, "theme": "Agent Hub Dark"}"#).unwrap();
+        let durable::Loaded::Read(settings) = Settings::read(&file) else { panic!("unread") };
+        assert_eq!(settings.appearance.theme, ThemeMode::Dark);
     }
 
     #[test]

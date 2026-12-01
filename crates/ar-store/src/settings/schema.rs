@@ -214,6 +214,97 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
     ]
 }
 
+/// The keystrokes `keys` stands for, each with its modifiers in one order,
+/// so the same keys written two ways compare equal. "First to ninth thread"
+/// stands for its nine.
+pub fn keystrokes(id: &str, keys: &str) -> Vec<String> {
+    if id == "fixed.open_thread" {
+        return (1..=9).map(|number| normalized(&secondary(&number.to_string()))).collect();
+    }
+    vec![normalized(keys)]
+}
+
+/// `keys` with each keystroke's modifiers sorted and lowercased.
+fn normalized(keys: &str) -> String {
+    keys.split_whitespace()
+        .map(|stroke| {
+            let (modifiers, key) = split_stroke(stroke);
+            let mut modifiers: Vec<String> = modifiers.iter().map(|modifier| modifier.to_lowercase()).collect();
+            modifiers.sort();
+            modifiers.push(key.to_lowercase());
+            modifiers.join("-")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A keystroke's modifiers and its key; the key may itself be `-`.
+fn split_stroke(stroke: &str) -> (Vec<&str>, &str) {
+    let (rest, key) = match stroke.strip_suffix("--") {
+        Some(rest) => (rest, "-"),
+        None => stroke.rsplit_once('-').map_or(("", stroke), |(rest, key)| (rest, key)),
+    };
+    (rest.split('-').filter(|modifier| !modifier.is_empty()).collect(), key)
+}
+
+/// Whether `keys` may be a shortcut the user picks: its first keystroke
+/// needs a modifier (Ctrl, Alt, ⌘…), so typing never runs it, unless it's a
+/// function key.
+pub fn pickable_keys(keys: &str) -> bool {
+    let Some(first) = keys.split_whitespace().next() else { return false };
+    let (modifiers, key) = split_stroke(first);
+    let function_key =
+        key.len() > 1 && key.to_lowercase().starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit());
+    function_key || modifiers.iter().any(|modifier| !modifier.eq_ignore_ascii_case("shift"))
+}
+
+/// Each shortcut's keys as the app binds them, with the keys the user chose
+/// (`changed`, by id) in place of the defaults. No two shortcuts share a
+/// keystroke: a changed shortcut that takes another's keys wins them, and a
+/// later one that clashes with an earlier one keeps its default, or none.
+pub fn effective_shortcuts(
+    changed: &std::collections::BTreeMap<String, String>,
+) -> Vec<(&'static str, &'static str, Option<String>)> {
+    let all = shortcuts();
+    let mut taken: Vec<String> = Vec::new();
+    let mut keys: Vec<Option<String>> = vec![None; all.len()];
+    let take = |id: &str, chosen: &str, taken: &mut Vec<String>| {
+        let strokes = keystrokes(id, chosen);
+        if strokes.iter().any(|stroke| taken.contains(stroke)) {
+            return false;
+        }
+        taken.extend(strokes);
+        true
+    };
+    // The user's choices first, then the defaults around them.
+    for (index, (id, _, _)) in all.iter().enumerate() {
+        if let Some(chosen) = changed.get(*id).filter(|_| !id.starts_with("fixed."))
+            && take(id, chosen, &mut taken)
+        {
+            keys[index] = Some(chosen.clone());
+        }
+    }
+    for (index, (id, _, default)) in all.iter().enumerate() {
+        if keys[index].is_none() && take(id, default, &mut taken) {
+            keys[index] = Some(default.clone());
+        }
+    }
+    all.into_iter().zip(keys).map(|((id, label, _), keys)| (id, label, keys)).collect()
+}
+
+/// The shortcut other than `id` that has any keystroke of `keys` now.
+pub fn shortcut_with(
+    changed: &std::collections::BTreeMap<String, String>,
+    id: &str,
+    keys: &str,
+) -> Option<&'static str> {
+    let wanted = keystrokes(id, keys);
+    effective_shortcuts(changed).into_iter().find_map(|(other, _, other_keys)| {
+        let other_keys = other_keys?;
+        (other != id && keystrokes(other, &other_keys).iter().any(|stroke| wanted.contains(stroke))).then_some(other)
+    })
+}
+
 /// Every setting, in the order the page shows them.
 pub fn defs() -> &'static [Def] {
     static DEFS: LazyLock<Vec<Def>> = LazyLock::new(build);
@@ -276,7 +367,7 @@ fn build() -> Vec<Def> {
         )
         .describe("Room around rows and messages"),
         Def::new("appearance.animations", Appearance, "Animations", Kind::Toggle)
-            .describe("The beam around the message box while an agent works"),
+            .describe("The beam around the message box and the orbs while an agent works"),
     ];
     for kind in AgentKind::ALL {
         let name = kind.name();
@@ -362,6 +453,49 @@ mod tests {
         assert_eq!(def("appearance.theme").unwrap().default, "dark");
         assert_eq!(def("agent_defaults.claude.model").unwrap().default, Value::Null);
         assert_eq!(def("shortcuts.new_thread").unwrap().default, Value::String(secondary("n")));
+    }
+
+    #[test]
+    fn shortcuts_never_share_keys() {
+        let mut changed = std::collections::BTreeMap::new();
+        let all = effective_shortcuts(&changed);
+        let mut seen = std::collections::HashSet::new();
+        for (id, _, keys) in &all {
+            for stroke in keystrokes(id, keys.as_deref().unwrap()) {
+                assert!(seen.insert(stroke.clone()), "{stroke} twice");
+            }
+        }
+        // A changed shortcut that takes another's keys wins them; the other has none.
+        changed.insert("focus_composer".to_owned(), secondary("n"));
+        let all = effective_shortcuts(&changed);
+        let keys = |id: &str| all.iter().find(|(shortcut, _, _)| *shortcut == id).unwrap().2.clone();
+        assert_eq!(keys("focus_composer"), Some(secondary("n")));
+        assert_eq!(keys("new_thread"), None);
+        // Modifiers in another order are the same keys.
+        assert_eq!(
+            shortcut_with(&std::collections::BTreeMap::new(), "focus_composer", "shift-ctrl-tab"),
+            Some("previous_thread")
+        );
+        assert_eq!(
+            shortcut_with(&std::collections::BTreeMap::new(), "new_thread", &secondary("5")),
+            Some("fixed.open_thread")
+        );
+        assert_eq!(
+            shortcut_with(&std::collections::BTreeMap::new(), "new_thread", &secondary("n")),
+            None,
+            "its own keys"
+        );
+        assert_eq!(shortcut_with(&std::collections::BTreeMap::new(), "new_thread", "ctrl-alt-q"), None);
+    }
+
+    #[test]
+    fn a_shortcut_needs_a_modifier_unless_a_function_key() {
+        for ok in ["ctrl-n", "alt-enter", "cmd-shift-p", "f5", "f12", "ctrl--", "ctrl-k ctrl-s"] {
+            assert!(pickable_keys(ok), "{ok}");
+        }
+        for refused in ["a", "enter", "backspace", "shift-a", "escape", "f", "-", ""] {
+            assert!(!pickable_keys(refused), "{refused}");
+        }
     }
 
     #[test]

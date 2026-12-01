@@ -76,14 +76,31 @@ fn install(theme: &Rc<ThemeConfig>, scale: f32, cx: &mut App) {
         current.apply_config(theme);
         current.mode = theme.mode;
         // gpui-component sizes its widgets' text and icons from the base size.
-        current.font_size = current.font_size.max(gpui::px(sizes::MIN_BASE)) * scale.max(1.);
+        current.font_size = gpui::px(base_size(theme.font_size, scale));
     });
     cx.refresh_windows();
+}
+
+/// The base text size for a theme whose own is `theme_size` (the default
+/// when it has none), at the Text size setting's `scale`. It starts from the
+/// theme's size each time, so applying again never scales twice.
+fn base_size(theme_size: Option<f32>, scale: f32) -> f32 {
+    theme_size.unwrap_or(sizes::MIN_BASE).max(sizes::MIN_BASE) * scale.max(1.)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_size_scales_the_themes_base_once() {
+        assert!((base_size(Some(16.), 1.2) - 19.2).abs() < 1e-4);
+        // Applying again starts from the theme's size, not the scaled one.
+        assert!((base_size(Some(16.), 1.2) - base_size(Some(16.), 1.2)).abs() < 1e-6);
+        // A theme without a size, or a smaller one, uses the default base.
+        assert!((base_size(None, 1.5) - 24.).abs() < 1e-4);
+        assert!((base_size(Some(10.), 1.) - sizes::MIN_BASE).abs() < 1e-6);
+    }
 
     #[test]
     fn built_in_themes_parse_and_include_the_default() {
