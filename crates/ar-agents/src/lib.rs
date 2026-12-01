@@ -226,6 +226,8 @@ pub enum ToolKind {
     Run,
     /// Hands work to another agent.
     Delegate,
+    /// Follows a skill's instructions.
+    Skill,
     #[default]
     Other,
 }

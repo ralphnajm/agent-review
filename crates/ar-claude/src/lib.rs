@@ -839,6 +839,7 @@ fn kind(name: &str) -> ToolKind {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ToolKind::Edit,
         "Bash" | "BashOutput" | "KillShell" => ToolKind::Run,
         "Task" | "Agent" => ToolKind::Delegate,
+        "Skill" => ToolKind::Skill,
         _ => ToolKind::Other,
     }
 }

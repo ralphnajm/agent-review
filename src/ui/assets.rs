@@ -22,8 +22,10 @@ gpui_kit_assets::icon_assets!(
     ExtraIcons,
     [
         Archive,
+        Brain,
         Circle,
         CircleDot,
+        FoldVertical,
         FolderPlus,
         FolderTree,
         GitBranch,

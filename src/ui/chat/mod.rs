@@ -6,6 +6,7 @@ mod composer;
 mod header;
 mod items;
 mod links;
+mod marks;
 mod mention;
 mod picker;
 mod tool;
@@ -122,6 +123,9 @@ pub struct ChatView {
     mention: Option<mention::Mention>,
     /// Where the `@` is of a reference whose picker the user closed.
     mention_dismissed: Option<usize>,
+    /// The items the user opened or closed, against how they start (see
+    /// [`ChatView::is_open`]), such as a tool call's card.
+    toggled: std::collections::HashSet<usize>,
     folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
     events_task: Option<Task<()>>,
@@ -205,6 +209,7 @@ impl ChatView {
             input,
             mention: None,
             mention_dismissed: None,
+            toggled: std::collections::HashSet::new(),
             folder_observer,
             scroller,
             events_task: None,
@@ -649,5 +654,27 @@ impl Render for ChatView {
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(body))
                 .children(panel),
         )
+    }
+}
+
+impl ChatView {
+    /// Whether the item at `index` is open: as it starts (`opens`), unless
+    /// the user toggled it.
+    pub(super) fn is_open(&self, index: usize, opens: bool) -> bool {
+        opens != self.toggled.contains(&index)
+    }
+
+    /// Opens or closes the item at `index`.
+    pub(super) fn toggle(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.toggled.remove(&index) {
+            self.toggled.insert(index);
+        }
+        self.remeasure(index, cx);
+    }
+
+    /// Redraws the item at `index`, whose height changed but not its content.
+    fn remeasure(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(index..index + 1, cx));
+        cx.notify();
     }
 }

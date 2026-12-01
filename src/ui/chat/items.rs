@@ -1,6 +1,7 @@
 //! The conversation's items: messages, notices, errors, and what the agent is doing.
 
 use super::links::{self, link_markdown, linked_text, parse_url};
+use super::marks::{render_compacted, render_thinking};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use std::path::Path;
@@ -89,6 +90,12 @@ pub(super) fn render_item(
             row.child(markdown).into_any_element()
         }
         Item::Tool(tool) => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
+        Item::Thinking { text, seconds } => {
+            row.child(render_thinking(text, *seconds, index, cx, view)).into_any_element()
+        }
+        Item::Compacted { manual, tokens_before, tokens_after } => {
+            row.py_3().child(render_compacted(*manual, *tokens_before, *tokens_after, cx)).into_any_element()
+        }
         Item::Notice { text } => row
             .child(
                 h_flex()
@@ -151,6 +158,7 @@ pub fn activity_orb(activity: Activity) -> (OrbState, &'static str) {
         Activity::Tool(ToolKind::Edit) => (OrbState::Shaping, "Editing"),
         Activity::Tool(ToolKind::Run) => (OrbState::Working, "Running"),
         Activity::Tool(ToolKind::Delegate) => (OrbState::Weaving, "Delegating"),
+        Activity::Tool(ToolKind::Skill) => (OrbState::Solving, "Using a skill"),
         Activity::Tool(ToolKind::Other) => (OrbState::Working, "Working"),
     }
 }

@@ -562,6 +562,7 @@ mod tests {
                 label: String::new(),
                 server: None,
                 input: r#"{"command":"ls"}"#.into(),
+                subagent: None,
             })),
         ]
     }

@@ -28,6 +28,22 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hint: Option<String>,
     },
+    /// What the agent thought before it went on. Agents may keep the text to
+    /// themselves, so it can be empty.
+    Thinking {
+        text: String,
+        /// How long it thought, once it's done.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds: Option<u64>,
+    },
+    /// The conversation so far was summarized to free up context.
+    Compacted {
+        manual: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_before: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_after: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,9 +64,54 @@ pub struct Tool {
     /// before it was kept.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub input: String,
+    /// The subagent the call started, and what it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<SubagentRun>,
+}
+
+/// A subagent's work, under the tool call that started it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentRun {
+    /// Which subagent, when the agent says.
+    pub kind: Option<String>,
+    pub description: String,
+    /// What it's doing now, as it last said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    /// Its own tool calls, in order.
+    #[serde(default)]
+    pub calls: Vec<Tool>,
+    #[serde(default)]
+    pub finished: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl Tool {
+    /// A call that has just started.
+    pub fn started(call: crate::ToolCall) -> Self {
+        Self {
+            id: call.id,
+            name: call.name,
+            kind: call.kind,
+            summary: call.summary,
+            status: ToolStatus::Running,
+            output: None,
+            label: call.label,
+            server: call.server,
+            input: call.input,
+            subagent: None,
+        }
+    }
+
+    /// Records the call's result.
+    fn finish(&mut self, output: String, is_error: bool) {
+        if self.status != ToolStatus::Denied {
+            self.status = if is_error { ToolStatus::Failed } else { ToolStatus::Done };
+        }
+        self.output = Some(output);
+    }
+
     /// The tool's name to show.
     pub fn label(&self) -> &str {
         if self.label.is_empty() { &self.name } else { &self.label }
@@ -104,6 +165,8 @@ pub struct Transcript {
     pub capabilities: Option<Capabilities>,
     /// Whether the agent began a block of text that has no item yet.
     text_started: bool,
+    /// When the thinking in progress began.
+    thinking_since: Option<std::time::Instant>,
 }
 
 impl Transcript {
@@ -115,13 +178,20 @@ impl Transcript {
         transcript
     }
 
-    /// Marks the tool calls still running or waiting as interrupted.
+    /// Marks the tool calls still running or waiting as interrupted, a
+    /// subagent's too.
     fn interrupt(&mut self) {
-        for item in &mut self.items {
-            if let Item::Tool(tool) = item
-                && matches!(tool.status, ToolStatus::Running | ToolStatus::Asking(_))
-            {
+        fn stop(tool: &mut Tool) {
+            if matches!(tool.status, ToolStatus::Running | ToolStatus::Asking(_)) {
                 tool.status = ToolStatus::Interrupted;
+            }
+            if let Some(run) = &mut tool.subagent {
+                run.calls.iter_mut().for_each(stop);
+            }
+        }
+        for item in &mut self.items {
+            if let Item::Tool(tool) = item {
+                stop(tool);
             }
         }
     }
@@ -133,6 +203,70 @@ impl Transcript {
 
     /// Records `event`; returns the index of the first item it changed, if any.
     pub fn apply(&mut self, event: Event) -> Option<usize> {
+        // What the agent does after thinking ends the thinking.
+        let thought = match &event {
+            Event::TextStarted
+            | Event::TextDelta(_)
+            | Event::ToolCall(_)
+            | Event::PermissionRequest(_)
+            | Event::TurnFinished { .. }
+            | Event::Exited { .. }
+            | Event::ThinkingStarted => self.end_thinking(),
+            _ => None,
+        };
+        let changed = self.apply_event(event);
+        match (thought, changed) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Times the thinking in progress, if there is one; returns its index.
+    fn end_thinking(&mut self) -> Option<usize> {
+        let since = self.thinking_since.take()?;
+        let index = self.items.iter().rposition(|item| matches!(item, Item::Thinking { seconds: None, .. }))?;
+        if let Item::Thinking { seconds, .. } = &mut self.items[index] {
+            *seconds = Some(since.elapsed().as_secs());
+        }
+        Some(index)
+    }
+
+    /// Changes the subagent run of the call `id`; returns the call's index.
+    fn subagent(&mut self, id: &str, change: impl FnOnce(&mut SubagentRun)) -> Option<usize> {
+        let index = self.tool_index(Some(id), None)?;
+        let Item::Tool(tool) = &mut self.items[index] else { return None };
+        change(tool.subagent.get_or_insert_with(SubagentRun::default));
+        Some(index)
+    }
+
+    /// Records what a subagent did under the call `id` that started it.
+    fn subagent_event(&mut self, id: &str, event: Event) -> Option<usize> {
+        match event {
+            Event::ToolCall(call) => self.subagent(id, |run| run.calls.push(Tool::started(call))),
+            Event::ToolResult { id: call, output, is_error } => {
+                // A subagent's call the user was asked about also has a card of its own.
+                let asked = self.tool_index(Some(&call), None);
+                if let Some(asked) = asked
+                    && let Item::Tool(tool) = &mut self.items[asked]
+                {
+                    tool.finish(output.clone(), is_error);
+                }
+                let changed = self.subagent(id, |run| {
+                    if let Some(tool) = run.calls.iter_mut().rev().find(|tool| tool.id == call) {
+                        tool.finish(output, is_error);
+                    }
+                });
+                match (asked, changed) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Records `event`, after the thinking it ends.
+    fn apply_event(&mut self, event: Event) -> Option<usize> {
         match event {
             Event::Started { id, model, .. } => {
                 self.session_id = Some(id);
@@ -154,24 +288,11 @@ impl Transcript {
                     Some(self.push(Item::Agent { text }))
                 }
             }
-            Event::ToolCall(call) => Some(self.push(Item::Tool(Box::new(Tool {
-                id: call.id,
-                name: call.name,
-                kind: call.kind,
-                summary: call.summary,
-                status: ToolStatus::Running,
-                output: None,
-                label: call.label,
-                server: call.server,
-                input: call.input,
-            })))),
+            Event::ToolCall(call) => Some(self.push(Item::Tool(Box::new(Tool::started(call))))),
             Event::ToolResult { id, output, is_error } => {
                 let index = self.tool_index(Some(&id), None)?;
                 let Item::Tool(tool) = &mut self.items[index] else { return None };
-                if tool.status != ToolStatus::Denied {
-                    tool.status = if is_error { ToolStatus::Failed } else { ToolStatus::Done };
-                }
-                tool.output = Some(output);
+                tool.finish(output, is_error);
                 Some(index)
             }
             Event::PermissionRequest(request) => {
@@ -190,6 +311,7 @@ impl Transcript {
                     label: String::new(),
                     server: None,
                     input: request.input.clone(),
+                    subagent: None,
                     status: ToolStatus::Asking(request),
                 }))))
             }
@@ -215,15 +337,35 @@ impl Transcript {
                 self.capabilities = Some(capabilities);
                 None
             }
-            // The thinking, compactions and subagents show once the thread view has a place for them.
-            Event::WorkspaceChanged { .. }
-            | Event::ThinkingStarted
-            | Event::ThinkingDelta(_)
-            | Event::Compacted(_)
-            | Event::SubagentStarted { .. }
-            | Event::SubagentProgress { .. }
-            | Event::SubagentFinished { .. }
-            | Event::Subagent { .. } => None,
+            Event::WorkspaceChanged { .. } => None,
+            Event::ThinkingStarted => {
+                self.thinking_since = Some(std::time::Instant::now());
+                Some(self.push(Item::Thinking { text: String::new(), seconds: None }))
+            }
+            Event::ThinkingDelta(more) => match self.items.last_mut() {
+                Some(Item::Thinking { text, seconds: None }) => {
+                    text.push_str(&more);
+                    Some(self.items.len() - 1)
+                }
+                _ => None,
+            },
+            Event::Compacted(compaction) => Some(self.push(Item::Compacted {
+                manual: compaction.manual,
+                tokens_before: compaction.tokens_before,
+                tokens_after: compaction.tokens_after,
+            })),
+            Event::SubagentStarted { tool_call_id, subagent, description } => self.subagent(&tool_call_id, |run| {
+                run.kind = subagent;
+                run.description = description;
+            }),
+            Event::SubagentProgress { tool_call_id, description } => {
+                self.subagent(&tool_call_id, |run| run.progress = Some(description))
+            }
+            Event::SubagentFinished { tool_call_id, error } => self.subagent(&tool_call_id, |run| {
+                run.finished = true;
+                run.error = error;
+            }),
+            Event::Subagent { tool_call_id, event } => self.subagent_event(&tool_call_id, *event),
             Event::Plan(plan) => {
                 self.plan = plan;
                 None
@@ -265,7 +407,13 @@ impl Transcript {
         Some(match self.items.last() {
             Some(Item::User { .. }) | None => Activity::Starting,
             Some(Item::Agent { .. }) => Activity::Writing,
-            Some(Item::Tool(_) | Item::Error { .. } | Item::Notice { .. }) => Activity::Thinking,
+            Some(
+                Item::Tool(_)
+                | Item::Error { .. }
+                | Item::Notice { .. }
+                | Item::Thinking { .. }
+                | Item::Compacted { .. },
+            ) => Activity::Thinking,
         })
     }
 
@@ -423,6 +571,64 @@ mod tests {
             r#"{"type":"tool","id":"t","name":"Bash","kind":"run","summary":"ls","status":"done","output":"a"}"#;
         let Item::Tool(tool) = serde_json::from_str::<Item>(saved).unwrap() else { panic!() };
         assert_eq!((tool.label(), tool.input.as_str(), tool.server.as_deref()), ("Bash", "", None));
+    }
+
+    #[test]
+    fn thinking_is_timed_and_ends_with_what_comes_next() {
+        let mut chat = Transcript::default();
+        chat.push_user("hi".into(), Vec::new());
+        assert_eq!(chat.apply(Event::ThinkingStarted), Some(1));
+        assert_eq!(chat.apply(Event::ThinkingDelta("Let me see".into())), Some(1));
+        assert_eq!(chat.activity(), Some(Activity::Thinking));
+        assert_eq!(chat.apply(Event::TextStarted), Some(1));
+        chat.apply(Event::TextDelta("Hello".into()));
+        assert!(matches!(&chat.items[1], Item::Thinking { text, seconds: Some(_) } if text == "Let me see"));
+        assert!(matches!(&chat.items[2], Item::Agent { text } if text == "Hello"));
+        chat.apply(Event::Compacted(crate::Compaction { manual: true, tokens_before: Some(9), tokens_after: Some(2) }));
+        assert!(matches!(
+            chat.items[3],
+            Item::Compacted { manual: true, tokens_before: Some(9), tokens_after: Some(2) }
+        ));
+    }
+
+    #[test]
+    fn a_subagents_calls_go_under_the_call_that_started_it() {
+        let mut chat = Transcript::default();
+        chat.push_user("count".into(), Vec::new());
+        let call = |id: &str, name: &str| crate::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            label: name.into(),
+            server: None,
+            kind: ToolKind::Delegate,
+            summary: String::new(),
+            input: "{}".into(),
+        };
+        let under = |event: Event| Event::Subagent { tool_call_id: "task".into(), event: Box::new(event) };
+        chat.apply(Event::ToolCall(call("task", "Agent")));
+        chat.apply(Event::SubagentStarted {
+            tool_call_id: "task".into(),
+            subagent: Some("general-purpose".into()),
+            description: "Count lines".into(),
+        });
+        assert_eq!(chat.apply(under(Event::ToolCall(call("inner", "Bash")))), Some(1));
+        chat.apply(Event::SubagentProgress { tool_call_id: "task".into(), description: "Counting".into() });
+        assert_eq!(
+            chat.apply(under(Event::ToolResult { id: "inner".into(), output: "2".into(), is_error: false })),
+            Some(1)
+        );
+        chat.apply(Event::SubagentFinished { tool_call_id: "task".into(), error: None });
+        assert_eq!(chat.items.len(), 2, "the subagent's call isn't a card of its own");
+        let Item::Tool(task) = &chat.items[1] else { panic!() };
+        let run = task.subagent.as_ref().unwrap();
+        assert_eq!(
+            (run.kind.as_deref(), run.description.as_str(), run.progress.as_deref()),
+            (Some("general-purpose"), "Count lines", Some("Counting"))
+        );
+        assert_eq!((run.calls.len(), run.calls[0].status.clone(), run.finished), (1, ToolStatus::Done, true));
+        // Saved and read back as it was.
+        let saved = serde_json::to_string(&chat.items[1]).unwrap();
+        assert_eq!(serde_json::from_str::<Item>(&saved).unwrap(), chat.items[1]);
     }
 
     fn tool_call() -> Event {
