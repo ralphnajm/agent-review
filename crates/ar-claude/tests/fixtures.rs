@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ar_agents::{Capabilities, ContextKind, Event, McpStatus, Protocol as _, Source, ToolKind};
+use ar_agents::{Capabilities, ContextKind, Event, McpStatus, Prompt, PromptAnswer, Protocol as _, Source, ToolKind};
 use ar_claude::Claude;
 use ar_claude::wire::Message;
 
@@ -29,7 +29,7 @@ fn decode(name: &str) -> (Vec<Event>, Vec<String>) {
 
 #[test]
 fn every_recorded_line_is_a_message() {
-    for name in ["reply", "tool", "error", "thinking", "subagent", "compact", "mcp-edit"] {
+    for name in ["reply", "tool", "error", "thinking", "subagent", "compact", "mcp-edit", "question"] {
         for (number, line) in lines(name).iter().enumerate() {
             let parsed = serde_json::from_str::<Message>(line);
             assert!(parsed.is_ok(), "{name}.jsonl:{}: {}", number + 1, parsed.unwrap_err());
@@ -206,4 +206,32 @@ fn mcp_tools_and_edits_are_tool_calls() {
     let edit = calls.iter().find(|call| call.name == "Edit").expect("an Edit");
     let input: serde_json::Value = serde_json::from_str(&edit.input).unwrap();
     assert_eq!((input["old_string"].as_str(), input["new_string"].as_str()), (Some("world"), Some("there")));
+}
+
+#[test]
+fn a_question_is_asked_and_answered_the_way_claude_code_takes_it() {
+    let (events, _) = decode("question");
+    let request = events
+        .iter()
+        .find_map(|e| match e {
+            Event::PermissionRequest(request) if request.prompt.is_some() => Some(request),
+            _ => None,
+        })
+        .expect("an AskUserQuestion request");
+    let Some(Prompt::Questions { questions }) = &request.prompt else { panic!("{request:?}") };
+    let first = &questions[0];
+    assert!(first.options.len() >= 2, "{first:?}");
+    // The adapter answers as the recording did: the picked label in the tool's input, by question.
+    let label = first.options[0].label.clone();
+    let reply = Claude::default().answer_prompt(request, &PromptAnswer::Answers(vec![vec![label.clone()]]));
+    let reply: serde_json::Value = serde_json::from_str(&reply[0]).unwrap();
+    let answers = &reply["response"]["response"]["updatedInput"]["answers"];
+    assert_eq!(answers[first.question.as_str()], label.as_str());
+    // ...which Claude Code took: its tool result names the question and the answer.
+    let answered = format!("\"{}\"=\"{label}\"", first.question);
+    let result = events.iter().find_map(|e| match e {
+        Event::ToolResult { id, output, .. } if request.tool_call_id.as_deref() == Some(id.as_str()) => Some(output),
+        _ => None,
+    });
+    assert!(result.is_some_and(|output| output.contains(&answered)), "{result:?}");
 }

@@ -3,7 +3,7 @@
     record.py OUT.jsonl PROMPT [PROMPT...] [-- CLAUDE ARGS...]
 
 Each prompt is sent once the turn before it has ended; tool requests are
-allowed. After the last turn it asks for the context usage, then stops.
+allowed, and questions (AskUserQuestion) answered with each one's first option. After the last turn it asks for the context usage, then stops.
 """
 import json, subprocess, sys
 args = sys.argv[1:]
@@ -27,8 +27,12 @@ for line in p.stdout:
     try: msg = json.loads(line)
     except ValueError: continue
     if msg.get("type") == "control_request" and msg["request"].get("subtype") == "can_use_tool":
+        tool_input = dict(msg["request"].get("input", {}))
+        # Questions are answered with each one's first option, as Agent Hub answers them.
+        if msg["request"].get("tool_name") == "AskUserQuestion":
+            tool_input["answers"] = {q["question"]: q["options"][0]["label"] for q in tool_input.get("questions", [])}
         send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
-              "response": {"behavior": "allow", "updatedInput": msg["request"].get("input", {})}}})
+              "response": {"behavior": "allow", "updatedInput": tool_input}}})
     if msg.get("type") == "result":
         if pending:
             prompt(pending.pop(0))
