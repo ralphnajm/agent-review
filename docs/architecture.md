@@ -116,6 +116,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
 | `task_get`, `task_list` | Read tasks visible to the caller. |
 | `task_create`, `task_update`, `task_comment`, `task_complete`, `task_attach` | Create or change a task, comment, report an outcome for review, or link a thread, subject to task permissions. |
+| `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Agents and bots act only on tasks they created, and can't delete a task that tasks they didn't create wait for or are subtasks of. |
 | `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign`,
@@ -176,8 +177,8 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/reviewed/` | Reviewed marks: which versions of each project's files the operator reviewed (a log per project), with those versions kept as blobs | 1 |
 | `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 1 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
-| `~/.local/share/agent-hub/tasks/index.json` | Current tasks and ID counter | 1 |
-| `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 1 |
+| `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |
+| `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 2 |
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task and bot, the board's filters, scroll positions and the window's position. Written in the background once changes settle. | 1 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered last time (models, and each project's commands, skills and MCP servers), shown at start until it answers again | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |

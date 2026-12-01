@@ -22,6 +22,7 @@ gpui_kit_assets::icon_assets!(
     ExtraIcons,
     [
         Archive,
+        ArchiveRestore,
         Brain,
         Circle,
         CircleCheck,

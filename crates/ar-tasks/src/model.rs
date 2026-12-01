@@ -87,6 +87,9 @@ pub struct Task {
     /// Kept in the store and history, but absent from active task queries.
     #[serde(default)]
     pub deleted: bool,
+    /// Identifies tasks deleted together, even across a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) deletion_batch: Option<u64>,
 }
 
 impl Task {

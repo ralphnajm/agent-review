@@ -56,7 +56,7 @@ impl ToolRole {
     }
 }
 
-const AGENT_TOOLS: [&str; 9] = [
+const AGENT_TOOLS: [&str; 10] = [
     "task_get",
     "task_list",
     "task_create",
@@ -65,9 +65,10 @@ const AGENT_TOOLS: [&str; 9] = [
     "task_complete",
     "task_attach",
     "task_delete",
+    "task_restore",
     "request_review",
 ];
-const BOT_TOOLS: [&str; 16] = [
+const BOT_TOOLS: [&str; 17] = [
     "task_get",
     "task_list",
     "task_create",
@@ -76,6 +77,7 @@ const BOT_TOOLS: [&str; 16] = [
     "task_complete",
     "task_attach",
     "task_delete",
+    "task_restore",
     "task_assign",
     "task_start",
     "request_review",
@@ -96,6 +98,10 @@ pub enum Call {
     },
     Create(NewTask),
     Delete {
+        id: TaskId,
+        with_subtasks: bool,
+    },
+    Restore {
         id: TaskId,
         with_subtasks: bool,
     },
@@ -170,6 +176,10 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
     Ok(match tool {
         "task_get" => Call::Get(id),
         "task_delete" => Call::Delete {
+            id: id.context("id is missing")?,
+            with_subtasks: args.flag("with_subtasks").unwrap_or(false),
+        },
+        "task_restore" => Call::Restore {
             id: id.context("id is missing")?,
             with_subtasks: args.flag("with_subtasks").unwrap_or(false),
         },
@@ -654,12 +664,24 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     ];
     tools.push(json!({
         "name": "task_delete",
-        "description": "Removes a task you created from the task list and keeps its history. Use it when a task was filed by mistake, duplicates another task, or is no longer needed. Linked threads stay in place and keep running. Subtasks stay as separate tasks unless you explicitly include them and created them all.",
+        "description": "Removes a task you created from the task list and keeps its history. Use it when a task was filed by mistake, duplicates another task, or is no longer needed. Linked threads stay in place and keep running, and task_restore brings it back. Subtasks stay as separate tasks unless you explicitly include them and created them all. You can't delete a task while tasks you didn't create wait for it or are its subtasks; ask the operator instead. Tasks that waited for it never start by themselves.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "id": id("The task's id, such as t42."),
                 "with_subtasks": { "type": "boolean", "description": "Also deletes every descendant. Defaults to false." }
+            },
+            "required": ["id"],
+        },
+    }));
+    tools.push(json!({
+        "name": "task_restore",
+        "description": "Brings back a task you deleted, with its history and linked threads. Use it when a task was deleted by mistake. Its subtasks deleted with it come back too when you include them and created them all.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": id("The deleted task's id, such as t42."),
+                "with_subtasks": { "type": "boolean", "description": "Also restores the subtasks deleted together with it. Defaults to false." }
             },
             "required": ["id"],
         },
@@ -832,6 +854,11 @@ mod tests {
         assert_eq!(
             parse("task_delete", &json!({"id": "t4", "with_subtasks": true})).unwrap(),
             Call::Delete { id: TaskId(4), with_subtasks: true }
+        );
+        assert!(parse("task_restore", &json!({})).is_err());
+        assert_eq!(
+            parse("task_restore", &json!({"id": "t4", "with_subtasks": true})).unwrap(),
+            Call::Restore { id: TaskId(4), with_subtasks: true }
         );
 
         let call = parse(

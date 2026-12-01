@@ -313,7 +313,7 @@ mod tests {
         let mut store = TaskStore::open(dir.path().to_owned());
         assert!(store.tasks().is_empty());
         assert_eq!(store.history(id)[0].change, Change::Deleted);
-        store.apply(&Role::Operator, Op::Restore { id }, 12).unwrap();
+        store.apply(&Role::Operator, Op::Restore { id, with_subtasks: false }, 12).unwrap();
         assert_eq!(create(&mut store, "New task"), TaskId(2));
         drop(store);
 

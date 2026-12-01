@@ -240,6 +240,8 @@ tools of its role (`--role agent|bot` added to `server_command`).
 | `task_start` | start, optionally in a given thread or a new worktree; returns the thread | no (decision 3) | yes, within its worker limit |
 | `task_comment` | add a comment; delivered to the executor | yes | yes |
 | `task_complete` | outcome; defaults to the caller's task | its own task | its tasks |
+| `task_delete` | delete, optionally with its subtasks; kept with its history and thread links, and restorable | tasks it created, when no task it didn't create waits for them or is their subtask | the same |
+| `task_restore` | restore a deleted task, optionally with the subtasks deleted with it | tasks it created | the same |
 | `task_list` | filter by project, assignee, status, parent, creator, text | its project | its projects |
 | `task_get` | a task with subtasks, blockers, threads, history | its project | its projects |
 | `request_review` | title, summary, items, choices: creates a review task | yes | yes |

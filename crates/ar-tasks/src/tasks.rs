@@ -61,9 +61,10 @@ pub enum Op {
         id: TaskId,
         with_subtasks: bool,
     },
-    /// Restores one task. Removed links and dependencies stay removed.
+    /// Restores a task and optionally its subtasks from the same deletion.
     Restore {
         id: TaskId,
+        with_subtasks: bool,
     },
     Edit {
         id: TaskId,
@@ -130,7 +131,7 @@ impl Op {
         match self {
             Self::Create(_) => None,
             Self::Delete { id, .. }
-            | Self::Restore { id }
+            | Self::Restore { id, .. }
             | Self::Edit { id, .. }
             | Self::SetStatus { id, .. }
             | Self::Assign { id, .. }
@@ -231,6 +232,14 @@ impl Tasks {
         self.tasks.values()
     }
 
+    /// Deleted tasks, most recently deleted first (those deleted together in
+    /// id order). Ordinary queries omit them.
+    pub fn deleted(&self) -> Vec<&Task> {
+        let mut tasks: Vec<_> = self.records().filter(|task| task.deleted).collect();
+        tasks.sort_by_key(|task| (std::cmp::Reverse((task.deletion_batch, task.updated)), task.id));
+        tasks
+    }
+
     pub fn len(&self) -> usize {
         self.all().count()
     }
@@ -252,13 +261,30 @@ impl Tasks {
 
     /// The visible subtasks under `id`, at every depth.
     pub fn descendants(&self, id: TaskId) -> Vec<TaskId> {
+        self.descendants_where(id, |task| !task.deleted)
+    }
+
+    /// Descendants removed in the same delete operation as `id`.
+    pub fn deleted_subtasks(&self, id: TaskId) -> Vec<TaskId> {
+        let Some(batch) =
+            self.get_including_deleted(id).filter(|task| task.deleted).and_then(|task| task.deletion_batch)
+        else {
+            return Vec::new();
+        };
+        self.descendants_where(id, |task| task.deleted && task.deletion_batch == Some(batch))
+    }
+
+    fn descendants_where(&self, id: TaskId, matches: impl Fn(&Task) -> bool) -> Vec<TaskId> {
         let mut seen = BTreeSet::from([id]);
         let mut stack = vec![id];
         let mut descendants = Vec::new();
         while let Some(parent) = stack.pop() {
-            for child in self.children(parent).map(|child| child.id).filter(|child| seen.insert(*child)) {
-                descendants.push(child);
-                stack.push(child);
+            for child in self.records().filter(|task| task.parent == Some(parent) && matches(task)) {
+                if !seen.insert(child.id) {
+                    continue;
+                }
+                descendants.push(child.id);
+                stack.push(child.id);
             }
         }
         descendants
@@ -339,10 +365,7 @@ impl Run<'_> {
                 self.delete(id, with_subtasks);
                 Ok(())
             }
-            Op::Restore { id } => {
-                self.restore(id);
-                Ok(())
-            }
+            Op::Restore { id, with_subtasks } => self.restore(id, with_subtasks),
             Op::Edit { id, edit } => self.edit(id, edit),
             Op::SetStatus { id, status, comment } => self.set_status(id, status, comment),
             Op::Assign { id, assignee } => {
@@ -389,23 +412,25 @@ impl Run<'_> {
         }
     }
 
+    /// Hides `id` (and its subtasks) with its links kept, so a restore brings
+    /// it back whole. Tasks that waited for it lose it as a blocker and move
+    /// to to do once free, but nothing starts by itself.
     fn delete(&mut self, id: TaskId, with_subtasks: bool) {
         let mut deleted = BTreeSet::from([id]);
         if with_subtasks {
             deleted.extend(self.tasks.descendants(id));
         }
+        let batch = self.tasks.records().filter_map(|task| task.deletion_batch).max().unwrap_or_default() + 1;
         for id in &deleted {
             let task = self.task_mut(*id);
             task.deleted = true;
-            let threads = std::mem::take(&mut task.threads);
+            task.deletion_batch = Some(batch);
             self.record(*id, Change::Deleted);
-            for thread in threads.executing.into_iter().chain(threads.attached) {
-                self.record(*id, Change::Unlinked { thread });
-            }
         }
+        // Hidden tasks keep their links, for their own restore.
         let affected: Vec<_> = self
             .tasks
-            .records()
+            .all()
             .filter(|task| {
                 task.parent.is_some_and(|parent| deleted.contains(&parent))
                     || task.blocked_by.iter().any(|by| deleted.contains(by))
@@ -414,7 +439,7 @@ impl Run<'_> {
             .collect();
         for affected in affected {
             let task = self.task_mut(affected);
-            if !task.deleted && task.parent.is_some_and(|parent| deleted.contains(&parent)) {
+            if task.parent.is_some_and(|parent| deleted.contains(&parent)) {
                 let from = task.parent.take();
                 self.set(affected, Field::Parent, &from, &None::<TaskId>);
             }
@@ -431,19 +456,40 @@ impl Run<'_> {
             if reason.is_some() {
                 self.set(affected, Field::BlockedReason, &reason, &None::<String>);
             }
-            if self.tasks.get(affected).is_some() {
-                self.unblock_if_free(affected, by);
-            }
+            self.unblock_status_if_free(affected, by);
         }
     }
 
-    fn restore(&mut self, id: TaskId) {
+    fn restore(&mut self, id: TaskId, with_subtasks: bool) -> Result<(), Refused> {
+        let mut restored = vec![id];
+        if with_subtasks {
+            restored.extend(self.tasks.deleted_subtasks(id));
+        }
+        for id in &restored {
+            let task = &self.tasks.tasks[id];
+            if task.status.is_open()
+                && let Some(thread) = &task.threads.executing
+            {
+                self.check_free(*id, thread)?;
+            }
+        }
+        for id in &restored {
+            let task = self.task_mut(*id);
+            task.deleted = false;
+            task.deletion_batch = None;
+        }
+        for id in restored {
+            self.restore_task(id);
+        }
+        Ok(())
+    }
+
+    fn restore_task(&mut self, id: TaskId) {
         let parent = self.tasks.tasks[&id].parent;
         if parent.is_some_and(|parent| self.tasks.get(parent).is_none()) {
             self.task_mut(id).parent = None;
             self.set(id, Field::Parent, &parent, &None::<TaskId>);
         }
-        self.task_mut(id).deleted = false;
         self.record(id, Change::Restored);
         // A blocker may have been deleted while this task was hidden.
         if self.tasks.open_blockers(id).is_empty() {
@@ -490,6 +536,7 @@ impl Run<'_> {
             created: self.now,
             updated: self.now,
             deleted: false,
+            deletion_batch: None,
         };
         self.tasks.tasks.insert(id, task);
         self.applied.created = Some(id);
@@ -815,14 +862,19 @@ impl Run<'_> {
     /// Unblocks `id`, blocked only by its blockers, once none is open; it
     /// starts by itself when it should.
     fn unblock_if_free(&mut self, id: TaskId, by: TaskId) {
-        let task = self.task_mut(id);
-        if task.status != Status::Blocked || task.blocked_reason.is_some() || !self.tasks.open_blockers(id).is_empty() {
-            return;
-        }
-        self.move_to(id, Status::ToDo, Some(Cause::Unblocked { by }));
-        if self.task_mut(id).start_when_unblocked {
+        if self.unblock_status_if_free(id, by) && self.task_mut(id).start_when_unblocked {
             self.applied.ready.push(id);
         }
+    }
+
+    /// Moves `id` from blocked to to do once nothing holds it; whether it did.
+    fn unblock_status_if_free(&mut self, id: TaskId, by: TaskId) -> bool {
+        let task = self.task_mut(id);
+        if task.status != Status::Blocked || task.blocked_reason.is_some() || !self.tasks.open_blockers(id).is_empty() {
+            return false;
+        }
+        self.move_to(id, Status::ToDo, Some(Cause::Unblocked { by }));
+        true
     }
 
     /// Whether `from` waits for `to`, directly or through other tasks.

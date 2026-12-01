@@ -11,8 +11,11 @@
 //!   answer reviews.
 //! - Only a task's reviewer (or the operator) moves reviewed work to done;
 //!   others complete it, which puts it in review.
-//! - Agents and bots can delete and restore only tasks they created.
+//! - Agents and bots can delete and restore only tasks they created, and
+//!   can't delete one that tasks they didn't create wait for or are
+//!   subtasks of.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, TaskKind, ThreadRef};
@@ -54,28 +57,8 @@ impl Role {
 /// `op` as `role` may apply it (an agent's new task gets its project and
 /// parent filled in), or why it may not.
 pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
-    if let Op::Delete { id, .. } | Op::Restore { id } = op {
-        let task = if matches!(op, Op::Restore { .. }) {
-            tasks.get_including_deleted(id).filter(|task| task.deleted)
-        } else {
-            tasks.get(id)
-        }
-        .filter(|task| role.sees(task))
-        .ok_or(Refused::NotFound(id))?;
-        if matches!(role, Role::Agent { .. } | Role::Bot { .. }) {
-            let actor = role.actor();
-            if task.created_by != actor {
-                return Err(Refused::NotAllowed(format!("You did not create {id}")));
-            }
-            if matches!(op, Op::Delete { with_subtasks: true, .. })
-                && tasks
-                    .descendants(id)
-                    .into_iter()
-                    .any(|child| tasks.get(child).is_some_and(|task| task.created_by != actor || !role.sees(task)))
-            {
-                return Err(Refused::NotAllowed("You can only delete subtasks you created and can see".into()));
-            }
-        }
+    if let Op::Delete { id, with_subtasks } | Op::Restore { id, with_subtasks } = op {
+        admit_removal(tasks, role, id, with_subtasks, matches!(op, Op::Restore { .. }))?;
         return Ok(op);
     }
 
@@ -92,6 +75,53 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
         Role::Bot { id, projects } => admit_bot(tasks, id, projects, op),
         Role::Agent { thread } => admit_agent(tasks, thread, op),
     }
+}
+
+/// Whether `role` may delete (or restore) `id`, with its subtasks when
+/// `with_subtasks`. Agents and bots touch only what they created: every task
+/// removed, and every task that would lose it as a blocker or parent.
+fn admit_removal(tasks: &Tasks, role: &Role, id: TaskId, with_subtasks: bool, restore: bool) -> Result<(), Refused> {
+    let task = if restore { tasks.get_including_deleted(id).filter(|task| task.deleted) } else { tasks.get(id) }
+        .filter(|task| role.sees(task))
+        .ok_or(Refused::NotFound(id))?;
+    if matches!(role, Role::Operator | Role::App) {
+        return Ok(());
+    }
+    let actor = role.actor();
+    let verb = if restore { "restore" } else { "delete" };
+    if task.created_by != actor {
+        return Err(Refused::NotAllowed(format!("You can only {verb} tasks you created, and you did not create {id}")));
+    }
+    let subtasks = match (with_subtasks, restore) {
+        (false, _) => Vec::new(),
+        (true, false) => tasks.descendants(id),
+        (true, true) => tasks.deleted_subtasks(id),
+    };
+    let foreign = |other: &Task| other.created_by != actor || !role.sees(other);
+    if let Some(child) =
+        subtasks.iter().filter_map(|child| tasks.get_including_deleted(*child)).find(|child| foreign(child))
+    {
+        let named = if role.sees(child) { format!(", and you didn't create {}", child.id) } else { String::new() };
+        return Err(Refused::NotAllowed(format!("You can only {verb} subtasks you created and can see{named}")));
+    }
+    if restore {
+        return Ok(());
+    }
+    let removed: BTreeSet<TaskId> = subtasks.into_iter().chain([id]).collect();
+    for other in tasks.all().filter(|other| !removed.contains(&other.id) && foreign(other)) {
+        let relation = if let Some(parent) = other.parent.filter(|parent| removed.contains(parent)) {
+            Some(("is a subtask of", parent))
+        } else {
+            other.blocked_by.iter().find(|by| removed.contains(by)).map(|by| ("waits for", *by))
+        };
+        if let Some((how, of)) = relation {
+            return Err(Refused::NotAllowed(format!(
+                "You can't delete {id}: {other} {how} {of} and isn't a task you created. Ask the operator to delete it",
+                other = other.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Other tasks `op` names, which the role must be able to see too.

@@ -11,9 +11,11 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 
 use super::workspace::WorkspaceView;
 use crate::clock::now;
@@ -57,6 +59,8 @@ pub enum Scope {
     Waiting,
     All,
     Project(PathBuf),
+    /// Deleted tasks, to restore.
+    Deleted,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -347,6 +351,10 @@ impl WorkspaceView {
         let keys = match scene.as_str() {
             "menu" | "list-menu" => "shift-f10",
             "dialog" => "delete",
+            "deleted" => {
+                self.test_deleted_tasks(cx);
+                return;
+            }
             _ => return,
         };
         let project = self.workspace.active().map(Path::to_path_buf);
@@ -383,6 +391,31 @@ impl WorkspaceView {
             });
         })
         .detach();
+    }
+
+    /// The Recently deleted view, with a task deleted with its subtasks and
+    /// two deleted alone.
+    #[cfg(debug_assertions)]
+    fn test_deleted_tasks(&mut self, cx: &mut Context<Self>) {
+        let project = self.workspace.active().map(Path::to_path_buf);
+        let mut make = |this: &mut Self, title: &str, parent| {
+            let new =
+                NewTask { title: title.into(), project: project.clone(), parent, ready: true, ..NewTask::default() };
+            this.task_op(Op::Create(new), cx).and_then(|applied| applied.created)
+        };
+        let Some(release) = make(self, "Prepare the 2.0 release", None) else { return };
+        let notes = make(self, "Write the release notes", Some(release));
+        make(self, "Check the migration guide", notes);
+        make(self, "Tag the release", Some(release));
+        let duplicate = make(self, "Fix the flaky sync test", None);
+        let spike = make(self, "Try a second theme", None);
+        for (id, with_subtasks) in [(spike, false), (duplicate, false), (Some(release), true)] {
+            if let Some(id) = id {
+                self.task_op(Op::Delete { id, with_subtasks }, cx);
+            }
+        }
+        self.show_rail(Rail::Tasks, cx);
+        self.show_scope(Scope::Deleted, cx);
     }
 
     /// Moves a card to another column.
@@ -533,12 +566,7 @@ impl WorkspaceView {
 
     /// The Tasks side's part of the title bar: where you are, and how to look.
     pub(super) fn render_tasks_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let title = match &self.board.scope {
-            Scope::Waiting => "Waiting on me".to_owned(),
-            Scope::All => "All tasks".to_owned(),
-            Scope::Project(project) => project_name(project),
-        };
+        let deleted = self.board.scope == Scope::Deleted;
         let pill = |id: &'static str, label: &'static str, who: Who, cx: &mut Context<Self>| {
             Button::new(id).label(label).ghost().small().selected(self.board.who == who).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -559,17 +587,20 @@ impl WorkspaceView {
                     cx.notify();
                 }))
         };
-        h_flex()
+        let header = h_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .pl_4()
+            .pl_3()
             .pr_2()
             .gap_1()
             .text(Text::Sm, cx)
-            .child(icon(IconName::SquareKanban, IconSize::Sm).text_color(theme.muted_foreground))
-            .child(div().ml_1().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
-            .child(div().flex_1())
+            .child(self.scope_menu(cx))
+            .child(div().flex_1());
+        if deleted {
+            return header.into_any_element();
+        }
+        header
             .child(pill("who-anyone", "Everyone", Who::Anyone, cx))
             .child(pill("who-me", "Me", Who::Me, cx))
             .child(pill("who-agents", "Agents", Who::Agents, cx))
@@ -629,6 +660,187 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The title: which tasks are shown, and a menu of the other views.
+    fn scope_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (glyph, title) = match &self.board.scope {
+            Scope::Waiting => (IconName::Inbox, "Waiting on me".to_owned()),
+            Scope::All => (IconName::SquareKanban, "All tasks".to_owned()),
+            Scope::Project(project) => (IconName::Folder, project_name(project)),
+            Scope::Deleted => (IconName::Trash, "Recently deleted".to_owned()),
+        };
+        let mut scopes = vec![("Waiting on me".to_owned(), Scope::Waiting), ("All tasks".to_owned(), Scope::All)];
+        scopes.extend(
+            self.workspace.projects().iter().map(|project| (project_name(project), Scope::Project(project.clone()))),
+        );
+        let current = self.board.scope.clone();
+        let entity = cx.entity();
+        Button::new("task-scope")
+            .label(SharedString::from(title))
+            .icon(icon(glyph, IconSize::Sm))
+            .ghost()
+            .small()
+            .font_weight(FontWeight::SEMIBOLD)
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _, _| {
+                let item = |label: String, scope: Scope| {
+                    let entity = entity.clone();
+                    PopupMenuItem::new(label).checked(current == scope).on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| this.show_scope(scope.clone(), cx));
+                    })
+                };
+                let menu =
+                    scopes.iter().fold(menu, |menu, (label, scope)| menu.item(item(label.clone(), scope.clone())));
+                menu.separator()
+                    .item(item("Recently deleted".into(), Scope::Deleted).icon(icon(IconName::Trash, IconSize::Sm)))
+            })
+    }
+
+    /// Shows the tasks of `scope`.
+    pub(super) fn show_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if scope == Scope::Deleted {
+            self.board.selected = None;
+            self.board.editing = None;
+            self.board.comment = None;
+        }
+        self.board.scope = scope;
+        self.board.error = None;
+        cx.notify();
+    }
+
+    /// Restores a deleted task, with the subtasks deleted together with it when asked.
+    fn restore_task(&mut self, id: TaskId, with_subtasks: bool, cx: &mut Context<Self>) {
+        if self.task_op(Op::Restore { id, with_subtasks }, cx).is_some() {
+            self.board.error = None;
+        }
+        cx.notify();
+    }
+
+    /// The deleted tasks, most recent first, each with the subtasks deleted
+    /// together with it below it.
+    fn render_deleted(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tasks = self.tasks.tasks();
+        let deleted = tasks.deleted();
+        let together: std::collections::BTreeSet<TaskId> =
+            deleted.iter().flat_map(|task| tasks.deleted_subtasks(task.id)).collect();
+        let mut rows = Vec::new();
+        for task in deleted.iter().filter(|task| !together.contains(&task.id)) {
+            // Each subtask under its parent, in order.
+            let mut stack = vec![(*task, 0)];
+            while let Some((task, depth)) = stack.pop() {
+                let subtasks = tasks.deleted_subtasks(task.id);
+                rows.push(self.render_deleted_row(task, depth, subtasks.len(), cx));
+                let mut children: Vec<_> = subtasks
+                    .iter()
+                    .filter_map(|id| tasks.get_including_deleted(*id))
+                    .filter(|child| child.parent == Some(task.id))
+                    .collect();
+                children.sort_by_key(|child| std::cmp::Reverse(child.id));
+                stack.extend(children.into_iter().map(|child| (child, depth + 1)));
+            }
+        }
+        let empty = rows.is_empty();
+        div()
+            .id("deleted-tasks")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .p_4()
+                    .gap_0p5()
+                    .text(Text::Sm, cx)
+                    .when(empty, |this| {
+                        this.child(div().p_3().text_color(theme.muted_foreground).child("No deleted tasks"))
+                    })
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    /// A deleted task's row: `depth` under the task it was deleted with, and
+    /// how many subtasks were deleted with it.
+    fn render_deleted_row(&self, task: &Task, depth: usize, subtasks: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = task.id;
+        let writable = self.tasks.is_writable();
+        let (glyph, color) = status_icon(task.status, cx);
+        #[allow(clippy::cast_precision_loss, reason = "a handful of levels")]
+        let indent = px(20. * depth as f32);
+        h_flex()
+            .id(SharedString::from(format!("deleted-{id}")))
+            .px_3()
+            .h_9()
+            .gap_3()
+            .rounded_md()
+            .hover(|style| style.bg(theme.secondary.opacity(0.6)))
+            .child(
+                div()
+                    .w(px(44.))
+                    .flex_none()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(id.to_string())),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .pl(indent)
+                    .child(icon(glyph, IconSize::Sm).text_color(color).flex_none())
+                    .when(matches!(task.kind, TaskKind::Review(_)), |this| this.child(review_mark(cx)))
+                    .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone()))),
+            )
+            .child(
+                div()
+                    .w(px(120.))
+                    .flex_none()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(task.project.as_deref().map_or_default(project_name))),
+            )
+            .child(
+                div()
+                    .w(px(56.))
+                    .flex_none()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
+            )
+            .child(
+                h_flex()
+                    .w(px(260.))
+                    .flex_none()
+                    .justify_end()
+                    .gap_1()
+                    .when(subtasks > 0, |this| {
+                        let label = if subtasks == 1 {
+                            "Restore with subtask".to_owned()
+                        } else {
+                            format!("Restore with {subtasks} subtasks")
+                        };
+                        this.child(
+                            Button::new(SharedString::from(format!("restore-all-{id}")))
+                                .label(SharedString::from(label))
+                                .ghost()
+                                .small()
+                                .disabled(!writable)
+                                .on_click(cx.listener(move |this, _, _, cx| this.restore_task(id, true, cx))),
+                        )
+                    })
+                    .child(
+                        Button::new(SharedString::from(format!("restore-{id}")))
+                            .label("Restore")
+                            .icon(icon(IconName::ArchiveRestore, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .disabled(!writable)
+                            .on_click(cx.listener(move |this, _, _, cx| this.restore_task(id, false, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// A title-bar button that opens a menu of choices; `items` lists them
     /// as (label, chosen, what choosing does).
     fn filter_menu(
@@ -638,7 +850,6 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
         items: impl Fn(MenuItems, &Self) -> MenuItems,
     ) -> impl IntoElement {
-        use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
         let entity = cx.entity();
         let MenuItems(items) = items(MenuItems(Vec::new()), self);
         let items = std::rc::Rc::new(items);
@@ -663,12 +874,14 @@ impl WorkspaceView {
     /// The board or the list, with the selected task's detail beside it.
     pub(super) fn render_tasks_main(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let tasks = self.shown_tasks(cx);
+        let deleted = self.board.scope == Scope::Deleted;
+        let tasks = if deleted { Vec::new() } else { self.shown_tasks(cx) };
         let body = match self.board.layout {
+            _ if deleted => self.render_deleted(cx),
             Layout::Board => self.render_board(&tasks, cx),
             Layout::List => self.render_list(&tasks, cx),
         };
-        let detail = self.board.selected.and_then(|id| self.render_task_detail(id, window, cx));
+        let detail = self.board.selected.filter(|_| !deleted).and_then(|id| self.render_task_detail(id, window, cx));
         let selected_is_shown = tasks.iter().any(|task| self.board.selected == Some(task.id));
         h_flex()
             .when_some(self.board.focus.as_ref().filter(|_| !selected_is_shown), gpui::InteractiveElement::track_focus)

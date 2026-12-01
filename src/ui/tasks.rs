@@ -235,6 +235,11 @@ impl WorkspaceView {
                 self.apply_task(&role, Op::Delete { id, with_subtasks }, cx).map_err(failed)?;
                 Ok(format!("Deleted {id}"))
             }
+            Call::Restore { id, with_subtasks } => {
+                let applied = self.apply_task(&role, Op::Restore { id, with_subtasks }, cx).map_err(failed)?;
+                let restored = applied.changed().into_iter().filter(|task| self.tasks.tasks().get(*task).is_some());
+                Ok(format!("Restored {}", restored.map(|task| task.to_string()).collect::<Vec<_>>().join(", ")))
+            }
             Call::Change { id, changes } => {
                 let id = resolve(id)?;
                 let project = self.tasks.tasks().get(id).and_then(|task| task.project.clone());
