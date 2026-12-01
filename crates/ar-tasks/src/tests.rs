@@ -45,6 +45,120 @@ fn set(tasks: &mut Tasks, role: &Role, id: TaskId, to: Status) -> Result<(), Ref
 }
 
 #[test]
+fn deleted_tasks_leave_queries_and_threads_alone_and_can_be_restored() {
+    let mut tasks = Tasks::default();
+    let role = Role::Operator;
+    let id = create(&mut tasks, &role, NewTask { assignee: Assignee::Operator, ..new("Running") });
+    let child = create(&mut tasks, &role, NewTask { parent: Some(id), ..new("Follow-up") });
+    let dependent =
+        create(&mut tasks, &role, NewTask { blocked_by: vec![id], start_when_unblocked: true, ..new("Next") });
+    let running = thread("running");
+    let attached = thread("context");
+    tasks.apply(&role, Op::Start { id, thread: running.clone() }, 101).unwrap();
+    tasks.apply(&role, Op::Attach { id, thread: attached.clone(), executing: false }, 102).unwrap();
+
+    let deletion = tasks.apply(&role, Op::Delete { id, with_subtasks: false }, 200).unwrap();
+    assert!(tasks.get(id).is_none());
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.list(&role, &Filter::default()).iter().all(|task| task.id != id));
+    assert!(tasks.on_board(&Filter::default(), 200).iter().all(|task| task.id != id));
+    assert!(tasks.waiting_on_operator(|_| true).iter().all(|task| task.id != id));
+    assert!(tasks.children(id).next().is_none());
+    assert_eq!(tasks.get(child).unwrap().parent, None);
+    assert_eq!(tasks.get(dependent).unwrap().blocked_by, Vec::<TaskId>::new());
+    assert_eq!(status(&tasks, dependent), Status::ToDo);
+    assert!(tasks.executed_by(&running).is_none());
+    assert!(tasks.attached_to(&attached).next().is_none());
+    assert_eq!(crate::sync::on_thread(&tasks, &running, &crate::sync::ThreadEvent::Running), Vec::<Op>::new());
+    assert_eq!(crate::sync::effects(&tasks, &deletion), [crate::sync::Effect::Start(dependent)]);
+    assert_eq!(deletion.entries.iter().filter(|(_, entry)| matches!(entry.change, Change::Unlinked { .. })).count(), 2);
+
+    let restoration = tasks.apply(&role, Op::Restore { id }, 201).unwrap();
+    let restored = tasks.get(id).unwrap();
+    assert_eq!(restored.title, "Running");
+    assert_eq!(restored.status, Status::InProgress);
+    assert_eq!(restored.threads, crate::model::TaskThreads::default());
+    assert_eq!(restoration.entries[0].1.change, Change::Restored);
+    assert_eq!(tasks.get(dependent).unwrap().blocked_by, Vec::<TaskId>::new());
+}
+
+#[test]
+fn a_cascade_deletes_all_visible_descendants_and_each_can_be_restored() {
+    let mut tasks = Tasks::default();
+    let role = Role::Operator;
+    let root = create(&mut tasks, &role, new("Root"));
+    let child = create(&mut tasks, &role, NewTask { parent: Some(root), ..new("Child") });
+    let leaf = create(&mut tasks, &role, NewTask { parent: Some(child), ..new("Leaf") });
+    let previously_deleted = create(&mut tasks, &role, NewTask { parent: Some(root), ..new("Old") });
+    tasks.apply(&role, Op::Delete { id: previously_deleted, with_subtasks: false }, 101).unwrap();
+    let applied = tasks.apply(&role, Op::Delete { id: root, with_subtasks: true }, 102).unwrap();
+    assert!(tasks.is_empty());
+    assert_eq!(applied.changed(), [root, child, leaf]);
+    tasks.apply(&role, Op::Restore { id: root }, 103).unwrap();
+    assert_eq!(tasks.all().map(|task| task.id).collect::<Vec<_>>(), [root]);
+    tasks.apply(&role, Op::Restore { id: child }, 104).unwrap();
+    assert_eq!(tasks.get(child).unwrap().parent, Some(root));
+    assert!(tasks.get(previously_deleted).is_none());
+}
+
+#[test]
+fn deleting_one_blocker_keeps_other_dependencies_and_manual_reasons() {
+    let mut tasks = Tasks::default();
+    let role = Role::Operator;
+    let gone = create(&mut tasks, &role, new("Old dependency"));
+    let other = create(&mut tasks, &role, new("Current dependency"));
+    let waits_for_both = create(&mut tasks, &role, NewTask { blocked_by: vec![gone, other], ..new("Waiting on both") });
+    let manual = create(&mut tasks, &role, new("On hold"));
+    tasks
+        .apply(
+            &role,
+            Op::SetStatus { id: manual, status: Status::Blocked, comment: Some("Budget approval".into()) },
+            101,
+        )
+        .unwrap();
+    tasks.apply(&role, Op::Block { id: manual, by: gone }, 102).unwrap();
+    set(&mut tasks, &role, gone, Status::Cancelled).unwrap();
+    tasks.apply(&role, Op::Delete { id: gone, with_subtasks: false }, 201).unwrap();
+
+    assert_eq!(tasks.open_blockers(waits_for_both), [other]);
+    assert_eq!(status(&tasks, waits_for_both), Status::Blocked);
+    set(&mut tasks, &role, other, Status::Done).unwrap();
+    assert_eq!(status(&tasks, waits_for_both), Status::ToDo);
+    assert_eq!(status(&tasks, manual), Status::Blocked);
+    assert_eq!(tasks.get(manual).unwrap().blocked_reason.as_deref(), Some("Budget approval"));
+}
+
+#[test]
+fn only_creators_can_delete_or_restore_and_cascades_check_every_creator() {
+    let mut tasks = Tasks::default();
+    let operator = Role::Operator;
+    let runner = thread("executor");
+    let agent = Role::Agent { thread: runner.clone() };
+    let bot = bot();
+    let assigned =
+        create(&mut tasks, &operator, NewTask { assignee: Assignee::Bot { id: "planner".into() }, ..new("Assigned") });
+    let executing = create(&mut tasks, &operator, new("Executing"));
+    tasks.apply(&operator, Op::Start { id: executing, thread: runner }, 101).unwrap();
+    for (role, id) in [(&bot, assigned), (&agent, executing)] {
+        assert!(matches!(tasks.apply(role, Op::Delete { id, with_subtasks: false }, 102), Err(Refused::NotAllowed(_))));
+        let owned = create(&mut tasks, role, new("Created"));
+        let child = create(&mut tasks, &operator, NewTask { parent: Some(owned), ..new("Someone else's child") });
+        let before = tasks.clone();
+        assert!(matches!(
+            tasks.apply(role, Op::Delete { id: owned, with_subtasks: true }, 103),
+            Err(Refused::NotAllowed(_))
+        ));
+        assert_eq!(tasks, before);
+        tasks.apply(role, Op::Delete { id: owned, with_subtasks: false }, 104).unwrap();
+        assert!(tasks.get(child).is_some());
+        tasks.apply(role, Op::Restore { id: owned }, 105).unwrap();
+        tasks.apply(&operator, Op::Delete { id, with_subtasks: false }, 106).unwrap();
+        assert!(matches!(tasks.apply(role, Op::Restore { id }, 107), Err(Refused::NotAllowed(_))));
+        assert_eq!(tasks.apply(&operator, Op::Comment { id, text: "hidden".into() }, 108), Err(Refused::NotFound(id)));
+    }
+}
+
+#[test]
 fn new_tasks_are_numbered_and_reviewed_by_who_asked_for_them() {
     let mut tasks = Tasks::default();
     let by_operator = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("A") });

@@ -34,6 +34,8 @@
 #                          AR_TEST_TASKS=1 shows the Tasks view instead
 #   AR_TEST_SETTINGS=tab   the settings open on that tab (its label's start: general, agents...)
 #   AR_TEST_SETTINGS_SEARCH=text   ... with text in their search box (debug builds)
+#   AR_TEST_TASK_DELETE=menu|list-menu|dialog   show a task's context menu or delete confirmation
+#                          (debug builds, use a configured HEADLESS_XDG)
 #
 # Needs mutter (headless Wayland, with Xwayland), dbus-daemon, xprop and
 # ImageMagick's import.

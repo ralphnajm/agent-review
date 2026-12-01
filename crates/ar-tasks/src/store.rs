@@ -28,12 +28,14 @@ use crate::permissions::Role;
 use crate::tasks::{Applied, Op, Refused, Tasks};
 
 /// The current versions of the index and of task logs.
-const INDEX_VERSION: u64 = 1;
-const LOG_VERSION: u64 = 1;
+const INDEX_VERSION: u64 = 2;
+const LOG_VERSION: u64 = 2;
 /// Migrations from older versions, the one at index `n` turning version `n` into `n + 1`;
 /// version 0 (before versions) never existed for tasks, so the first is the identity.
-const INDEX_MIGRATIONS: &[Migration] = &[identity];
-const LOG_MIGRATIONS: &[Migration] = &[identity];
+// Version 1 records have no `deleted` field. Serde supplies false when reading
+// them, including old lines in a log that continues to be appended to.
+const INDEX_MIGRATIONS: &[Migration] = &[identity, identity];
+const LOG_MIGRATIONS: &[Migration] = &[identity, identity];
 
 fn identity(value: Value) -> Value {
     value
@@ -165,7 +167,7 @@ fn read(dir: &Path, writable: bool) -> Tasks {
                 tracing::warn!("The task list was unreadable, kept as {}", aside.display());
             }
             let tasks = Tasks::new(logs(dir).filter_map(|(log, _)| read_log(&log, LOG_MIGRATIONS).0), 1);
-            if writable && !tasks.is_empty() {
+            if writable && tasks.records().next().is_some() {
                 let _ = write_index(dir, &tasks);
             }
             tasks
@@ -201,7 +203,7 @@ fn save(dir: &Path, tasks: &Tasks, applied: &Applied) -> std::io::Result<()> {
         for (_, entry) in applied.entries.iter().filter(|(task, _)| *task == id) {
             lines.push(to_line(&Line { entry: Some(entry.clone()), ..Line::default() })?);
         }
-        let task = tasks.get(id).cloned();
+        let task = tasks.get_including_deleted(id).cloned();
         lines.push(to_line(&Line { task, ..Line::default() })?);
         durable::append_lines(&log, &lines)?;
     }
@@ -209,7 +211,7 @@ fn save(dir: &Path, tasks: &Tasks, applied: &Applied) -> std::io::Result<()> {
 }
 
 fn write_index(dir: &Path, tasks: &Tasks) -> std::io::Result<()> {
-    let index = Index { version: INDEX_VERSION, next: tasks.next_number(), tasks: tasks.all().cloned().collect() };
+    let index = Index { version: INDEX_VERSION, next: tasks.next_number(), tasks: tasks.records().cloned().collect() };
     let json = serde_json::to_vec(&index).map_err(std::io::Error::other)?;
     durable::write_atomic(&dir.join("index.json"), &json)
 }
@@ -287,6 +289,37 @@ mod tests {
         assert_eq!(store.tasks().get(two).unwrap().title, "Two");
         assert_eq!(create(&mut store, "Three"), TaskId(3));
         assert!(dir.path().join("index.json").exists());
+    }
+
+    #[test]
+    fn a_v1_task_can_be_deleted_rebuilt_and_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = r#"{"id":"t1","title":"Old task","created_by":{"type":"operator"},"created":10,"updated":10}"#;
+        let index = dir.path().join("index.json");
+        std::fs::write(&index, format!(r#"{{"version":1,"next":2,"tasks":[{task}]}}"#)).unwrap();
+        std::fs::write(dir.path().join("t1.jsonl"), format!("{{\"version\":1}}\n{{\"task\":{task}}}\n")).unwrap();
+
+        let id = TaskId(1);
+        let mut store = TaskStore::open(dir.path().to_owned());
+        assert_eq!(store.tasks().get(id).unwrap().title, "Old task");
+        store.apply(&Role::Operator, Op::Delete { id, with_subtasks: false }, 11).unwrap();
+        assert!(store.tasks().is_empty());
+        drop(store);
+
+        let store = TaskStore::open(dir.path().to_owned());
+        assert!(store.tasks().is_empty());
+        drop(store);
+        std::fs::remove_file(index).unwrap();
+        let mut store = TaskStore::open(dir.path().to_owned());
+        assert!(store.tasks().is_empty());
+        assert_eq!(store.history(id)[0].change, Change::Deleted);
+        store.apply(&Role::Operator, Op::Restore { id }, 12).unwrap();
+        assert_eq!(create(&mut store, "New task"), TaskId(2));
+        drop(store);
+
+        let store = TaskStore::open(dir.path().to_owned());
+        assert_eq!(store.tasks().get(id).unwrap().title, "Old task");
+        assert_eq!(store.history(id)[1].change, Change::Restored);
     }
 
     #[test]

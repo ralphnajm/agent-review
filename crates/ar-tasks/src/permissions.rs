@@ -11,6 +11,7 @@
 //!   answer reviews.
 //! - Only a task's reviewer (or the operator) moves reviewed work to done;
 //!   others complete it, which puts it in review.
+//! - Agents and bots can delete and restore only tasks they created.
 
 use std::path::PathBuf;
 
@@ -53,6 +54,31 @@ impl Role {
 /// `op` as `role` may apply it (an agent's new task gets its project and
 /// parent filled in), or why it may not.
 pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
+    if let Op::Delete { id, .. } | Op::Restore { id } = op {
+        let task = if matches!(op, Op::Restore { .. }) {
+            tasks.get_including_deleted(id).filter(|task| task.deleted)
+        } else {
+            tasks.get(id)
+        }
+        .filter(|task| role.sees(task))
+        .ok_or(Refused::NotFound(id))?;
+        if matches!(role, Role::Agent { .. } | Role::Bot { .. }) {
+            let actor = role.actor();
+            if task.created_by != actor {
+                return Err(Refused::NotAllowed(format!("You did not create {id}")));
+            }
+            if matches!(op, Op::Delete { with_subtasks: true, .. })
+                && tasks
+                    .descendants(id)
+                    .into_iter()
+                    .any(|child| tasks.get(child).is_some_and(|task| task.created_by != actor || !role.sees(task)))
+            {
+                return Err(Refused::NotAllowed("You can only delete subtasks you created and can see".into()));
+            }
+        }
+        return Ok(op);
+    }
+
     // Tasks a role can't see don't exist for it.
     if let Some(id) = op.task() {
         let task = tasks.get(id).filter(|task| role.sees(task)).ok_or(Refused::NotFound(id))?;
@@ -161,6 +187,7 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
     let own = tasks.executed_by(thread).map(|task| task.id);
     let mine = |id: TaskId| Some(id) == own || tasks.get(id).is_some_and(|task| task.created_by == me);
     match op {
+        Op::Delete { .. } | Op::Restore { .. } => unreachable!("admit checked it"),
         Op::Create(mut new) => {
             match &new.project {
                 Some(project) if *project != thread.project => {

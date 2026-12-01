@@ -52,6 +52,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_get" => shown("Read a task", None),
         "task_list" => shown("Listed the tasks", None),
         "task_create" => shown("Made a task", None),
+        "task_delete" => shown("Deleted a task", None),
         "task_update" => shown("Updated a task", None),
         "task_comment" => shown("Commented on a task", None),
         "task_complete" => shown("Completed a task", None),

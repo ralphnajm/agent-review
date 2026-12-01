@@ -31,6 +31,11 @@ impl WorkspaceView {
     /// Applies `op` to the tasks for `role`, then what follows on threads.
     pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, StoreError> {
         let applied = self.tasks.apply(role, op, now())?;
+        if self.board.selected.is_some_and(|id| self.tasks.tasks().get(id).is_none()) {
+            self.board.selected = None;
+            self.board.comment = None;
+            self.board.editing = None;
+        }
         let effects = sync::effects(self.tasks.tasks(), &applied);
         self.automation_events_from(&applied, cx);
         self.tasks_changed(cx);
@@ -225,6 +230,10 @@ impl WorkspaceView {
                 let applied = self.apply_task(&role, Op::Create(new), cx).map_err(failed)?;
                 let task = applied.created.and_then(|id| self.tasks.tasks().get(id)).ok_or("The task wasn't made")?;
                 Ok(format!("Made {}", task_tools::line(task)))
+            }
+            Call::Delete { id, with_subtasks } => {
+                self.apply_task(&role, Op::Delete { id, with_subtasks }, cx).map_err(failed)?;
+                Ok(format!("Deleted {id}"))
             }
             Call::Change { id, changes } => {
                 let id = resolve(id)?;

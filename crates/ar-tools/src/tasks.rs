@@ -56,7 +56,7 @@ impl ToolRole {
     }
 }
 
-const AGENT_TOOLS: [&str; 8] = [
+const AGENT_TOOLS: [&str; 9] = [
     "task_get",
     "task_list",
     "task_create",
@@ -64,9 +64,10 @@ const AGENT_TOOLS: [&str; 8] = [
     "task_comment",
     "task_complete",
     "task_attach",
+    "task_delete",
     "request_review",
 ];
-const BOT_TOOLS: [&str; 15] = [
+const BOT_TOOLS: [&str; 16] = [
     "task_get",
     "task_list",
     "task_create",
@@ -74,6 +75,7 @@ const BOT_TOOLS: [&str; 15] = [
     "task_comment",
     "task_complete",
     "task_attach",
+    "task_delete",
     "task_assign",
     "task_start",
     "request_review",
@@ -93,6 +95,10 @@ pub enum Call {
         mine: bool,
     },
     Create(NewTask),
+    Delete {
+        id: TaskId,
+        with_subtasks: bool,
+    },
     /// Changes to one task, applied in order.
     Change {
         id: Option<TaskId>,
@@ -163,6 +169,10 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
     let id = args.task("id")?;
     Ok(match tool {
         "task_get" => Call::Get(id),
+        "task_delete" => Call::Delete {
+            id: id.context("id is missing")?,
+            with_subtasks: args.flag("with_subtasks").unwrap_or(false),
+        },
         "task_list" => {
             let statuses = match arguments.get("status") {
                 Some(Value::Array(statuses)) => statuses.iter().map(status).collect::<Result<_>>()?,
@@ -479,6 +489,8 @@ fn entry_line(entry: &Entry) -> Option<String> {
     let who = actor_name(&entry.actor);
     let what = match &entry.change {
         Changed::Created => "created it".to_owned(),
+        Changed::Deleted => "deleted it".to_owned(),
+        Changed::Restored => "restored it".to_owned(),
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
         Changed::Comment { text } => format!("commented: {text}"),
         Changed::Started { thread } => format!("started it in thread {}", thread.id),
@@ -641,6 +653,18 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
     ];
     tools.push(json!({
+        "name": "task_delete",
+        "description": "Removes a task you created from the task list and keeps its history. Use it when a task was filed by mistake, duplicates another task, or is no longer needed. Linked threads stay in place and keep running. Subtasks stay as separate tasks unless you explicitly include them and created them all.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": id("The task's id, such as t42."),
+                "with_subtasks": { "type": "boolean", "description": "Also deletes every descendant. Defaults to false." }
+            },
+            "required": ["id"],
+        },
+    }));
+    tools.push(json!({
         "name": "request_review",
         "description": "Asks the operator to review your work in Agent Hub. They see your summary and the items you list beside this conversation (files and diffs, opened at the line you give, links, text, command output) and answer Approve, or Request changes with comments on any line of the files, on whole files and on the review as a whole. It returns at once with the review's id: end your turn after calling it. The answer comes as your next message: \"Review t12: approved\", or \"Review t12: changes requested\" followed by each comment with its file and line. Once you've addressed requested changes, ask again with previous_review_id set to that review: the operator then sees what changed since and the comments still open. Use it when work the operator should look at is ready, before it goes further, rather than asking in your reply.",
         "inputSchema": {
@@ -800,6 +824,15 @@ mod tests {
         );
         assert!(parse("task_create", &json!({"title": "x", "assignee": "gpt"})).is_err());
         assert!(parse("task_start", &json!({})).is_err());
+        assert!(parse("task_delete", &json!({})).is_err());
+        assert_eq!(
+            parse("task_delete", &json!({"id": "t4"})).unwrap(),
+            Call::Delete { id: TaskId(4), with_subtasks: false }
+        );
+        assert_eq!(
+            parse("task_delete", &json!({"id": "t4", "with_subtasks": true})).unwrap(),
+            Call::Delete { id: TaskId(4), with_subtasks: true }
+        );
 
         let call = parse(
             "request_review",

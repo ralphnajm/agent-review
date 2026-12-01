@@ -5,13 +5,15 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::workspace::WorkspaceView;
 use crate::clock::now;
@@ -84,6 +86,8 @@ pub struct Board {
     pub show_cancelled: bool,
     /// The task whose detail is open.
     pub selected: Option<TaskId>,
+    /// Focus follows the selection so card and detail shortcuts work after a click.
+    focus: Option<FocusHandle>,
     /// A new task being named, in a column.
     pub adding: Option<(Status, gpui::Entity<InputState>)>,
     /// The detail's comment box, for the selected task.
@@ -299,6 +303,7 @@ impl WorkspaceView {
         }
         self.board.rail = Rail::Tasks;
         self.board.selected = Some(id);
+        self.board.focus.get_or_insert_with(|| cx.focus_handle()).focus(window, cx);
         let comment = cx.new(|cx| InputState::new(window, cx).placeholder("Comment"));
         cx.subscribe_in(&comment, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -308,6 +313,76 @@ impl WorkspaceView {
         .detach();
         self.board.comment = Some(comment);
         cx.notify();
+    }
+
+    fn task_context_menu(
+        &self,
+        id: TaskId,
+        cx: &Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+        let view = cx.weak_entity();
+        let writable = self.tasks.is_writable();
+        move |menu, _, _| {
+            let view = view.clone();
+            menu.item(
+                PopupMenuItem::new("Delete")
+                    .icon(icon(IconName::Trash, IconSize::Sm))
+                    .danger()
+                    .disabled(!writable)
+                    .on_click(move |_, window, cx| {
+                        // Let the menu dismiss and restore focus before opening the dialog.
+                        let view = view.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = view.update(cx, |this, cx| this.confirm_task_delete(id, window, cx));
+                        });
+                    }),
+            )
+        }
+    }
+
+    /// Fixtures for the headless screenshot script, using the real keyboard paths.
+    #[cfg(debug_assertions)]
+    pub(super) fn test_task_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(scene) = std::env::var("AR_TEST_TASK_DELETE") else { return };
+        let keys = match scene.as_str() {
+            "menu" | "list-menu" => "shift-f10",
+            "dialog" => "delete",
+            _ => return,
+        };
+        let project = self.workspace.active().map(Path::to_path_buf);
+        let new = |title: &str, parent| NewTask {
+            title: title.into(),
+            project: project.clone(),
+            assignee: Assignee::Operator,
+            parent,
+            ready: true,
+            ..NewTask::default()
+        };
+        let Some(id) =
+            self.task_op(Op::Create(new("Review the release checklist", None)), cx).and_then(|op| op.created)
+        else {
+            return;
+        };
+        self.task_op(Op::Create(new("Check the migration notes", Some(id))), cx);
+        if let Some(project) = project {
+            let thread = ThreadRef { project, id: "screenshot-task-thread".into() };
+            self.task_op(Op::Attach { id, thread, executing: false }, cx);
+        }
+        self.board.scope = Scope::All;
+        if scene == "list-menu" {
+            self.board.layout = Layout::List;
+        }
+        self.select_task(id, window, cx);
+        let timer = cx.background_executor().timer(std::time::Duration::from_millis(500));
+        cx.spawn_in(window, async move |this, cx| {
+            timer.await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_keystroke(gpui::Keystroke::parse(keys).expect("screenshot shortcut"), cx);
+                });
+            });
+        })
+        .detach();
     }
 
     /// Moves a card to another column.
@@ -594,7 +669,21 @@ impl WorkspaceView {
             Layout::List => self.render_list(&tasks, cx),
         };
         let detail = self.board.selected.and_then(|id| self.render_task_detail(id, window, cx));
+        let selected_is_shown = tasks.iter().any(|task| self.board.selected == Some(task.id));
         h_flex()
+            .when_some(self.board.focus.as_ref().filter(|_| !selected_is_shown), gpui::InteractiveElement::track_focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "delete"
+                    && event.keystroke.modifiers == gpui::Modifiers::default()
+                    && !event.is_held
+                    && !window.has_focused_input(cx)
+                    && !window.has_active_dialog(cx)
+                    && let Some(id) = this.board.selected
+                {
+                    cx.stop_propagation();
+                    this.confirm_task_delete(id, window, cx);
+                }
+            }))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -714,6 +803,7 @@ impl WorkspaceView {
         let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
+            .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .gap_1p5()
             .px_3()
             .py_2p5()
@@ -771,6 +861,7 @@ impl WorkspaceView {
                             .map(|project| div().truncate().child(SharedString::from(project_name(project)))),
                     ),
             )
+            .context_menu(self.task_context_menu(id, cx))
             .into_any_element()
     }
 
@@ -829,6 +920,7 @@ impl WorkspaceView {
         let selected = self.board.selected == Some(id);
         h_flex()
             .id(SharedString::from(format!("row-{id}")))
+            .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .px_3()
             .h_9()
             .gap_3()
@@ -881,6 +973,7 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
             )
+            .context_menu(self.task_context_menu(id, cx))
             .into_any_element()
     }
 }

@@ -84,12 +84,15 @@ pub struct Task {
     /// When it was made and last changed, in Unix seconds.
     pub created: i64,
     pub updated: i64,
+    /// Kept in the store and history, but absent from active task queries.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 impl Task {
     /// Whether it's still to be done: neither done nor cancelled.
     pub fn is_open(&self) -> bool {
-        self.status.is_open()
+        !self.deleted && self.status.is_open()
     }
 
     /// Whether `thread` works on it, executing it or attached.

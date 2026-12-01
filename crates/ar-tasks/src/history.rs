@@ -18,6 +18,8 @@ pub struct Entry {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Change {
     Created,
+    Deleted,
+    Restored,
     /// A field changed; values as JSON, so the history reads without the task.
     Set {
         field: Field,

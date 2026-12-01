@@ -200,6 +200,8 @@ impl WorkspaceView {
             this.test_review(window, cx);
             #[cfg(debug_assertions)]
             this.test_places(&active, window, cx);
+            #[cfg(debug_assertions)]
+            this.test_task_delete(window, cx);
         }
         // A test hook for screenshots: open the settings on the tab `AR_TEST_SETTINGS`.
         #[cfg(debug_assertions)]

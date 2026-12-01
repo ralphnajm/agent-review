@@ -6,11 +6,18 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 
 use super::board::{Rail, assignee_mark, status_icon};
 use super::tasks::StartTask;
@@ -26,6 +33,95 @@ use ar_tasks::{Actor, Assignee, Edit, Op, Priority, Role, Status, Task, TaskId, 
 const WIDTH: f32 = 400.;
 
 impl WorkspaceView {
+    /// Opens the operator's delete confirmation from any task surface.
+    pub(super) fn confirm_task_delete(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let tasks = self.tasks.tasks();
+        let Some(task) = tasks.get(id) else { return };
+        if !self.tasks.is_writable() {
+            return;
+        }
+        let title = SharedString::from(task.title.clone());
+        let has_subtasks = tasks.children(id).next().is_some();
+        let include_subtasks = Rc::new(Cell::new(false));
+        let error = Rc::new(RefCell::new(None::<SharedString>));
+        let view = cx.weak_entity();
+        let cancel_focus = cx.focus_handle();
+        let first_render = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first_render.replace(false) {
+                cancel_focus.focus(window, cx);
+            }
+            let choice = include_subtasks.clone();
+            let confirmed_choice = include_subtasks.clone();
+            let error = error.clone();
+            let shown_error = error.borrow().clone();
+            let view = view.clone();
+            let theme = cx.theme();
+            dialog
+                .title("Delete task?")
+                .centered()
+                .close_button(false)
+                .overlay_closable(false)
+                .on_ok(move |_, window, cx| {
+                    let result = view.update(cx, |this, cx| {
+                        this.apply_task(&Role::Operator, Op::Delete { id, with_subtasks: confirmed_choice.get() }, cx)
+                    });
+                    if let Ok(Err(err)) = result {
+                        *error.borrow_mut() = Some(err.to_string().into());
+                        window.refresh();
+                        return false;
+                    }
+                    true
+                })
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .text(Text::Sm, cx)
+                        .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                        .child(div().text_color(theme.muted_foreground).child(
+                            "Linked threads are kept and unlinked from deleted tasks. Running threads continue.",
+                        ))
+                        .when(has_subtasks, |this| {
+                            this.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        Checkbox::new("include-subtasks")
+                                            .label("Delete with subtasks")
+                                            .checked(choice.get())
+                                            .on_change(move |checked, window, _| {
+                                                choice.set(*checked);
+                                                window.refresh();
+                                            }),
+                                    )
+                                    .child(div().text_color(theme.muted_foreground).child(if include_subtasks.get() {
+                                        "All subtasks will also be deleted."
+                                    } else {
+                                        "Subtasks will stay on the board as separate tasks."
+                                    })),
+                            )
+                        })
+                        .when_some(shown_error, |this, message| {
+                            this.child(div().text_color(theme.danger).child(message))
+                        }),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-delete-task")
+                                .label("Cancel")
+                                .track_focus(&cancel_focus)
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(Button::new("confirm-delete-task").label("Delete").danger().on_click(
+                            |_, window, cx| {
+                                window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                            },
+                        )),
+                )
+        });
+    }
+
     /// Starts task `id` in a thread of its own, and shows it.
     fn start_from_board(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         match self.start_task(&Role::Operator, id, &StartTask::default(), cx) {
@@ -179,6 +275,15 @@ impl WorkspaceView {
                         .on_click(cx.listener(move |this, _, window, cx| this.start_editing(id, window, cx))),
                 )
             })
+            .child(
+                Button::new("delete-task")
+                    .icon(icon(IconName::Trash, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .tooltip("Delete")
+                    .disabled(!self.tasks.is_writable())
+                    .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, window, cx))),
+            )
             .child(
                 Button::new("close-task")
                     .icon(icon(IconName::X, IconSize::Sm))
@@ -471,6 +576,8 @@ fn actor_label(actor: &Actor) -> String {
 pub fn describe(change: &Change) -> String {
     match change {
         Change::Created => "created it".into(),
+        Change::Deleted => "deleted it".into(),
+        Change::Restored => "restored it".into(),
         Change::Set { field, to, .. } => {
             let field = format!("{field:?}").to_lowercase();
             match to {

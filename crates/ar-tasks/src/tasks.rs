@@ -8,7 +8,7 @@
 //! then its own checks), so a refused op changes nothing. What changed comes
 //! back as history [`Entry`]s, per task, for the store to append.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -57,6 +57,14 @@ pub struct Edit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     Create(NewTask),
+    Delete {
+        id: TaskId,
+        with_subtasks: bool,
+    },
+    /// Restores one task. Removed links and dependencies stay removed.
+    Restore {
+        id: TaskId,
+    },
     Edit {
         id: TaskId,
         edit: Edit,
@@ -121,7 +129,9 @@ impl Op {
     pub fn task(&self) -> Option<TaskId> {
         match self {
             Self::Create(_) => None,
-            Self::Edit { id, .. }
+            Self::Delete { id, .. }
+            | Self::Restore { id }
+            | Self::Edit { id, .. }
             | Self::SetStatus { id, .. }
             | Self::Assign { id, .. }
             | Self::SetParent { id, .. }
@@ -204,20 +214,29 @@ impl Tasks {
     }
 
     pub fn get(&self, id: TaskId) -> Option<&Task> {
+        self.get_including_deleted(id).filter(|task| !task.deleted)
+    }
+
+    /// A stored record, for recovery and persistence.
+    pub fn get_including_deleted(&self, id: TaskId) -> Option<&Task> {
         self.tasks.get(&id)
     }
 
-    /// Every task, oldest first.
+    /// Every visible task, oldest first.
     pub fn all(&self) -> impl Iterator<Item = &Task> {
+        self.records().filter(|task| !task.deleted)
+    }
+
+    pub(crate) fn records(&self) -> impl Iterator<Item = &Task> {
         self.tasks.values()
     }
 
     pub fn len(&self) -> usize {
-        self.tasks.len()
+        self.all().count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tasks.is_empty()
+        self.all().next().is_none()
     }
 
     /// The number the next task gets.
@@ -227,23 +246,43 @@ impl Tasks {
 
     /// The tasks whose parent is `id`.
     pub fn children(&self, id: TaskId) -> impl Iterator<Item = &Task> {
-        self.tasks.values().filter(move |task| task.parent == Some(id))
+        let visible = self.get(id).is_some();
+        self.all().filter(move |task| visible && task.parent == Some(id))
+    }
+
+    /// The visible subtasks under `id`, at every depth.
+    pub fn descendants(&self, id: TaskId) -> Vec<TaskId> {
+        let mut seen = BTreeSet::from([id]);
+        let mut stack = vec![id];
+        let mut descendants = Vec::new();
+        while let Some(parent) = stack.pop() {
+            for child in self.children(parent).map(|child| child.id).filter(|child| seen.insert(*child)) {
+                descendants.push(child);
+                stack.push(child);
+            }
+        }
+        descendants
     }
 
     /// The tasks `id` waits for that aren't done yet.
     pub fn open_blockers(&self, id: TaskId) -> Vec<TaskId> {
         let Some(task) = self.get(id) else { return Vec::new() };
-        task.blocked_by.iter().copied().filter(|by| self.get(*by).is_none_or(|by| by.status != Status::Done)).collect()
+        task.blocked_by
+            .iter()
+            .copied()
+            .filter(|by| self.get_including_deleted(*by).is_none_or(|by| !by.deleted && by.status != Status::Done))
+            .collect()
     }
 
     /// The open task `thread` executes, if any: a thread works on one at a time.
     pub fn executed_by(&self, thread: &ThreadRef) -> Option<&Task> {
-        self.tasks.values().find(|task| task.is_open() && task.threads.executing.as_ref() == Some(thread))
+        self.all().find(|task| task.is_open() && task.threads.executing.as_ref() == Some(thread))
     }
 
     /// The review that follows up on review `id`, if one does.
     pub fn follow_up_of(&self, id: TaskId) -> Option<&Task> {
-        self.tasks.values().find(|task| matches!(&task.kind, TaskKind::Review(r) if r.previous == Some(id)))
+        self.get(id)?;
+        self.all().find(|task| matches!(&task.kind, TaskKind::Review(r) if r.previous == Some(id)))
     }
 
     /// The thread whose agent asked for review `id`, which gets the answer:
@@ -260,7 +299,7 @@ impl Tasks {
 
     /// The tasks `thread` is attached to for context.
     pub fn attached_to<'a>(&'a self, thread: &'a ThreadRef) -> impl Iterator<Item = &'a Task> {
-        self.tasks.values().filter(move |task| task.threads.attached.contains(thread))
+        self.all().filter(move |task| task.threads.attached.contains(thread))
     }
 
     /// Applies `op` for `role` at `now` (Unix seconds), or changes nothing
@@ -296,6 +335,14 @@ impl Run<'_> {
     fn op(&mut self, op: Op) -> Result<(), Refused> {
         match op {
             Op::Create(new) => self.create(new),
+            Op::Delete { id, with_subtasks } => {
+                self.delete(id, with_subtasks);
+                Ok(())
+            }
+            Op::Restore { id } => {
+                self.restore(id);
+                Ok(())
+            }
             Op::Edit { id, edit } => self.edit(id, edit),
             Op::SetStatus { id, status, comment } => self.set_status(id, status, comment),
             Op::Assign { id, assignee } => {
@@ -342,6 +389,73 @@ impl Run<'_> {
         }
     }
 
+    fn delete(&mut self, id: TaskId, with_subtasks: bool) {
+        let mut deleted = BTreeSet::from([id]);
+        if with_subtasks {
+            deleted.extend(self.tasks.descendants(id));
+        }
+        for id in &deleted {
+            let task = self.task_mut(*id);
+            task.deleted = true;
+            let threads = std::mem::take(&mut task.threads);
+            self.record(*id, Change::Deleted);
+            for thread in threads.executing.into_iter().chain(threads.attached) {
+                self.record(*id, Change::Unlinked { thread });
+            }
+        }
+        let affected: Vec<_> = self
+            .tasks
+            .records()
+            .filter(|task| {
+                task.parent.is_some_and(|parent| deleted.contains(&parent))
+                    || task.blocked_by.iter().any(|by| deleted.contains(by))
+            })
+            .map(|task| task.id)
+            .collect();
+        for affected in affected {
+            let task = self.task_mut(affected);
+            if !task.deleted && task.parent.is_some_and(|parent| deleted.contains(&parent)) {
+                let from = task.parent.take();
+                self.set(affected, Field::Parent, &from, &None::<TaskId>);
+            }
+            let from = self.task_mut(affected).blocked_by.clone();
+            let Some(by) = from.iter().copied().find(|by| deleted.contains(by)) else { continue };
+            let to: Vec<_> = from.iter().copied().filter(|by| !deleted.contains(by)).collect();
+            let task = self.task_mut(affected);
+            task.blocked_by.clone_from(&to);
+            // Cancellation can leave a reason naming the former blocker.
+            let reason = task.blocked_reason.take_if(|reason| {
+                from.iter().any(|by| deleted.contains(by) && *reason == format!("{by} was cancelled"))
+            });
+            self.set(affected, Field::BlockedBy, &from, &to);
+            if reason.is_some() {
+                self.set(affected, Field::BlockedReason, &reason, &None::<String>);
+            }
+            if self.tasks.get(affected).is_some() {
+                self.unblock_if_free(affected, by);
+            }
+        }
+    }
+
+    fn restore(&mut self, id: TaskId) {
+        let parent = self.tasks.tasks[&id].parent;
+        if parent.is_some_and(|parent| self.tasks.get(parent).is_none()) {
+            self.task_mut(id).parent = None;
+            self.set(id, Field::Parent, &parent, &None::<TaskId>);
+        }
+        self.task_mut(id).deleted = false;
+        self.record(id, Change::Restored);
+        // A blocker may have been deleted while this task was hidden.
+        if self.tasks.open_blockers(id).is_empty() {
+            let task = self.task_mut(id);
+            if task.status == Status::Blocked && task.blocked_reason.is_none() {
+                self.move_to(id, Status::ToDo, None);
+            }
+        } else {
+            self.block_if_waiting(id);
+        }
+    }
+
     fn create(&mut self, mut new: NewTask) -> Result<(), Refused> {
         let title = non_empty(&new.title, "A task needs a title")?;
         if let Some(parent) = new.parent {
@@ -375,6 +489,7 @@ impl Run<'_> {
             blocked_reason: None,
             created: self.now,
             updated: self.now,
+            deleted: false,
         };
         self.tasks.tasks.insert(id, task);
         self.applied.created = Some(id);
