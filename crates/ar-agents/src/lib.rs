@@ -7,6 +7,7 @@
 //! adapter crate. Nothing here knows a particular agent's protocol.
 
 pub mod delivery;
+pub mod policy;
 pub mod supervisor;
 pub mod transcript;
 
@@ -15,7 +16,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -418,6 +419,10 @@ pub struct PermissionRequest {
     pub summary: String,
     /// The tool's input, as the agent sent it.
     pub input: String,
+    /// The rule that would allow calls like this one from now on, as the
+    /// agent suggests it, for "Always allow"; `None` when it has none.
+    #[serde(default)]
+    pub always: Option<Box<policy::AllowRule>>,
 }
 
 /// What a protocol makes of a line the agent wrote.
@@ -436,6 +441,11 @@ pub trait Protocol: Send {
     fn handshake(&mut self) -> Vec<String>;
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String>;
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String>;
+    /// Whether `rule` covers `request`. Without the agent's own rule
+    /// language, only a rule for the whole tool does.
+    fn allows(&self, rule: &policy::AllowRule, request: &PermissionRequest) -> bool {
+        rule.tool == request.tool && rule.content.is_none()
+    }
     fn set_model(&mut self, id: &str) -> Vec<String>;
     fn set_effort(&mut self, effort: &str) -> Vec<String>;
     fn request_context_usage(&mut self) -> Vec<String>;
@@ -476,6 +486,8 @@ pub struct Session {
     child: Arc<Mutex<Child>>,
     writer: Arc<Mutex<Writer>>,
     events: async_channel::Receiver<Event>,
+    /// The rules the session answers permission requests by itself with.
+    policy: Arc<RwLock<policy::ToolPolicy>>,
 }
 
 struct Writer {
@@ -583,6 +595,8 @@ impl Session {
         let ending = Arc::new(AtomicBool::new(false));
         let reader_ending = Arc::clone(&ending);
         let reader_writer = Arc::clone(&writer);
+        let policy: Arc<RwLock<policy::ToolPolicy>> = Arc::default();
+        let reader_policy = Arc::clone(&policy);
         std::thread::Builder::new()
             .name("agent-stdout".into())
             .spawn(move || {
@@ -596,6 +610,17 @@ impl Session {
                         let _ = reader_writer.lock().unwrap().write(&decoded.replies);
                     }
                     for event in decoded.events {
+                        // What the user always allows is answered here, without asking again.
+                        if let Event::PermissionRequest(request) = &event {
+                            let mut writer = reader_writer.lock().unwrap();
+                            let rules = reader_policy.read().unwrap().clone();
+                            if rules.allows(|rule| writer.protocol.allows(rule, request)) {
+                                let answer = writer.protocol.answer(request, true);
+                                let _ = writer.write(&answer);
+                                tracing::debug!(tool = %request.tool, "Allowed by a rule");
+                                continue;
+                            }
+                        }
                         if sender.send_blocking(event).is_err() {
                             return;
                         }
@@ -629,7 +654,15 @@ impl Session {
             })
             .context("Could not read the agent's output")?;
 
-        Ok(Self { kind: agent.kind, pid, ending, child, writer, events })
+        Ok(Self { kind: agent.kind, pid, ending, child, writer, events, policy })
+    }
+
+    /// Allows without asking what `policy` allows: the session answers those
+    /// permission requests itself instead of sending them as events. Shared,
+    /// so the rules added to it later apply too. Until called, every request
+    /// is sent on.
+    pub fn follow_policy(&self, policy: policy::ToolPolicy) {
+        *self.policy.write().unwrap() = policy;
     }
 
     /// The session's events; each is received once, by whoever asks first.
@@ -729,5 +762,82 @@ mod tests {
         make(&on_path.join("claude"), 0o755);
         assert_eq!(find_program("claude", Some(&path_var), std::slice::from_ref(&extra)), Some(on_path.join("claude")));
         assert_eq!(find_program("codex", Some(&path_var), &[extra]), None);
+    }
+
+    /// A protocol for an agent that asks `ask <id> <command>` and takes `allow <id>`.
+    struct Asking;
+
+    impl Protocol for Asking {
+        fn args(&self, _: &StartOptions) -> Vec<OsString> {
+            Vec::new()
+        }
+        fn handshake(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn user_message(&mut self, text: &str, _: &[Attachment]) -> Vec<String> {
+            vec![text.to_owned()]
+        }
+        fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String> {
+            vec![format!("{} {}", if allow { "allow" } else { "deny" }, request.id)]
+        }
+        fn allows(&self, rule: &policy::AllowRule, request: &PermissionRequest) -> bool {
+            rule.tool == request.tool && rule.content.as_deref() == Some(request.input.as_str())
+        }
+        fn set_model(&mut self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn set_effort(&mut self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn request_context_usage(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn interrupt(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn decode(&mut self, line: &str) -> Decoded {
+            let mut words = line.split(' ');
+            let (Some("ask"), Some(id), Some(command)) = (words.next(), words.next(), words.next()) else {
+                return Decoded::default();
+            };
+            let request = PermissionRequest {
+                id: id.into(),
+                tool_call_id: None,
+                tool: "Bash".into(),
+                kind: ToolKind::Run,
+                summary: command.into(),
+                input: command.into(),
+                always: None,
+            };
+            Decoded { events: vec![Event::PermissionRequest(request)], replies: Vec::new() }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_answers_what_its_policy_allows_itself() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("agent");
+        // Waits for a message, asks twice, and writes down the first answer it gets.
+        std::fs::write(&script, "#!/bin/sh\nread go\necho 'ask r1 ok'\necho 'ask r2 nope'\nread answer\necho \"$answer\" > answered\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agent = DetectedAgent { kind: AgentKind::Claude, path: script, version: None };
+        let session = Session::start(&agent, Box::new(Asking), dir.path(), &StartOptions::default()).unwrap();
+        let policy = policy::ToolPolicy::default();
+        session.follow_policy(policy.clone());
+        policy.add(policy::AllowRule { tool: "Bash".into(), content: Some("ok".into()) });
+        session.send("go", &[]).unwrap();
+        // Only what the policy doesn't allow reaches the app.
+        let asked = session.events().recv_blocking().unwrap();
+        assert!(matches!(asked, Event::PermissionRequest(request) if request.id == "r2"));
+        let answered = dir.path().join("answered");
+        for _ in 0..50 {
+            if std::fs::read_to_string(&answered).is_ok_and(|text| !text.is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read_to_string(&answered).unwrap().trim(), "allow r1");
     }
 }

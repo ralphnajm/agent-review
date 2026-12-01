@@ -203,6 +203,11 @@ pub fn screenshot_file(millis: u128) -> PathBuf {
     data_dir().join("screenshots").join(format!("{millis}-{}.png", std::process::id()))
 }
 
+/// Where the tool calls each project always allows are kept.
+pub fn policies_dir() -> PathBuf {
+    data_dir().join("policies")
+}
+
 /// Where the projects' threads are kept.
 pub fn threads_dir() -> PathBuf {
     data_dir().join("threads")

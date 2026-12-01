@@ -16,6 +16,7 @@ pub mod wire;
 
 use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
 
+use ar_agents::policy::AllowRule;
 use ar_agents::{Adapter, AgentKind, DetectedAgent, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
     Attachment, Capabilities, Compaction, ContextCategory, ContextKind, ContextUsage, Decoded, Event, McpServer,
@@ -188,6 +189,10 @@ impl Protocol for Claude {
         vec![control_response(&request.id, &decision)]
     }
 
+    fn allows(&self, rule: &AllowRule, request: &PermissionRequest) -> bool {
+        rule_covers(rule, request)
+    }
+
     fn set_model(&mut self, id: &str) -> Vec<String> {
         vec![control_request(SET_MODEL, &json!({"subtype": "set_model", "model": id}))]
     }
@@ -291,13 +296,14 @@ impl Protocol for Claude {
                 }
             }
             Message::ControlRequest(asked) => match asked.request {
-                Request::CanUseTool { tool_name, input, tool_use_id } => {
+                Request::CanUseTool { tool_name, input, tool_use_id, permission_suggestions } => {
                     decoded.events.push(Event::PermissionRequest(PermissionRequest {
                         id: asked.request_id,
                         tool_call_id: tool_use_id,
                         kind: kind(&tool_name),
                         summary: summary(&tool_name, &input),
                         input: input.to_string(),
+                        always: always_rule(&tool_name, &permission_suggestions).map(Box::new),
                         tool: tool_name,
                     }));
                 }
@@ -384,6 +390,62 @@ impl Claude {
         } else {
             Some(Event::WorkspaceChanged { folder: None })
         }
+    }
+}
+
+/// The rule for "Always allow" on a request for `tool`: the first rule
+/// Claude Code suggests adding, or else the whole tool, except a shell, which
+/// is only ever allowed for a command.
+fn always_rule(tool: &str, suggestions: &[wire::Suggestion]) -> Option<AllowRule> {
+    let suggested = suggestions
+        .iter()
+        .filter(|suggestion| suggestion.kind == "addRules" && suggestion.behavior == "allow")
+        .flat_map(|suggestion| &suggestion.rules)
+        .find(|rule| rule.tool_name == tool);
+    match suggested {
+        Some(rule) => Some(AllowRule {
+            tool: rule.tool_name.clone(),
+            content: rule.rule_content.clone().filter(|content| !content.is_empty()),
+        }),
+        None if kind(tool) == ToolKind::Run => None,
+        None => Some(AllowRule { tool: tool.to_owned(), content: None }),
+    }
+}
+
+/// Whether `rule`, in Claude Code's rule language, covers `request`: a
+/// command prefix for Bash (`git status *` or `git status:*`), a file or
+/// folder (`/src/**`) for file tools, a domain (`domain:docs.rs`) for
+/// `WebFetch`.
+fn rule_covers(rule: &AllowRule, request: &PermissionRequest) -> bool {
+    if rule.tool != request.tool {
+        return false;
+    }
+    let Some(content) = &rule.content else { return true };
+    let input: Value = serde_json::from_str(&request.input).unwrap_or_default();
+    let field = |name: &str| input.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
+    if request.tool == "Bash" {
+        let command = field("command");
+        let command = command.trim();
+        return match content.strip_suffix(" *").or_else(|| content.strip_suffix(":*")) {
+            Some(prefix) => {
+                command == prefix
+                    || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(char::is_whitespace))
+            }
+            None => command == content,
+        };
+    }
+    if let Some(domain) = content.strip_prefix("domain:") {
+        let url = field("url");
+        let host = url.split("://").nth(1).unwrap_or(&url).split(['/', ':', '?']).next().unwrap_or_default();
+        return host == domain || host.ends_with(&format!(".{domain}"));
+    }
+    let path = ["file_path", "notebook_path", "path"].into_iter().map(field).find(|path| !path.is_empty());
+    let Some(path) = path else { return false };
+    // Claude Code's absolute paths start with `//`.
+    let pattern = content.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(content);
+    match pattern.strip_suffix("/**") {
+        Some(folder) => path.starts_with(&format!("{folder}/")),
+        None => path == pattern,
     }
 }
 
@@ -1021,6 +1083,40 @@ mod tests {
         let image_only = [Attachment::Image(ar_agents::Image { media_type: "image/png", data: vec![1] })];
         let line: Value = serde_json::from_str(&Claude::default().user_message("", &image_only)[0]).unwrap();
         assert_eq!(line["message"]["content"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn always_allow_follows_claude_codes_rules() {
+        let request = |tool: &str, input: Value| PermissionRequest {
+            id: "r".into(),
+            tool_call_id: None,
+            tool: tool.into(),
+            kind: kind(tool),
+            summary: String::new(),
+            input: input.to_string(),
+            always: None,
+        };
+        let rule =
+            |tool: &str, content: Option<&str>| AllowRule { tool: tool.into(), content: content.map(str::to_owned) };
+        let bash = |command: &str| request("Bash", json!({"command": command}));
+        let tests = rule("Bash", Some("cargo test *"));
+        assert!(rule_covers(&tests, &bash("cargo test")));
+        assert!(rule_covers(&tests, &bash("cargo test -p ar-store")));
+        assert!(!rule_covers(&tests, &bash("cargo testify")));
+        assert!(!rule_covers(&tests, &bash("cargo build")));
+        assert!(rule_covers(&rule("Bash", Some("git status:*")), &bash("git status --short")));
+        assert!(
+            rule_covers(&rule("Bash", Some("ls")), &bash("ls"))
+                && !rule_covers(&rule("Bash", Some("ls")), &bash("ls -a"))
+        );
+        let edit = |path: &str| request("Edit", json!({"file_path": path}));
+        assert!(rule_covers(&rule("Edit", None), &edit("/p/a.rs")));
+        assert!(rule_covers(&rule("Edit", Some("//p/src/**")), &edit("/p/src/a.rs")));
+        assert!(!rule_covers(&rule("Edit", Some("//p/src/**")), &edit("/p/srcs/a.rs")));
+        assert!(!rule_covers(&rule("Write", None), &edit("/p/a.rs")));
+        let fetch = |url: &str| request("WebFetch", json!({"url": url}));
+        assert!(rule_covers(&rule("WebFetch", Some("domain:docs.rs")), &fetch("https://docs.rs/serde")));
+        assert!(!rule_covers(&rule("WebFetch", Some("domain:docs.rs")), &fetch("https://evil.com/docs.rs")));
     }
 
     #[test]

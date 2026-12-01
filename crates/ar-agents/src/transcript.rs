@@ -385,6 +385,7 @@ mod tests {
             kind: ToolKind::Run,
             summary: "ls".into(),
             input: "{}".into(),
+            always: None,
         }
     }
 

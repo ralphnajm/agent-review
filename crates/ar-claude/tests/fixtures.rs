@@ -81,6 +81,9 @@ fn a_tool_asks_runs_and_returns() {
         _ => None,
     });
     assert!(asked.is_some_and(|r| r.tool == "Bash" && r.tool_call_id.as_deref() == Some(id.as_str())));
+    // "Always allow" offers Claude Code's own suggestion: this command.
+    let always = asked.and_then(|r| r.always.as_deref());
+    assert_eq!(always.map(|rule| (rule.tool.as_str(), rule.content.as_deref())), Some(("Bash", Some("echo hi *"))));
     assert!(events.iter().any(|e| matches!(e, Event::ToolResult { id: result, is_error: false, .. } if *result == id)));
     assert!(events.contains(&Event::TurnFinished { error: None }));
 }

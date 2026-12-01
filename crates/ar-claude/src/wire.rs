@@ -208,9 +208,30 @@ pub enum Request {
         #[serde(default)]
         input: Value,
         tool_use_id: Option<String>,
+        /// What Claude Code suggests to stop asking, such as rules to add.
+        #[serde(default)]
+        permission_suggestions: Vec<Suggestion>,
     },
     #[serde(other)]
     Other,
+}
+
+/// A change of permissions Claude Code suggests along with a request.
+#[derive(Debug, Deserialize)]
+pub struct Suggestion {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub behavior: String,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub tool_name: String,
+    pub rule_content: Option<String>,
 }
 
 /// The answer to one of the app's requests.
