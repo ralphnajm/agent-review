@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- Images reach Codex too: pasted images and attached image files go with the message.
 - Codex: Agent Hub now runs Codex (0.172 or later, signed in with `codex login`) as well as Claude Code. Its threads stream replies and reasoning, show commands, edits as diffs, its plan, MCP calls and the context used, ask before what Codex asks about (with Always allow), stop, resume, and can work in a worktree of their own. Codex works freely inside the project and asks for anything outside it. Pick it in setup, from the model menu's agent tabs, as a task's assignee and as a bot's agent.
 - Bot automations, run while Agent Hub is open: a message to the bot, or a task it makes, every N minutes (with a number of runs, for a loop), on a cron schedule in your time zone, once at a time, or when something happens (a worker finishes, one of its tasks changes status, a review is answered, files change in a project). Bots set them up themselves; the Automations tab lists them with their next run and recent runs, and turns them on and off, edits, runs and deletes them.
 - A bot's thread runs on: when its context is about 80% full, or its session is a week old, the bot first saves what it needs to its memory, then carries on in a fresh session that starts from its instructions, its memory and where it left off. A marker shows where the session changed. A bot writes its memory without asking each time.

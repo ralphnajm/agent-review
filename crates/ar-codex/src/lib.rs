@@ -133,7 +133,7 @@ pub struct Codex {
     /// The turn running, to interrupt it.
     turn: Option<String>,
     /// Messages sent before the thread was open, to start turns with once it is.
-    waiting: Vec<Value>,
+    waiting: Vec<Vec<Value>>,
     model: Option<String>,
     effort: Option<String>,
     /// The server's requests the user answers, by their id as text.
@@ -290,7 +290,7 @@ impl Codex {
                 decoded.events.push(Event::Settings { model: opened.model, effort: opened.reasoning_effort });
                 // The messages that came before the thread was open start their turns now.
                 for input in std::mem::take(&mut self.waiting) {
-                    let turn = self.start_turn(&[input]);
+                    let turn = self.start_turn(&input);
                     decoded.replies.push(turn);
                 }
             }
@@ -535,24 +535,12 @@ impl Protocol for Codex {
     }
 
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String> {
-        let mut text = text.to_owned();
-        let paths: Vec<String> = attachments
-            .iter()
-            .filter_map(|attachment| match attachment {
-                Attachment::Path(path) => Some(path.display().to_string()),
-                Attachment::Image(_) => None,
-            })
-            .collect();
-        if !paths.is_empty() {
-            text.push_str("\n\nAttached files:\n");
-            text.push_str(&paths.join("\n"));
-        }
-        let input = json!({"type": "text", "text": text});
+        let input = input_items(text, attachments);
         if self.thread.is_none() {
             self.waiting.push(input);
             return Vec::new();
         }
-        vec![self.start_turn(&[input])]
+        vec![self.start_turn(&input)]
     }
 
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String> {
@@ -619,6 +607,42 @@ impl Protocol for Codex {
         }
         decoded
     }
+}
+
+/// A message as Codex's input items: its text, pasted images as data URLs,
+/// image files by their path, and other files listed for the agent to read.
+fn input_items(text: &str, attachments: &[Attachment]) -> Vec<Value> {
+    use base64::Engine as _;
+    let is_image = |path: &Path| {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"))
+    };
+    let mut text = text.to_owned();
+    let mut images = Vec::new();
+    let mut files = Vec::new();
+    for attachment in attachments {
+        match attachment {
+            Attachment::Image(image) => {
+                let data = base64::engine::general_purpose::STANDARD.encode(&image.data);
+                images.push(json!({"type": "image", "url": format!("data:{};base64,{data}", image.media_type)}));
+            }
+            Attachment::Path(path) if is_image(path) => {
+                images.push(json!({"type": "localImage", "path": path.display().to_string()}));
+            }
+            Attachment::Path(path) => files.push(path.display().to_string()),
+        }
+    }
+    if !files.is_empty() {
+        text.push_str("\n\nAttached files:\n");
+        text.push_str(&files.join("\n"));
+    }
+    let mut items = Vec::new();
+    if !text.trim().is_empty() || images.is_empty() {
+        items.push(json!({"type": "text", "text": text}));
+    }
+    items.extend(images);
+    items
 }
 
 fn answer_line(id: &Value, result: &Value) -> String {
@@ -814,6 +838,21 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(statuses, [StepStatus::Done, StepStatus::InProgress, StepStatus::Pending]);
+    }
+
+    #[test]
+    fn images_go_as_input_items_and_files_as_a_list() {
+        let pasted = Attachment::Image(ar_agents::Image { media_type: "image/png", data: vec![1, 2, 3] });
+        let items = input_items(
+            "Look",
+            &[pasted, Attachment::Path("/p/shot.PNG".into()), Attachment::Path("/p/notes.md".into())],
+        );
+        assert_eq!(items[0]["text"], "Look\n\nAttached files:\n/p/notes.md");
+        assert_eq!(items[1], json!({"type": "image", "url": "data:image/png;base64,AQID"}));
+        assert_eq!(items[2], json!({"type": "localImage", "path": "/p/shot.PNG"}));
+        // An image alone needs no empty text.
+        let only = input_items("", &[Attachment::Path("/p/a.jpg".into())]);
+        assert_eq!(only.len(), 1);
     }
 
     #[test]
