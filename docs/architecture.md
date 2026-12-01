@@ -1,6 +1,6 @@
 # Agent Hub architecture
 
-Agent Hub is a Cargo workspace with a native GPUI app and eight GPUI-free libraries.
+Agent Hub is a Cargo workspace with a native GPUI app and nine GPUI-free libraries.
 The app runs the user's installed agent CLIs: Claude Code and Codex.
 
 ## Local first
@@ -35,11 +35,34 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries, history and persistence. Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | All eight libraries |
+| [`ar-profiles`](../crates/ar-profiles) | Project Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-store`, `ar-tasks`, `ar-tools` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
 Claude-specific wire types stay in [`ar-claude`](../crates/ar-claude/src/wire.rs).
+
+## Profiles and avatars
+
+[`ar-profiles`](../crates/ar-profiles) returns an immediate profile snapshot and an
+async channel for later snapshots. It reads effective Git configuration, disk
+cache entries and GitHub data on background threads. Operator profiles use the
+project's Git name and email and enrich them with the account returned by
+`gh api user`. The GitHub display name fills in an unset Git name. The library
+uses the GitHub CLI's existing credentials.
+
+History profiles preserve the name and email in each commit. When a project has
+a github.com fetch remote, the library resolves commit SHAs in GraphQL batches
+through `gh`, preferring the `origin` remote. GitHub noreply addresses provide
+their login directly. Initials are generated locally with a stable palette
+index derived from the email or name.
+
+The caller supplies the cache directory. It holds versioned JSON records for the
+signed-in account and per-repository commit lookups, and 64-pixel PNGs under
+`avatars/<login>.png`. Avatar downloads use `curl`. Successful lookups and images
+are refreshed after one day, with stale entries available offline. The library
+reuses the store's atomic file writes. An update can repeat an image path when
+the image at that path has been refreshed.
 
 ## Sessions and message delivery
 
