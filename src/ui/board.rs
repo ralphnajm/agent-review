@@ -22,7 +22,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
 use ar_tasks::query::{AssigneeFilter, Filter};
-use ar_tasks::{Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, ThreadRef};
+use ar_tasks::{Actor, Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, ThreadRef};
 
 /// The board's columns, in order; Cancelled shows only when asked for.
 const COLUMNS: [Status; 7] = [
@@ -89,6 +89,60 @@ pub struct Board {
     pub comment: Option<gpui::Entity<InputState>>,
     /// What went wrong with the last change.
     pub error: Option<String>,
+    /// Only tasks of this priority.
+    pub priority: Option<Priority>,
+    /// Only tasks made by these.
+    pub creator: Creator,
+    /// The selected task's title and purpose, while being edited.
+    pub editing: Option<Editing>,
+}
+
+/// Who made the tasks shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Creator {
+    #[default]
+    Anyone,
+    Me,
+    Agents,
+    Bots,
+}
+
+impl Creator {
+    const ALL: [Self; 4] = [Self::Anyone, Self::Me, Self::Agents, Self::Bots];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Anyone => "Anyone",
+            Self::Me => "Me",
+            Self::Agents => "Agents",
+            Self::Bots => "Bots",
+        }
+    }
+
+    fn matches(self, actor: &Actor) -> bool {
+        match self {
+            Self::Anyone => true,
+            Self::Me => *actor == Actor::Operator,
+            Self::Agents => matches!(actor, Actor::Agent { .. }),
+            Self::Bots => matches!(actor, Actor::Bot { .. }),
+        }
+    }
+}
+
+/// A task's title and purpose being edited.
+pub struct Editing {
+    pub id: TaskId,
+    pub title: gpui::Entity<InputState>,
+    pub purpose: gpui::Entity<gpui_component::input::TextareaState>,
+}
+
+fn priority_label(priority: Priority) -> &'static str {
+    match priority {
+        Priority::Urgent => "Urgent",
+        Priority::High => "High",
+        Priority::Normal => "Normal",
+        Priority::Low => "Low",
+    }
 }
 
 /// A card being dragged to another column.
@@ -205,6 +259,8 @@ impl WorkspaceView {
             .into_iter()
             .filter(|task| self.board.who != Who::Agents || matches!(task.assignee, Assignee::Agent { .. }))
             .filter(|task| waiting.as_ref().is_none_or(|waiting| waiting.contains(&task.id)))
+            .filter(|task| self.board.priority.is_none_or(|priority| task.priority == priority))
+            .filter(|task| self.board.creator.matches(&task.created_by))
             .cloned()
             .collect()
     }
@@ -436,6 +492,43 @@ impl WorkspaceView {
             .child(pill("who-agents", "Agents", Who::Agents, cx))
             .child(pill("who-nobody", "Unassigned", Who::Nobody, cx))
             .child(div().w_2())
+            .child(self.filter_menu(
+                "filter-priority",
+                self.board.priority.map_or("Any priority", priority_label),
+                cx,
+                |menu, this| {
+                    let current = this.board.priority;
+                    [None, Some(Priority::Urgent), Some(Priority::High), Some(Priority::Normal), Some(Priority::Low)]
+                        .into_iter()
+                        .map(|priority| {
+                            (
+                                priority.map_or("Any priority", priority_label),
+                                current == priority,
+                                Box::new(move |this: &mut Self| this.board.priority = priority)
+                                    as Box<dyn Fn(&mut Self)>,
+                            )
+                        })
+                        .fold(menu, |menu, item| menu.push(item))
+                },
+            ))
+            .child(self.filter_menu(
+                "filter-creator",
+                if self.board.creator == Creator::Anyone { "Made by anyone" } else { self.board.creator.label() },
+                cx,
+                |menu, this| {
+                    let current = this.board.creator;
+                    Creator::ALL
+                        .into_iter()
+                        .map(|creator| {
+                            (
+                                creator.label(),
+                                current == creator,
+                                Box::new(move |this: &mut Self| this.board.creator = creator) as Box<dyn Fn(&mut Self)>,
+                            )
+                        })
+                        .fold(menu, |menu, item| menu.push(item))
+                },
+            ))
             .child(
                 Button::new("show-cancelled")
                     .icon(icon(IconName::CircleX, IconSize::Md))
@@ -451,6 +544,37 @@ impl WorkspaceView {
             .child(layout("layout-board", IconName::SquareKanban, "Board", Layout::Board, cx))
             .child(layout("layout-list", IconName::List, "List", Layout::List, cx))
             .into_any_element()
+    }
+
+    /// A title-bar button that opens a menu of choices; `items` lists them
+    /// as (label, chosen, what choosing does).
+    fn filter_menu(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        items: impl Fn(MenuItems, &Self) -> MenuItems,
+    ) -> impl IntoElement {
+        use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+        let entity = cx.entity();
+        let MenuItems(items) = items(MenuItems(Vec::new()), self);
+        let items = std::rc::Rc::new(items);
+        Button::new(id)
+            .label(label)
+            .icon(icon(IconName::ChevronDown, IconSize::Sm))
+            .ghost()
+            .small()
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                items.iter().enumerate().fold(menu, |menu, (index, (label, chosen, _))| {
+                    let (entity, items) = (entity.clone(), items.clone());
+                    menu.item(PopupMenuItem::new(*label).checked(*chosen).on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            (items[index].2)(this);
+                            cx.notify();
+                        });
+                    }))
+                })
+            })
     }
 
     /// The board or the list, with the selected task's detail beside it.
@@ -767,8 +891,22 @@ impl WorkspaceView {
             let runner = runner.read(cx);
             ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
         };
-        let (task, more) = self.thread_task(&thread)?;
         let theme = cx.theme().clone();
+        let Some((task, more)) = self.thread_task(&thread) else {
+            // A thread with no task can start one, with the thread attached.
+            let title = self.workspace.thread(&thread.project, &thread.id).map(|meta| meta.title.clone());
+            return title.map(|title| {
+                Button::new("new-task-from-thread")
+                    .icon(icon(IconName::ListPlus, IconSize::Md))
+                    .ghost()
+                    .small()
+                    .tooltip("New task")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_task_from_thread(thread.clone(), title.clone(), window, cx);
+                    }))
+                    .into_any_element()
+            });
+        };
         let (glyph, color) = status_icon(task.status, cx);
         let id = task.id;
         Some(
@@ -806,6 +944,19 @@ impl WorkspaceView {
         let (task, _) = self.thread_task(thread)?;
         let (glyph, color) = status_icon(task.status, cx);
         Some(icon(glyph, IconSize::Sm).text_color(color).flex_none().into_any_element())
+    }
+}
+
+/// The choices of a title-bar menu.
+pub struct MenuItems(Vec<MenuItem>);
+
+/// A menu choice: its label, whether it's the current one, and what choosing it does.
+type MenuItem = (&'static str, bool, Box<dyn Fn(&mut WorkspaceView)>);
+
+impl MenuItems {
+    fn push(mut self, item: MenuItem) -> Self {
+        self.0.push(item);
+        self
     }
 }
 

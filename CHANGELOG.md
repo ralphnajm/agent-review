@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Added
+- Edit a task's title and purpose in its panel; filter tasks by priority and by who made them; start a task from a thread (the list button in its header), with the thread attached.
 - A thread working on a task shows it in its header (its status, id and title; a click opens the task) and its status in the sidebar.
 - Tasks: switch the sidebar between Threads and Tasks (with a count of what waits on you). Tasks show as a board, Backlog to Done, where dragging a card moves it, or as a list; by view (waiting on you, all, each project) and by assignee. + atop a column adds a task by its title. A task opens beside the board with its fields, purpose, subtasks, blockers, threads, outcome and activity, a comment box, and the action that moves it on: Start (in a new thread of its agent), Done, or Approve.
 - On Windows, the agents' tools reach Agent Hub through a named pipe, so showing files, the plan and the tasks work there as on Linux and macOS.

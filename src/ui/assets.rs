@@ -35,6 +35,7 @@ gpui_kit_assets::icon_assets!(
         Image,
         List,
         ListChecks,
+        ListPlus,
         MessagesSquare,
         OctagonPause,
         Paperclip,

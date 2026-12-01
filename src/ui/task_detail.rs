@@ -3,8 +3,8 @@
 //! it on (Start, Done or Approve).
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -38,6 +38,65 @@ impl WorkspaceView {
             Err(err) => self.board.error = Some(err),
         }
         cx.notify();
+    }
+
+    /// Turns the task's title and purpose into fields.
+    pub(super) fn start_editing(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
+        let title = cx.new(|cx| {
+            let mut input = gpui_component::input::InputState::new(window, cx).placeholder("Title");
+            input.set_value(task.title.clone(), window, cx);
+            input
+        });
+        let purpose = cx.new(|cx| {
+            let mut input = gpui_component::input::TextareaState::new(window, cx)
+                .auto_grow(4, 16)
+                .placeholder("What to do and why, and when it's done");
+            input.set_value(task.purpose.clone(), window, cx);
+            input
+        });
+        title.update(cx, |title, cx| title.focus(window, cx));
+        self.board.editing = Some(super::board::Editing { id, title, purpose });
+        cx.notify();
+    }
+
+    fn save_editing(&mut self, cx: &mut Context<Self>) {
+        let Some(editing) = self.board.editing.take() else { return };
+        let title = editing.title.read(cx).value().trim().to_owned();
+        let purpose = editing.purpose.read(cx).value().trim_end().to_owned();
+        let task = self.tasks.tasks().get(editing.id).cloned();
+        let edit = Edit {
+            title: (!title.is_empty() && task.as_ref().is_some_and(|task| task.title != title)).then_some(title),
+            purpose: task.as_ref().is_some_and(|task| task.purpose != purpose).then_some(purpose),
+            ..Edit::default()
+        };
+        if edit != Edit::default() && self.task_op(Op::Edit { id: editing.id, edit }, cx).is_none() {
+            // Keep what was typed when the change was refused.
+            self.board.editing = Some(editing);
+        }
+        cx.notify();
+    }
+
+    /// Makes a task for the user from `thread`, which it keeps attached, and
+    /// opens it to be named.
+    pub(super) fn new_task_from_thread(
+        &mut self,
+        thread: ThreadRef,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new = ar_tasks::NewTask {
+            title,
+            project: Some(thread.project.clone()),
+            assignee: Assignee::Operator,
+            ready: true,
+            ..ar_tasks::NewTask::default()
+        };
+        let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
+        self.task_op(Op::Attach { id, thread, executing: false }, cx);
+        self.select_task(id, window, cx);
+        self.start_editing(id, window, cx);
     }
 
     pub(super) fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,6 +136,31 @@ impl WorkspaceView {
             .chain(task.threads.attached.iter().map(|thread| (thread.clone(), false)))
             .collect();
 
+        let editing = self.board.editing.as_ref().is_some_and(|editing| editing.id == id);
+        let edit_fields = self.board.editing.as_ref().filter(|editing| editing.id == id).map(|editing| {
+            v_flex()
+                .gap_2()
+                .child(Input::new(&editing.title))
+                .child(gpui_component::input::Textarea::new(&editing.purpose))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("save-task")
+                                .label("Save")
+                                .primary()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| this.save_editing(cx))),
+                        )
+                        .child(Button::new("cancel-edit").label("Cancel").ghost().small().on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.board.editing = None;
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .into_any_element()
+        });
         let header = h_flex()
             .gap_2()
             .text(Text::Sm, cx)
@@ -85,6 +169,16 @@ impl WorkspaceView {
             .child(task.status.label())
             .child(div().text(Text::Xs, cx).child(SharedString::from(id.to_string())))
             .child(div().flex_1())
+            .when(!editing, |this| {
+                this.child(
+                    Button::new("edit-task")
+                        .icon(icon(IconName::SquarePen, IconSize::Sm))
+                        .ghost()
+                        .small()
+                        .tooltip("Edit")
+                        .on_click(cx.listener(move |this, _, window, cx| this.start_editing(id, window, cx))),
+                )
+            })
             .child(
                 Button::new("close-task")
                     .icon(icon(IconName::X, IconSize::Sm))
@@ -246,13 +340,16 @@ impl WorkspaceView {
                             .pb_4()
                             .gap_4()
                             .text(Text::Sm, cx)
-                            .child(
-                                div()
-                                    .pt_1()
-                                    .text(Text::Lg, cx)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(task.title.clone())),
-                            )
+                            .children(edit_fields)
+                            .when(!editing, |this| {
+                                this.child(
+                                    div()
+                                        .pt_1()
+                                        .text(Text::Lg, cx)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(SharedString::from(task.title.clone())),
+                                )
+                            })
                             .child(h_flex().gap_2().children(action).children(cancel))
                             .child(
                                 v_flex()
@@ -286,7 +383,7 @@ impl WorkspaceView {
                                             .into_any_element(),
                                     )),
                             )
-                            .when(!task.purpose.trim().is_empty(), |this| {
+                            .when(!editing && !task.purpose.trim().is_empty(), |this| {
                                 this.child(section(
                                     "Purpose",
                                     vec![
