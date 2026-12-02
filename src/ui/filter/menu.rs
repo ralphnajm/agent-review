@@ -63,6 +63,8 @@ pub struct FilterMenu {
     source: Source,
     on_edit: OnEdit,
     open: bool,
+    /// What had the keyboard before the menu took it, to give it back on closing.
+    before: Option<gpui::FocusHandle>,
     query: Entity<InputState>,
     search: Entity<InputState>,
     text: Entity<InputState>,
@@ -116,6 +118,7 @@ impl FilterMenu {
             source,
             on_edit,
             open: false,
+            before: None,
             query,
             search,
             text,
@@ -134,6 +137,9 @@ impl FilterMenu {
 
     /// Opens the menu on "Add filter…", empty.
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            self.before = window.focused(cx);
+        }
         self.open = true;
         self.field = None;
         self.custom = false;
@@ -144,9 +150,22 @@ impl FilterMenu {
         cx.notify();
     }
 
-    pub fn hide(&mut self, cx: &mut Context<Self>) {
+    /// Closes the menu as the view moves on elsewhere, leaving the keyboard where it is.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.field = None;
+        self.before = None;
+        cx.notify();
+    }
+
+    /// Closes the menu, giving the keyboard back to what had it before, so
+    /// the view's keys (such as N on the board) work again at once.
+    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        self.field = None;
+        if let Some(before) = self.before.take() {
+            before.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -282,7 +301,7 @@ impl FilterMenu {
             }
             Row::Pin => {
                 (self.on_edit)(Edit::Pin, window, cx);
-                self.hide(cx);
+                self.hide(window, cx);
             }
         }
         cx.notify();
@@ -325,7 +344,7 @@ impl FilterMenu {
         if self.field.is_some() {
             self.leave(window, cx);
         } else {
-            self.hide(cx);
+            self.hide(window, cx);
         }
     }
 
@@ -580,7 +599,7 @@ pub fn filter_button(
         .open(open)
         .track_focus(&focus)
         .on_open_change(move |open, window, cx| {
-            toggle.update(cx, |menu, cx| if *open { menu.show(window, cx) } else { menu.hide(cx) });
+            toggle.update(cx, |menu, cx| if *open { menu.show(window, cx) } else { menu.hide(window, cx) });
         })
         .trigger(
             Button::new(SharedString::from(id.to_owned()))

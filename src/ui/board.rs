@@ -763,7 +763,7 @@ impl WorkspaceView {
             self.board.quick.active = None;
         }
         if let Some(menu) = &self.board.filter_menu {
-            menu.update(cx, FilterMenu::hide);
+            menu.update(cx, FilterMenu::close);
         }
         cx.notify();
     }

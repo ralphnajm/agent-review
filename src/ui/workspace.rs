@@ -1103,6 +1103,14 @@ impl Render for WorkspaceView {
                 } else if key == "f" && !modifiers.modified() && !window.has_focused_input(cx) {
                     cx.stop_propagation();
                     this.open_task_filters(window, cx);
+                } else if key == "n"
+                    && !modifiers.modified()
+                    && !window.has_focused_input(cx)
+                    && this.board.scope != super::board::Scope::Deleted
+                {
+                    // Also when the board itself hasn't the focus, such as after its filter menu closed.
+                    cx.stop_propagation();
+                    this.open_new_task(None, window, cx);
                 }
             }))
             .bg(theme.background)
