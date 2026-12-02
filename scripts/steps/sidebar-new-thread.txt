@@ -1,0 +1,17 @@
+# The + on the project row starts a new thread; sending in it saves a second thread.
+click 835 444
+type first thread
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: first thread
+click 324 123
+wait 600
+click 835 444
+type second thread
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: second thread
+# Two threads, each with its own log, both in the project's index.
+sh test "$(find "$XDG/data/agent-hub/threads" -name '*.jsonl' | wc -l)" -eq 2
+sh test "$(grep -l 'OK: first thread' "$XDG"/data/agent-hub/threads/*/*.jsonl | wc -l)" -eq 1 && ! grep -q 'second thread' $(grep -l 'OK: first thread' "$XDG"/data/agent-hub/threads/*/*.jsonl)
+entity thread "title=first thread"
+entity thread "title=second thread"
+shot two

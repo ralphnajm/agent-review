@@ -1,0 +1,19 @@
+# The Tasks side's keys work as soon as it's shown: F opens the filter menu and
+# Escape closes it; N opens the new task dialog and Escape closes it.
+click 25 146
+wait 800
+mark
+key f
+wait 600
+changed 840 40 240 100
+shot filter-menu
+key Escape
+wait 600
+unchanged 840 40 240 100
+key n
+wait 800
+changed 380 120 600 200
+shot new-task
+key Escape
+wait 600
+unchanged 380 120 600 200

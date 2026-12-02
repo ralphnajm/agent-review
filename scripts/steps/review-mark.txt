@@ -1,0 +1,20 @@
+# A review the agent asked for: mark each of its files reviewed (each folds
+# away to the next), then approve it; the marks are kept and the answer
+# reaches the agent's thread.
+# env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
+# Marks live in hub.db (reviewed_mark); builds before the data layer keep them in reviewed/<project>.jsonl.
+wait 1000
+click 952 228
+wait 800
+click 805 97
+wait 800
+shot first
+sh grep -qs '"path":"README.md".*"reviewed":true.*"review":"t1"' $XDG/data/agent-hub/reviewed/*.jsonl || python3 -c 'import os, sqlite3, sys; sys.exit(not sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True).execute("select 1 from entities where kind = ? and body like ? and body like ?", ("reviewed_mark", "%\"path\":\"README.md\"%", "%\"reviewed\":true%")).fetchone())'
+# Marking README.md opened src/main.rs, the one left.
+click 805 97
+wait 800
+sh grep -qs '"path":"src/main.rs".*"reviewed":true.*"review":"t1"' $XDG/data/agent-hub/reviewed/*.jsonl || python3 -c 'import os, sqlite3, sys; sys.exit(not sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True).execute("select 1 from entities where kind = ? and body like ? and body like ?", ("reviewed_mark", "%\"path\":\"src/main.rs\"%", "%\"reviewed\":true%")).fetchone())'
+shot both
+click 1238 376
+file data/agent-hub/threads/**/*.jsonl Review t1: approved
+shot approved

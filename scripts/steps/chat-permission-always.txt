@@ -1,0 +1,13 @@
+# Always allow, on a permission card, lets the tool run and saves a rule for the project.
+click 835 444
+type run it with permission
+key Return
+# The agent asks to run a Bash command: a card with Allow, Always allow and Deny.
+file data/agent-hub/threads/**/*.jsonl "asking":
+wait 500
+shot card
+click 597 218
+file data/agent-hub/policies/*.json "content": "echo hi *"
+file data/agent-hub/policies/*.json "tool": "Bash"
+file data/agent-hub/threads/**/*.jsonl {"type":"agent","text":"DONE"}
+shot answered

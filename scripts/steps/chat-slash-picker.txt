@@ -1,0 +1,15 @@
+# Typing / opens the commands picker; pick tidy and send it.
+click 835 444
+wait 1500
+type /
+wait 600
+shot open
+type tid
+wait 600
+shot filtered
+key Return
+wait 300
+shot picked
+key Return
+file data/agent-hub/threads/**/*.jsonl "text":"/tidy"
+shot sent

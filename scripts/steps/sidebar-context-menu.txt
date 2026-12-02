@@ -1,0 +1,22 @@
+# Right-clicking a thread row opens its menu (Open, Mark done); Escape closes it.
+click 835 444
+type hello
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: hello
+move 180 196
+wait 500
+mark
+rclick 180 196
+wait 500
+changed 160 200 220 80
+shot menu
+mark
+key Escape
+wait 500
+changed 160 200 220 80
+shot closed
+# The menu is gone: a click where its Mark done was leaves the thread as it was.
+click 227 240
+wait 800
+noentity thread state=done
+entity thread state=idle

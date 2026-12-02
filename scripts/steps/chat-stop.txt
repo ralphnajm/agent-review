@@ -1,0 +1,17 @@
+# Stop (the send button while a turn runs) ends the turn early, and the
+# thread still takes the next message.
+click 835 444
+type go slow please
+key Return
+wait 2500
+shot running
+click 1175 834
+file data/agent-hub/threads/**/*.jsonl {"type":"notice","text":"Stopped"}
+shot stopped
+click 835 795
+type after the stop
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: after the stop
+# The slow turn streams 39 steps; stopped, it never got to the last.
+sh grep -q "slowly: step 1\." "$XDG"/data/agent-hub/threads/*/*.jsonl && ! grep -q "step 39\." "$XDG"/data/agent-hub/threads/*/*.jsonl
+shot next

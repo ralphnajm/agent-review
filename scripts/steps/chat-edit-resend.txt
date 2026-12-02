@@ -1,0 +1,24 @@
+# Edit, on the last message, puts it back in the message box to change and send again.
+click 835 444
+type first draft
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: first draft
+# Its edit button shows while the pointer is over the message.
+move 1150 104
+wait 500
+shot hover
+mark
+click 1062 94
+wait 500
+shot editing
+# The thread keeps its one row in the sidebar: no second "New thread" row above it.
+unchanged 56 160 312 100
+# Taken back from the thread, it is in the message box to change.
+sh ! grep -qs 'OK: first draft' "$XDG"/data/agent-hub/threads/*/*.jsonl
+key ctrl+a
+type second version
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: second version
+# The same thread, now holding only the new version.
+sh [ $(ls "$XDG"/data/agent-hub/threads/*/*.jsonl | wc -l) = 1 ] && ! grep -q 'first draft' "$XDG"/data/agent-hub/threads/*/*.jsonl
+shot resent

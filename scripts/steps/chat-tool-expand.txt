@@ -1,0 +1,24 @@
+# A tool's card opens to show its details on a click, and closes on another.
+click 835 444
+type run it with permission
+key Return
+file data/agent-hub/threads/**/*.jsonl "asking":
+wait 500
+click 511 218
+file data/agent-hub/threads/**/*.jsonl {"type":"agent","text":"DONE"}
+move 835 600
+wait 500
+shot collapsed
+mark
+click 835 189
+move 835 700
+wait 600
+shot expanded
+# The details show below the card's header, pushing the reply down.
+changed 472 215 728 200
+click 835 189
+move 835 600
+wait 600
+# Closed again, the card and what follows look as before.
+unchanged 472 160 728 300
+shot closed

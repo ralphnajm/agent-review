@@ -25,6 +25,10 @@ Checks, each retried for up to 3 seconds (the app saves in the background):
     changed X Y W H           fails unless that region changed since `mark`
     unchanged X Y W H         fails if it did
     sql SELECT ... => value   the first column of the first row in the app's hub.db
+    entity KIND a.b=value ... an entity of KIND in hub.db has every field (a dotted path
+                              into its JSON; strings as they are, others as JSON) equal to
+                              its value; quote values with spaces: title="Fix it"
+    noentity KIND a.b=value   no entity of KIND has them all
     file GLOB text            a file matching GLOB (under the app's XDG folders, or
                               absolute; $PROJECT works) holds the text
     nofile GLOB               no file matches
@@ -40,7 +44,9 @@ A step that fails stops the run with its line number, and the exit status is 1.
 
 import ctypes as c
 import glob
+import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -241,6 +247,22 @@ def query(sql):
         return f"<{err}>"
 
 
+def field(body, path):
+    for part in path.split("."):
+        body = body.get(part) if isinstance(body, dict) else None
+    return body if isinstance(body, str) else json.dumps(body)
+
+
+def entities_matching(kind, wanted):
+    """The entities of `kind` with every (path, value) of `wanted`."""
+    try:
+        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True) as db:
+            bodies = [json.loads(body) for (body,) in db.execute("SELECT body FROM entities WHERE kind = ?", (kind,))]
+    except sqlite3.Error:
+        return []
+    return [body for body in bodies if all(field(body, path) == value for path, value in wanted)]
+
+
 def matching(pattern):
     pattern = os.path.expandvars(pattern.replace("$PROJECT", ENV["PROJECT"]))
     return glob.glob(pattern if os.path.isabs(pattern) else os.path.join(XDG, pattern), recursive=True)
@@ -274,7 +296,8 @@ def run(steps, window, out, name):
 
     marked = {}
     for number, line in enumerate(open(steps, encoding="utf-8"), 1):
-        verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh "))
+        verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh ", "entity ",
+                                             "noentity "))
         line = line.rstrip("\n") if verbatim else line.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
@@ -339,6 +362,17 @@ def run(steps, window, out, name):
                 sql, _, expected = rest.partition("=>")
                 sql, expected = sql.strip(), expected.strip()
                 error = eventually(lambda: None if query(sql) == expected else f"got {query(sql)!r}")
+                if error:
+                    raise AssertionError(error)
+            elif verb in ("entity", "noentity"):
+                words = shlex.split(rest)
+                kind, wanted = words[0], [tuple(word.split("=", 1)) for word in words[1:]]
+                if verb == "entity":
+                    error = eventually(lambda: None if entities_matching(kind, wanted) else
+                                       f"no {kind} has {dict(wanted)}")
+                else:
+                    error = eventually(lambda: f"a {kind} has {dict(wanted)}" if entities_matching(kind, wanted)
+                                       else None, 1.0)
                 if error:
                     raise AssertionError(error)
             elif verb == "file":

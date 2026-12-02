@@ -1,0 +1,15 @@
+# Mark done from a thread's right-click menu archives it: its state on disk is
+# done, it leaves the main list and the Done section counts it.
+click 835 444
+type hello
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: hello
+entity thread state=idle
+wait 300
+rclick 180 196
+wait 500
+click 227 240
+wait 800
+entity thread state=done
+noentity thread state=idle
+shot done

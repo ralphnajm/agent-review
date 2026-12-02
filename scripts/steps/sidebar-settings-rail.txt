@@ -1,0 +1,13 @@
+# The settings button at the bottom of the left rail opens Settings; in its
+# Appearance category, Density: Compact is saved with the settings.
+sql select json_extract(body, '$.value.density') from entities where kind='settings' and id='appearance' => comfortable
+click 25 845
+wait 800
+click 128 123
+wait 600
+click 1086 378
+wait 600
+sql select json_extract(body, '$.value.density') from entities where kind='settings' and id='appearance' => compact
+# The rest of Appearance is as it was.
+sql select json_extract(body, '$.value.theme') || ' ' || json_extract(body, '$.value.text_scale') from entities where kind='settings' and id='appearance' => dark 100
+shot compact

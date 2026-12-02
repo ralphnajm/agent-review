@@ -1,0 +1,19 @@
+# The add-folder button at the top of Projects asks the desktop portal for a
+# folder. Headless there is no chooser to answer it, so this checks only that
+# asking leaves the app working: a later message still gets its reply.
+#
+# The run's private session bus starts the portals (xdg-desktop-portal and its
+# GNOME/GTK backends) with the environment screenshot.sh was started with; from
+# a desktop shell that is the desktop's DISPLAY and WAYLAND_DISPLAY, so the
+# chooser would open on the desktop. These clear them for this run.
+click 350 91
+wait 1500
+shot picker
+key Escape
+wait 300
+# The project list is as it was.
+sql select count(*) from entities where kind='settings' and id='projects' and body like '%/demo"%' => 1
+click 835 444
+type still here
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: still here

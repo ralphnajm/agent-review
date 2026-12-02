@@ -1,0 +1,30 @@
+# On a task's page, S, P and A open the status, priority and assignee pickers;
+# each choice is saved with the task.
+click 25 146
+wait 800
+click 1103 19                 # + in the title bar
+wait 600
+type Review the docs
+key ctrl+Return
+wait 600
+click 392 19                  # back to the board
+wait 500
+click 780 135                 # its card opens its page
+wait 600
+key s
+wait 500
+shot status
+click 1086 239                # In progress
+wait 400
+entity task "title=Review the docs" status=in_progress
+key p
+wait 500
+click 1071 201                # Urgent
+wait 400
+entity task "title=Review the docs" priority=urgent status=in_progress
+key a
+wait 500
+click 1061 259                # You
+wait 400
+entity task "title=Review the docs" assignee.type=operator priority=urgent status=in_progress
+shot picked

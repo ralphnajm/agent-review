@@ -1,0 +1,27 @@
+# The new task dialog (the + in the Tasks title bar): a title, a description and
+# a priority, created with Ctrl+Enter, land as a task on disk.
+click 25 146
+wait 800
+click 1103 19                 # + in the title bar
+wait 600
+type Write the release notes
+key Return                    # on to the description
+type Gather what changed
+click 435 325                 # the Priority chip
+wait 500
+click 443 427                 # High
+wait 300
+shot filled
+key ctrl+Return
+wait 500
+entity task "title=Write the release notes" "purpose=Gather what changed" priority=high status=to_do deleted=false
+shot created
+click 392 19                  # back to the board
+wait 500
+key n                         # N opens the dialog too
+wait 600
+shot n-key
+type Plan the next release
+key ctrl+Return
+wait 500
+entity task "title=Plan the next release" status=to_do priority=normal

@@ -1,0 +1,38 @@
+# Deleting a task asks first; confirmed, it moves to Recently deleted (marked
+# deleted on disk), and Restore brings it back.
+click 25 146
+wait 800
+click 1103 19                 # + in the title bar
+wait 600
+type Remove the old logs
+key ctrl+Return
+wait 600
+click 392 19                  # back to the board
+wait 500
+rclick 780 135
+wait 500
+click 830 152                 # Delete
+wait 500
+shot confirm
+# Not before it is confirmed.
+entity task "title=Remove the old logs" deleted=false
+click 825 514                 # Delete in the confirmation
+wait 500
+entity task "title=Remove the old logs" deleted=true
+click 143 272                 # Recently deleted
+wait 600
+shot deleted
+click 1230 74                 # Restore
+wait 500
+entity task "title=Remove the old logs" deleted=false status=to_do
+click 116 62                  # All tasks: back on the board
+wait 600
+click 780 135                 # its card opens its page, selecting it
+wait 600
+key Delete                    # asks again
+wait 500
+shot confirm-key
+click 751 514                 # Cancel
+wait 500
+entity task "title=Remove the old logs" deleted=false
+shot kept

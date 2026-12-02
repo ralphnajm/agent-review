@@ -1,0 +1,15 @@
+# Typing @ in the message box opens the file picker; pick README.md and send.
+click 835 444
+type look at @
+wait 600
+shot open
+type READ
+wait 600
+shot filtered
+key Return
+wait 300
+shot picked
+key Return
+file data/agent-hub/threads/**/*.jsonl "text":"look at @README.md"
+file data/agent-hub/threads/**/*.jsonl OK: look at @README.md
+shot sent

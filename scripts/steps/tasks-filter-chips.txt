@@ -1,0 +1,46 @@
+# The filter button opens the board's filter menu; a filter picked there shows
+# as a chip under the header, filters the board and is saved (hub.db, kind
+# ui_state); clicking "is" flips it to "is not"; × removes it. Last, F opens
+# the menu too, right after coming to the Tasks side.
+click 25 146
+wait 800
+click 1103 19                 # + : one task, To do
+wait 600
+type Check the filters
+key ctrl+Return
+wait 600
+click 392 19                  # back to the board
+wait 500
+click 1071 19                 # the filter button
+wait 600
+click 900 132                 # Status
+wait 500
+click 665 129                 # To do
+wait 400
+click 700 700                 # closes the menu
+wait 500
+sql select json_extract(body, '$.value."tasks.board".clauses[0].field') from entities where kind = 'ui_state' and id = 'filters' => status
+sql select json_extract(body, '$.value."tasks.board".clauses[0].values') from entities where kind = 'ui_state' and id = 'filters' => ["to_do"]
+sql select coalesce(json_extract(body, '$.value."tasks.board".clauses[0].negate'), 0) from entities where kind = 'ui_state' and id = 'filters' => 0
+shot chip
+mark
+click 467 64                  # "is" on the chip
+wait 500
+sql select json_extract(body, '$.value."tasks.board".clauses[0].negate') from entities where kind = 'ui_state' and id = 'filters' => 1
+changed 680 140 260 70        # the To do card is filtered out
+shot negated
+mark
+click 558 64                  # × on the chip
+wait 500
+sql select coalesce(json_array_length(body, '$.value."tasks.board".clauses'), 0) from entities where kind = 'ui_state' and id = 'filters' => 0
+changed 680 100 260 70        # no chips row: the card is back under To do
+shot removed
+click 25 106                  # Threads, and back to Tasks
+wait 600
+click 25 146
+wait 800
+mark
+key f                         # F opens the filter menu
+wait 600
+changed 840 40 240 100
+shot f-key
