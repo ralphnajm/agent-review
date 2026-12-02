@@ -20,8 +20,6 @@ use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, 
 use ar_store::settings::schema::Tab;
 use ar_store::ui_state::{SidebarGroup, SidebarState};
 
-pub(super) const DONE_PAGE_SIZE: usize = 32;
-
 pub(super) fn search_inputs(
     sidebar: &SidebarState,
     window: &mut Window,
@@ -36,9 +34,6 @@ pub(super) fn search_inputs(
                 if matches!(event, InputEvent::Change) {
                     let query = input.read(cx).value().to_string();
                     this.sidebar.searches.insert(section, query);
-                    if section == Rail::Threads {
-                        this.done_limit = DONE_PAGE_SIZE;
-                    }
                     cx.notify();
                 }
             })
@@ -295,8 +290,9 @@ impl WorkspaceView {
                     .min_h_0()
                     .flex_1()
                     .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll[&section])
+                    .when(section != Rail::Threads, |scroll| {
+                        scroll.overflow_y_scroll().track_scroll(&self.sidebar_scroll[&section])
+                    })
                     .child(body),
             )
     }

@@ -146,7 +146,6 @@ pub struct WorkspaceView {
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
     pub(super) sidebar_scroll: BTreeMap<Rail, ScrollHandle>,
-    pub(super) done_limit: usize,
     pub(super) catalog: Entity<Catalog>,
     /// The threads at work or opened so far, by thread id.
     pub(super) runners: HashMap<String, Entity<ThreadRunner>>,
@@ -244,7 +243,6 @@ impl WorkspaceView {
             sidebar,
             sidebar_search,
             sidebar_scroll: sidebar::scroll_handles(),
-            done_limit: sidebar::DONE_PAGE_SIZE,
             catalog,
             runners: HashMap::new(),
             chats: HashMap::new(),

@@ -374,7 +374,7 @@ impl ChatView {
 
     /// What happens in the conversation while a file shows in its place, as
     /// a pill that goes back to it: the agent working, or its new messages.
-    fn render_chat_pill(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_chat_pill(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let theme = cx.theme().clone();
         let busy = self.transcript(cx).busy;
         let new = self.agent_messages(cx).saturating_sub(self.seen_messages);
@@ -387,6 +387,7 @@ impl ChatView {
             return None;
         };
         let panel = self.panel.clone();
+        let animate = window.is_window_active() && super::settings::prefs(cx).animations;
         Some(
             h_flex()
                 .id("chat-pill")
@@ -403,11 +404,12 @@ impl ChatView {
                 .on_click(move |_, _, cx| panel.update(cx, FilesPanel::close))
                 .map(|pill| match glyph {
                     Some(glyph) => pill.child(icon(glyph, IconSize::Sm)),
-                    None => pill.child(div().size(px(8.)).rounded_full().bg(theme.primary).with_animation(
+                    None if animate => pill.child(div().size(px(8.)).rounded_full().bg(theme.primary).with_animation(
                         "chat-pill-working",
                         Animation::new(Duration::from_millis(1200)).repeat(),
                         |dot, delta| dot.opacity(0.35 + 0.65 * (1. - (delta * 2. - 1.).abs())),
                     )),
+                    None => pill.child(div().size(px(8.)).rounded_full().bg(theme.primary)),
                 })
                 .child(SharedString::from(label))
                 .into_any_element(),
@@ -576,7 +578,7 @@ impl Render for ChatView {
         }
         // A file opened from the viewer shows in the conversation's place; the
         // conversation, its scroll and the message being written stay as they are.
-        let pill = if self.file_open { self.render_chat_pill(cx) } else { None };
+        let pill = if self.file_open { self.render_chat_pill(window, cx) } else { None };
         let file =
             if self.file_open { self.panel.update(cx, |panel, cx| panel.render_file(pill, window, cx)) } else { None };
         let body = if let Some(file) = file {
@@ -616,7 +618,8 @@ impl Render for ChatView {
             };
             let space_below = div().flex_basis(px(0.)).flex_grow(1.);
             // A thread opened with its conversation starts with the box at the bottom.
-            let space_below = if started && !self.opened_empty {
+            let animate = window.is_window_active() && super::settings::prefs(cx).animations;
+            let space_below = if started && (!self.opened_empty || !animate) {
                 div().into_any_element()
             } else if started {
                 space_below

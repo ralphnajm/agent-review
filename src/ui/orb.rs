@@ -72,12 +72,13 @@ impl RenderOnce for Orb {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // The system's reduced motion, or the Animations setting off, keeps orbs still.
         let still = cx.reduce_motion() || !crate::ui::settings::prefs(cx).animations;
-        let animate = !self.paused && !still;
+        let paused = self.paused || !window.is_window_active();
+        let animate = !paused && !still;
         let frame = if still {
             ar_orbs::still(self.state, self.size)
         } else {
             let clock = window.use_keyed_state(self.id, cx, |_, _| Clock { elapsed: 0., running_since: None });
-            let t = clock.update(cx, |clock, _| clock.time(self.paused));
+            let t = clock.update(cx, |clock, _| clock.time(paused));
             ar_orbs::frame(self.state, self.size, t, f64::from(self.speed))
         };
         let dark = cx.theme().is_dark();
@@ -91,7 +92,7 @@ impl RenderOnce for Orb {
             |_, _, _| {},
             move |bounds, (), window, _| {
                 paint(&frame, bounds, dark, tint, window);
-                if animate {
+                if animate && bounds.intersects(&window.content_mask().bounds) {
                     window.request_animation_frame();
                 }
             },

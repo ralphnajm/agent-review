@@ -77,6 +77,7 @@ fn install(theme: &Rc<ThemeConfig>, scale: f32, cx: &mut App) {
         current.mode = theme.mode;
         // gpui-component sizes its widgets' text and icons from the base size.
         current.font_size = gpui::px(base_size(theme.font_size, scale));
+        current.cursor_blink = current.cursor_blink.with_idle_timeout(std::time::Duration::from_secs(3));
     });
     cx.refresh_windows();
 }

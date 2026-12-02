@@ -3,19 +3,22 @@
 use std::{
     cmp::Reverse,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div,
-    prelude::FluentBuilder as _,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex, v_virtual_list,
+};
 
 use super::assets::agent_icon;
-use super::sidebar::{DONE_PAGE_SIZE, chevron, matches_query, path_name};
+use super::sidebar::{chevron, matches_query, path_name};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::chat::activity_orb;
@@ -33,8 +36,29 @@ struct Checkout {
     branch: Option<String>,
 }
 
-fn group_checkouts(threads: Vec<(Checkout, &ThreadMeta)>) -> Vec<(Checkout, Vec<&ThreadMeta>)> {
-    let mut groups: Vec<(Checkout, Vec<&ThreadMeta>)> = Vec::new();
+/// The tree's visible structure. Only rows in the scroll viewport build widgets.
+enum SidebarRow {
+    Project(PathBuf, String),
+    Checkout(PathBuf, Checkout),
+    Draft,
+    Thread { project: PathBuf, index: usize, archived: bool },
+    Archive(usize),
+    Empty,
+}
+
+impl SidebarRow {
+    fn height(&self, cx: &App) -> Pixels {
+        match self {
+            Self::Thread { .. } => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
+            Self::Project(..) | Self::Draft | Self::Empty => px(34.),
+            Self::Checkout(..) => px(30.),
+            Self::Archive(_) => px(44.),
+        }
+    }
+}
+
+fn group_checkouts<T>(threads: Vec<(Checkout, T)>) -> Vec<(Checkout, Vec<T>)> {
+    let mut groups: Vec<(Checkout, Vec<T>)> = Vec::new();
     for (checkout, thread) in threads {
         if let Some((_, rows)) = groups.iter_mut().find(|(key, _)| *key == checkout) {
             rows.push(thread);
@@ -163,31 +187,58 @@ impl WorkspaceView {
 
     /// The project tree and a single archive, ordered by when the threads finished.
     pub(super) fn render_projects(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let query = self.sidebar_query();
-        let mut project_rows = Vec::new();
+        let mut rows = Vec::new();
         let mut archived = Vec::new();
         for project in self.workspace.projects() {
             let name = path_name(project);
             let mut active = Vec::new();
-            for thread in self.workspace.threads(project) {
+            for (index, thread) in self.workspace.threads(project).iter().enumerate() {
                 let checkout = self.thread_checkout(project, thread, cx);
                 if !query.is_empty() && !Self::thread_matches(&name, thread, &checkout, &query) {
                     continue;
                 }
                 if self.thread_state(thread, cx) == ThreadState::Done {
-                    archived.push((project, thread));
+                    archived.push((project, index, thread));
                 } else {
-                    active.push((checkout, thread));
+                    active.push((checkout, index));
                 }
             }
             if query.is_empty() || !active.is_empty() || matches_query(&query, &[&name]) {
-                project_rows.push(self.render_project(project, name, active, query.is_empty(), cx));
+                rows.push(SidebarRow::Project(project.clone(), name));
+                if self.group_open(&SidebarGroup::Project(project.clone())) {
+                    self.checkout_rows(project, active, query.is_empty(), &mut rows, cx);
+                }
             }
         }
-        let no_results = !query.is_empty() && project_rows.is_empty() && archived.is_empty();
-        archived.sort_by_key(|(_, thread)| (Reverse(thread.finished_at()), &thread.id));
+        if !query.is_empty() && rows.is_empty() && archived.is_empty() {
+            rows.push(SidebarRow::Empty);
+        }
+        if query.is_empty() || !archived.is_empty() {
+            rows.push(SidebarRow::Archive(archived.len()));
+            if self.sidebar.done_open || !query.is_empty() {
+                archived.sort_by_key(|(_, _, thread)| (Reverse(thread.finished_at()), &thread.id));
+                rows.extend(archived.into_iter().map(|(project, index, _)| SidebarRow::Thread {
+                    project: project.clone(),
+                    index,
+                    archived: true,
+                }));
+            }
+        }
+        let sizes = Rc::new(rows.iter().map(|row| size(px(0.), row.height(cx))).collect());
+        let scroll = self.sidebar_scroll[&super::board::Rail::Threads].clone().into();
+        let list = v_virtual_list(cx.entity(), "project-tree", sizes, move |this, range, _, cx| {
+            rows[range]
+                .iter()
+                .map(|row| div().w_full().h(row.height(cx)).child(this.render_sidebar_row(row, cx)))
+                .collect()
+        })
+        .track_scroll(&scroll)
+        .min_h_0()
+        .flex_1();
         v_flex()
+            .size_full()
+            .min_h_0()
             .gap_1()
             .child(
                 h_flex()
@@ -204,22 +255,97 @@ impl WorkspaceView {
                             .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
                     ),
             )
-            .when(no_results, |panel| {
-                panel.child(div().px_3().py_2().text_color(theme.muted_foreground).child("No matching threads"))
-            })
-            .children(project_rows)
-            .when(query.is_empty() || !archived.is_empty(), |panel| panel.child(self.render_done(&archived, cx)))
+            .child(list)
             .into_any_element()
     }
 
-    fn render_project(
+    fn checkout_rows(
         &self,
         project: &Path,
-        name: String,
-        threads: Vec<(Checkout, &ThreadMeta)>,
+        threads: Vec<(Checkout, usize)>,
         show_draft: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        rows: &mut Vec<SidebarRow>,
+        cx: &App,
+    ) {
+        let mut workspaces = group_checkouts(threads);
+        let mut current = self.current_checkout(project, cx);
+        let draft = show_draft
+            && self.workspace.active() == Some(project)
+            && self.open_chat(project).is_some_and(|chat| {
+                let runner = chat.read(cx).runner().read(cx);
+                if runner.meta(cx).is_some() {
+                    return false;
+                }
+                let folder = runner.folder().read(cx);
+                current = Checkout {
+                    folder: (folder.path() != project).then(|| folder.path().to_path_buf()),
+                    branch: folder.info.branch.clone(),
+                };
+                true
+            });
+        if draft && !workspaces.iter().any(|(key, _)| *key == current) {
+            workspaces.insert(0, (current.clone(), Vec::new()));
+        }
+        for (checkout, threads) in workspaces {
+            let open = self.group_open(&checkout.group(project));
+            let show_draft = open && draft && checkout == current;
+            rows.push(SidebarRow::Checkout(project.to_path_buf(), checkout));
+            if show_draft {
+                rows.push(SidebarRow::Draft);
+            }
+            if open {
+                rows.extend(threads.into_iter().map(|index| SidebarRow::Thread {
+                    project: project.to_path_buf(),
+                    index,
+                    archived: false,
+                }));
+            }
+        }
+    }
+
+    fn render_sidebar_row(&self, row: &SidebarRow, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        match row {
+            SidebarRow::Project(project, name) => self.render_project(project, name, cx),
+            SidebarRow::Checkout(project, checkout) => self.render_checkout(project, checkout, cx),
+            SidebarRow::Archive(count) => self.render_done(*count, cx),
+            SidebarRow::Empty => {
+                div().px_3().py_2().text_color(theme.muted_foreground).child("No matching threads").into_any_element()
+            }
+            SidebarRow::Draft => h_flex()
+                .mx_1()
+                .pl_12()
+                .h_8()
+                .gap_2()
+                .rounded_md()
+                .bg(theme.sidebar_accent)
+                .child(icon(IconName::Circle, IconSize::Sm).text_color(theme.muted_foreground))
+                .child("New thread")
+                .into_any_element(),
+            SidebarRow::Thread { project, index, archived } => {
+                let Some(thread) = self.workspace.threads(project).get(*index) else {
+                    return div().into_any_element();
+                };
+                let context = archived.then(|| self.archive_context(project, thread, cx));
+                self.render_thread_row(project, thread, context, cx)
+            }
+        }
+    }
+
+    fn archive_context(&self, project: &Path, thread: &ThreadMeta, cx: &App) -> String {
+        let base = self.folders.get(project).and_then(|folder| folder.read(cx).info.base_branch.as_deref());
+        let branch = self.thread_checkout(project, thread, cx).branch.filter(|branch| match base {
+            Some(base) => branch != base,
+            None => branch != "main" && branch != "master",
+        });
+        let name = path_name(project);
+        match branch {
+            Some(branch) => format!("{name} · {branch}"),
+            None => name,
+        }
+    }
+
+    fn render_project(&self, project: &Path, name: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let group = SidebarGroup::Project(project.to_path_buf());
         let open = self.group_open(&group);
@@ -243,28 +369,8 @@ impl WorkspaceView {
                 .child(icon(IconName::Bot, IconSize::Sm))
                 .child(SharedString::from(working.len().to_string()))
         });
-        let mut workspaces = if open { group_checkouts(threads) } else { Vec::new() };
-        let mut current = self.current_checkout(project, cx);
-        let draft = show_draft
-            && selected
-            && self.open_chat(project).is_some_and(|chat| {
-                let runner = chat.read(cx).runner().read(cx);
-                if runner.meta(cx).is_some() {
-                    return false;
-                }
-                let folder = runner.folder().read(cx);
-                current = Checkout {
-                    folder: (folder.path() != project).then(|| folder.path().to_path_buf()),
-                    branch: folder.info.branch.clone(),
-                };
-                true
-            });
-        if open && draft && !workspaces.iter().any(|(key, _)| *key == current) {
-            workspaces.insert(0, (current.clone(), Vec::new()));
-        }
-        v_flex()
+        div()
             .id(id)
-            .gap_0p5()
             .child(
                 h_flex()
                     .mx_1()
@@ -304,7 +410,7 @@ impl WorkspaceView {
                                     .min_w_0()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(name)),
+                                    .child(SharedString::from(name.to_owned())),
                             )
                             .children(bots_here),
                     )
@@ -340,26 +446,15 @@ impl WorkspaceView {
                             })),
                     ),
             )
-            .children(workspaces.into_iter().map(|(checkout, threads)| {
-                let is_draft = draft && checkout == current;
-                self.render_checkout(project, &checkout, &threads, is_draft, cx)
-            }))
             .into_any_element()
     }
 
-    fn render_checkout(
-        &self,
-        project: &Path,
-        checkout: &Checkout,
-        threads: &[&ThreadMeta],
-        draft: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_checkout(&self, project: &Path, checkout: &Checkout, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let group = checkout.group(project);
         let open = self.group_open(&group);
         let id = SharedString::from(format!("{group:?}"));
-        let header = h_flex()
+        h_flex()
             .id(id)
             .mx_1()
             .pl_6()
@@ -374,30 +469,11 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&group, cx)))
             .child(icon(chevron(open), IconSize::Sm))
             .child(icon(if checkout.branch.is_some() { IconName::GitBranch } else { IconName::Folder }, IconSize::Sm))
-            .child(div().min_w_0().truncate().child(SharedString::from(checkout.label())));
-        v_flex()
-            .gap_0p5()
-            .child(header)
-            .when(open && draft, |panel| {
-                panel.child(
-                    h_flex()
-                        .mx_1()
-                        .pl_12()
-                        .h_8()
-                        .gap_2()
-                        .rounded_md()
-                        .bg(theme.sidebar_accent)
-                        .child(icon(IconName::Circle, IconSize::Sm).text_color(theme.muted_foreground))
-                        .child("New thread"),
-                )
-            })
-            .when(open, |panel| {
-                panel.children(threads.iter().map(|thread| self.render_thread_row(project, thread, None, cx)))
-            })
+            .child(div().min_w_0().truncate().child(SharedString::from(checkout.label())))
             .into_any_element()
     }
 
-    fn render_done(&self, threads: &[(&PathBuf, &ThreadMeta)], cx: &mut Context<Self>) -> AnyElement {
+    fn render_done(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let searching = !self.sidebar_query().is_empty();
         let open = self.sidebar.done_open || searching;
@@ -414,7 +490,6 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !searching {
                     this.sidebar.done_open = !this.sidebar.done_open;
-                    this.done_limit = DONE_PAGE_SIZE;
                     this.save_settings();
                     cx.notify();
                 }
@@ -427,56 +502,9 @@ impl WorkspaceView {
                 div()
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(threads.len().to_string())),
+                    .child(SharedString::from(count.to_string())),
             );
-        v_flex()
-            .mt_2()
-            .pt_1()
-            .border_t_1()
-            .border_color(theme.sidebar_border)
-            .gap_0p5()
-            .child(header)
-            .when(open, |panel| {
-                panel
-                    .children(threads.iter().take(self.done_limit).map(|(project, thread)| {
-                        let checkout = self.thread_checkout(project, thread, cx);
-                        let base =
-                            self.folders.get(*project).and_then(|folder| folder.read(cx).info.base_branch.clone());
-                        let branch = checkout.branch.filter(|branch| match &base {
-                            Some(base) => branch != base,
-                            None => branch != "main" && branch != "master",
-                        });
-                        let project_name = path_name(project);
-                        let context =
-                            branch.map_or_else(|| project_name.clone(), |branch| format!("{project_name} · {branch}"));
-                        self.render_thread_row(project, thread, Some(context), cx)
-                    }))
-                    .when(threads.len() > self.done_limit, |panel| panel.child(self.done_scroll_sentinel(cx)))
-            })
-            .into_any_element()
-    }
-
-    /// The next page is rendered when its placeholder enters the scroll view.
-    fn done_scroll_sentinel(&self, cx: &Context<Self>) -> impl IntoElement {
-        let workspace = cx.entity().downgrade();
-        let limit = self.done_limit;
-        canvas(
-            move |bounds, window, cx| {
-                if bounds.intersects(&window.content_mask().bounds) {
-                    window.defer(cx, move |_, cx| {
-                        let _ = workspace.update(cx, |this, cx| {
-                            if this.done_limit == limit {
-                                this.done_limit += DONE_PAGE_SIZE;
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .h_4()
-        .w_full()
+        v_flex().mt_2().pt_1().border_t_1().border_color(theme.sidebar_border).child(header).into_any_element()
     }
 
     fn render_thread_row(
