@@ -134,10 +134,10 @@ fn an_older_file_is_backed_up_with_its_data_before_it_moves_on() {
     steps.push("CREATE TABLE later (x INTEGER);");
     let mut conn = rusqlite::Connection::open(&path).unwrap();
     let backup = migrate::migrate_with(&mut conn, Some(&path), &steps).unwrap().expect("a backup");
-    assert_eq!(migrate::version(&conn).unwrap(), 2);
+    assert_eq!(migrate::version(&conn).unwrap(), migrate::latest() + 1);
     // The backup is the file as it was, data and version.
     let old = rusqlite::Connection::open(&backup).unwrap();
-    assert_eq!(migrate::version(&old).unwrap(), 1);
+    assert_eq!(migrate::version(&old).unwrap(), migrate::latest());
     let count: i64 = old.query_row("SELECT count(*) FROM entities", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 1);
     // A new file has nothing to back up.

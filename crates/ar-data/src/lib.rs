@@ -23,6 +23,7 @@ mod action;
 mod entity;
 mod hub;
 pub mod migrate;
+pub mod sync;
 pub mod usage;
 
 pub use action::{Action, Actor, Applied, Change, Changes, Effect, Op, Refused, Tx};

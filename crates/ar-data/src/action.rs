@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::entity::{Entity, Reader};
 use crate::hub::Error;
+use crate::sync::RemoteField;
 
 /// Who an action is for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +113,8 @@ pub struct Tx<'a> {
     pub(crate) tx: Transaction<'a>,
     pub(crate) changes: Vec<Change>,
     pub(crate) effects: Vec<Effect>,
+    pub(crate) fields: Vec<(usize, RemoteField, Value)>,
+    pub(crate) actor: &'a Actor,
     pub(crate) now: i64,
     pub(crate) error: Option<Error>,
 }
@@ -172,7 +175,7 @@ impl Tx<'_> {
     }
 
     /// Notes a write that failed; the action then rolls back as a whole.
-    fn fail(&mut self, err: Error) {
+    pub(crate) fn fail(&mut self, err: Error) {
         self.error.get_or_insert(err);
     }
 }

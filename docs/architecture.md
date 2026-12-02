@@ -28,6 +28,25 @@ Linear, Sentry and multiplayer): each pulls into the data layer in the backgroun
 Today's JSON and JSONL files move in one domain at a time (usage first), each imported once after a backup and kept
 read-only for a release.
 
+### Sync engine
+
+[`ar_data::sync`](../crates/ar-data/src/sync) runs one worker per connector against the shared
+Hub. A worker pulls at its configured interval or after a matching action or entity change.
+It applies pulled actions as `Actor::Connector` and saves the cursor after the batch succeeds.
+Pull actions must be replayable if the app stops partway through a batch. Connectors report
+availability to pause work offline or while sign-in is required.
+
+Each worker takes its outbox effects in insertion order. A retry holds the head of the queue
+until its persisted deadline, with exponential backoff and jitter. Exhausted effects stay in
+the outbox as failed. After an interrupted push, the worker can send the same effect ID again,
+so the connector uses that ID to deduplicate remote writes. One engine holds the sync lock
+for the database, and shutdown joins its workers.
+
+Domain actions use `Tx::sync_field_effect` to queue a local edit to a remote-owned field.
+A pull uses `Tx::reconcile_remote_field` in the action that stores the remote value.
+This retires the queued edit and records an `OverrideNote` if its value differs. Readers can
+query local connector status through `Reader::connector_states`.
+
 ## Workspace crates
 
 The dependencies column lists direct dependencies within this workspace.

@@ -2,7 +2,9 @@
 //! subscribers that hear each commit.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_channel::{Receiver, Sender};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
@@ -55,6 +57,7 @@ pub struct Hub {
     /// The database in memory, for tests: reads go through the writer.
     in_memory: bool,
     subscribers: Mutex<Vec<Sender<Changes>>>,
+    pub(crate) sync_active: AtomicBool,
 }
 
 impl std::fmt::Debug for Hub {
@@ -80,6 +83,7 @@ impl Hub {
             writer: Mutex::new(conn),
             in_memory: false,
             subscribers: Mutex::new(Vec::new()),
+            sync_active: AtomicBool::new(false),
         })
     }
 
@@ -101,7 +105,13 @@ impl Hub {
         let mut conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate::migrate(&mut conn, None)?;
-        Ok(Self { path: None, writer: Mutex::new(conn), in_memory: true, subscribers: Mutex::new(Vec::new()) })
+        Ok(Self {
+            path: None,
+            writer: Mutex::new(conn),
+            in_memory: true,
+            subscribers: Mutex::new(Vec::new()),
+            sync_active: AtomicBool::new(false),
+        })
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -115,17 +125,18 @@ impl Hub {
     /// Runs `action` for `actor`: in one transaction, with its changes in the
     /// change log and its effects in the outbox; then tells the subscribers.
     pub fn apply(&self, actor: &Actor, action: &dyn Action) -> Result<Applied, Error> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let now = i64::try_from(now).unwrap_or_default();
+        let milliseconds = now_ms();
+        let now = milliseconds / 1000;
         let applied = {
             let mut conn = self.writer();
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let mut tx = Tx { tx, changes: Vec::new(), effects: Vec::new(), now, error: None };
+            let mut tx =
+                Tx { tx, changes: Vec::new(), effects: Vec::new(), fields: Vec::new(), actor, now, error: None };
             action.apply(&mut tx).map_err(Error::Refused)?;
             if let Some(err) = tx.error.take() {
                 return Err(err);
             }
-            let Tx { tx, changes, mut effects, .. } = tx;
+            let Tx { tx, changes, mut effects, fields, .. } = tx;
             let actor_json = serde_json::to_string(actor).map_err(|err| Error::Corrupt(err.to_string()))?;
             tx.execute(
                 "INSERT INTO actions (at, actor, name) VALUES (?1, ?2, ?3)",
@@ -143,15 +154,22 @@ impl Hub {
                 effect.id = format!("{seq}.{}", index + 1);
                 tx.execute(
                     "INSERT INTO outbox (id, connector, kind, payload, next_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![effect.id, effect.connector, effect.kind, effect.payload.to_string(), now],
+                    params![effect.id, effect.connector, effect.kind, effect.payload.to_string(), milliseconds],
                 )?;
             }
+            for (index, field, value) in fields {
+                tx.execute(
+                    "INSERT INTO outbox_fields (effect_id, entity_kind, entity_id, field, value)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![effects[index].id, field.entity_kind, field.entity_id, field.field, value.to_string()],
+                )?;
+            }
+            // Hold the writer through publication so every subscriber sees commits in order.
             tx.commit()?;
-            Applied { changes: Changes { seq, changes }, effects }
-        };
-        if !applied.changes.changes.is_empty() {
+            let applied = Applied { changes: Changes { seq, changes }, effects };
             self.publish(&applied.changes);
-        }
+            applied
+        };
         Ok(applied)
     }
 
@@ -168,7 +186,7 @@ impl Hub {
         read(&Reader { conn: &conn })
     }
 
-    /// Hears every commit's changes from now on, until the receiver is dropped.
+    /// Hears every commit from now on, including actions with no entity changes.
     pub fn subscribe(&self) -> Receiver<Changes> {
         let (sender, receiver) = async_channel::unbounded();
         self.subscribers.lock().unwrap_or_else(PoisonError::into_inner).push(sender);
@@ -200,7 +218,7 @@ impl Hub {
         Ok(changes)
     }
 
-    /// The effects queued for `connector` and not done yet, oldest first.
+    /// The effects waiting to be taken for `connector`, oldest first.
     pub fn pending_effects(&self, connector: &str) -> Result<Vec<crate::Effect>, Error> {
         let conn = self.writer();
         let mut statement = conn.prepare(
@@ -217,6 +235,10 @@ impl Hub {
         }
         Ok(effects)
     }
+}
+
+pub(crate) fn now_ms() -> i64 {
+    i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(i64::MAX)
 }
 
 fn configure(conn: &Connection) -> Result<(), Error> {

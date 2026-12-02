@@ -51,6 +51,17 @@ pub const STEPS: &[&str] = &[
         name TEXT PRIMARY KEY,
         state TEXT NOT NULL
     );",
+    // 2: millisecond retry deadlines and the intent behind remote-owned field effects.
+    "UPDATE outbox SET next_at = next_at * 1000;
+    CREATE INDEX outbox_by_connector ON outbox (connector, state);
+    CREATE TABLE outbox_fields (
+        effect_id TEXT PRIMARY KEY REFERENCES outbox (id),
+        entity_kind TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        field TEXT NOT NULL,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX outbox_fields_by_target ON outbox_fields (entity_kind, entity_id, field);",
 ];
 
 /// The latest version.
