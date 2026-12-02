@@ -199,7 +199,10 @@ answers reads), written by usage actions as the agent's connector. Each enabled 
 connector on the sync engine ([`src/connectors.rs`](../src/connectors.rs)) whose pull reads its
 usage: at start, every 5 minutes (hourly when it has no plan data), 15 seconds after a window
 resets, and when `usage.refresh` (the status bar's refresh) changes the `UsageRefresh` entity. Each turn's updates are
-recorded as they come. The app's [`UsageBook`](../src/usage.rs) follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)), which reads
+recorded as they come. The app's [`UsageBook`](../src/usage.rs) follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)). A `Live` query hears
+this process's commits as they're made; other processes' (the tool server agents call, another
+build) reach it when the hub catches up (`Hub::catch_up`: one `PRAGMA data_version` check every
+3 seconds while a window of the app is focused, replaying the change log since). It reads
 again after every commit that changes them; the status bar and Settings > Agents read that
 local copy, and the `usage_status` tool reads `hub.db` read-only. The first start with the data layer imports `usage.json` once (after copying it to
 `backup-<date>/`) and leaves the file as it was. A turn the limit refuses pauses its thread (`ThreadState::Paused`, with the reset time
@@ -218,7 +221,8 @@ its own state (projects, window) with `Store::update` as `Actor::App`; the setti
 one setting at a time by id with `Store::set` and `Store::reset` as `Actor::Operator`. An edit
 applies to the latest committed settings and writes only the groups it changed, so two
 instances keep each other's changes. The app follows the settings through a `Live` query
-(`ui::settings::init`): each commit, from this process or another, takes effect (theme, text
+(`ui::settings::init`): each commit, from this process or (once the hub catches up) another,
+takes effect (theme, text
 size, shortcuts) and reaches the views that subscribe (`ui::settings::changes`) as the ids of the
 settings that changed.
 

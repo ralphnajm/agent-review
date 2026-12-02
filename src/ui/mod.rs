@@ -158,6 +158,8 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         gpui_component::init(cx);
         settings::init(cx);
         places::init(cx);
+        // What other processes write (the tools agents call) reaches the views too.
+        crate::data::follow_other_processes(cx);
         theme::init(store::themes_dir(), cx);
         // Stop the agents an earlier run left behind, record ours, and end them when the app quits.
         let record = store::state_dir().join("agents.json");

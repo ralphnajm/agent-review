@@ -2,7 +2,7 @@
 //! subscribers that hear each commit.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -66,6 +66,11 @@ pub struct Hub {
     in_memory: bool,
     subscribers: Mutex<Vec<Subscriber>>,
     pub(crate) sync_active: AtomicBool,
+    /// The last commit the subscribers heard of (its `seq`).
+    published: AtomicI64,
+    /// A connection kept to notice other processes' commits (its
+    /// `data_version`, and the value last seen), once [`Self::catch_up`] runs.
+    watch: Mutex<Option<(Connection, i64)>>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -86,12 +91,15 @@ impl Hub {
         if let Some(backup) = migrate::migrate(&mut conn, Some(path))? {
             tracing::info!("Backed up the data layer as {}", backup.display());
         }
+        let published = last_seq(&conn)?;
         Ok(Self {
             path: Some(path.to_path_buf()),
             writer: Mutex::new(conn),
             in_memory: false,
             subscribers: Mutex::new(Vec::new()),
             sync_active: AtomicBool::new(false),
+            published: AtomicI64::new(published),
+            watch: Mutex::new(None),
         })
     }
 
@@ -119,6 +127,8 @@ impl Hub {
             in_memory: true,
             subscribers: Mutex::new(Vec::new()),
             sync_active: AtomicBool::new(false),
+            published: AtomicI64::new(0),
+            watch: Mutex::new(None),
         })
     }
 
@@ -176,6 +186,7 @@ impl Hub {
             tx.commit()?;
             let applied = Applied { changes: Changes { seq, changes }, effects };
             self.publish(&applied.changes);
+            self.published.fetch_max(seq, Ordering::AcqRel);
             applied
         };
         Ok(applied)
@@ -217,22 +228,45 @@ impl Hub {
         });
     }
 
+    /// Tells the subscribers of the commits other processes made (an agent's
+    /// tool server, another build of the app) since this last looked: cheap
+    /// when there are none, so it can run every few seconds. How many it found.
+    pub fn catch_up(&self) -> Result<usize, Error> {
+        let Some(path) = self.path.as_deref().filter(|_| !self.in_memory) else { return Ok(0) };
+        let mut watch = self.watch.lock().unwrap_or_else(PoisonError::into_inner);
+        if watch.is_none() {
+            let conn =
+                Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+            *watch = Some((conn, -1));
+        }
+        let Some((conn, seen)) = watch.as_mut() else { return Ok(0) };
+        // It changes when any other connection commits, this process's writer included.
+        let version: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        if version == *seen {
+            return Ok(0);
+        }
+        *seen = version;
+        // Under the writer, so no commit of this process slips between.
+        let writer = self.writer();
+        let after = self.published.load(Ordering::Acquire);
+        let mut commits: Vec<Changes> = Vec::new();
+        for (seq, change) in changes_after(&writer, after)? {
+            match commits.last_mut() {
+                Some(commit) if commit.seq == seq => commit.changes.push(change),
+                _ => commits.push(Changes { seq, changes: vec![change] }),
+            }
+        }
+        for commit in &commits {
+            self.publish(commit);
+            self.published.fetch_max(commit.seq, Ordering::AcqRel);
+        }
+        Ok(commits.len())
+    }
+
     /// The changes after `seq`, oldest first: what a subscriber missed, or a
     /// connector hasn't seen.
     pub fn changes_since(&self, seq: i64) -> Result<Vec<(i64, Change)>, Error> {
-        let conn = self.writer();
-        let mut statement = conn.prepare("SELECT seq, kind, id, op FROM changes WHERE seq > ?1 ORDER BY rowid")?;
-        let rows = statement.query_map([seq], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
-        })?;
-        let mut changes = Vec::new();
-        for row in rows {
-            let (seq, kind, id, op) = row?;
-            let op = serde_json::from_value(serde_json::Value::String(op)).unwrap_or(crate::Op::Put);
-            // Kinds come back as owned text; they're leaked once per distinct kind.
-            changes.push((seq, Change { kind: intern(&kind), id, op }));
-        }
-        Ok(changes)
+        changes_after(&self.writer(), seq)
     }
 
     /// The effects waiting to be taken for `connector`, oldest first.
@@ -256,6 +290,27 @@ impl Hub {
 
 pub(crate) fn now_ms() -> i64 {
     i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(i64::MAX)
+}
+
+/// The changes after `seq` in `conn`, oldest first.
+fn changes_after(conn: &Connection, seq: i64) -> Result<Vec<(i64, Change)>, Error> {
+    let mut statement = conn.prepare("SELECT seq, kind, id, op FROM changes WHERE seq > ?1 ORDER BY rowid")?;
+    let rows = statement.query_map([seq], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+    })?;
+    let mut changes = Vec::new();
+    for row in rows {
+        let (seq, kind, id, op) = row?;
+        let op = serde_json::from_value(serde_json::Value::String(op)).unwrap_or(crate::Op::Put);
+        // Kinds come back as owned text; they're leaked once per distinct kind.
+        changes.push((seq, Change { kind: intern(&kind), id, op }));
+    }
+    Ok(changes)
+}
+
+/// The latest action's number in `conn`.
+fn last_seq(conn: &Connection) -> Result<i64, Error> {
+    Ok(conn.query_row("SELECT coalesce(max(seq), 0) FROM actions", [], |row| row.get(0))?)
 }
 
 fn configure(conn: &Connection) -> Result<(), Error> {

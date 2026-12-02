@@ -168,3 +168,23 @@ fn another_process_reads_the_file_while_the_app_has_it_open() {
     assert_eq!(Hub::read_file(&path, |read| read.count::<Note>()).unwrap(), 1);
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
 }
+
+#[test]
+fn another_process_commits_reach_the_subscribers_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    let hub = Hub::open(&path).unwrap();
+    let changes = hub.subscribe();
+    assert_eq!(hub.catch_up().unwrap(), 0);
+    // Its own commit is heard as it's made, not again.
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "one")])).unwrap();
+    assert_eq!(changes.try_recv().unwrap().changes[0].id, "a");
+    assert_eq!(hub.catch_up().unwrap(), 0);
+    // Another process's commit is heard once caught up.
+    let other = Hub::open(&path).unwrap();
+    other.apply(&Actor::Operator, &Write(vec![note("b", "two")])).unwrap();
+    assert!(changes.try_recv().is_err());
+    assert_eq!(hub.catch_up().unwrap(), 1);
+    assert_eq!(changes.try_recv().unwrap().changes[0].id, "b");
+    assert_eq!(hub.catch_up().unwrap(), 0);
+}

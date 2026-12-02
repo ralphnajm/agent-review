@@ -1,9 +1,7 @@
 //! The data layer in the app: the one [`Hub`] everything reads and writes
 //! through, and [`Live`] queries that views observe.
 
-use std::future::{Future as _, poll_fn};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::task::Poll;
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
@@ -130,61 +128,64 @@ impl<T: Default + Send + 'static> Live<T> {
     ) -> Entity<Self> {
         let hub = hub(cx);
         let query: Query<T> = Arc::new(query);
+        // Heard from before it's read, so no commit falls between.
         let changes = hub.subscribe();
-        let (revision, value) = hub.read(|read| Ok((read.revision(kinds)?, query(read)?))).unwrap_or_else(|err| {
+        let value = hub.read(|read| query(read)).unwrap_or_else(|err| {
             tracing::error!("Could not read {kinds:?}: {err}");
-            (0, T::default())
+            T::default()
         });
         cx.new(|cx: &mut Context<Self>| {
             let watch = cx.spawn(async move |this, cx| {
-                let mut revision = revision;
-                let executor = cx.background_executor().clone();
-                let mut tick = executor.timer(Duration::from_secs(1));
-                loop {
-                    let mut received = std::pin::pin!(changes.recv());
-                    let event = poll_fn(|cx| {
-                        if hub.path().is_some() && std::pin::Pin::new(&mut tick).poll(cx).is_ready() {
-                            return Poll::Ready(None);
-                        }
-                        received.as_mut().poll(cx).map(Some)
-                    })
-                    .await;
-                    match event {
-                        Some(Ok(commit)) if !kinds.iter().any(|kind| commit.touches(kind)) => continue,
-                        Some(Err(_)) => break,
-                        None => tick = executor.timer(Duration::from_secs(1)),
-                        Some(Ok(_)) => {}
+                while let Ok(changed) = changes.recv().await {
+                    // Whatever else came meanwhile is covered by this read.
+                    let mut touched = kinds.iter().any(|kind| changed.touches(kind));
+                    while let Ok(more) = changes.try_recv() {
+                        touched |= kinds.iter().any(|kind| more.touches(kind));
+                    }
+                    if !touched {
+                        continue;
                     }
                     let (hub, query) = (hub.clone(), query.clone());
-                    let read = cx
-                        .background_spawn(async move {
-                            hub.read(|read| {
-                                let next = read.revision(kinds)?;
-                                if next > revision { Ok(Some((next, query(read)?))) } else { Ok(None) }
-                            })
-                        })
-                        .await;
-                    match read {
-                        Ok(Some((next, value))) => {
-                            revision = next;
-                            if this
-                                .update(cx, |this, cx| {
-                                    this.value = value;
-                                    cx.notify();
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
+                    let read = cx.background_spawn(async move { hub.read(|read| query(read)) }).await;
+                    let updated = this.update(cx, |this, cx| match read {
+                        Ok(value) => {
+                            this.value = value;
+                            cx.notify();
                         }
-                        Ok(None) => {}
                         Err(err) => tracing::error!("Could not read {kinds:?}: {err}"),
+                    });
+                    if updated.is_err() {
+                        break;
                     }
                 }
             });
             Self { value, _watch: watch }
         })
     }
+}
+
+/// How often, while a window of the app is focused, the hub looks for other
+/// processes' commits (an agent's tool server writing through the app's tools).
+const CATCH_UP: Duration = Duration::from_secs(3);
+
+/// Has the [`Live`] queries hear other processes' commits too: one check of the
+/// database every few seconds ([`Hub::catch_up`]), only while the app is focused.
+/// This process's own commits reach them as they're made.
+pub fn follow_other_processes(cx: &mut App) {
+    let hub = hub(cx);
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(CATCH_UP).await;
+            if !cx.update(|cx| cx.active_window().is_some()) {
+                continue;
+            }
+            let hub = hub.clone();
+            if let Err(err) = cx.background_spawn(async move { hub.catch_up() }).await {
+                tracing::warn!("Could not look for other processes' changes: {err}");
+            }
+        }
+    })
+    .detach();
 }
 
 impl<T> Live<T> {
@@ -222,17 +223,18 @@ mod tests {
     }
 
     #[test]
-    fn another_instances_change_reaches_the_live_query() {
+    fn another_process_change_reaches_the_live_query() {
         let mut cx = TestAppContext::single();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hub.db");
         let hub = Arc::new(Hub::open(&path).unwrap());
         let live = live_settings(&hub, &mut cx);
-        // Another app instance writes the same file, and this one hears no commit.
+        // Another process writes the same file, and this one hears no commit.
         Store::new(Arc::new(Hub::open(&path).unwrap())).set("appearance.animations", false.into()).unwrap();
         cx.run_until_parked();
         assert!(live.read_with(&cx, |live, _| live.get().appearance.animations));
-        cx.executor().advance_clock(Duration::from_secs(2));
+        // Until the hub catches up, as it does every few seconds while the app is focused.
+        assert_eq!(hub.catch_up().unwrap(), 1);
         cx.run_until_parked();
         assert!(!live.read_with(&cx, |live, _| live.get().appearance.animations));
     }
