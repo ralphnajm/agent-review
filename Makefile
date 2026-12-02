@@ -4,6 +4,7 @@
 #   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
 #   make screenshot NAME=x ARGS=…      run the built app on a headless display and screenshot it
 #   make screenshot NAME=x INPUT=steps  ... driving it first with clicks, keys and typing (scripts/interact.py)
+#   make check-ui [STEPS=file…]        click through the app headless (scripts/steps/, scripts/check-ui.sh)
 #   make check                         format, lint, test, validate data files and release notes
 #   make licenses                      regenerate the bundled third-party notices
 #   make check-cross                   compile-check installed Windows and macOS targets
@@ -39,7 +40,7 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version install-cargo-about licenses check-licenses check check-cross install uninstall rpm deb appimage install-appimage uninstall-appimage clean
+.PHONY: all build release run dev hot screenshot check-ui test fmt fmt-check lint validate check-version install-cargo-about licenses check-licenses check check-cross install uninstall rpm deb appimage install-appimage uninstall-appimage clean
 
 all: release
 
@@ -71,6 +72,12 @@ hot:
 NAME ?= app
 screenshot:
 	scripts/screenshot.sh $(NAME) $(ARGS)
+
+# Click through the app headless (scripts/check-ui.sh): every steps file under scripts/steps/,
+# on a private Xvfb, against a fresh fixture and a recorded stand-in for Claude Code. Build it
+# first; TOOLBOX=name runs the app in a toolbox, STEPS=file… runs only those.
+check-ui:
+	scripts/check-ui.sh $(STEPS)
 
 test:
 	$(NO_DISPLAY) $(CARGO) test --workspace --locked

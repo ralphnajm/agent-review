@@ -1,0 +1,6 @@
+# Send a message from a new thread; the agent's reply is saved with the thread.
+click 835 444
+type hello there
+key Return
+file data/agent-hub/threads/**/*.jsonl OK: hello there
+shot replied

@@ -154,7 +154,7 @@ fi
 window_pid=$(x xprop -id "$window" _NET_WM_PID | sed -n 's/^_NET_WM_PID(CARDINAL) = \([1-9][0-9]*\)$/\1/p')
 sleep "${WAIT:-8}"
 if [ -n "${INPUT:-}" ]; then
-    x python3 "$root/scripts/interact.py" run "$INPUT" "$window" "$out" "$name"
+    AR_UI_XDG="$xdg" AR_UI_LOG="$out/$name.log" x python3 "$root/scripts/interact.py" run "$INPUT" "$window" "$out" "$name"
     sleep 0.5
 fi
 # A window that stopped answering mustn't hang the run.

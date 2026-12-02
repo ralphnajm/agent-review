@@ -19,10 +19,26 @@ in the window, from its top left, in pixels:
     shot after-click          a screenshot now, as OUT/NAME-after-click.png
     clipboard some text       fails unless the clipboard holds the text
 
+Checks, each retried for up to 3 seconds (the app saves in the background):
+
+    mark                      remembers the window as it is now
+    changed X Y W H           fails unless that region changed since `mark`
+    unchanged X Y W H         fails if it did
+    sql SELECT ... => value   the first column of the first row in the app's hub.db
+    file GLOB text            a file matching GLOB (under the app's XDG folders, or
+                              absolute; $PROJECT works) holds the text
+    nofile GLOB               no file matches
+    log text                  the app's log has the text
+    sh command                runs in a shell (with $PROJECT, $XDG and $HUB); fails on a
+                              nonzero status
+
 A step that fails stops the run with its line number, and the exit status is 1.
 """
 
 import ctypes as c
+import glob
+import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -126,6 +142,12 @@ def find_window(timeout=20.0):
     return None
 
 
+def window_size(window):
+    attributes = WindowAttributes()
+    attributes_of(display, window, c.byref(attributes))
+    return attributes.width, attributes.height
+
+
 def origin(window):
     x, y, child = I(), I(), L()
     translate(display, window, root, 0, 0, c.byref(x), c.byref(y), c.byref(child))
@@ -173,6 +195,52 @@ def clipboard_text():
     return c.string_at(data, count.value).decode(errors="replace")
 
 
+XDG = os.environ.get("AR_UI_XDG", "")
+LOG = os.environ.get("AR_UI_LOG", "")
+ENV = {**os.environ, "XDG": XDG, "HUB": os.path.join(XDG, "data/agent-hub/hub.db"),
+       "PROJECT": os.environ.get("AR_UI_PROJECT", "")}
+
+
+def region(window, x, y, width, height):
+    """The raw pixels of a region of the window."""
+    return subprocess.run(["timeout", "30", "import", "-window", hex(window), "-crop",
+                           f"{width}x{height}+{x}+{y}", "rgb:-"], check=True, capture_output=True).stdout
+
+
+def eventually(check, seconds=3.0):
+    """Retries `check` (which returns an error or None) until it passes or the time is up."""
+    deadline = time.time() + seconds
+    while True:
+        error = check()
+        if error is None or time.time() >= deadline:
+            return error
+        time.sleep(0.2)
+
+
+def query(sql):
+    try:
+        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True) as db:
+            row = db.execute(sql).fetchone()
+        return "" if row is None or row[0] is None else str(row[0])
+    except sqlite3.Error as err:
+        return f"<{err}>"
+
+
+def matching(pattern):
+    pattern = os.path.expandvars(pattern.replace("$PROJECT", ENV["PROJECT"]))
+    return glob.glob(pattern if os.path.isabs(pattern) else os.path.join(XDG, pattern), recursive=True)
+
+
+def holds(pattern, text):
+    for path in matching(pattern):
+        try:
+            if text in open(path, encoding="utf-8", errors="replace").read():
+                return None
+        except OSError:
+            continue
+    return f"no file matching {pattern} holds {text!r}"
+
+
 def run(steps, window, out, name):
     set_focus(display, window, 2, 0)
     raise_window(display, window)
@@ -189,9 +257,10 @@ def run(steps, window, out, name):
             button(display, number, 0, 0)
             settle(0.05)
 
+    marked = {}
     for number, line in enumerate(open(steps, encoding="utf-8"), 1):
-        line = line.split("#", 1)[0].rstrip() if not line.lstrip().startswith(("type ", "clipboard ")) \
-            else line.rstrip("\n")
+        verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh "))
+        line = line.rstrip("\n") if verbatim else line.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
         verb, _, rest = line.strip().partition(" ")
@@ -235,6 +304,50 @@ def run(steps, window, out, name):
                     held = clipboard_text()
                 if rest not in held:
                     raise AssertionError(f"the clipboard holds {held!r}")
+            elif verb == "mark":
+                settle(0.3)
+                marked["window"] = region(window, 0, 0, 4000, 4000)
+            elif verb in ("changed", "unchanged"):
+                x, y, width, height = map(int, args[:4])
+                if "window" not in marked:
+                    raise ValueError("no `mark` before")
+                before = marked["window"]
+                # The marked window's rows, cut to the region (3 bytes a pixel).
+                full = window_size(window)
+                def cut(pixels):
+                    return b"".join(pixels[((y + row) * full[0] + x) * 3:((y + row) * full[0] + x + width) * 3]
+                                    for row in range(height))
+                def check():
+                    differs = cut(region(window, 0, 0, 4000, 4000)) != cut(before)
+                    if differs == (verb == "changed"):
+                        return None
+                    return "the region didn't change" if verb == "changed" else "the region changed"
+                error = eventually(check, 3.0 if verb == "changed" else 0.0)
+                if error:
+                    raise AssertionError(error)
+            elif verb == "sql":
+                sql, _, expected = rest.partition("=>")
+                sql, expected = sql.strip(), expected.strip()
+                error = eventually(lambda: None if query(sql) == expected else f"got {query(sql)!r}")
+                if error:
+                    raise AssertionError(error)
+            elif verb == "file":
+                pattern, _, text = rest.partition(" ")
+                error = eventually(lambda: holds(pattern, text))
+                if error:
+                    raise AssertionError(error)
+            elif verb == "nofile":
+                found = matching(args[0])
+                if found:
+                    raise AssertionError(f"found {found}")
+            elif verb == "log":
+                error = eventually(lambda: holds(LOG, rest))
+                if error:
+                    raise AssertionError(error)
+            elif verb == "sh":
+                done = subprocess.run(["bash", "-c", rest], env=ENV, capture_output=True, text=True)
+                if done.returncode:
+                    raise AssertionError(f"status {done.returncode}: {done.stderr.strip() or done.stdout.strip()}")
             else:
                 raise ValueError(f"unknown step {verb!r}")
             settle()
