@@ -10,6 +10,6 @@ key Return
 wait 300
 shot picked
 key Return
-file data/agent-hub/threads/**/*.jsonl "text":"look at @README.md"
-file data/agent-hub/threads/**/*.jsonl OK: look at @README.md
+item "text":"look at @README.md"
+item OK: look at @README.md
 shot sent

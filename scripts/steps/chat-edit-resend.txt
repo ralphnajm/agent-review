@@ -2,7 +2,7 @@
 click 835 444
 type first draft
 key Return
-file data/agent-hub/threads/**/*.jsonl OK: first draft
+item OK: first draft
 # Its edit button shows while the pointer is over the message.
 move 1150 104
 wait 500
@@ -14,11 +14,12 @@ shot editing
 # The thread keeps its one row in the sidebar: no second "New thread" row above it.
 unchanged 56 160 312 100
 # Taken back from the thread, it is in the message box to change.
-sh ! grep -qs 'OK: first draft' "$XDG"/data/agent-hub/threads/*/*.jsonl
+noitem OK: first draft
 key ctrl+a
 type second version
 key Return
-file data/agent-hub/threads/**/*.jsonl OK: second version
+item OK: second version
 # The same thread, now holding only the new version.
-sh [ $(ls "$XDG"/data/agent-hub/threads/*/*.jsonl | wc -l) = 1 ] && ! grep -q 'first draft' "$XDG"/data/agent-hub/threads/*/*.jsonl
+sql SELECT count(DISTINCT owner) FROM sequences WHERE kind = 'transcript_item' => 1
+noitem first draft
 shot resent

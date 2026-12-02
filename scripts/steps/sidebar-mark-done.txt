@@ -3,7 +3,7 @@
 click 835 444
 type hello
 key Return
-file data/agent-hub/threads/**/*.jsonl OK: hello
+item OK: hello
 entity thread state=idle
 wait 300
 rclick 180 196

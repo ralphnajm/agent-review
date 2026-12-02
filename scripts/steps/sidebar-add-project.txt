@@ -16,4 +16,4 @@ sql select count(*) from entities where kind='settings' and id='projects' and bo
 click 835 444
 type still here
 key Return
-file data/agent-hub/threads/**/*.jsonl OK: still here
+item OK: still here

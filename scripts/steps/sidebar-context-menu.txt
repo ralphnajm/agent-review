@@ -2,7 +2,7 @@
 click 835 444
 type hello
 key Return
-file data/agent-hub/threads/**/*.jsonl OK: hello
+item OK: hello
 move 180 196
 wait 500
 mark

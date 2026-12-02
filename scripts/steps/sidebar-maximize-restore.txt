@@ -9,4 +9,4 @@ wait 1000
 click 835 444
 type still here
 key Return
-file data/agent-hub/threads/**/*.jsonl OK: still here
+item OK: still here

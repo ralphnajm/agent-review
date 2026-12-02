@@ -3,11 +3,11 @@ click 835 444
 type run it with permission
 key Return
 # The agent asks to run a Bash command: a card with Allow, Always allow and Deny.
-file data/agent-hub/threads/**/*.jsonl "asking":
+item "asking":
 wait 500
 shot card
 click 511 218
-file data/agent-hub/threads/**/*.jsonl "status":"done","output":"(Bash completed with no output)"
-file data/agent-hub/threads/**/*.jsonl {"type":"agent","text":"DONE"}
+item "status":"done","output":"(Bash completed with no output)"
+item {"type":"agent","text":"DONE"}
 nofile data/agent-hub/policies/*.json
 shot answered

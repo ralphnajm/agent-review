@@ -11,5 +11,5 @@ key Return
 wait 300
 shot picked
 key Return
-file data/agent-hub/threads/**/*.jsonl "text":"/tidy"
+item "text":"/tidy"
 shot sent

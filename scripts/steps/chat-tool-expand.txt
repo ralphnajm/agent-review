@@ -2,10 +2,10 @@
 click 835 444
 type run it with permission
 key Return
-file data/agent-hub/threads/**/*.jsonl "asking":
+item "asking":
 wait 500
 click 511 218
-file data/agent-hub/threads/**/*.jsonl {"type":"agent","text":"DONE"}
+item {"type":"agent","text":"DONE"}
 move 835 600
 wait 500
 shot collapsed

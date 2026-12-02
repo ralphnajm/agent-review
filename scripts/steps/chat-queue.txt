@@ -9,12 +9,12 @@ type held for later
 key Return
 # Held: saved in the thread's queue, not yet sent to the agent.
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%held for later%' => 1
-sh ! grep -q '"text":"held for later"' "$XDG"/data/agent-hub/threads/*/*.jsonl
+noitem held for later
 shot queued
 # The first turn takes some 16 s; then the queued message goes out and is answered.
 wait 15000
-file data/agent-hub/threads/**/*.jsonl OK: held for later
+item OK: held for later
 # It went out after the slow turn's last step, and left the queue.
-sh f=$(ls "$XDG"/data/agent-hub/threads/*/*.jsonl); [ $(grep -n "step 39\." $f | head -1 | cut -d: -f1) -lt $(grep -n '"text":"held for later"' $f | head -1 | cut -d: -f1) ]
+sql SELECT (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND instr(body, 'step 39.')) < (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND instr(body, 'held for later')) => 1
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%held for later%' => 0
 shot delivered

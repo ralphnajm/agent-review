@@ -29,6 +29,8 @@ Checks, each retried for up to 3 seconds (the app saves in the background):
                               into its JSON; strings as they are, others as JSON) equal to
                               its value; quote values with spaces: title="Fix it"
     noentity KIND a.b=value   no entity of KIND has them all
+    item text                 an item of a thread's conversation holds the text
+    noitem text               none does
     file GLOB text            a file matching GLOB (under the app's XDG folders, or
                               absolute; $PROJECT works) holds the text
     nofile GLOB               no file matches
@@ -297,7 +299,7 @@ def run(steps, window, out, name):
     marked = {}
     for number, line in enumerate(open(steps, encoding="utf-8"), 1):
         verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh ", "entity ",
-                                             "noentity "))
+                                             "noentity ", "item ", "noitem "))
         line = line.rstrip("\n") if verbatim else line.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
@@ -373,6 +375,20 @@ def run(steps, window, out, name):
                 else:
                     error = eventually(lambda: f"a {kind} has {dict(wanted)}" if entities_matching(kind, wanted)
                                        else None, 1.0)
+                if error:
+                    raise AssertionError(error)
+            elif verb in ("item", "noitem"):
+                sql = "SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND instr(body, ?) > 0"
+                def found():
+                    try:
+                        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True) as db:
+                            return db.execute(sql, (rest,)).fetchone()[0] > 0
+                    except sqlite3.Error:
+                        return False
+                if verb == "item":
+                    error = eventually(lambda: None if found() else f"no item holds {rest!r}")
+                else:
+                    error = eventually(lambda: f"an item holds {rest!r}" if found() else None, 1.0)
                 if error:
                     raise AssertionError(error)
             elif verb == "file":

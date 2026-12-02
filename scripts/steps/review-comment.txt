@@ -19,7 +19,7 @@ shot added
 click 1090 418
 type Nearly there.
 click 1112 471
-file data/agent-hub/threads/**/*.jsonl Review t1: changes requested\n\nNearly there.\n\n- README.md:3: Say what the checks cover.
+item Review t1: changes requested\n\nNearly there.\n\n- README.md:3: Say what the checks cover.
 # Answered: the draft is gone.
 nofile data/agent-hub/reviewed/drafts/t1.json
 sql select count(*) from entities where kind = 'review_draft' => 0
