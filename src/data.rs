@@ -58,6 +58,20 @@ pub fn open() -> Result<(), Error> {
     if let Err(err) = ar_tasks::reviews::import(&hub, &reviewed, &data_dir) {
         tracing::error!("Could not import the reviewed marks in {}: {err}", reviewed.dir().display());
     }
+    // The threads are the app's own: a file a newer build wrote stops it with
+    // that notice, rather than an empty sidebar.
+    let dir = settings::threads_dir();
+    match ar_store::thread_data::import(&hub, &dir, &data_dir) {
+        Ok(()) => {}
+        Err(ar_store::thread_data::ImportError::Newer { path, found, supported }) => {
+            return Err(Error::NewerFile { path, found, supported });
+        }
+        Err(err) => tracing::error!("Could not import the threads in {}: {err}", dir.display()),
+    }
+    // Threads that were running when the app stopped didn't finish.
+    if let Err(err) = hub.apply(&Actor::App, &ar_store::thread_data::ThreadAction::InterruptRunning) {
+        tracing::error!("Could not mark the threads that were running interrupted: {err}");
+    }
     let _ = DATABASE.set(hub);
     Ok(())
 }
@@ -240,6 +254,37 @@ mod tests {
         Store::new(hub).reset("appearance.text_scale").unwrap();
         cx.run_until_parked();
         assert_eq!(live.read_with(&cx, |live, _| live.get().appearance.text_scale), 100);
+    }
+
+    #[test]
+    fn the_sidebars_threads_follow_thread_actions() {
+        use ar_store::thread_data::{self, StoredThread, ThreadAction};
+        use ar_store::threads::{ThreadMeta, ThreadState};
+
+        let cx = TestAppContext::single();
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        let live = cx.update(|cx| {
+            cx.set_global(GlobalHub(hub.clone()));
+            Live::new(thread_data::KINDS, thread_data::all, cx)
+        });
+        let meta: ThreadMeta = serde_json::from_value(serde_json::json!({
+            "id": "a", "agent": "claude", "title": "Fix it", "created": 1, "updated": 1
+        }))
+        .unwrap();
+        let project = std::path::PathBuf::from("/p");
+        hub.apply(&Actor::App, &ThreadAction::Create { project: project.clone(), meta }).unwrap();
+        cx.run_until_parked();
+        let read = |cx: &TestAppContext| live.read_with(cx, |live, _| live.get().clone());
+        let threads: Vec<StoredThread> = read(&cx);
+        assert_eq!((threads.len(), threads[0].project_key.clone()), (1, thread_data::project_key(&project)));
+        hub.apply(&Actor::App, &ThreadAction::MarkDone { id: "a".into(), at: 2 }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(read(&cx)[0].meta.state, ThreadState::Done);
+        // A draft isn't the sidebar's: no read for it.
+        let draft = ThreadAction::SaveDraft { project, thread: None, draft: ar_store::threads::Draft::default() };
+        hub.apply(&Actor::Operator, &draft).unwrap();
+        cx.run_until_parked();
+        assert_eq!(read(&cx).len(), 1);
     }
 
     #[test]

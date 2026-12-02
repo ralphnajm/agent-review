@@ -107,10 +107,6 @@ impl WorkspaceView {
             return runner.clone();
         }
         let home = self.bot_store.home(&bot.id);
-        if !self.workspace.has_threads_of(&home) {
-            let threads = self.store.list(&home);
-            self.workspace.set_threads(&home, threads);
-        }
         let runner = self.load_runner(&home, &bot.thread, cx).unwrap_or_else(|| {
             let runner =
                 self.add_runner(&home, ThreadInit { id: bot.thread.clone(), meta: None, items: Vec::new() }, cx);
@@ -184,15 +180,6 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn load_bot_homes(&mut self) {
-        for bot in &self.bots {
-            let home = self.bot_store.home(&bot.id);
-            if !self.workspace.has_threads_of(&home) {
-                self.workspace.set_threads(&home, self.store.list(&home));
-            }
-        }
-    }
-
     fn home_needs_operator(&self, bot: &Bot, cx: &App) -> bool {
         let home = self.bot_store.home(&bot.id);
         self.runners.get(&bot.thread).map_or_else(
@@ -221,9 +208,6 @@ impl WorkspaceView {
     }
 
     pub(super) fn restore_worker(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.workspace.has_threads_of(&thread.project) {
-            self.workspace.set_threads(&thread.project, self.store.list(&thread.project));
-        }
         if self.load_runner(&thread.project, &thread.id, cx).is_none() {
             return;
         }

@@ -28,6 +28,7 @@ use ar_agents::{Capabilities, SlashCommand, Source, Subagent};
 use ar_repo::files::Entry;
 use ar_repo::fuzzy;
 use ar_store::settings;
+use ar_store::thread_data;
 use ar_store::threads::{ThreadMeta, ThreadStore};
 
 /// The most of each kind the picker shows.
@@ -388,9 +389,10 @@ impl ChatView {
         mention.loading = trigger == Trigger::At && sources.entries.is_none();
         let query = mention.query.clone();
         let (project, thread) = (self.cwd.clone(), self.id.clone());
+        let hub = crate::data::database().clone();
         let work = cx.background_spawn(async move {
             if trigger == Trigger::At {
-                let mut threads = ThreadStore::new(settings::threads_dir()).list(&project);
+                let mut threads = hub.read(|read| thread_data::threads_of(read, &project)).unwrap_or_default();
                 threads.retain(|other| other.id != thread);
                 threads.sort_by_key(|other| std::cmp::Reverse(other.updated));
                 sources.threads = threads;

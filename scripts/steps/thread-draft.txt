@@ -1,0 +1,21 @@
+# A new thread's first message makes the thread, a draft typed in it is kept
+# in the data, and after a restart the thread is in the sidebar, open, with its
+# draft back in the message box.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+click 835 444
+type hello there
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread' => 1
+file data/agent-hub/threads/**/*.jsonl OK: hello there
+wait 1000
+click 835 795
+type half a thought
+wait 1500
+sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => half a thought
+restart
+shot restored
+sql SELECT json_extract(body, '$.title') FROM entities WHERE kind = 'thread' => hello there
+mark
+click 835 795
+key ctrl+a ctrl+c
+clipboard half a thought

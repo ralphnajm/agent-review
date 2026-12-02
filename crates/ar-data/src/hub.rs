@@ -26,6 +26,13 @@ pub enum Error {
         found: i64,
         supported: i64,
     },
+    /// A file the app kept before the data layer, to import, is from a newer
+    /// version of the app; it isn't imported, so its data isn't half read.
+    NewerFile {
+        path: PathBuf,
+        found: u64,
+        supported: u64,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -37,6 +44,11 @@ impl std::fmt::Display for Error {
             Self::Newer { found, supported } => write!(
                 f,
                 "the data is from a newer Agent Hub (version {found}; this one reads up to {supported}): update the app"
+            ),
+            Self::NewerFile { path, found, supported } => write!(
+                f,
+                "{} is from a newer Agent Hub (version {found}; this one reads up to {supported}): update the app",
+                path.display()
             ),
         }
     }

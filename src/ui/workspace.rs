@@ -49,6 +49,7 @@ use ar_profiles::{Profile, Profiles};
 use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
+use ar_store::thread_data::{self, StoredThread, ThreadAction};
 use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_store::ui_state::{SidebarGroup, SidebarState};
 use ar_tasks::sync::ThreadEvent;
@@ -137,6 +138,9 @@ pub struct WorkspaceView {
     pub(super) store: ThreadStore,
     /// Every task, for every project.
     pub(super) tasks: TaskBook,
+    /// The change log's position the threads were last read at, or changed here.
+    threads_seq: i64,
+    _threads: Entity<Live<ThreadsSnapshot>>,
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
     pub(super) settings: Settings,
@@ -215,6 +219,20 @@ impl WorkspaceView {
         let catalog = Catalog::follow(cx);
         let reviews = cx.new(Reviews::new);
         let tasks = TaskBook::new(cx);
+        // The threads of every project, as the data layer has them; the sidebar reads them.
+        let threads = Live::new(thread_data::KINDS, threads_snapshot, cx);
+        workspace.set_all(threads.read(cx).get().1.clone());
+        let threads_seq = threads.read(cx).get().0;
+        cx.observe(&threads, |this: &mut Self, threads, cx| {
+            let (seq, threads) = threads.read(cx).get().clone();
+            // A read from before a change made here doesn't take its place.
+            if seq >= this.threads_seq {
+                this.threads_seq = seq;
+                this.workspace.set_all(threads);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(tasks.live(), |this: &mut Self, live, cx| {
             if this.tasks.follow(live.read(cx).get()) {
                 this.tasks_followed(cx);
@@ -243,6 +261,8 @@ impl WorkspaceView {
             workspace,
             store: ThreadStore::new(settings::threads_dir()),
             tasks,
+            threads_seq,
+            _threads: threads,
             reviews,
             settings,
             window: window.window_handle(),
@@ -283,7 +303,6 @@ impl WorkspaceView {
         this.ask_models(cx);
         this.listen(cx);
         this.resume_waiting(cx);
-        this.load_bot_homes();
         this.purge_deleted_bots(cx);
         if let Some(id) = places::store().read(|state| state.bot.clone()) {
             this.restore_bot(&id, window, cx);
@@ -436,10 +455,6 @@ impl WorkspaceView {
         self.look_up_operator(project, cx);
         if self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() != project) {
             self.project_settings = None;
-        }
-        if !self.workspace.has_threads_of(project) {
-            let threads = self.store.list(project);
-            self.workspace.set_threads(project, threads);
         }
         if !self.open.contains_key(project) {
             // The thread open when the app last closed, or a new one.
@@ -646,16 +661,18 @@ impl WorkspaceView {
     /// Resumes the threads that have messages waiting for their agents from before the app stopped.
     fn resume_waiting(&mut self, cx: &mut Context<Self>) {
         for project in self.workspace.projects().to_vec() {
-            if !self.workspace.has_threads_of(&project) {
-                let threads = self.store.list(&project);
-                self.workspace.set_threads(&project, threads);
-            }
+            let hub = data::database();
             let waiting: Vec<String> = self
                 .workspace
                 .threads(&project)
                 .iter()
                 // Paused ones too, to go on when their agent's usage limit resets.
-                .filter(|thread| thread.paused.is_some() || !self.store.queue(&project, &thread.id).is_empty())
+                .filter(|thread| {
+                    thread.paused.is_some()
+                        || hub
+                            .read(|read| thread_data::queue(read, &thread.id))
+                            .is_ok_and(|queue| !queue.items.is_empty())
+                })
                 .map(|thread| thread.id.clone())
                 .collect();
             for id in waiting {
@@ -669,19 +686,35 @@ impl WorkspaceView {
         self.folders.entry(path.to_path_buf()).or_insert_with(|| cx.new(|cx| Folder::new(path, cx))).clone()
     }
 
+    /// Saves the thread's record through a thread action (made the first
+    /// time), and appends what changed in its conversation to its log.
     fn save_thread(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
         let Some(meta) = runner.read(cx).meta(cx) else { return };
         let project = runner.read(cx).cwd().to_path_buf();
-        let changed = runner.update(cx, |runner, _| runner.take_unsaved());
+        let changed = runner.update(cx, |runner, _| {
+            runner.save_queue();
+            runner.take_unsaved()
+        });
+        let known = self.workspace.thread(&project, &meta.id).is_some();
+        self.apply_thread(&if known {
+            ThreadAction::Save { project: project.clone(), meta: meta.clone() }
+        } else {
+            ThreadAction::Create { project: project.clone(), meta: meta.clone() }
+        });
         self.workspace.save_thread(&project, meta.clone());
-        let saved = self
-            .store
-            .append(&project, &meta, &changed)
-            .and_then(|()| self.store.save_list(&project, self.workspace.threads(&project)));
-        if let Err(err) = saved {
+        if let Err(err) = self.store.append(&project, &meta.id, &changed) {
             tracing::error!("Could not save the thread: {err}");
         }
         cx.notify();
+    }
+
+    /// Applies `action` to the threads now, so what follows sees it; the
+    /// sidebar's live query follows.
+    pub(super) fn apply_thread(&mut self, action: &ThreadAction) {
+        match data::database().apply(&Actor::App, action) {
+            Ok(applied) => self.threads_seq = self.threads_seq.max(applied.changes.seq),
+            Err(err) => tracing::error!("Could not save the thread: {err}"),
+        }
     }
 
     pub(super) fn add_project(window: &mut Window, cx: &mut Context<Self>) {
@@ -1142,4 +1175,11 @@ pub(super) fn show_shortcuts(window: &mut Window, cx: &mut App) {
             )),
         )
     });
+}
+
+/// Every thread, with the change log's position it was read at.
+type ThreadsSnapshot = (i64, Vec<StoredThread>);
+
+fn threads_snapshot(read: &ar_data::Reader<'_>) -> Result<ThreadsSnapshot, ar_data::Error> {
+    Ok((read.revision(thread_data::KINDS)?, thread_data::all(read)?))
 }

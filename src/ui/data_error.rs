@@ -26,6 +26,14 @@ fn explain(err: &Error) -> (&'static str, String) {
                  or roll back with ~/Applications/AgentHub.previous.AppImage only if you know it's older."
             ),
         ),
+        Error::NewerFile { path, found, .. } => (
+            "Some data is from a newer Agent Hub",
+            format!(
+                "{} was written by a newer Agent Hub build (version {found}), so what it keeps wasn't brought \
+                 into this one. Open the newer build; this one leaves the file as it is.",
+                path.display()
+            ),
+        ),
         err => (
             "Agent Hub can't open its data",
             format!("{err}. Your data is left as it is; quit, and look at the logs folder for more."),
@@ -105,5 +113,13 @@ mod tests {
         assert!(title.contains("newer"));
         assert!(message.contains("version 3"), "{message}");
         assert!(message.contains("AgentHub.previous.AppImage"), "{message}");
+    }
+
+    #[test]
+    fn a_newer_threads_file_says_which_one() {
+        let path = std::path::PathBuf::from("/data/threads/abc/index.json");
+        let (title, message) = explain(&Error::NewerFile { path, found: 2, supported: 1 });
+        assert!(title.contains("newer"));
+        assert!(message.contains("/data/threads/abc/index.json") && message.contains("version 2"), "{message}");
     }
 }

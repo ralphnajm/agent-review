@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use ar_agents::delivery::Queued;
 use ar_agents::transcript::Item;
 use ar_agents::{AgentKind, PlanStep};
 use ar_repo::hash;
 
 use crate::durable::{self, Loaded};
+use crate::thread_data::project_key;
 
 /// A thread as the project's list shows it, without its conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,8 +104,9 @@ impl ThreadState {
 pub struct Workspace {
     projects: Vec<PathBuf>,
     active: Option<PathBuf>,
-    /// Each project's threads, most recently changed first.
-    threads: HashMap<PathBuf, Vec<ThreadMeta>>,
+    /// Each project's threads by its key ([`crate::thread_data::project_key`]),
+    /// most recently changed first, as the data layer has them.
+    threads: HashMap<String, Vec<ThreadMeta>>,
 }
 
 impl Workspace {
@@ -138,7 +139,6 @@ impl Workspace {
     pub fn remove_project(&mut self, project: &Path) {
         let Some(index) = self.projects.iter().position(|p| p == project) else { return };
         self.projects.remove(index);
-        self.threads.remove(project);
         if self.active.as_deref() == Some(project) {
             self.active = self.projects.get(index).or_else(|| self.projects.last()).cloned();
         }
@@ -152,21 +152,23 @@ impl Workspace {
     }
 
     pub fn threads(&self, project: &Path) -> &[ThreadMeta] {
-        self.threads.get(project).map_or(&[], Vec::as_slice)
+        self.threads.get(&project_key(project)).map_or(&[], Vec::as_slice)
     }
 
-    pub fn has_threads_of(&self, project: &Path) -> bool {
-        self.threads.contains_key(project)
-    }
-
-    pub fn set_threads(&mut self, project: &Path, mut threads: Vec<ThreadMeta>) {
-        sort(&mut threads);
-        self.threads.insert(project.to_path_buf(), threads);
+    /// Every project's threads, as the data layer has them now.
+    pub fn set_all(&mut self, threads: impl IntoIterator<Item = crate::thread_data::StoredThread>) {
+        self.threads.clear();
+        for thread in threads {
+            self.threads.entry(thread.project_key).or_default().push(thread.meta);
+        }
+        for threads in self.threads.values_mut() {
+            sort(threads);
+        }
     }
 
     /// Adds `thread` to `project`, or updates it if it's there.
     pub fn save_thread(&mut self, project: &Path, thread: ThreadMeta) {
-        let threads = self.threads.entry(project.to_path_buf()).or_default();
+        let threads = self.threads.entry(project_key(project)).or_default();
         match threads.iter_mut().find(|t| t.id == thread.id) {
             Some(existing) => *existing = thread,
             None => threads.push(thread),
@@ -272,23 +274,10 @@ impl Draft {
     }
 }
 
-const INDEX_VERSION: u64 = 1;
-const LOG_VERSION: u64 = 1;
-const QUEUE_VERSION: u64 = 1;
-const DRAFT_VERSION: u64 = 1;
-
-/// A thread's waiting messages on disk.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct QueueFile {
-    version: u64,
-    items: Vec<Queued>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Index {
-    version: u64,
-    threads: Vec<ThreadMeta>,
-}
+pub(crate) const INDEX_VERSION: u64 = 1;
+pub(crate) const LOG_VERSION: u64 = 1;
+pub(crate) const QUEUE_VERSION: u64 = 1;
+pub(crate) const DRAFT_VERSION: u64 = 1;
 
 /// One line of a thread's log.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -304,56 +293,9 @@ struct Line {
     value: Option<Item>,
 }
 
-/// Version 0 of the index was the bare list of threads.
-fn index_v0_to_v1(value: serde_json::Value) -> serde_json::Value {
-    let mut index = serde_json::Map::new();
-    index.insert("version".into(), 1.into());
-    index.insert("threads".into(), value);
-    serde_json::Value::Object(index)
-}
-
 impl ThreadStore {
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
-    }
-
-    /// The threads of `project`, from its index or else from their logs. A
-    /// thread that was running when the app stopped is interrupted.
-    pub fn list(&self, project: &Path) -> Vec<ThreadMeta> {
-        let path = self.project_dir(project).join("index.json");
-        let mut threads = match durable::read_versioned::<Index>(&path, &[index_v0_to_v1]) {
-            Loaded::Read(index) => index.threads,
-            loaded => {
-                if let Loaded::SetAside(aside) = loaded {
-                    tracing::warn!("The thread list was unreadable, kept as {}", aside.display());
-                }
-                let threads = self.rebuild(project);
-                let _ = self.save_list(project, &threads);
-                threads
-            }
-        };
-        for thread in &mut threads {
-            if thread.state == ThreadState::Running {
-                thread.state = ThreadState::Interrupted;
-            }
-        }
-        threads
-    }
-
-    pub fn save_list(&self, project: &Path, threads: &[ThreadMeta]) -> std::io::Result<()> {
-        let index = Index { version: INDEX_VERSION, threads: threads.to_vec() };
-        let json = serde_json::to_vec_pretty(&index).map_err(std::io::Error::other)?;
-        durable::write_atomic(&self.project_dir(project).join("index.json"), &json)
-    }
-
-    /// The thread records found in `project`'s logs.
-    fn rebuild(&self, project: &Path) -> Vec<ThreadMeta> {
-        let Ok(entries) = std::fs::read_dir(self.project_dir(project)) else { return Vec::new() };
-        entries
-            .flatten()
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
-            .filter_map(|entry| read_log(&entry.path()).meta)
-            .collect()
     }
 
     /// The conversation of thread `id`.
@@ -378,9 +320,13 @@ impl ThreadStore {
         items
     }
 
-    /// Appends the thread's record and the `changed` items of its conversation.
-    pub fn append(&self, project: &Path, meta: &ThreadMeta, changed: &[(usize, Item)]) -> std::io::Result<()> {
-        let log = self.log_file(project, &meta.id);
+    /// Appends the `changed` items of thread `id`'s conversation. (Its record
+    /// lives in the data layer, [`crate::thread_data`].)
+    pub fn append(&self, project: &Path, id: &str, changed: &[(usize, Item)]) -> std::io::Result<()> {
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let log = self.log_file(project, id);
         let mut lines = Vec::new();
         if !log.exists() {
             lines.push(to_line(&Line { version: Some(LOG_VERSION), ..Line::default() })?);
@@ -388,7 +334,6 @@ impl ThreadStore {
         for (index, item) in changed {
             lines.push(to_line(&Line { item: Some(*index), value: Some(item.clone()), ..Line::default() })?);
         }
-        lines.push(to_line(&Line { meta: Some(meta.clone()), ..Line::default() })?);
         durable::append_lines(&log, &lines)
     }
 
@@ -396,61 +341,6 @@ impl ThreadStore {
     /// was taken back.
     pub fn rewrite(&self, project: &Path, id: &str, meta: Option<&ThreadMeta>, items: &[Item]) -> std::io::Result<()> {
         write_log(&self.log_file(project, id), meta, items)
-    }
-
-    /// The messages waiting to reach the thread's agent, saved by
-    /// [`Self::save_queue`]; none when there's no file or it can't be read.
-    pub fn queue(&self, project: &Path, id: &str) -> Vec<Queued> {
-        durable::read_versioned::<QueueFile>(&self.queue_file(project, id), &[]).or_default().items
-    }
-
-    /// Saves the messages waiting for the thread's agent; with none, removes the file.
-    pub fn save_queue<'a>(
-        &self,
-        project: &Path,
-        id: &str,
-        items: impl IntoIterator<Item = &'a Queued>,
-    ) -> std::io::Result<()> {
-        let path = self.queue_file(project, id);
-        let items: Vec<Queued> = items.into_iter().cloned().collect();
-        if items.is_empty() {
-            return match std::fs::remove_file(&path) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
-                _ => Ok(()),
-            };
-        }
-        let json = serde_json::to_vec(&QueueFile { version: QUEUE_VERSION, items }).map_err(std::io::Error::other)?;
-        durable::write_atomic(&path, &json)
-    }
-
-    /// The message being written in the thread `id`, or in a new thread of
-    /// the project when `id` is `None`; none when there's no file or it can't be read.
-    pub fn draft(&self, project: &Path, id: Option<&str>) -> Option<Draft> {
-        let draft = durable::read_versioned::<Draft>(&self.draft_file(project, id), &[]).or_default();
-        (!draft.is_empty()).then_some(draft)
-    }
-
-    /// Saves the message being written; an empty one removes the file.
-    pub fn save_draft(&self, project: &Path, id: Option<&str>, draft: &Draft) -> std::io::Result<()> {
-        let path = self.draft_file(project, id);
-        if draft.is_empty() {
-            return match std::fs::remove_file(&path) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
-                _ => Ok(()),
-            };
-        }
-        let json =
-            serde_json::to_vec(&Draft { version: DRAFT_VERSION, ..draft.clone() }).map_err(std::io::Error::other)?;
-        durable::write_atomic(&path, &json)
-    }
-
-    fn draft_file(&self, project: &Path, id: Option<&str>) -> PathBuf {
-        let name = id.map_or_else(|| "new".to_owned(), safe_id);
-        self.project_dir(project).join(format!("{name}.draft.json"))
-    }
-
-    fn queue_file(&self, project: &Path, id: &str) -> PathBuf {
-        self.project_dir(project).join(format!("{}.queue.json", safe_id(id)))
     }
 
     /// The thread's private folder for notes, drafts and intermediate files.
@@ -506,6 +396,19 @@ fn unreadable_file(log: &Path) -> PathBuf {
     let mut name = log.as_os_str().to_owned();
     name.push(".unreadable");
     PathBuf::from(name)
+}
+
+/// The latest thread record in the log at `path` (logs kept one before the
+/// data layer), and the log's version when it's newer than this build reads.
+pub(crate) fn log_meta(path: &Path) -> (Option<ThreadMeta>, Option<u64>) {
+    let first = std::fs::read_to_string(path).ok().and_then(|text| {
+        let line = text.lines().find(|line| !line.trim().is_empty())?.to_owned();
+        serde_json::from_str::<Line>(&line).ok()?.version
+    });
+    match first {
+        Some(version) if version > LOG_VERSION => (None, Some(version)),
+        _ => (read_log(path).meta, None),
+    }
 }
 
 /// Reads a thread's log: its latest record, its conversation, and how many
@@ -575,7 +478,7 @@ mod tests {
         let thread = meta("t1", 1);
         let item = Item::Agent { text: "hello".into() };
         for _ in 0..30 {
-            store.append(project, &thread, &[(0, item.clone())]).unwrap();
+            store.append(project, &thread.id, &[(0, item.clone())]).unwrap();
         }
         let log = store.log_file(project, "t1");
         let unknown = r#"{"item":1,"value":{"type":"from_the_future","x":1}}"#;
@@ -592,7 +495,7 @@ mod tests {
         let store = ThreadStore::new(dir.path().to_path_buf());
         let project = Path::new("/p");
         let thread = meta("t2", 1);
-        store.append(project, &thread, &[(0, Item::Agent { text: "hi".into() })]).unwrap();
+        store.append(project, &thread.id, &[(0, Item::Agent { text: "hi".into() })]).unwrap();
         let log = store.log_file(project, "t2");
         let mut text = std::fs::read_to_string(&log).unwrap().replacen(r#"{"version":1}"#, r#"{"version":9}"#, 1);
         for _ in 0..30 {
@@ -602,33 +505,7 @@ mod tests {
         std::fs::write(&log, &text).unwrap();
         assert_eq!(store.items(project, "t2").len(), 1);
         assert_eq!(std::fs::read_to_string(&log).unwrap(), text, "untouched");
-        assert!(store.append(project, &thread, &[]).is_err());
-    }
-
-    #[test]
-    fn waiting_messages_survive_a_restart() {
-        use ar_agents::delivery::{Delivery, Origin, Step};
-        let dir = tempfile::tempdir().unwrap();
-        let store = ThreadStore::new(dir.path().to_path_buf());
-        let project = Path::new("/p");
-        let message = |id: &str| Queued {
-            id: id.into(),
-            text: id.into(),
-            attachments: vec![],
-            images: vec![],
-            origin: Origin::Worker,
-        };
-        let mut delivery = Delivery::default();
-        delivery.deliver(message("a"));
-        delivery.deliver(message("b"));
-        store.save_queue(project, "t1", delivery.pending()).unwrap();
-        // The app restarts: the thread's delivery picks up where it was.
-        let mut restored = Delivery::restore(store.queue(project, "t1"));
-        assert_eq!(restored.release(), [Step::Start, Step::Send(message("b"))]);
-        store.save_queue(project, "t1", restored.pending()).unwrap();
-        assert_eq!(store.queue(project, "t1"), []);
-        assert!(!store.queue_file(project, "t1").exists());
-        assert_eq!(store.queue(project, "other"), []);
+        assert!(store.append(project, &thread.id, &[(1, Item::Agent { text: "more".into() })]).is_err());
     }
 
     fn meta(id: &str, updated: i64) -> ThreadMeta {
@@ -678,8 +555,9 @@ mod tests {
     fn lists_threads_most_recent_first() {
         let project = PathBuf::from("/a");
         let mut workspace = Workspace::new(vec![project.clone()], None);
-        assert!(!workspace.has_threads_of(&project));
-        workspace.set_threads(&project, vec![meta("old", 1), meta("new", 5)]);
+        let key = project_key(&project);
+        let stored = |meta| crate::thread_data::StoredThread { project_key: key.clone(), meta };
+        workspace.set_all(vec![stored(meta("old", 1)), stored(meta("new", 5))]);
         workspace.save_thread(&project, meta("newest", 9));
         workspace.save_thread(&project, ThreadMeta { title: "renamed".into(), ..meta("old", 10) });
         let ids: Vec<_> = workspace.threads(&project).iter().map(|t| t.id.as_str()).collect();
@@ -737,28 +615,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ThreadStore::new(dir.path().to_path_buf());
         let project = Path::new("/projects/app");
-        assert_eq!(store.list(project), []);
         let mut items = items();
-        let record = ThreadMeta { session_id: Some("s1".into()), state: ThreadState::Running, ..meta("t1", 3) };
         let changed: Vec<_> = items.iter().cloned().enumerate().collect();
-        store.append(project, &record, &changed).unwrap();
+        store.append(project, "t1", &changed).unwrap();
         // The tool finishes: only it is appended again.
         if let Item::Tool(tool) = &mut items[2] {
             tool.status = ToolStatus::Done;
         }
-        let done = ThreadMeta { state: ThreadState::Idle, ..record.clone() };
-        store.append(project, &done, &[(2, items[2].clone())]).unwrap();
-        store.save_list(project, std::slice::from_ref(&done)).unwrap();
+        store.append(project, "t1", &[(2, items[2].clone())]).unwrap();
 
         assert_eq!(store.items(project, "t1"), items);
-        assert_eq!(store.list(project), std::slice::from_ref(&done));
         assert_eq!(store.items(project, "missing"), []);
         assert_eq!(store.log_file(project, "../../x"), store.log_file(project, "x"));
         assert_eq!(store.scratch_dir(project, "t1").file_name().unwrap(), "t1.scratch");
-
-        // A thread running when the app stopped comes back interrupted.
-        store.save_list(project, &[record]).unwrap();
-        assert_eq!(store.list(project)[0].state, ThreadState::Interrupted);
     }
 
     #[test]
@@ -766,9 +635,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ThreadStore::new(dir.path().to_path_buf());
         let project = Path::new("/p");
-        let record = meta("t1", 1);
         for _ in 0..30 {
-            store.append(project, &record, &[(0, Item::Agent { text: "same".into() })]).unwrap();
+            store.append(project, "t1", &[(0, Item::Agent { text: "same".into() })]).unwrap();
         }
         let log = store.log_file(project, "t1");
         // A crash cut the last line short.
@@ -777,23 +645,19 @@ mod tests {
         std::fs::write(&log, text).unwrap();
         assert_eq!(store.items(project, "t1"), [Item::Agent { text: "same".into() }]);
         let compacted = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(compacted.lines().count(), 3, "{compacted}");
+        assert_eq!(compacted.lines().count(), 2, "{compacted}");
         assert_eq!(store.items(project, "t1"), [Item::Agent { text: "same".into() }]);
     }
 
     #[test]
-    fn migrates_and_rebuilds_the_index() {
+    fn converts_a_conversation_kept_before_logs() {
         let dir = tempfile::tempdir().unwrap();
         let store = ThreadStore::new(dir.path().to_path_buf());
         let project = Path::new("/p");
         let folder = store.project_dir(project);
         std::fs::create_dir_all(&folder).unwrap();
-        // Version 0: a bare list, and a thread's items in one JSON file.
-        let old = meta("t0", 5);
-        std::fs::write(folder.join("index.json"), serde_json::to_vec(&[&old]).unwrap()).unwrap();
         let old_items = serde_json::json!({"items": [{"type": "user", "text": "hi", "attachments": []}]});
         std::fs::write(folder.join("t0.json"), old_items.to_string()).unwrap();
-        assert_eq!(store.list(project), std::slice::from_ref(&old));
         assert_eq!(
             store.items(project, "t0"),
             [Item::User {
@@ -805,34 +669,5 @@ mod tests {
             }]
         );
         assert!(!folder.join("t0.json").exists() && folder.join("t0.jsonl").exists());
-
-        // The index is lost: the logs have the records.
-        store.append(project, &meta("t1", 7), &[]).unwrap();
-        std::fs::write(folder.join("index.json"), b"{ broken").unwrap();
-        let ids: Vec<_> = store.list(project).into_iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["t1"]);
-        assert!(
-            std::fs::read_dir(&folder)
-                .unwrap()
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().contains("unreadable"))
-        );
-    }
-
-    #[test]
-    fn drafts_are_kept_per_thread_and_removed_when_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ThreadStore::new(dir.path().to_path_buf());
-        let project = Path::new("/work/demo");
-        let draft =
-            Draft { text: "look at @src/main.rs".into(), images: vec!["/tmp/a.png".into()], ..Draft::default() };
-        store.save_draft(project, Some("t1"), &draft).unwrap();
-        store.save_draft(project, None, &Draft { text: "new".into(), ..Draft::default() }).unwrap();
-        let read = store.draft(project, Some("t1")).unwrap();
-        assert_eq!((read.text.as_str(), read.images.len()), ("look at @src/main.rs", 1));
-        assert_eq!(store.draft(project, None).map(|draft| draft.text), Some("new".into()));
-        store.save_draft(project, Some("t1"), &Draft::default()).unwrap();
-        assert!(store.draft(project, Some("t1")).is_none());
-        assert!(store.draft(project, Some("t2")).is_none());
     }
 }

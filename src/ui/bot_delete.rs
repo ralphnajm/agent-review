@@ -198,7 +198,6 @@ impl WorkspaceView {
         }
         self.bots = self.bot_store.list();
         self.deleted_bots = self.bot_store.deleted(now());
-        self.load_bot_homes();
         if let Some(page) = self.app_settings.clone() {
             page.update(cx, |_, cx| cx.notify());
         }

@@ -14,11 +14,10 @@ ar-agents = { path = "../ar-agents" }
 ar-repo = { path = "../ar-repo" }
 serde.workspace = true
 serde_json.workspace = true
-
+tempfile.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

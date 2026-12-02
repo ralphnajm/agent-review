@@ -266,14 +266,8 @@ impl WorkspaceView {
         let finished = now();
         meta.updated = finished;
         meta.finished_at = Some(finished);
-        self.workspace.save_thread(project, meta.clone());
-        let saved = self
-            .store
-            .append(project, &meta, &[])
-            .and_then(|()| self.store.save_list(project, self.workspace.threads(project)));
-        if let Err(err) = saved {
-            tracing::error!("Could not save the thread: {err}");
-        }
+        self.apply_thread(&ar_store::thread_data::ThreadAction::MarkDone { id: id.to_owned(), at: finished });
+        self.workspace.save_thread(project, meta);
     }
 
     /// A test hook for screenshots: `AR_TEST_TASK="title|purpose"` makes a

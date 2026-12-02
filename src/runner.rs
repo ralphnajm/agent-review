@@ -27,6 +27,7 @@ use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::AgentDefaults;
+use ar_store::thread_data::{self, ThreadAction};
 use ar_store::threads::{Draft, Pause, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
@@ -137,6 +138,8 @@ pub struct ThreadRunner {
     /// Whether its last turn was cut short by the agent or the app ending, such as
     /// the app quitting mid-turn, until something is sent again.
     interrupted: bool,
+    /// The waiting messages (by id) and whether they were held, as last saved.
+    saved_queue: (Vec<String>, bool),
 }
 
 /// The usage limit that refused a turn, as the agent said: when it resets, if it did.
@@ -205,13 +208,20 @@ impl ThreadRunner {
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
         transcript.checkpoint = meta.as_ref().and_then(|meta| meta.checkpoint.clone());
         transcript.plan = meta.as_ref().map_or_default(|meta| meta.plan.clone());
-        // Messages still waiting from before the app stopped go on now, unless a usage limit holds them.
-        let pending = store.queue(&cwd, &thread.id);
+        // Messages still waiting from before the app stopped go on now, unless a
+        // usage limit, or a stopped or failed turn, holds them.
+        let stored = crate::data::database().read(|read| thread_data::queue(read, &thread.id)).unwrap_or_else(|err| {
+            tracing::error!("Could not read the thread's waiting messages: {err}");
+            thread_data::StoredQueue::default()
+        });
+        let held = stored.held && !stored.items.is_empty();
+        let saved_queue = (stored.items.iter().map(|queued| queued.id.clone()).collect(), held);
+        let pending = stored.items;
         let pause = meta
             .as_ref()
             .and_then(|meta| meta.paused)
             .filter(|_| meta.as_ref().is_some_and(|meta| meta.state != ThreadState::Done));
-        let resume = !pending.is_empty() && pause.is_none();
+        let resume = !pending.is_empty() && pause.is_none() && !held;
         let mut this = Self {
             id: thread.id,
             created: meta.as_ref().map_or_else(now, |meta| meta.created),
@@ -248,7 +258,11 @@ impl ThreadRunner {
             resume_timer: None,
             stream_save: None,
             interrupted: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Interrupted),
+            saved_queue,
         };
+        if held {
+            this.delivery.stopped();
+        }
         if this.is_done() {
             this.check_worktree(cx);
         }
@@ -275,16 +289,19 @@ impl ThreadRunner {
     /// The message being written in the thread: its own once it has
     /// started (`started`), the project's new thread's before.
     pub fn draft(&self, started: bool) -> Option<Draft> {
-        self.store.draft(&self.cwd, started.then_some(self.id.as_str()))
+        let thread = started.then_some(self.id.as_str());
+        crate::data::database().read(|read| thread_data::draft(read, &self.cwd, thread)).unwrap_or_else(|err| {
+            tracing::error!("Could not read the thread's draft: {err}");
+            None
+        })
     }
 
-    /// Saves the message being written; once the thread has started, the
-    /// new thread's draft it began as is done with.
-    pub fn save_draft(&self, started: bool, draft: &Draft) -> std::io::Result<()> {
-        if started {
-            self.store.save_draft(&self.cwd, None, &Draft::default())?;
-        }
-        self.store.save_draft(&self.cwd, started.then_some(self.id.as_str()), draft)
+    /// Saves the message being written, through a thread action; once the
+    /// thread has started, the new thread's draft it began as is done with.
+    pub fn save_draft(&self, started: bool, draft: &Draft) -> Result<(), ar_data::Error> {
+        let thread = started.then(|| self.id.clone());
+        let action = ThreadAction::SaveDraft { project: self.cwd.clone(), thread, draft: draft.clone() };
+        crate::data::database().apply(&ar_data::Actor::Operator, &action).map(drop)
     }
 
     /// The thread's private folder for notes, drafts and intermediate files.
@@ -859,8 +876,7 @@ impl ThreadRunner {
             Rewind::Start => None,
         };
         self.unsaved_from = None;
-        let meta = self.meta(cx);
-        if let Err(err) = self.store.rewrite(&self.cwd, &self.id, meta.as_ref(), &self.transcript.items) {
+        if let Err(err) = self.store.rewrite(&self.cwd, &self.id, None, &self.transcript.items) {
             tracing::error!("Could not save the thread: {err}");
         }
         cx.emit(ItemsChanged(index));
@@ -984,11 +1000,39 @@ impl ThreadRunner {
         cx.emit(SaveThread);
     }
 
-    /// Keeps the waiting messages with the thread, so a restart doesn't lose them.
-    fn save_queue(&self) {
-        if let Err(err) = self.store.save_queue(&self.cwd, &self.id, self.delivery.pending()) {
-            tracing::error!("Could not save the thread's waiting messages: {err}");
+    /// Keeps the waiting messages with the thread, and whether they're held,
+    /// so a restart doesn't lose them: what changed since the last save, as
+    /// thread actions.
+    pub fn save_queue(&mut self) {
+        let pending: Vec<&Queued> = self.delivery.pending().collect();
+        let held = self.delivery.is_paused();
+        let (saved, was_held) = &self.saved_queue;
+        let mut actions = Vec::new();
+        let kept: Vec<&String> = saved.iter().filter(|id| pending.iter().any(|queued| queued.id == **id)).collect();
+        // What stays keeps its place ahead of what's new; anything else is put in again in order.
+        let in_order = pending.iter().zip(&kept).all(|(queued, id)| queued.id == **id);
+        for id in saved {
+            if !in_order || !kept.contains(&id) {
+                actions.push(ThreadAction::Dequeue { thread: self.id.clone(), message: id.clone() });
+            }
         }
+        let first_new = if in_order { kept.len() } else { 0 };
+        for queued in &pending[first_new..] {
+            let message = (*queued).clone();
+            actions.push(ThreadAction::Enqueue { project: self.cwd.clone(), thread: self.id.clone(), message });
+        }
+        if held != *was_held {
+            let thread = self.id.clone();
+            actions.push(if held { ThreadAction::Hold { thread } } else { ThreadAction::Release { thread } });
+        }
+        let hub = crate::data::database();
+        for action in actions {
+            if let Err(err) = hub.apply(&ar_data::Actor::App, &action) {
+                tracing::error!("Could not save the thread's waiting messages: {err}");
+                return;
+            }
+        }
+        self.saved_queue = (pending.iter().map(|queued| queued.id.clone()).collect(), held);
     }
 
     /// Starts the thread's session, or resumes it; `message` is the one it
