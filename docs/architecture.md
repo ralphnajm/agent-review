@@ -66,10 +66,10 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, and message delivery. | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, Claude configuration and MCP settings, typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
-| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions and argument parsing, and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-tasks` |
+| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-tasks` |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes and versioned migrations that back the file up first. Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries, history and persistence. Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-store` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-data`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-profiles`](../crates/ar-profiles) | Project Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
 | [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-store`, `ar-tasks`, `ar-tools` |
@@ -172,7 +172,8 @@ newline-delimited JSON request and one response. The endpoint is a Unix socket
 named `agent-hub-<pid>.sock` in `XDG_RUNTIME_DIR` (or the system temp directory)
 or a Windows named pipe at `\\.\pipe\agent-hub-<pid>`. The app routes requests
 by thread ID. Reveals use its chat view, plan updates use its runner, and task
-requests go through the app's task store and role checks.
+requests go through `ar_tools::tasks::carry_out`: each change is a task action applied to `hub.db` with
+the caller's actor (the thread's agent, or its bot), whose role the action checks before the task rules run.
 
 One app runs at a time. At startup the app takes a lock on `app.lock` in its state
 directory ([`ar_store::instance`](../crates/ar-store/src/instance.rs)) and writes its
@@ -283,15 +284,16 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.queue.json` | Pending messages. The file is removed when the queue is empty. | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.draft.json`, `new.draft.json` | The message being written in a thread, or in the project's new thread: text, files and images. Removed when empty. | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
-| `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet; removed once it's answered or closed | 1 |
-| `~/.local/share/agent-hub/reviewed/` | Reviewed marks: which versions of each project's files the operator reviewed (a log per project), with those versions kept as blobs | 1 |
+| `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/reviewed/<project-hash>.jsonl` | Reviewed marks (which versions of each project's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/reviewed/blobs/` | The contents of each file version reviewed or asked to be reviewed, by git blob id, to show what changed since | Content-addressed |
 | `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's folder, moved here whole with `deleted` (Unix seconds) set in its `bot.json`. Restoring moves it back with its automations paused; it's removed at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings and where the user left the app; other domains move in one at a time | `PRAGMA user_version` 1 |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts; other domains move in one at a time | `PRAGMA user_version` 3 |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |
-| `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 2 |
+| `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
+| `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each project's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 8 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
@@ -315,8 +317,23 @@ and compacts logs on load when they grow far beyond the transcript, moving the
 lines it couldn't read to `<id>.jsonl.unreadable` first. It rebuilds a missing or unreadable thread
 index from the logs and loads threads that were running as interrupted.
 
-The [task store](../crates/ar-tasks/src/store.rs) takes a `.lock` in the
-task directory for writing. Other instances can read the store. Task changes
-append to the task logs before the index is rewritten, so replay can rebuild an
-absent or unreadable index and catch it up after an interrupted write.
-Task logs carry a version header and replay supports migrating their records.
+The tasks live in the data layer ([`ar_tasks::data`](../crates/ar-tasks/src/data.rs)): a `task`
+entity per task (deleted ones too, with what restoring needs), a `task_entry` per history entry
+and the `task_counter`, with expression indexes for the board's queries (status, kind of
+assignee, project, parent, last change) and for a task's history. Every change is a
+`TaskAction` for a role, which must be the action's actor: it loads the tasks in its
+transaction, runs the `ar_tasks` rules and permission checks on them, and writes back what
+changed with its history, or refuses and writes nothing. The app's `TaskBook`
+([`src/tasks.rs`](../src/tasks.rs)) applies them as they're asked (so the next step sees the
+change at once) and follows the tasks through a `Live` query, which the board, the lists, the
+filters, the task page and the reviews read; a thread's events move its task through the same
+actions. Reviewed marks (`reviewed_mark`, by project) and review drafts (`review_draft`) change
+through `ReviewAction`s ([`ar_tasks::reviews`](../crates/ar-tasks/src/reviews.rs)), and
+answering a review is one action that moves the review and forgets its draft. The versions'
+contents stay in `reviewed/blobs/`.
+
+The first start with tasks in the hub imports the `tasks` folder (index and logs of every
+version, deleted tasks and their restore data included, a log's latest record winning over the
+index) and the reviewed marks and drafts once, after copying them to `backup-<date>/`; an
+`imported` entity marks each as done, and the files are left as they were, no longer read or
+written. A file from a newer version stops its import, so that version's data isn't half read.
