@@ -23,8 +23,10 @@ use ar_agents::transcript::{Activity, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::{
     AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PlanStep, PromptAnswer, Session, StartOptions,
 };
-use ar_repo::worktree::{self, Landed, Removal};
+use ar_data::Entity as _;
+use ar_repo::worktree::{Landed, Removal};
 use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
+use ar_store::git_data::{self, GitAction, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::AgentDefaults;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
@@ -135,6 +137,10 @@ pub struct ThreadRunner {
     events_task: Option<Task<()>>,
     /// Whether the worktree of a done thread can be removed, once checked.
     worktree_removal: Option<Removal>,
+    /// Follows the folder's reads for the removal check, while the thread is done.
+    folder_watch: Option<gpui::Subscription>,
+    /// The removal of its worktree under way: what the git connector says of it.
+    removing: Option<Entity<crate::data::Live<Option<WorktreeRemoval>>>>,
     /// The bot whose thread this is, if it's one's.
     pub bot: Option<BotLink>,
     /// Whether the session was started fresh, rather than resumed.
@@ -270,6 +276,8 @@ impl ThreadRunner {
             resume_at: None,
             events_task: None,
             worktree_removal: None,
+            folder_watch: None,
+            removing: None,
             bot: None,
             fresh_session: false,
             rolling_over: false,
@@ -464,33 +472,34 @@ impl ThreadRunner {
     }
 
     /// Whether the done thread's worktree can go: its work committed, and
-    /// merged or pushed. Checked in the background.
+    /// merged or pushed, as the git connector last read its folder; read again now.
     fn check_worktree(&mut self, cx: &mut Context<Self>) {
-        let folder = self.folder.read(cx).path().to_path_buf();
-        if folder == self.cwd {
+        let folder = self.folder.clone();
+        if folder.read(cx).path() == self.cwd {
             self.worktree_removal = None;
             return;
         }
-        cx.spawn(async move |this, cx| {
-            let removal = cx.background_spawn(async move { worktree::removal(&folder) }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.worktree_removal = Some(removal);
+        self.worktree_removal.clone_from(&folder.read(cx).removal);
+        // The removal check follows the folder's reads.
+        self.folder_watch = Some(cx.observe(&folder, |this, folder, cx| {
+            if this.is_done() {
+                this.worktree_removal.clone_from(&folder.read(cx).removal);
                 cx.notify();
-            });
-        })
-        .detach();
+            }
+        }));
+        folder.update(cx, Folder::refresh);
     }
 
     /// Where the done thread's worktree's work landed, when it can be removed.
     pub fn removable_worktree(&self) -> Option<&Landed> {
         match &self.worktree_removal {
-            Some(Removal::Safe(landed)) if self.is_done() => Some(landed),
+            Some(Removal::Safe(landed)) if self.is_done() && self.removing.is_none() => Some(landed),
             _ => None,
         }
     }
 
-    /// Applies a safety check made for a sidebar menu if the thread is still
-    /// done and using the checked workspace.
+    /// Removes the worktree the sidebar's menu found safe to, if the thread
+    /// is still done and works in it.
     pub fn remove_checked_worktree(&mut self, folder: &Path, landed: Landed, cx: &mut Context<Self>) {
         if self.is_done() && self.folder.read(cx).path() == folder {
             self.worktree_removal = Some(Removal::Safe(landed));
@@ -498,8 +507,10 @@ impl ThreadRunner {
         }
     }
 
-    /// Removes the done thread's worktree, ending its session first; the
-    /// thread goes back to the project's folder. Its branch stays.
+    /// Removes the done thread's worktree, ending its session first: a git
+    /// action whose effect the git connector carries out (checking again
+    /// first). Once done the thread goes back to the project's folder (its
+    /// branch stays); a failure shows as an error.
     pub fn remove_worktree(&mut self, cx: &mut Context<Self>) {
         if self.removable_worktree().is_none() {
             return;
@@ -509,22 +520,32 @@ impl ThreadRunner {
         self.delivery.ended();
         self.worktree_removal = None;
         let folder = self.folder.read(cx).path().to_path_buf();
-        cx.spawn(async move |this, cx| {
-            let removed = cx.background_spawn(async move { worktree::remove(&folder) }).await;
-            let _ = this.update(cx, |this, cx| {
-                match removed {
-                    Ok(_) => cx.emit(MoveWorkspace(None)),
-                    Err(err) => {
-                        let changed = this.push_error(format!("{err:#}"));
-                        this.changed(changed, cx);
-                        this.check_worktree(cx);
-                    }
+        let action = GitAction::RemoveWorktree { thread: self.id.clone(), folder };
+        if let Err(err) = crate::data::database().apply(&ar_data::Actor::Operator, &action) {
+            let changed = self.push_error(format!("Couldn't remove the worktree: {err}"));
+            self.changed(changed, cx);
+            return;
+        }
+        let id = self.id.clone();
+        let status = crate::data::Live::new(&[WorktreeRemoval::KIND], move |read| git_data::removal(read, &id), cx);
+        cx.observe(&status, |this, status, cx| {
+            let Some(removal) = status.read(cx).get().clone() else { return };
+            match removal.status {
+                RemovalStatus::Pending => return,
+                RemovalStatus::Done => cx.emit(MoveWorkspace(None)),
+                RemovalStatus::Failed { message } => {
+                    let changed = this.push_error(message);
+                    this.changed(changed, cx);
+                    this.check_worktree(cx);
                 }
-                cx.emit(SaveThread);
-                cx.notify();
-            });
+            }
+            this.removing = None;
+            cx.emit(SaveThread);
+            cx.notify();
         })
         .detach();
+        self.removing = Some(status);
+        cx.notify();
     }
 
     /// The items changed since the thread was last saved, to save now.

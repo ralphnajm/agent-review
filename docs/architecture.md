@@ -126,6 +126,21 @@ first read named the git folder). The `Folder` model follows its folder's entity
 `Live` query, so the changes panel, the header's and message box's branch chips and the
 commits list show what was read last at once, offline too.
 
+A linked worktree's read also says whether it could be removed without losing anything (its
+changes committed, its commits merged into the main branch or pushed). Removing a done thread's
+worktree is `GitAction::RemoveWorktree`: it records a `worktree_removal` (pending) for the
+thread and queues an effect; the git connector checks again, removes it (its branch stays) and
+records what happened with the project's folder read again (`GitAction::Removed`). The thread
+follows that entity: done, it goes back to its project's folder; failed, it shows an error.
+
+What still runs outside the data layer, and why: the agents' sessions (the runner drives each
+agent's CLI under the supervisor; that's what a thread is), the repository watcher (it watches
+files and lists what git ignores, on its own thread), finding projects at the first run (it reads
+the agents' history and git's main checkouts, off the UI thread), Settings > Storage's folder
+sizes and Clear (the app's own folders, off the UI thread), and reading the project's files for
+the file tree, file views and diffs (the user's files, shown as they are). The updater (curl and
+its script) isn't wired to the UI yet; when it is, it belongs in a connector's effect.
+
 ## Sessions and message delivery
 
 1. [`WorkspaceView`](../src/ui/workspace.rs) owns the running threads and subscribes
@@ -225,8 +240,11 @@ commands, skills, subagents, MCP servers) and the project's setup as its files s
 asks with `catalog.ask`, which puts a `CatalogRequest`; the agent's connector pulls on it, answering an
 offer with a short session in the project and a setup from the agent's files, and retires the request
 unless it was asked again meanwhile. The workspace's `Catalog` and the project settings follow these
-entities through `Live` queries, so what an agent said last time shows at once on start. Changes to a
-project's MCP servers still go straight through the adapter, then ask for the setup again.
+entities through `Live` queries, so what an agent said last time shows at once on start. Changes to a project's MCP servers (on or off, added, signed in to) are `ProjectConfigAction`s:
+each records a `setup_change` (pending) and queues an effect for the agent's connector, which makes
+the change through the agent's CLI and records it done or failed; the project settings view shows
+which servers are changing and what failed from those entities, and reads the setup again once one
+finishes.
 
 Usage lives in the data layer ([`ar_data::usage`](../crates/ar-data/src/usage.rs): one
 `AgentUsage` entity per agent, its `UsageStatus` with the last read's error and whether the CLI

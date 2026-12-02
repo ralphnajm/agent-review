@@ -266,7 +266,7 @@ impl Worker<'_> {
     }
 
     fn context(&self) -> Context<'_> {
-        Context { hub: self.hub, stopping: self.stopping, cursor: self.state.cursor.clone() }
+        Context { hub: self.hub, actor: self.actor, stopping: self.stopping, cursor: self.state.cursor.clone() }
     }
 
     fn pull(&mut self) -> Result<(), Error> {

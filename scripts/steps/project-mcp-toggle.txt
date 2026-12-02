@@ -1,0 +1,15 @@
+# Turning a project's MCP server off in its settings is a project config
+# action: Claude Code's connector carries it out (the app doesn't), the change
+# is recorded done, and the setup read again shows it off. Only the project's
+# own .claude/settings.local.json changes.
+# setup: printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json" && mkdir -p "$PROJECT/.claude" && printf '%s' '{"enabledMcpjsonServers":["docs"]}' > "$PROJECT/.claude/settings.local.json"
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+click 298 123
+wait 2500
+shot before
+click 1168 173
+sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'setup_change' => done
+sql SELECT count(*) FROM outbox WHERE kind = 'setup_change' AND state = 'done' => 1
+sh python3 -c 'import json, os, sys; d = json.load(open(os.environ["PROJECT"] + "/.claude/settings.local.json")); sys.exit(d.get("disabledMcpjsonServers") != ["docs"])'
+wait 1000
+shot off

@@ -57,7 +57,7 @@ pub enum Transport {
 }
 
 /// An MCP server for the user to add.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewServer {
     pub name: String,
     pub scope: Scope,

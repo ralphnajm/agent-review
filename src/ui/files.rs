@@ -51,6 +51,8 @@ use ar_tasks::model::{LineComment, ReviewItem};
 pub struct Folder {
     pub info: WorkspaceInfo,
     pub changes: Changes,
+    /// For a linked worktree: whether it could be removed, as last read.
+    pub removal: Option<ar_repo::worktree::Removal>,
     /// Every file and folder, for finding them by name; read when first
     /// asked for, and again after files change.
     index: Option<Arc<[Entry]>>,
@@ -95,6 +97,7 @@ impl Folder {
                 base_branch: None,
             },
             changes: Changes::default(),
+            removal: None,
             index: None,
             files: HashSet::new(),
             index_stale: false,
@@ -125,6 +128,7 @@ impl Folder {
         }
         self.info = state.info;
         self.changes = state.changes;
+        self.removal = state.removal;
         self.index_stale = true;
         cx.notify();
     }

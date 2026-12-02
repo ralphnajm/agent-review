@@ -17,7 +17,6 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
-use crate::agents;
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -25,7 +24,10 @@ use ar_agents::config::{ConfiguredServer, Decision, NewServer, ProjectConfig, Sc
 use ar_agents::{AgentKind, Capabilities, DetectedAgent, McpStatus, Source};
 use ar_data::Actor;
 use ar_data::Entity as _;
-use ar_data::catalog::{Asked, CatalogAction, ProjectSetup, project_id};
+use ar_data::catalog::{
+    Asked, CatalogAction, ChangeStatus, ConfigChange, ProjectConfigAction, ProjectSetup, SetupChange, project_id,
+    setup_changes,
+};
 
 /// The widest the settings read.
 const COLUMN: f32 = 760.;
@@ -45,6 +47,14 @@ pub struct ProjectSettingsView {
     error: Option<String>,
     /// The new server being filled in.
     adding: Option<AddForm>,
+    /// The name of the server being added, until its change is done.
+    adding_server: Option<String>,
+    /// The changes asked of the agent in the project, as the data has them.
+    changes: Option<Entity<Live<Vec<SetupChange>>>>,
+    /// When the view opened (Unix seconds): older failures aren't shown.
+    opened: i64,
+    /// The last finished change the setup was read again after (Unix seconds).
+    reloaded: i64,
     /// Drawn inside another page, which scrolls it.
     embedded: bool,
 }
@@ -68,9 +78,14 @@ impl ProjectSettingsView {
             busy: std::collections::HashSet::default(),
             error: None,
             adding: None,
+            adding_server: None,
+            changes: None,
+            opened: crate::clock::now(),
+            reloaded: crate::clock::now(),
             embedded: false,
         };
         this.reload(cx);
+        this.follow_changes(cx);
         this
     }
 
@@ -79,58 +94,82 @@ impl ProjectSettingsView {
         self.embedded = true;
     }
 
-    /// Runs `change` with the agent's adapter off the UI thread; then reads
-    /// the setup again, or shows what went wrong. `busy` names the server
-    /// being changed, if it's one.
-    fn change(
-        &mut self,
-        busy: Option<String>,
-        change: impl FnOnce(&dyn ar_agents::Adapter, &DetectedAgent, &Path) -> anyhow::Result<()> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let (agent, project) = (self.agent.clone(), self.project.clone());
-        if let Some(name) = &busy {
-            self.busy.insert(name.clone());
-        }
+    /// Asks the agent's connector to make `change` (a project config
+    /// action, carried out through the agent's CLI off the app); the server
+    /// shows pending, then done or failed, from the data.
+    fn change(&mut self, change: ConfigChange, cx: &mut Context<Self>) {
+        let (agent, project) = (self.agent.kind, self.project.clone());
         self.error = None;
-        let work = cx.background_executor().spawn(async move {
-            let adapter =
-                agents::adapter(agent.kind).ok_or_else(|| anyhow::anyhow!("No adapter for {}", agent.kind.name()))?;
-            change(adapter, &agent, &project)
-        });
-        cx.spawn(async move |this, cx| {
-            let done = work.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(name) = &busy {
-                    this.busy.remove(name);
-                }
-                match done {
-                    Ok(()) => this.adding = None,
-                    Err(err) => this.error = Some(format!("{err:#}")),
-                }
-                this.reload(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        if matches!(change, ConfigChange::Add { .. }) {
+            self.adding_server = Some(change.server().to_owned());
+        }
+        data::apply(Actor::Operator, ProjectConfigAction::Change { agent, project, change }, cx);
         cx.notify();
     }
 
+    /// Follows the changes asked of the agent in the project: which servers
+    /// are being changed, and what went wrong with one asked since the view opened.
+    fn follow_changes(&mut self, cx: &mut Context<Self>) {
+        let (agent, project) = (self.agent.kind, self.project.clone());
+        let changes = Live::new(&[SetupChange::KIND], move |read| setup_changes(read, agent, &project), cx);
+        cx.observe(&changes, |this: &mut Self, changes, cx| {
+            let changes = changes.read(cx).get().clone();
+            this.take_changes(&changes);
+            // A change finished: the setup as the agent's files say now.
+            let finished = changes
+                .iter()
+                .filter(|change| change.status != ChangeStatus::Pending)
+                .map(|change| change.at)
+                .max()
+                .unwrap_or(0);
+            if finished > this.reloaded {
+                this.reloaded = finished;
+                this.reload(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let known = changes.read(cx).get().clone();
+        self.take_changes(&known);
+        self.changes = Some(changes);
+    }
+
+    fn take_changes(&mut self, changes: &[SetupChange]) {
+        self.busy = changes
+            .iter()
+            .filter(|change| change.status == ChangeStatus::Pending)
+            .map(|change| change.change.server().to_owned())
+            .collect();
+        let since = self.opened;
+        let failed = changes
+            .iter()
+            .filter(|change| change.at >= since)
+            .filter_map(|change| match &change.status {
+                ChangeStatus::Failed { message } => Some((change.at, message.clone())),
+                _ => None,
+            })
+            .max_by_key(|(at, _)| *at);
+        if let Some((_, message)) = failed {
+            self.error = Some(message);
+        }
+        if let Some(adding) = &self.adding_server
+            && changes.iter().any(|change| {
+                change.change.server() == adding.as_str()
+                    && matches!(change.change, ConfigChange::Add { .. })
+                    && change.status == ChangeStatus::Done
+            })
+        {
+            self.adding = None;
+            self.adding_server = None;
+        }
+    }
+
     fn set_enabled(&mut self, server: ConfiguredServer, enabled: bool, cx: &mut Context<Self>) {
-        let name = server.name.clone();
-        self.change(
-            Some(name),
-            move |adapter, _, project| {
-                let home = std::env::home_dir().unwrap_or_default();
-                adapter.set_mcp_enabled(project, &home, &server, enabled)
-            },
-            cx,
-        );
+        self.change(ConfigChange::SetEnabled { server, enabled }, cx);
     }
 
     fn sign_in(&mut self, name: String, cx: &mut Context<Self>) {
-        let busy = name.clone();
-        self.change(Some(busy), move |adapter, agent, project| adapter.sign_in_mcp(agent, project, &name), cx);
+        self.change(ConfigChange::SignIn { name }, cx);
     }
 
     fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -150,7 +189,7 @@ impl ProjectSettingsView {
             cx.notify();
             return;
         };
-        self.change(None, move |adapter, agent, project| adapter.add_mcp_server(agent, project, &server), cx);
+        self.change(ConfigChange::Add { server }, cx);
     }
 
     fn render_add(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

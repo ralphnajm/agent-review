@@ -26,7 +26,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
-use ar_repo::worktree::{self, Removal};
+use ar_repo::worktree::Removal;
 use ar_store::threads::{ThreadMeta, ThreadState, relative_time};
 use ar_store::ui_state::SidebarGroup;
 
@@ -83,10 +83,15 @@ fn add_worktree_action(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) {
+    // Whether it could go, as the git connector last read the folder; read again now.
+    let checked = folder.clone();
+    let hub = crate::data::database().clone();
+    crate::data::apply(ar_data::Actor::App, ar_store::git_data::GitAction::Ask { folder: folder.clone() }, cx);
     cx.spawn_in(window, async move |menu, cx| {
-        let checked_folder = folder.clone();
-        let removal = cx.background_spawn(async move { worktree::removal(&checked_folder) }).await;
-        if let Removal::Safe(landed) = removal {
+        let state =
+            cx.background_spawn(async move { hub.read(|read| ar_store::git_data::state(read, &checked)) }).await;
+        let removal = state.ok().flatten().and_then(|state| state.removal);
+        if let Some(Removal::Safe(landed)) = removal {
             let _ = menu.update_in(cx, |menu, window, cx| {
                 menu.rebuild(window, cx, |menu, _, _| {
                     menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone())).item(

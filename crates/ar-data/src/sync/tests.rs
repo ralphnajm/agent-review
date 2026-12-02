@@ -307,7 +307,8 @@ fn an_interrupted_push_reuses_its_id() {
     let fake = FakeConnector::new();
     let remote = Arc::clone(&fake.remote);
     let stopping = AtomicBool::new(false);
-    let context = Context { hub: &hub, stopping: &stopping, cursor: None };
+    let actor = Actor::App;
+    let context = Context { hub: &hub, actor: &actor, stopping: &stopping, cursor: None };
     assert_eq!(fake.push(&effect, &context).unwrap(), Outcome::Done);
     // The remote accepted the write but the worker did not commit its completion.
     let _engine = fake.start(&hub);

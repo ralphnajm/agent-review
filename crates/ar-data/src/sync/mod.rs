@@ -43,6 +43,7 @@ pub trait Connector: Send + 'static {
 /// persisted only after all of that pull's actions succeed.
 pub struct Context<'a> {
     hub: &'a Hub,
+    actor: &'a crate::Actor,
     stopping: &'a AtomicBool,
     cursor: Option<Value>,
 }
@@ -58,6 +59,12 @@ impl Context<'_> {
 
     pub fn read<T>(&self, read: impl FnOnce(&Reader<'_>) -> Result<T, Error>) -> Result<T, Error> {
         self.hub.read(read)
+    }
+
+    /// Applies `action` as the connector, such as to record what a push did
+    /// (its result, for the views); a pull returns its actions instead.
+    pub fn apply(&self, action: &dyn Action) -> Result<crate::Applied, Error> {
+        self.hub.apply(self.actor, action)
     }
 
     pub fn is_stopping(&self) -> bool {

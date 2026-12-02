@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, bail};
 use crate::git::{Repo, main_checkout};
 
 /// Whether a worktree can go, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Removal {
     /// Nothing would be lost.
     Safe(Landed),
@@ -23,7 +23,7 @@ pub enum Removal {
 }
 
 /// Where a worktree's commits are.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Landed {
     /// In this main branch.
     Merged(String),

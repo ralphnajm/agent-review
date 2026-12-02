@@ -215,6 +215,116 @@ pub fn requests(read: &Reader<'_>, agent: AgentKind) -> Result<Vec<CatalogReques
     Ok(requests)
 }
 
+/// A change to a project's agent setup the user asked for, carried out by
+/// the agent's connector (an effect): an MCP server turned on or off, added,
+/// or signed in to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ConfigChange {
+    SetEnabled { server: ar_agents::config::ConfiguredServer, enabled: bool },
+    Add { server: ar_agents::config::NewServer },
+    SignIn { name: String },
+}
+
+impl ConfigChange {
+    /// The server it's about.
+    pub fn server(&self) -> &str {
+        match self {
+            Self::SetEnabled { server, .. } => &server.name,
+            Self::Add { server } => &server.name,
+            Self::SignIn { name } => name,
+        }
+    }
+}
+
+/// Where a change to a project's setup stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ChangeStatus {
+    Pending,
+    Done,
+    Failed { message: String },
+}
+
+/// The last change asked of a server of a project, for an agent, and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupChange {
+    pub agent: AgentKind,
+    pub project: PathBuf,
+    pub change: ConfigChange,
+    #[serde(flatten)]
+    pub status: ChangeStatus,
+    /// When it was asked (Unix seconds).
+    pub at: i64,
+}
+
+impl Entity for SetupChange {
+    const KIND: &'static str = "setup_change";
+    fn id(&self) -> String {
+        format!("{}:{}", project_id(self.agent, &self.project), self.change.server())
+    }
+}
+
+/// The kind of the effect that changes a project's setup.
+pub const SETUP_CHANGE: &str = "setup_change";
+
+/// The changes asked of `agent` in `project`, by server.
+pub fn setup_changes(read: &Reader<'_>, agent: AgentKind, project: &Path) -> Result<Vec<SetupChange>, crate::Error> {
+    let changes = read.filter::<SetupChange>("json_extract(body, '$.agent') = ?2", &[&key(agent)])?;
+    Ok(changes.into_iter().filter(|change| change.project == project).collect())
+}
+
+/// The user's changes to a project's agent setup, and what came of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectConfigAction {
+    /// Asks `agent`'s connector to make `change` in `project`.
+    Change { agent: AgentKind, project: PathBuf, change: ConfigChange },
+    /// What the connector did with it: done or failed. The views that show the
+    /// setup ask for it again (a request the connector's own commit wouldn't wake it for).
+    Finished { agent: AgentKind, project: PathBuf, change: ConfigChange, result: Result<(), String> },
+}
+
+impl Action for ProjectConfigAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Change { .. } => "setup.change",
+            Self::Finished { .. } => "setup.finished",
+        }
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        match self {
+            Self::Change { agent, project, change } => {
+                if !matches!(tx.actor(), crate::Actor::Operator | crate::Actor::App) {
+                    return Err(Refused::NotAllowed("Only the user changes a project's setup".into()));
+                }
+                let entry = SetupChange {
+                    agent: *agent,
+                    project: project.clone(),
+                    change: change.clone(),
+                    status: ChangeStatus::Pending,
+                    at: tx.now(),
+                };
+                tx.put(&entry);
+                let payload = serde_json::to_value(&entry).map_err(|err| Refused::Invalid(err.to_string()))?;
+                tx.effect(&key(*agent), SETUP_CHANGE, payload);
+            }
+            Self::Finished { agent, project, change, result } => {
+                if !matches!(tx.actor(), crate::Actor::Connector { name } if *name == key(*agent)) {
+                    return Err(Refused::NotAllowed("Only the agent's connector says what it changed".into()));
+                }
+                let status = match result {
+                    Ok(()) => ChangeStatus::Done,
+                    Err(message) => ChangeStatus::Failed { message: message.clone() },
+                };
+                let at = tx.now();
+                tx.put(&SetupChange { agent: *agent, project: project.clone(), change: change.clone(), status, at });
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +377,28 @@ mod tests {
         let connector = Actor::Connector { name: "codex".into() };
         assert_eq!(hub.apply(&connector, &set_up).unwrap().changes.changes.len(), 1);
         assert_eq!(hub.apply(&connector, &set_up).unwrap().changes.changes.len(), 0);
+    }
+
+    #[test]
+    fn a_setup_change_is_queued_for_the_connector_and_its_outcome_kept() {
+        let hub = Hub::in_memory().unwrap();
+        let project = PathBuf::from("/p");
+        let change = ConfigChange::SignIn { name: "docs".into() };
+        let ask =
+            ProjectConfigAction::Change { agent: AgentKind::Claude, project: project.clone(), change: change.clone() };
+        let applied = hub.apply(&Actor::Operator, &ask).unwrap();
+        assert_eq!((applied.effects[0].connector.as_str(), applied.effects[0].kind.as_str()), ("claude", SETUP_CHANGE));
+        let read = |hub: &Hub| hub.read(|read| setup_changes(read, AgentKind::Claude, &project)).unwrap();
+        assert_eq!(read(&hub)[0].status, ChangeStatus::Pending);
+        let failed = ProjectConfigAction::Finished {
+            agent: AgentKind::Claude,
+            project: project.clone(),
+            change,
+            result: Err("No browser".into()),
+        };
+        // Only Claude's connector says what came of it.
+        assert!(hub.apply(&Actor::Connector { name: "codex".into() }, &failed).is_err());
+        hub.apply(&Actor::Connector { name: "claude".into() }, &failed).unwrap();
+        assert_eq!(read(&hub)[0].status, ChangeStatus::Failed { message: "No browser".into() });
     }
 }

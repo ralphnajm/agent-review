@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 use ar_repo::files::{Changes, WorkspaceInfo};
+use ar_repo::worktree::Removal;
 
 /// The connector's name.
 pub const CONNECTOR: &str = "git";
@@ -24,8 +25,57 @@ pub struct GitState {
     /// The repository's git folder, for watching it; none outside a repository.
     #[serde(default)]
     pub git_dir: Option<PathBuf>,
+    /// Whether a linked worktree can be removed without losing anything, and
+    /// where its work landed; none for a main checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<Removal>,
     /// When it was read (Unix seconds).
     pub at: i64,
+}
+
+/// What became of a thread's request to remove its worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RemovalStatus {
+    /// Queued for the git connector.
+    Pending,
+    /// Removed: the thread works in its project's folder again.
+    Done,
+    /// Git refused, or the work wasn't landed after all.
+    Failed { message: String },
+}
+
+/// A thread's request to remove its worktree, and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeRemoval {
+    pub thread: String,
+    pub folder: PathBuf,
+    #[serde(flatten)]
+    pub status: RemovalStatus,
+    /// When it was asked (Unix seconds).
+    pub at: i64,
+}
+
+impl Entity for WorktreeRemoval {
+    const KIND: &'static str = "worktree_removal";
+    fn id(&self) -> String {
+        self.thread.clone()
+    }
+}
+
+/// What became of thread `thread`'s last request to remove its worktree.
+pub fn removal(read: &Reader<'_>, thread: &str) -> Result<Option<WorktreeRemoval>, Error> {
+    read.get::<WorktreeRemoval>(thread)
+}
+
+/// The kind of the effect that removes a worktree.
+pub const REMOVE_WORKTREE: &str = "remove_worktree";
+
+/// What the remove-worktree effect carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveWorktree {
+    pub thread: String,
+    pub folder: PathBuf,
 }
 
 impl Entity for GitState {
@@ -71,6 +121,12 @@ pub enum GitAction {
     Ask { folder: PathBuf },
     /// What the connector read of a folder, for a read started at `asked_at`.
     Read { state: Box<GitState>, asked_at: i64 },
+    /// Removes the worktree `folder` that thread `thread` works in, once the
+    /// git connector does (an effect): checked again there first.
+    RemoveWorktree { thread: String, folder: PathBuf },
+    /// What the connector did with a removal: done, with the project's folder
+    /// as git reads it now, or failed.
+    Removed { thread: String, folder: PathBuf, result: Result<Box<GitState>, String> },
 }
 
 impl Action for GitAction {
@@ -78,6 +134,8 @@ impl Action for GitAction {
         match self {
             Self::Ask { .. } => "git.ask",
             Self::Read { .. } => "git.read",
+            Self::RemoveWorktree { .. } => "git.remove_worktree",
+            Self::Removed { .. } => "git.removed",
         }
     }
 
@@ -106,6 +164,31 @@ impl Action for GitAction {
                     tx.delete::<GitRequest>(&id);
                 }
             }
+            Self::RemoveWorktree { thread, folder } => {
+                if !matches!(tx.actor(), Actor::Operator | Actor::App) {
+                    return Err(Refused::NotAllowed("Only the user removes worktrees".into()));
+                }
+                let status = RemovalStatus::Pending;
+                tx.put(&WorktreeRemoval { thread: thread.clone(), folder: folder.clone(), status, at: tx.now() });
+                let effect = RemoveWorktree { thread: thread.clone(), folder: folder.clone() };
+                let payload = serde_json::to_value(effect).map_err(|err| Refused::Invalid(err.to_string()))?;
+                tx.effect(CONNECTOR, REMOVE_WORKTREE, payload);
+            }
+            Self::Removed { thread, folder, result } => {
+                if !matches!(tx.actor(), Actor::Connector { name } if name == CONNECTOR) {
+                    return Err(Refused::NotAllowed("Only the git connector says what it removed".into()));
+                }
+                let at = tx.now();
+                let status = match result {
+                    Ok(state) => {
+                        tx.delete::<GitState>(&folder_id(folder));
+                        tx.put(state.as_ref());
+                        RemovalStatus::Done
+                    }
+                    Err(message) => RemovalStatus::Failed { message: message.clone() },
+                };
+                tx.put(&WorktreeRemoval { thread: thread.clone(), folder: folder.clone(), status, at });
+            }
         }
         Ok(())
     }
@@ -130,7 +213,16 @@ pub fn read_folder(folder: &Path, now: i64) -> GitState {
     let changes = ar_repo::files::changes(&info).unwrap_or_default();
     let git_dir =
         info.root.as_deref().and_then(|root| ar_repo::git::Repo::discover(root).ok()).map(|repo| repo.git_dir);
-    GitState { folder: folder.to_path_buf(), info, changes, git_dir, at: now }
+    // A linked worktree: whether it could go, for a done thread's Remove worktree.
+    let removal = info.worktree_of.is_some().then(|| ar_repo::worktree::removal(folder));
+    GitState { folder: folder.to_path_buf(), info, changes, git_dir, removal, at: now }
+}
+
+/// Removes the worktree `folder`, as the connector does for the effect:
+/// checked again first ([`ar_repo::worktree::remove`]); what git reads of the
+/// project's folder after, or why it couldn't.
+pub fn remove_worktree(folder: &Path, now: i64) -> Result<GitState, String> {
+    ar_repo::worktree::remove(folder).map(|main| read_folder(&main, now)).map_err(|err| format!("{err:#}"))
 }
 
 #[cfg(test)]
@@ -175,5 +267,58 @@ mod tests {
         // The same again, read later: no change for the views.
         assert_eq!(hub.apply(&connector, &read(9)).unwrap().changes.changes.len(), 0);
         assert_eq!(hub.read(|read| state(read, &folder)).unwrap().unwrap().at, 5);
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn a_worktree_removal_is_queued_carried_out_by_the_connector_and_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        std::fs::write(main.join("a.txt"), "a").unwrap();
+        git(&main, &["add", "-A"]);
+        git(&main, &["commit", "-qm", "Start"]);
+        let worktree = dir.path().join("wt");
+        git(&main, &["worktree", "add", "-q", worktree.to_str().unwrap(), "-b", "wt"]);
+        // Its work is merged (it's main's commit): it can go.
+        let read = read_folder(&worktree, 1);
+        assert!(matches!(read.removal, Some(Removal::Safe(ar_repo::worktree::Landed::Merged(_)))));
+
+        let hub = Hub::in_memory().unwrap();
+        let remove = GitAction::RemoveWorktree { thread: "t".into(), folder: worktree.clone() };
+        assert!(hub.apply(&Actor::Agent { thread: "t".into() }, &remove).is_err());
+        let applied = hub.apply(&Actor::Operator, &remove).unwrap();
+        let effect: RemoveWorktree = serde_json::from_value(applied.effects[0].payload.clone()).unwrap();
+        assert_eq!((applied.effects[0].kind.as_str(), effect.folder.clone()), (REMOVE_WORKTREE, worktree.clone()));
+        assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Pending);
+        // What the connector does for the effect.
+        let connector = Actor::Connector { name: CONNECTOR.into() };
+        let result = remove_worktree(&effect.folder, 2).map(Box::new);
+        hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: worktree.clone(), result }).unwrap();
+        assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Done);
+        assert!(!worktree.exists());
+        assert_eq!(hub.read(|read| state(read, &main)).unwrap().unwrap().info.branch.as_deref(), Some("main"));
+
+        // Work not committed: the connector refuses, and says why.
+        let other = dir.path().join("other");
+        git(&main, &["worktree", "add", "-q", other.to_str().unwrap(), "-b", "other"]);
+        std::fs::write(other.join("b.txt"), "b").unwrap();
+        let result = remove_worktree(&other, 3).map(Box::new);
+        assert!(result.is_err() && other.exists());
+        hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: other, result }).unwrap();
+        assert!(matches!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Failed { .. }));
     }
 }

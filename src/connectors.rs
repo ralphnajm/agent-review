@@ -13,7 +13,7 @@ use ar_agents::usage::UsageStatus;
 use ar_agents::{
     Adapter, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
 };
-use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest};
+use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest, ConfigChange, ProjectConfigAction};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
 use ar_data::usage::{self as stored, AgentUsage, UsageAction, UsageRefresh};
 use ar_data::{Action, Effect, Entity as _};
@@ -215,8 +215,34 @@ impl Connector for AgentConnector {
         Some(Duration::from_secs(u64::try_from(self.usage_due(ctx) - now()).unwrap_or(0)))
     }
 
-    fn push(&self, _effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
-        Ok(Outcome::Rejected { message: "Agents take no pushed changes yet".into() })
+    /// Carries out a change to a project's setup the user asked for (an MCP
+    /// server turned on or off, added, signed in to) through the agent's CLI;
+    /// what came of it is recorded, and the setup read again.
+    fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        if effect.kind != catalog::SETUP_CHANGE {
+            return Ok(Outcome::Rejected { message: format!("{} doesn't do {}", self.agent.kind.name(), effect.kind) });
+        }
+        let asked: catalog::SetupChange = serde_json::from_value(effect.payload.clone())
+            .map_err(|err| SyncError::Failed(format!("Unreadable change: {err}")))?;
+        let (agent, project) = (&self.agent, asked.project.as_path());
+        let done = match &asked.change {
+            ConfigChange::SetEnabled { server, enabled } => {
+                let home = std::env::home_dir().unwrap_or_default();
+                self.adapter.set_mcp_enabled(project, &home, server, *enabled)
+            }
+            ConfigChange::Add { server } => self.adapter.add_mcp_server(agent, project, server),
+            ConfigChange::SignIn { name } => self.adapter.sign_in_mcp(agent, project, name),
+        };
+        let result = done.map_err(|err| format!("{err:#}"));
+        let failed = result.as_ref().err().cloned();
+        let finished = ProjectConfigAction::Finished {
+            agent: agent.kind,
+            project: asked.project.clone(),
+            change: asked.change,
+            result,
+        };
+        ctx.apply(&finished)?;
+        Ok(failed.map_or(Outcome::Done, |message| Outcome::Rejected { message }))
     }
 }
 
@@ -289,8 +315,19 @@ impl Connector for GitConnector {
         Ok(actions)
     }
 
-    fn push(&self, _effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
-        Ok(Outcome::Done)
+    /// Carries out what the app queued for git: removing a done thread's
+    /// worktree (checked again first). What happened is recorded for the
+    /// thread, with the project's folder read again.
+    fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        if effect.kind != git_data::REMOVE_WORKTREE {
+            return Ok(Outcome::Rejected { message: format!("Git doesn't do {}", effect.kind) });
+        }
+        let request: git_data::RemoveWorktree = serde_json::from_value(effect.payload.clone())
+            .map_err(|err| SyncError::Failed(format!("Unreadable request: {err}")))?;
+        let result = git_data::remove_worktree(&request.folder, now()).map(Box::new);
+        let failed = result.as_ref().err().cloned();
+        ctx.apply(&GitAction::Removed { thread: request.thread, folder: request.folder, result })?;
+        Ok(failed.map_or(Outcome::Done, |message| Outcome::Rejected { message }))
     }
 }
 
