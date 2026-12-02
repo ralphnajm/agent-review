@@ -80,6 +80,8 @@ pub struct Hub {
     pub(crate) sync_active: AtomicBool,
     /// The last commit the subscribers heard of (its `seq`).
     published: AtomicI64,
+    /// Seconds added to the clock actions are stamped with, for tests of time passing.
+    clock_offset: AtomicI64,
     /// A connection kept to notice other processes' commits (its
     /// `data_version`, and the value last seen), once [`Self::catch_up`] runs.
     watch: Mutex<Option<(Connection, i64)>>,
@@ -116,6 +118,7 @@ impl Hub {
             subscribers: Mutex::new(Vec::new()),
             sync_active: AtomicBool::new(false),
             published: AtomicI64::new(published),
+            clock_offset: AtomicI64::new(0),
             watch: Mutex::new(None),
         })
     }
@@ -145,6 +148,7 @@ impl Hub {
             subscribers: Mutex::new(Vec::new()),
             sync_active: AtomicBool::new(false),
             published: AtomicI64::new(0),
+            clock_offset: AtomicI64::new(0),
             watch: Mutex::new(None),
         })
     }
@@ -160,7 +164,7 @@ impl Hub {
     /// Runs `action` for `actor`: in one transaction, with its changes in the
     /// change log and its effects in the outbox; then tells the subscribers.
     pub fn apply(&self, actor: &Actor, action: &dyn Action) -> Result<Applied, Error> {
-        let milliseconds = now_ms();
+        let milliseconds = now_ms() + self.clock_offset.load(Ordering::Relaxed) * 1000;
         let now = milliseconds / 1000;
         let applied = {
             let mut conn = self.writer();
@@ -280,6 +284,41 @@ impl Hub {
         Ok(commits.len())
     }
 
+    /// Moves the clock actions are stamped with `seconds` ahead, for tests.
+    #[cfg(test)]
+    pub(crate) fn advance(&self, seconds: i64) {
+        self.clock_offset.fetch_add(seconds, Ordering::Relaxed);
+    }
+
+    /// The time as actions are stamped with it (Unix seconds).
+    pub fn now(&self) -> i64 {
+        now_ms() / 1000 + self.clock_offset.load(Ordering::Relaxed)
+    }
+
+    /// Forgets old actions and their changes, so the log stays bounded: the
+    /// operator's, agents' and bots' after [`KEEP_PEOPLE`], everything else
+    /// (connectors' reads, the app's own asks) after [`KEEP_MACHINES`]. Never
+    /// one the subscribers haven't been told of ([`Self::catch_up`] reads from
+    /// there). Then gives the freed pages back. How many actions it forgot.
+    pub fn prune(&self) -> Result<usize, Error> {
+        let now = self.now();
+        let floor = self.published.load(Ordering::Acquire);
+        let pruned = {
+            let mut conn = self.writer();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let old = "seq <= ?1 AND (at < ?2 OR (at < ?3 AND json_extract(actor, '$.type') NOT IN ('operator', 'agent', 'bot')))";
+            let values = params![floor, now - KEEP_PEOPLE, now - KEEP_MACHINES];
+            tx.execute(&format!("DELETE FROM changes WHERE seq IN (SELECT seq FROM actions WHERE {old})"), values)?;
+            let pruned = tx.execute(&format!("DELETE FROM actions WHERE {old}"), values)?;
+            tx.commit()?;
+            if pruned > 0 {
+                conn.execute_batch("PRAGMA incremental_vacuum;")?;
+            }
+            pruned
+        };
+        Ok(pruned)
+    }
+
     /// The changes after `seq`, oldest first: what a subscriber missed, or a
     /// connector hasn't seen.
     pub fn changes_since(&self, seq: i64) -> Result<Vec<(i64, Change)>, Error> {
@@ -304,6 +343,11 @@ impl Hub {
         Ok(effects)
     }
 }
+
+/// How long the operator's, agents' and bots' actions stay in the log (seconds).
+pub const KEEP_PEOPLE: i64 = 30 * 86_400;
+/// How long everything else does: connectors' reads, the app's own asks.
+pub const KEEP_MACHINES: i64 = 86_400;
 
 pub(crate) fn now_ms() -> i64 {
     i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(i64::MAX)

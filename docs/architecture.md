@@ -34,6 +34,13 @@ migrated past this one's schema (`Error::Newer`), the app shows why on a screen 
 Quit (`ui::run_data_error`) and leaves the file alone: it never starts over with empty data,
 which would look like a first run.
 
+The action log (`actions` with their `changes`) is pruned at start and once a day
+(`Hub::prune`): the operator's, agents' and bots' actions after 30 days, everything else
+(connectors' reads, the app's own asks such as reading git again) after 24 hours, never past
+the last commit the subscribers were told of, which the cross-process catch-up reads from.
+The entities themselves stay; only the record of how they changed goes. Freed pages go back
+with `PRAGMA incremental_vacuum` (the file is in incremental auto-vacuum since schema 5).
+
 ### Sync engine
 
 [`ar_data::sync`](../crates/ar-data/src/sync) runs one worker per connector against the shared

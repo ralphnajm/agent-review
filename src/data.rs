@@ -81,6 +81,18 @@ pub fn open() -> Result<(), Error> {
     if let Err(err) = hub.apply(&Actor::App, &ar_store::thread_data::ThreadAction::InterruptRunning) {
         tracing::error!("Could not mark the threads that were running interrupted: {err}");
     }
+    prune(&hub);
+    // And once a day while the app runs.
+    let daily = hub.clone();
+    let pruning = std::thread::Builder::new().name("prune".into()).spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_hours(24));
+            prune(&daily);
+        }
+    });
+    if let Err(err) = pruning {
+        tracing::error!("Could not start pruning the action log daily: {err}");
+    }
     let _ = DATABASE.set(hub);
     Ok(())
 }
@@ -92,6 +104,15 @@ fn import_bots(hub: &Hub, dir: &Path, data_dir: &Path) -> Result<(), ImportError
 
 /// A one-time import of files from before the data layer.
 type Import = fn(&Hub, &Path, &Path) -> Result<(), ImportError>;
+
+/// Forgets the action log's old entries ([`Hub::prune`]), so it stays bounded.
+fn prune(hub: &Hub) {
+    match hub.prune() {
+        Ok(0) => {}
+        Ok(pruned) => tracing::info!(pruned, "Pruned the action log"),
+        Err(err) => tracing::error!("Could not prune the action log: {err}"),
+    }
+}
 
 /// The app's data, as [`open`] opened it. Only tests get here without it,
 /// and get a database in memory.

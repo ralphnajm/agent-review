@@ -307,3 +307,78 @@ fn a_long_sequence_opens_fast() {
     assert_eq!((window.len(), window[0].0, whole.len(), entities.len()), (200, 4800, 5000, 5000));
     assert!(opened < std::time::Duration::from_millis(500), "{opened:?}");
 }
+
+/// An action as a connector would write it: a read that changes an entity.
+struct Read(&'static str);
+
+impl Action for Read {
+    fn name(&self) -> &'static str {
+        "test.read"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        tx.put(&note(self.0, "read"));
+        Ok(())
+    }
+}
+
+fn log_size(hub: &Hub) -> (i64, i64) {
+    hub.read(|read| {
+        let count = |table: &str| -> Result<i64, Error> {
+            Ok(read.conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))?)
+        };
+        Ok((count("actions")?, count("changes")?))
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_day_of_connector_writes_keeps_the_log_bounded_and_peoples_actions_a_month() {
+    let hub = Hub::in_memory().unwrap();
+    let connector = Actor::Connector { name: "git".into() };
+    hub.apply(&Actor::Operator, &Write(vec![note("mine", "kept")])).unwrap();
+    // Two days of a read a minute, pruned hourly as the app does daily (and at start).
+    let mut most = 0;
+    for _hour in 0..48 {
+        for _minute in 0..60 {
+            hub.advance(60);
+            hub.apply(&connector, &Read("git")).unwrap();
+        }
+        hub.prune().unwrap();
+        most = most.max(log_size(&hub).0);
+    }
+    // At most a day of reads (and the hour before a prune), and the operator's action.
+    assert!(most <= 25 * 60 + 1, "{most}");
+    let (actions, changes) = log_size(&hub);
+    // The last day's reads (a day old included) and the operator's action.
+    assert_eq!((actions, changes), (24 * 60 + 2, 24 * 60 + 2));
+    // The operator's stays a month (two days have passed, 27 more), then goes too.
+    hub.advance(27 * 86_400);
+    hub.prune().unwrap();
+    assert_eq!(log_size(&hub), (1, 1));
+    hub.advance(2 * 86_400);
+    hub.prune().unwrap();
+    assert_eq!(log_size(&hub), (0, 0));
+    // What was written stays: only the log of how is forgotten.
+    assert!(hub.read(|read| read.get::<Note>("mine")).unwrap().is_some());
+}
+
+#[test]
+fn pruning_never_passes_what_the_subscribers_havent_heard() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    let hub = Hub::open(&path).unwrap();
+    // Freed pages go back incrementally (2).
+    let vacuum: i64 = hub.read(|read| Ok(read.conn.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?)).unwrap();
+    assert_eq!(vacuum, 2);
+    // Another process's commits, not caught up yet, however old they are.
+    let other = Hub::open(&path).unwrap();
+    other.apply(&Actor::Connector { name: "git".into() }, &Read("elsewhere")).unwrap();
+    hub.advance(3 * 86_400);
+    assert_eq!(hub.prune().unwrap(), 0);
+    let changes = hub.subscribe();
+    assert_eq!(hub.catch_up().unwrap(), 1);
+    assert_eq!(changes.try_recv().unwrap().changes[0].id, "elsewhere");
+    // Heard, it can go.
+    assert_eq!(hub.prune().unwrap(), 1);
+}

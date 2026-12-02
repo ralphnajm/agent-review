@@ -81,7 +81,15 @@ pub const STEPS: &[&str] = &[
         body TEXT NOT NULL,
         PRIMARY KEY (kind, owner, idx)
     ) WITHOUT ROWID;",
+    // 5: pages freed by pruning the action log go back to the system bit by bit
+    // (`PRAGMA incremental_vacuum`), which needs the file rewritten once.
+    "-- outside a transaction
+    PRAGMA auto_vacuum = INCREMENTAL;
+    VACUUM;",
 ];
+
+/// Marks a step that can't run in a transaction, such as one that vacuums.
+const OUTSIDE_A_TRANSACTION: &str = "-- outside a transaction";
 
 /// The latest version.
 pub fn latest() -> i64 {
@@ -119,10 +127,17 @@ pub(crate) fn migrate_with(
         _ => None,
     };
     for (index, step) in steps.iter().enumerate().skip(usize::try_from(found).unwrap_or(0)) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(step)?;
-        tx.pragma_update(None, "user_version", i64::try_from(index + 1).unwrap_or(i64::MAX))?;
-        tx.commit()?;
+        let version = i64::try_from(index + 1).unwrap_or(i64::MAX);
+        if step.trim_start().starts_with(OUTSIDE_A_TRANSACTION) {
+            // Not undone if the app stops halfway, so it must be safe to run again.
+            conn.execute_batch(step)?;
+            conn.pragma_update(None, "user_version", version)?;
+        } else {
+            let tx = conn.transaction()?;
+            tx.execute_batch(step)?;
+            tx.pragma_update(None, "user_version", version)?;
+            tx.commit()?;
+        }
         tracing::info!(version = index + 1, "Migrated the data layer");
     }
     Ok(backup)

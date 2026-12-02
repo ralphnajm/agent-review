@@ -63,10 +63,14 @@ impl Reader<'_> {
         if !change_matches && !schedule.triggers.iter().any(|trigger| matches!(trigger, Trigger::Action(_))) {
             return Ok(false);
         }
-        let (name, actor): (String, String) =
-            self.conn.query_row("SELECT name, actor FROM actions WHERE seq = ?1", [commit.seq], |row| {
+        let action: Option<(String, String)> = self
+            .conn
+            .query_row("SELECT name, actor FROM actions WHERE seq = ?1", [commit.seq], |row| {
                 Ok((row.get(0)?, row.get(1)?))
-            })?;
+            })
+            .optional()?;
+        // Pruned since (a commit heard long ago): it triggers nothing now.
+        let Some((name, actor)) = action else { return Ok(false) };
         let actor: Actor = serde_json::from_str(&actor)
             .map_err(|error| Error::Corrupt(format!("actor for action {}: {error}", commit.seq)))?;
         Ok(actor != *own_actor
