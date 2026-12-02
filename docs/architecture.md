@@ -168,6 +168,12 @@ or a Windows named pipe at `\\.\pipe\agent-hub-<pid>`. The app routes requests
 by thread ID. Reveals use its chat view, plan updates use its runner, and task
 requests go through the app's task store and role checks.
 
+One app runs at a time. At startup the app takes a lock on `app.lock` in its state
+directory ([`ar_store::instance`](../crates/ar-store/src/instance.rs)) and writes its
+process ID there. A second launch finds the lock held, sends `Activate` (with the
+project it was given) to the running app's endpoint, which brings its window to the
+front and opens that project, and exits without touching the app's files.
+
 ## Usage limits
 
 Each adapter reads its agent's plan usage from the CLI, never from a web page, as
@@ -254,6 +260,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task, the bot and whether its settings are open, the sidebar's section and the Settings category, the board's layout, each list's filters (by view, such as `tasks.board`) and each section's quick filters, scroll positions, the window's position, and unsent task drafts (the new task dialog and each task's comment). Written in the background once changes settle. | 7 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered last time (models, and each project's commands, skills and MCP servers), shown at start until it answers again | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
+| `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |
 | `~/.local/state/agent-hub/logs/` | Rolling application logs | Unversioned |
 | `~/.local/state/agent-hub/traces/` | Optional raw session traces | Unversioned |
 

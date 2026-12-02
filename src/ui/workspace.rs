@@ -303,13 +303,37 @@ impl WorkspaceView {
         self.app_socket = Some((path, listener));
         cx.spawn(async move |this, cx| {
             while let Ok((request, answer)) = requests.recv().await {
-                let response = this
-                    .update(cx, |this, cx| this.answer(request, cx))
-                    .unwrap_or(ipc::Response::Error { message: "Agent Hub is closing".into() });
+                let response = if let ipc::Request::Activate { project } = request {
+                    cx.update(|cx| Self::activate(&this, project, cx))
+                } else {
+                    this.update(cx, |this, cx| this.answer(request, cx))
+                        .unwrap_or(ipc::Response::Error { message: "Agent Hub is closing".into() })
+                };
                 let _ = answer.send(response).await;
             }
         })
         .detach();
+    }
+
+    /// Another launch of the app: brings the window to the front, opening `project` in it.
+    fn activate(this: &gpui::WeakEntity<Self>, project: Option<PathBuf>, cx: &mut App) -> ipc::Response {
+        cx.activate(true);
+        let Some(window) = cx.windows().into_iter().next() else {
+            return ipc::Response::Error { message: "Agent Hub has no window".into() };
+        };
+        let shown = window.update(cx, |_, window, cx| {
+            window.activate_window();
+            let Some(project) = project.filter(|project| project.is_dir()) else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.workspace.add_project(project.clone());
+                this.show_rail(Rail::Threads, cx);
+                this.show_project(&project, window, cx);
+            });
+        });
+        match shown {
+            Ok(()) => ipc::Response::Done,
+            Err(err) => ipc::Response::Error { message: format!("{err:#}") },
+        }
     }
 
     fn answer(&mut self, request: ipc::Request, cx: &mut Context<Self>) -> ipc::Response {
@@ -338,6 +362,7 @@ impl WorkspaceView {
                 }
                 None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
+            ipc::Request::Activate { .. } => ipc::Response::Done,
         }
     }
 

@@ -46,6 +46,17 @@ fn main() -> ExitCode {
     };
     // Before anything reads the folders, which were named after Agent Review before.
     let moved = ar_store::settings::move_old_dirs();
+    // One app at a time: a second launch brings the running one to the front instead of
+    // writing the same files.
+    let _instance = match ar_store::instance::claim(&ar_store::settings::state_dir()) {
+        Ok(ar_store::instance::Instance::First(lock)) => Some(lock),
+        Ok(ar_store::instance::Instance::Running { pid }) => return hand_over(pid, project),
+        // Without a lock (no state folder, say) the app still runs.
+        Err(err) => {
+            eprintln!("agent-hub: can't check for another running Agent Hub: {err}");
+            None
+        }
+    };
     let _log = logging::init(&ar_store::settings::state_dir());
     tracing::info!(version = config::VERSION, "Agent Hub started");
     for dir in moved {
@@ -58,4 +69,27 @@ fn main() -> ExitCode {
     let detected = agents::with_settings_paths(ar_agents::detect(), &ar_store::settings::Settings::load());
     ui::run(detected, project);
     ExitCode::SUCCESS
+}
+
+/// Asks the running app `pid` to come to the front (opening `project`), for a second launch.
+fn hand_over(pid: Option<u32>, project: Option<PathBuf>) -> ExitCode {
+    let Some(pid) = pid else {
+        eprintln!("agent-hub: Agent Hub is already running");
+        return ExitCode::FAILURE;
+    };
+    let request = ar_tools::ipc::Request::Activate { project };
+    match ar_tools::ipc::ask(&ar_tools::ipc::socket_path_of(pid), &request) {
+        Ok(ar_tools::ipc::Response::Done) => {
+            eprintln!("agent-hub: Agent Hub is already running; switched to it");
+            ExitCode::SUCCESS
+        }
+        Ok(ar_tools::ipc::Response::Error { message }) => {
+            eprintln!("agent-hub: Agent Hub is already running (process {pid}): {message}");
+            ExitCode::FAILURE
+        }
+        Ok(_) | Err(_) => {
+            eprintln!("agent-hub: Agent Hub is already running (process {pid}); switch to its window");
+            ExitCode::FAILURE
+        }
+    }
 }

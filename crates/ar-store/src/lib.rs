@@ -7,6 +7,7 @@ pub mod agent_cache;
 pub mod automations;
 pub mod bots;
 pub mod durable;
+pub mod instance;
 pub mod policy;
 pub mod reviewed;
 pub mod settings;

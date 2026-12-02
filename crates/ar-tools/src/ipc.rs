@@ -24,6 +24,8 @@ pub enum Request {
     Plan { thread: String, steps: Vec<ar_agents::PlanStep> },
     /// A call of a task tool (see [`crate::tasks`]), by the agent of `thread`.
     Task { thread: String, tool: String, arguments: serde_json::Value },
+    /// Another launch of the app: come to the front, opening `project` if it names one.
+    Activate { project: Option<PathBuf> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,14 +47,19 @@ pub enum Response {
 /// Where this app process listens: a socket in the runtime folder, or on
 /// Windows a named pipe.
 pub fn socket_path() -> PathBuf {
+    socket_path_of(std::process::id())
+}
+
+/// Where the app process `pid` listens.
+pub fn socket_path_of(pid: u32) -> PathBuf {
     if cfg!(windows) {
-        return PathBuf::from(format!(r"\\.\pipe\agent-hub-{}", std::process::id()));
+        return PathBuf::from(format!(r"\\.\pipe\agent-hub-{pid}"));
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .unwrap_or_else(std::env::temp_dir);
-    dir.join(format!("agent-hub-{}.sock", std::process::id()))
+    dir.join(format!("agent-hub-{pid}.sock"))
 }
 
 /// A request the app received, with where its answer goes.
@@ -191,7 +198,7 @@ mod tests {
                     Request::Workspace { thread } => {
                         Response::Workspace { folder: PathBuf::from(format!("/w/{thread}")) }
                     }
-                    Request::Reveal { .. } | Request::Plan { .. } => Response::Done,
+                    Request::Reveal { .. } | Request::Plan { .. } | Request::Activate { .. } => Response::Done,
                     Request::Task { tool, .. } => Response::Text { text: tool },
                 };
                 answer.send_blocking(response).unwrap();
@@ -203,6 +210,8 @@ mod tests {
         assert_eq!(ask(&path, &reveal).unwrap(), Response::Done);
         let task = Request::Task { thread: "t1".into(), tool: "task_get".into(), arguments: serde_json::json!({}) };
         assert_eq!(ask(&path, &task).unwrap(), Response::Text { text: "task_get".into() });
+        let activate = Request::Activate { project: Some("/p".into()) };
+        assert_eq!(ask(&path, &activate).unwrap(), Response::Done);
         drop(listener);
         // A socket goes with its listener; a named pipe with the process.
         if cfg!(unix) {

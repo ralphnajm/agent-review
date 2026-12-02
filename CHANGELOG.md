@@ -148,6 +148,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- Launching Agent Hub while it's already running brings the running app to the front (opening the project you named) instead of starting a second app that wrote over the first one's thread list and records.
 - A thread cut short by Agent Hub quitting or crashing mid-turn stays marked Interrupted when you open it (it showed as idle), and shows Continue, which lets the agent go on where it stopped.
 - A reply is saved as the agent writes it, every second, so a crash or a forced quit mid-reply loses at most the last moment of it instead of the whole reply.
 - Logging out, shutting down or ending Agent Hub with `kill` (SIGTERM, SIGHUP, SIGINT) now quits it like closing it: its agents are asked to finish and then stopped, and unsaved settings are written. Before, an agent could go on working for a while with nobody watching.
