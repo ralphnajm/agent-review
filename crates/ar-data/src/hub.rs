@@ -83,6 +83,19 @@ impl Hub {
         })
     }
 
+    /// Reads the database at `path` with `read` without writing to it (no
+    /// migration), as a process beside the app does, such as its tool server.
+    pub fn read_file<R>(path: &Path, read: impl FnOnce(&Reader<'_>) -> Result<R, Error>) -> Result<R, Error> {
+        let conn =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let (found, supported) = (migrate::version(&conn)?, migrate::latest());
+        if found > supported {
+            return Err(Error::Newer { found, supported });
+        }
+        read(&Reader { conn: &conn })
+    }
+
     /// A database in memory, for tests.
     pub fn in_memory() -> Result<Self, Error> {
         let mut conn = Connection::open_in_memory()?;

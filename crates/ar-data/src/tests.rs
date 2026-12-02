@@ -155,4 +155,16 @@ fn a_newer_file_isnt_opened() {
     conn.pragma_update(None, "user_version", migrate::latest() + 1).unwrap();
     drop(conn);
     assert!(matches!(Hub::open(&path), Err(Error::Newer { .. })));
+    assert!(matches!(Hub::read_file(&path, |read| read.count::<Note>()), Err(Error::Newer { .. })));
+}
+
+#[test]
+fn another_process_reads_the_file_while_the_app_has_it_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    let hub = Hub::open(&path).unwrap();
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "one")])).unwrap();
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(Hub::read_file(&path, |read| read.count::<Note>()).unwrap(), 1);
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
 }

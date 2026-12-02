@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+ar-agents = { path = "../ar-agents" }
 async-channel.workspace = true
 rusqlite = { workspace = true }
 serde.workspace = true
