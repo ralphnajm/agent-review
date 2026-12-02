@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+ar-data = { path = "../ar-data" }
 jiff.workspace = true
 ar-agents = { path = "../ar-agents" }
 ar-repo = { path = "../ar-repo" }

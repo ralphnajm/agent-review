@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "setup_done": true,
+  "agents": [
+    "claude"
+  ],
+  "projects": [
+    "/home/user/work/app"
+  ],
+  "theme": "Paper Light",
+  "recent": [
+    {
+      "path": "/home/user/work/app",
+      "opened_at": 1780000000
+    }
+  ],
+  "last_project": "/home/user/work/app",
+  "window": {
+    "width": 1280,
+    "height": 820,
+    "maximized": false
+  },
+  "sidebar_width": 280,
+  "show_sidebar": true,
+  "side_by_side": false,
+  "main_window": {
+    "width": 1400,
+    "height": 900,
+    "maximized": false
+  },
+  "general": {
+    "on_start": "last_project",
+    "default_project": null
+  },
+  "shortcuts": {
+    "full_screen": "f11",
+    "toggle_sidebar": "ctrl-b"
+  }
+}

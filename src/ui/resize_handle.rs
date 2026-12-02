@@ -243,7 +243,7 @@ impl Split {
     }
 
     fn save(self, width: Option<Pixels>) {
-        places::store().update(|state| {
+        places::store().update_debounced(|state| {
             if let Some(width) = width {
                 state.pane_widths.entry(self.class).or_default().insert(self.pane, width.into());
             } else if let Some(widths) = state.pane_widths.get_mut(&self.class) {

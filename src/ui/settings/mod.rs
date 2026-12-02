@@ -1,7 +1,7 @@
 //! The app's settings: the page that changes them, and what changing them
 //! does at once (the theme, text size, shortcuts and so on). The settings
 //! themselves, what each is and where it's kept, are in
-//! [`ar_store::settings::schema`].
+//! [`ar_data::settings::schema`].
 
 mod controls;
 pub(crate) use controls::keys_element;
@@ -9,10 +9,10 @@ mod page;
 mod sections;
 mod usage;
 
-use gpui::{App, AppContext as _, Entity, EventEmitter, Global};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
 
+use ar_data::settings::store::{self, Store};
 pub use ar_store::settings::store::Change;
-use ar_store::settings::store::{self, Store};
 use ar_store::settings::{Density, Settings};
 pub use page::{PageEvent, SettingsPage};
 
@@ -25,7 +25,7 @@ pub fn open_reviews_on_first_file() -> bool {
 
 /// The app's settings store.
 pub fn store() -> &'static Store {
-    store::global()
+    crate::data::settings()
 }
 
 /// What the interface reads from the settings as it draws, kept at hand.
@@ -66,7 +66,11 @@ pub fn prefs(cx: &App) -> Prefs {
 }
 
 /// Tells the app's views that the settings changed.
-pub struct Changes;
+pub struct Changes {
+    snapshot: Settings,
+    _query: Entity<crate::data::Live<Settings>>,
+    _watch: Subscription,
+}
 
 impl EventEmitter<Change> for Changes {}
 
@@ -81,35 +85,40 @@ pub fn changes(cx: &App) -> Option<Entity<Changes>> {
 
 /// Starts following the settings: each change takes effect, then the app's views hear of it.
 pub fn init(cx: &mut App) {
-    cx.set_global(store().read(|settings| Prefs::from(settings)));
-    let changes = cx.new(|_| Changes);
-    cx.set_global(GlobalChanges(changes.clone()));
-    let (sender, receiver) = async_channel::unbounded::<Change>();
-    // The store may change on any thread; the changes are applied on the UI's.
-    store().subscribe(move |change| {
-        let _ = sender.try_send(change.clone());
+    let query = crate::data::Live::new(&[ar_data::settings::KIND], ar_data::settings::read, cx);
+    let snapshot = query.read(cx).get().clone();
+    cx.set_global(Prefs::from(&snapshot));
+    let changes = cx.new(|cx: &mut Context<Changes>| {
+        let watch = cx.observe(&query, |this, live, cx| this.changed(&live, cx));
+        Changes { snapshot, _query: query, _watch: watch }
     });
-    cx.spawn(async move |cx| {
-        while let Ok(change) = receiver.recv().await {
-            cx.update(|cx| {
-                apply(&change, cx);
-                changes.update(cx, |_, cx| cx.emit(change));
-            });
-        }
-    })
-    .detach();
+    cx.set_global(GlobalChanges(changes));
 }
 
-/// Makes `change` take effect.
-fn apply(change: &Change, cx: &mut App) {
-    let Change::Setting(id) = change else { return };
-    if id.starts_with("appearance.") {
-        cx.set_global(store().read(|settings| Prefs::from(settings)));
-        if id == "appearance.theme" || id == "appearance.text_scale" {
-            theme::apply(cx);
+impl Changes {
+    fn changed(&mut self, live: &Entity<crate::data::Live<Settings>>, cx: &mut Context<Self>) {
+        let latest = live.read(cx).get().clone();
+        let changes = store::changes(&self.snapshot, &latest);
+        let prefs = Prefs::from(&latest);
+        if prefs != Prefs::from(&self.snapshot)
+            || latest.appearance.theme != self.snapshot.appearance.theme
+            || latest.theme != self.snapshot.theme
+        {
+            cx.set_global(prefs);
+            if latest.appearance.theme != self.snapshot.appearance.theme
+                || latest.appearance.text_scale != self.snapshot.appearance.text_scale
+                || latest.theme != self.snapshot.theme
+            {
+                theme::apply(cx);
+            }
+            cx.refresh_windows();
         }
-        cx.refresh_windows();
-    } else if id.starts_with("shortcuts.") {
-        crate::ui::apply_key_bindings(cx);
+        if latest.shortcuts != self.snapshot.shortcuts {
+            crate::ui::apply_key_bindings(cx);
+        }
+        self.snapshot = latest;
+        for change in changes {
+            cx.emit(change);
+        }
     }
 }

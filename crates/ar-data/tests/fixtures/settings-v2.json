@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "setup_done": true,
+  "agents": [
+    "claude",
+    "codex"
+  ],
+  "projects": [
+    "/home/user/work/app",
+    "/home/user/work/site"
+  ],
+  "recent": [
+    {
+      "path": "/home/user/work/app",
+      "opened_at": 1795618995
+    },
+    {
+      "path": "/home/user/work/site",
+      "opened_at": 1794300967
+    }
+  ],
+  "last_project": "/home/user/work/site",
+  "window": {
+    "width": 1280,
+    "height": 820,
+    "maximized": true
+  },
+  "main_window": {
+    "width": 1300,
+    "height": 1440,
+    "maximized": true
+  },
+  "channel": "prerelease",
+  "general": {
+    "on_start": "last_project",
+    "default_project": null
+  },
+  "appearance": {
+    "theme": "dark",
+    "text_scale": 120,
+    "density": "comfortable",
+    "animations": true
+  },
+  "agent_defaults": {
+    "claude": {
+      "path": null,
+      "model": "opus",
+      "effort": null,
+      "permission_mode": null,
+      "instructions": ""
+    },
+    "codex": {
+      "path": null,
+      "model": null,
+      "effort": null,
+      "permission_mode": null,
+      "instructions": ""
+    }
+  },
+  "shortcuts": {
+    "new_thread": "ctrl-alt-n",
+    "full_screen": "f11"
+  },
+  "project_defaults": {
+    "/home/user/work/app": {
+      "agent": "codex",
+      "model": null,
+      "effort": null,
+      "worktree": true
+    }
+  },
+  "bots": {
+    "agent": null,
+    "model": null,
+    "max_workers": 3
+  },
+  "tasks": {
+    "columns": {
+      "backlog": true,
+      "to_do": true,
+      "in_progress": true,
+      "in_review": true,
+      "blocked": true,
+      "done": true
+    }
+  },
+  "reviews": {
+    "open_first_file": true
+  }
+}

@@ -366,6 +366,18 @@ impl SettingsPage {
                     label: kind.name().to_owned(),
                 }))
                 .collect(),
+            Source::Themes => {
+                let mut names: Vec<String> = gpui_component::ThemeRegistry::global(cx)
+                    .themes()
+                    .keys()
+                    .filter(|name| ![crate::ui::theme::DEFAULT, crate::ui::theme::LIGHT].contains(&name.as_ref()))
+                    .map(ToString::to_string)
+                    .collect();
+                names.sort();
+                std::iter::once(none("The app's own"))
+                    .chain(names.into_iter().map(|name| Choice { value: Value::from(name.clone()), label: name }))
+                    .collect()
+            }
             Source::BotModels => {
                 let kind = store().read(|settings| settings.bots.agent.or_else(|| settings.agents.first().copied()));
                 match kind {

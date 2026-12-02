@@ -1,4 +1,4 @@
-//! Where the user left the app: kept in `ui-state.json` as it changes, and
+//! Where the user left the app: kept in the database as it changes, and
 //! put back on start. The workspace notes its places each time it draws
 //! (the store writes only when something changed), and restores them when
 //! it opens and when a project is shown again.
@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use gpui::Context;
+use gpui::{App, Context, Entity, Global, Subscription};
 
 use super::board::{Board, Layout, Scope};
 use super::workspace::WorkspaceView;
@@ -16,12 +16,25 @@ use ar_tasks::TaskId;
 /// The app's UI state.
 pub fn store() -> &'static UiStore {
     static STORE: OnceLock<UiStore> = OnceLock::new();
-    STORE.get_or_init(|| UiStore::open(ui_state::path(), ui_state::DEBOUNCE))
+    STORE.get_or_init(|| UiStore::new(crate::data::database().clone(), ui_state::DEBOUNCE))
+}
+
+struct PlacesQuery {
+    _query: Entity<crate::data::Live<UiState>>,
+    _watch: Subscription,
+}
+
+impl Global for PlacesQuery {}
+
+pub fn init(cx: &mut App) {
+    let query = crate::data::Live::new(&[ui_state::KIND], ui_state::read, cx);
+    let watch = cx.observe(&query, |_, _| store().refresh());
+    cx.set_global(PlacesQuery { _query: query, _watch: watch });
 }
 
 impl WorkspaceView {
     /// Notes where the user is now.
-    pub(super) fn note_places(&self, cx: &gpui::App) {
+    pub(super) fn note_places(&self, cx: &App) {
         let settings_open = self.project_settings.as_ref().map(|settings| settings.read(cx).project().to_path_buf());
         let opened: Vec<_> = self
             .open
@@ -36,7 +49,7 @@ impl WorkspaceView {
         let new_task = self.board.new_task.as_ref().and_then(|form| form.draft(cx));
         let mut sidebar = self.sidebar.clone();
         sidebar.bot_worker = self.open_worker.as_ref().map(|thread| (thread.project.clone(), thread.id.clone()));
-        store().update(|state| {
+        store().update_debounced(|state| {
             for (project, thread, files) in opened {
                 let entry = state.projects.entry(project.clone()).or_default();
                 entry.thread = thread;

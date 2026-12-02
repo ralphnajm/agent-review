@@ -1,0 +1,132 @@
+{
+  "version": 7,
+  "projects": {
+    "/home/user/work/app": {
+      "thread": "t1",
+      "settings_open": false,
+      "files": {
+        "tab": "files",
+        "path": null,
+        "mode": "diff",
+        "top": 0,
+        "layout": "",
+        "panel_hidden": false
+      }
+    }
+  },
+  "task": 12,
+  "bot": "scout",
+  "bot_settings_open": false,
+  "board": {
+    "list": true,
+    "deleted": true
+  },
+  "window": {
+    "x": 0,
+    "y": 0
+  },
+  "scroll": {
+    "chat:t1": {
+      "item": 4,
+      "offset": 12.0
+    }
+  },
+  "sidebar": {
+    "section": "tasks",
+    "visible": true,
+    "searches": {},
+    "collapsed": [
+      {
+        "workspace": {
+          "project": "/home/user/work/app",
+          "folder": null,
+          "branch": "main"
+        }
+      },
+      {
+        "bot": "scout"
+      }
+    ],
+    "done_open": false,
+    "bot_worker": null
+  },
+  "settings_tab": "general",
+  "pane_widths": {
+    "compact": {
+      "section_sidebar": 320.0
+    },
+    "regular": {
+      "section_sidebar": 320.0
+    },
+    "wide": {
+      "section_sidebar": 287.92188,
+      "task_properties": 385.5625
+    }
+  },
+  "hidden_panes": [],
+  "board_drafts": {
+    "new_task": null,
+    "comments": {}
+  },
+  "filters": {
+    "tasks.board": {
+      "clauses": [
+        {
+          "field": "priority",
+          "values": [
+            "high"
+          ]
+        }
+      ]
+    }
+  },
+  "quick_filters": {
+    "tasks": {
+      "items": [
+        {
+          "id": "waiting",
+          "name": "Waiting on me",
+          "filters": {
+            "clauses": [
+              {
+                "field": "waiting",
+                "values": [
+                  "yes"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "mine",
+          "name": "Assigned to me",
+          "filters": {
+            "clauses": [
+              {
+                "field": "assignee",
+                "values": [
+                  "me"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "in_progress",
+          "name": "In progress",
+          "filters": {
+            "clauses": [
+              {
+                "field": "status",
+                "values": [
+                  "in_progress"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "active": "mine"
+    }
+  }
+}

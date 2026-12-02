@@ -23,6 +23,13 @@ pub struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// The latest commit touching the requested kinds, including from other processes.
+    pub fn revision(&self, kinds: &[&str]) -> Result<i64, Error> {
+        let placeholders = vec!["?"; kinds.len()].join(", ");
+        let query = format!("SELECT coalesce(max(seq), 0) FROM changes WHERE kind IN ({placeholders})");
+        Ok(self.conn.query_row(&query, params_from_iter(kinds), |row| row.get(0))?)
+    }
+
     /// The entity `id` of kind `T`, if there is one.
     pub fn get<T: Entity>(&self, id: &str) -> Result<Option<T>, Error> {
         let body: Option<String> = self

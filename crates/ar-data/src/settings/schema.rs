@@ -96,6 +96,8 @@ pub enum Source {
     BotModels,
     /// The agents enabled.
     Agents,
+    /// The themes from the themes folder.
+    Themes,
 }
 
 /// What a setting holds, and so how the page shows it.
@@ -365,6 +367,8 @@ fn build() -> Vec<Def> {
             Kind::Choice(vec![choice("dark", "Dark"), choice("light", "Light"), choice("system", "System")]),
         )
         .describe("Light, dark, or as the system is"),
+        Def::new("theme", Appearance, "Theme file", Kind::Pick(Source::Themes))
+            .describe("A theme from the themes folder, used while the app is in its mode"),
         Def::new(
             "appearance.text_scale",
             Appearance,
@@ -488,7 +492,8 @@ mod tests {
     #[test]
     fn ids_are_unique_and_stored_ones_are_in_the_settings() {
         let mut seen = std::collections::HashSet::new();
-        let defaults = serde_json::to_value(Settings::default()).unwrap();
+        // The theme file is left out of the JSON while there's none.
+        let defaults = serde_json::to_value(Settings { theme: Some(String::new()), ..Settings::default() }).unwrap();
         for def in defs() {
             assert!(seen.insert(&def.id), "{} twice", def.id);
             assert_ne!(def.label, "");

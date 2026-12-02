@@ -1,0 +1,17 @@
+{
+  "agents": [
+    "codex"
+  ],
+  "projects": [
+    "/home/user/work/app",
+    "/home/user/work/site"
+  ],
+  "last_project": "/home/user/work/app",
+  "window": {
+    "width": 1100,
+    "height": 700,
+    "maximized": true
+  },
+  "show_sidebar": true,
+  "sidebar_width": 300
+}

@@ -11,5 +11,5 @@ pub mod policy;
 pub mod reviewed;
 pub mod settings;
 pub mod threads;
-pub mod ui_state;
+pub use ar_data::ui_state;
 pub mod usage;

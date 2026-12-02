@@ -4,8 +4,8 @@
 //! Themes use gpui-component's theme format. The app ships its own, and
 //! loads any more from the themes folder in its config folder, reloading
 //! them when they change. The Theme setting picks light, dark or the
-//! system's; the `theme` field of the settings file can name a theme file's
-//! theme to use instead of the app's own of that mode.
+//! system's; the Theme file setting can name a theme file's theme to use
+//! instead of the app's own of that mode.
 
 use std::path::PathBuf;
 use std::rc::Rc;

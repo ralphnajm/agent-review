@@ -72,8 +72,7 @@ follows the system. Every color, font size and corner radius comes from the them
 file restyles the whole app. Put theme files in `~/.config/agent-hub/themes/`, in
 [gpui-component's theme format](https://github.com/longbridge/gpui-component/tree/main/themes)
 (the built-in ones are in [`themes/agent-hub.json`](themes/agent-hub.json)), and pick one by
-name with `"theme"` in `~/.config/agent-hub/settings.json`; it's used while the app is in that
-theme's mode. Changes to the files show right away.
+name in Settings › Appearance › Theme file; it's used while the app is in that theme's mode. Changes to the files show right away.
 
 ## Installation
 

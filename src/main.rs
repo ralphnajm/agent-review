@@ -66,7 +66,7 @@ fn main() -> ExitCode {
             Err(err) => tracing::warn!(%from, %to, "Could not move the app's folder: {err}"),
         }
     }
-    let detected = agents::with_settings_paths(ar_agents::detect(), &ar_store::settings::Settings::load());
+    let detected = agents::with_settings_paths(ar_agents::detect(), &data::settings().settings());
     ui::run(detected, project);
     ExitCode::SUCCESS
 }

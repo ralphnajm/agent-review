@@ -23,8 +23,12 @@ mod action;
 pub mod catalog;
 mod entity;
 mod hub;
+mod legacy;
 pub mod migrate;
+mod sections;
+pub mod settings;
 pub mod sync;
+pub mod ui_state;
 pub mod usage;
 
 pub use action::{Action, Actor, Applied, Change, Changes, Effect, Op, Refused, Tx};

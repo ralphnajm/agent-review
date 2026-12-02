@@ -728,7 +728,7 @@ impl WorkspaceView {
         if unchanged {
             return;
         }
-        let saved = Settings::update(|settings| {
+        let saved = app_settings::store().try_update(|settings| {
             settings.projects = projects;
             settings.last_project = last;
         });

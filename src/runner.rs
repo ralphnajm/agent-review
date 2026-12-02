@@ -26,7 +26,7 @@ use ar_agents::{
 use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
 use ar_store::policy::PolicyStore;
-use ar_store::settings::{self, AgentDefaults};
+use ar_store::settings::AgentDefaults;
 use ar_store::threads::{Draft, Pause, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
@@ -196,7 +196,7 @@ impl ThreadRunner {
         let SharedContext { agents, catalog, app_socket, store, policies, reviews } = app;
         let meta = thread.meta;
         // A new thread starts with the agent its project's settings give, if it's there.
-        let project = settings::store::global().read(|settings| settings.project_defaults.get(&cwd).cloned());
+        let project = crate::data::settings().read(|settings| settings.project_defaults.get(&cwd).cloned());
         let project = project.unwrap_or_default();
         let kind = meta.as_ref().map(|meta| meta.agent).or(project.agent);
         let active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
@@ -324,7 +324,7 @@ impl ThreadRunner {
     /// they're for this agent.
     fn defaults(&self) -> AgentDefaults {
         let Some(kind) = self.agent_kind() else { return AgentDefaults::default() };
-        settings::store::global().read(|settings| {
+        crate::data::settings().read(|settings| {
             let mut defaults = settings.agent_defaults(kind);
             if let Some(project) =
                 settings.project_defaults.get(&self.cwd).filter(|project| project.agent == Some(kind))
@@ -996,7 +996,7 @@ impl ThreadRunner {
     fn start_session(&mut self, message: &str, cx: &mut Context<Self>) -> bool {
         let Some(agent) = self.agents.get(self.active).cloned() else { return false };
         // An agent the user turned off doesn't start: what's for it waits.
-        if !settings::store::global().read(|settings| settings.agent_enabled(agent.kind)) {
+        if !crate::data::settings().read(|settings| settings.agent_enabled(agent.kind)) {
             let changed =
                 self.push_error(format!("{} is disabled. Enable it in Settings > Agents.", agent.kind.name()));
             self.changed(changed, cx);

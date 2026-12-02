@@ -2,24 +2,24 @@
 //! in each project, the task, bot and panels open, each list's filters and
 //! quick filters, where views were scrolled to and where the window was.
 //!
-//! Kept in `ui-state.json` under the state directory, apart from the
-//! settings: it changes all the time, and losing it only loses places.
-//! Changes are written in the background once they settle.
+//! Kept in the hub by area. Frequent changes are coalesced before committing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::durable::{self, Debounced};
+use crate::sections::{self, Snapshot};
 use crate::settings::schema::Tab;
+use crate::{Actor, Error, Hub, Reader};
 
-const VERSION: u64 = 7;
+const VERSION: u64 = 8;
 
 /// Turns each version of the file into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [durable::Migration; 7] = [
+const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 8] = [
     |mut value| {
         value["version"] = 1.into();
         value
@@ -86,6 +86,10 @@ const MIGRATIONS: [durable::Migration; 7] = [
         value["version"] = 7.into();
         value
     },
+    |mut value| {
+        value["version"] = 8.into();
+        value
+    },
 ];
 
 /// The board's view, assignee, creator and priority of version 2, as the
@@ -145,6 +149,8 @@ pub struct UiState {
     pub scroll: BTreeMap<String, Anchor>,
     /// The navigation rail's sidebar.
     pub sidebar: SidebarState,
+    /// Threads with unseen activity, by project (including bot homes).
+    pub unread_threads: BTreeMap<PathBuf, BTreeSet<String>>,
     /// The category shown in Settings.
     pub settings_tab: Tab,
     pub pane_widths: BTreeMap<WindowSizeClass, BTreeMap<Pane, f32>>,
@@ -169,6 +175,7 @@ impl Default for UiState {
             window: None,
             scroll: BTreeMap::new(),
             sidebar: SidebarState::default(),
+            unread_threads: BTreeMap::new(),
             settings_tab: Tab::default(),
             pane_widths: BTreeMap::new(),
             hidden_panes: BTreeSet::new(),
@@ -467,48 +474,154 @@ pub fn file_view(project: &Path, path: &str) -> String {
     format!("file:{}:{path}", project.display())
 }
 
-/// The UI state, read once and saved as it changes.
-#[derive(Debug)]
+impl Snapshot for UiState {
+    const KIND: &str = "ui_state";
+}
+
+pub const KIND: &str = UiState::KIND;
+
+pub fn read(reader: &Reader<'_>) -> Result<UiState, Error> {
+    sections::read(reader)
+}
+
+pub fn import(hub: &Hub, file: &Path, data_dir: &Path) -> std::io::Result<()> {
+    crate::legacy::import::<UiState>(hub, "ui_state.import", file, data_dir, |mut value| {
+        let version = crate::legacy::version(&value, VERSION)?;
+        for migrate in MIGRATIONS.iter().skip(usize::try_from(version).unwrap_or(usize::MAX)) {
+            value = migrate(value);
+        }
+        Ok(serde_json::from_value(value)?)
+    })
+}
+
+/// The app's view of the committed state, overlaid with any changes still settling.
+struct State {
+    saved: UiState,
+    current: UiState,
+}
+
+struct Pending {
+    hub: Arc<Hub>,
+    state: Mutex<State>,
+}
+
+impl Pending {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn commit(&self, state: &mut State) -> Result<(), Error> {
+        if state.saved == state.current {
+            return Ok(());
+        }
+        let mut saved = None;
+        sections::edit(&self.hub, &Actor::App, "ui_state.update", |current: &mut UiState| {
+            sections::merge(current, &state.saved, &state.current)?;
+            saved = Some(current.clone());
+            Ok(())
+        })?;
+        if let Some(saved) = saved {
+            state.current.clone_from(&saved);
+            state.saved = saved;
+        }
+        Ok(())
+    }
+
+    fn flush(&self) -> Result<(), Error> {
+        self.commit(&mut self.lock())
+    }
+}
+
+/// UI places, with a fast local view for rendering and coalesced writes while scrolling.
 pub struct UiStore {
-    state: Mutex<UiState>,
-    writer: Option<Debounced>,
+    pending: Arc<Pending>,
+    changed: SyncSender<()>,
 }
 
 impl UiStore {
-    /// The state in the file at `path`, written back there once changes settle.
-    pub fn open(path: PathBuf, debounce: Duration) -> Self {
-        let state = durable::read_versioned::<UiState>(&path, &MIGRATIONS).or_default();
-        Self { state: Mutex::new(state), writer: Some(Debounced::start(path, debounce)) }
+    pub fn new(hub: Arc<Hub>, debounce: Duration) -> Self {
+        let saved = hub.read(read).unwrap_or_else(|err| {
+            tracing::error!("Could not restore where the app was left: {err}");
+            UiState::default()
+        });
+        let (changed, settled) = mpsc::sync_channel(1);
+        let pending = Arc::new(Pending { hub, state: Mutex::new(State { current: saved.clone(), saved }) });
+        let writer = pending.clone();
+        let spawned = std::thread::Builder::new().name("ui-state".into()).spawn(move || {
+            let flush = || {
+                if let Err(err) = writer.flush() {
+                    tracing::error!("Could not save where the app was left: {err}");
+                }
+            };
+            while settled.recv().is_ok() {
+                loop {
+                    match settled.recv_timeout(debounce) {
+                        Ok(()) => {}
+                        Err(RecvTimeoutError::Timeout) => {
+                            flush();
+                            break;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => {
+                            flush();
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        if let Err(err) = spawned {
+            tracing::error!("Could not start saving where the app was left: {err}");
+        }
+        Self { pending, changed }
     }
 
-    /// A store that keeps nothing on disk, for tests.
+    /// An isolated hub for tests.
     pub fn in_memory() -> Self {
-        Self { state: Mutex::new(UiState::default()), writer: None }
+        Self::new(Arc::new(Hub::in_memory().expect("an in-memory hub opens")), DEBOUNCE)
     }
 
-    fn lock(&self) -> MutexGuard<'_, UiState> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// Follows a hub change while retaining the local changes still settling.
+    pub fn refresh(&self) {
+        let mut state = self.pending.lock();
+        let refreshed = self.pending.hub.read(read).and_then(|saved| {
+            let mut current = saved.clone();
+            sections::merge(&mut current, &state.saved, &state.current).map_err(Error::Refused)?;
+            *state = State { saved, current };
+            Ok(())
+        });
+        if let Err(err) = refreshed {
+            tracing::error!("Could not refresh where the app was left: {err}");
+        }
     }
 
     pub fn get(&self) -> UiState {
-        self.lock().clone()
+        self.read(Clone::clone)
     }
 
     pub fn read<R>(&self, read: impl FnOnce(&UiState) -> R) -> R {
-        read(&self.lock())
+        read(&self.pending.lock().current)
     }
 
-    /// Changes the state with `change`, and saves it if that changed it.
+    /// Changes the state and commits it at once.
     pub fn update(&self, change: impl FnOnce(&mut UiState)) {
-        let mut state = self.lock();
-        let before = state.clone();
-        change(&mut state);
-        if *state == before {
-            return;
+        let mut state = self.pending.lock();
+        let before = state.current.clone();
+        change(&mut state.current);
+        if state.current != before
+            && let Err(err) = self.pending.commit(&mut state)
+        {
+            tracing::error!("Could not save where the app was left: {err}");
+            let _ = self.changed.try_send(());
         }
-        state.version = VERSION;
-        if let (Some(writer), Ok(bytes)) = (&self.writer, serde_json::to_vec_pretty(&*state)) {
-            writer.save(bytes);
+    }
+
+    /// Changes the state immediately for this window. One action saves the final values.
+    pub fn update_debounced(&self, change: impl FnOnce(&mut UiState)) {
+        let mut state = self.pending.lock();
+        let before = state.current.clone();
+        change(&mut state.current);
+        if state.current != before {
+            let _ = self.changed.try_send(());
         }
     }
 
@@ -523,41 +636,45 @@ impl UiStore {
         });
     }
 
-    /// Notes where the view `key` is scrolled to; the top is forgotten.
+    /// Notes where the view `key` is scrolled to, forgetting the top.
     pub fn scrolled(&self, key: String, anchor: Anchor) {
-        self.update(|state| {
+        let mut state = self.pending.lock();
+        if state.current.scroll.get(&key).copied().unwrap_or_default() != anchor {
             if anchor == Anchor::default() {
-                state.scroll.remove(&key);
+                state.current.scroll.remove(&key);
             } else {
-                state.scroll.insert(key, anchor);
+                state.current.scroll.insert(key, anchor);
             }
-        });
+            let _ = self.changed.try_send(());
+        }
     }
 
     pub fn anchor(&self, key: &str) -> Option<Anchor> {
-        self.lock().scroll.get(key).copied()
+        self.read(|state| state.scroll.get(key).copied())
     }
 
     /// Writes waiting changes now, such as when the app quits.
     pub fn flush(&self) -> std::io::Result<()> {
-        self.writer.as_ref().map_or(Ok(()), Debounced::flush)
+        self.pending.flush().map_err(std::io::Error::other)
     }
-}
-
-/// Where the UI state lives.
-pub fn path() -> PathBuf {
-    crate::settings::state_dir().join("ui-state.json")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn open(path: &Path) -> UiStore {
+        let dir = path.parent().unwrap();
+        let hub = Arc::new(Hub::open(&dir.join("hub.db")).unwrap());
+        import(&hub, path, dir).unwrap();
+        UiStore::new(hub, Duration::from_millis(10))
+    }
+
     #[test]
     fn changes_are_saved_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui-state.json");
-        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        let store = open(&path);
         let project = Path::new("/work/demo");
         store.project(project, |state| state.thread = Some("t1".into()));
         store.update(|state| {
@@ -572,7 +689,7 @@ mod tests {
         });
         store.scrolled(chat_view("t1"), Anchor { item: 12, offset: 30. });
         store.flush().unwrap();
-        let again = UiStore::open(path, Duration::from_millis(10)).get();
+        let again = open(&path).get();
         assert_eq!(again.projects[project].thread.as_deref(), Some("t1"));
         assert_eq!((again.task, again.board.list), (Some(42), true));
         assert!(again.filters[TASKS_BOARD].clause("status").is_some_and(|clause| clause.negate));
@@ -589,20 +706,6 @@ mod tests {
         store.scrolled(BOARD_VIEW.into(), Anchor::default());
         let state = store.get();
         assert!(state.projects.is_empty() && state.scroll.is_empty());
-    }
-
-    #[test]
-    fn an_unreadable_file_is_set_aside() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ui-state.json");
-        std::fs::write(&path, "{ not json").unwrap();
-        let store = UiStore::open(path.clone(), Duration::from_millis(10));
-        assert_eq!(store.get(), UiState::default());
-        assert!(
-            std::fs::read_dir(dir.path())
-                .unwrap()
-                .any(|entry| { entry.unwrap().file_name().to_string_lossy().starts_with("ui-state.json.unreadable-") })
-        );
     }
 
     #[test]
@@ -623,10 +726,10 @@ mod tests {
             done_open: true,
             bot_worker: Some((project, "t1".into())),
         };
-        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        let store = open(&path);
         store.update(|state| state.sidebar = sidebar.clone());
         store.flush().unwrap();
-        assert_eq!(UiStore::open(path, Duration::from_millis(10)).get().sidebar, sidebar);
+        assert_eq!(open(&path).get().sidebar, sidebar);
     }
 
     #[test]
@@ -634,7 +737,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui-state.json");
         std::fs::write(&path, r#"{"version":5,"sidebar":{"visible":false,"width":325}}"#).unwrap();
-        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        let store = open(&path);
         let state = store.get();
         assert!(!state.sidebar.visible);
         for class in [WindowSizeClass::Compact, WindowSizeClass::Regular, WindowSizeClass::Wide] {
@@ -647,7 +750,7 @@ mod tests {
             wide.insert(Pane::ChatPanel, 475.);
         });
         store.flush().unwrap();
-        let saved = UiStore::open(path, Duration::from_millis(10)).get().pane_widths;
+        let saved = open(&path).get().pane_widths;
         assert_eq!(saved[&WindowSizeClass::Regular][&Pane::SectionSidebar], 325.);
         assert_eq!(saved[&WindowSizeClass::Wide][&Pane::SectionSidebar], 450.);
         assert_eq!(saved[&WindowSizeClass::Wide][&Pane::ChatPanel], 475.);
@@ -658,7 +761,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui-state.json");
         std::fs::write(&path, r#"{"version": 1, "task": 7}"#).unwrap();
-        let state = UiStore::open(path, Duration::from_millis(10)).get();
+        let state = open(&path).get();
         assert_eq!((state.version, state.task), (VERSION, Some(7)));
         assert_eq!(state.sidebar, SidebarState::default());
         assert_eq!(state.board_drafts, BoardDrafts::default());
@@ -678,10 +781,10 @@ mod tests {
             }),
             comments: [(4, "Looks right".into())].into(),
         };
-        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        let store = open(&path);
         store.update(|state| state.board_drafts = drafts.clone());
         store.flush().unwrap();
-        assert_eq!(UiStore::open(path, Duration::from_millis(10)).get().board_drafts, drafts);
+        assert_eq!(open(&path).get().board_drafts, drafts);
     }
 
     #[test]
@@ -690,7 +793,7 @@ mod tests {
         let path = dir.path().join("ui-state.json");
         let old = r#"{"version": 3, "board_drafts": {"new_task": ["in_progress", "Fix it"], "comments": {"3": "Hm"}}}"#;
         std::fs::write(&path, old).unwrap();
-        let drafts = UiStore::open(path, Duration::from_millis(10)).get().board_drafts;
+        let drafts = open(&path).get().board_drafts;
         let draft = drafts.new_task.unwrap();
         assert_eq!((draft.title.as_str(), draft.open), ("Fix it", false));
         assert_eq!(draft.properties, serde_json::json!({"status": "in_progress"}));
@@ -725,7 +828,7 @@ mod tests {
     fn filters_and_quick_filters_are_saved_per_view() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui-state.json");
-        let store = UiStore::open(path.clone(), Duration::from_millis(10));
+        let store = open(&path);
         let mut board = FilterSet::default();
         board.toggle("priority", "urgent");
         board.negate("priority");
@@ -740,7 +843,7 @@ mod tests {
             state.sidebar.collapsed.insert(SidebarGroup::Bot("scout".into()));
         });
         store.flush().unwrap();
-        let again = UiStore::open(path, Duration::from_millis(10)).get();
+        let again = open(&path).get();
         assert_eq!(again.filters[TASKS_BOARD], board);
         let quick = &again.quick_filters[TASKS];
         assert_eq!((quick.items.clone(), quick.active.as_deref()), (vec![pinned, hidden], Some("pin-1")));
@@ -757,7 +860,7 @@ mod tests {
                 "creator": "bots", "priority": "high", "show_cancelled": true}}"#,
         )
         .unwrap();
-        let state = UiStore::open(path.clone(), Duration::from_millis(10)).get();
+        let state = open(&path).get();
         assert_eq!(state.version, VERSION);
         assert!(state.board.list);
         let set = &state.filters[TASKS_BOARD];
@@ -766,8 +869,10 @@ mod tests {
         assert!(!state.filters.contains_key(LEGACY_TASKS_SIDEBAR));
         assert!(state.quick_filters.is_empty());
 
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
         std::fs::write(&path, r#"{"version": 2, "board": {"scope": "waiting", "who": "anyone"}}"#).unwrap();
-        let state = UiStore::open(path, Duration::from_millis(10)).get();
+        let state = open(&path).get();
         assert!(state.filters.is_empty());
         assert_eq!(state.quick_filters[TASKS].active.as_deref(), Some("waiting"));
     }
@@ -785,7 +890,7 @@ mod tests {
                 "filters": {"tasks.sidebar": {"clauses": []}}}"#,
         )
         .unwrap();
-        let state = UiStore::open(path, Duration::from_millis(10)).get();
+        let state = open(&path).get();
         assert_eq!(state.version, VERSION);
         assert!(state.bot_settings_open);
         assert_eq!(state.settings_tab, Tab::General);
@@ -794,5 +899,78 @@ mod tests {
         assert_eq!(state.hidden_panes.iter().copied().collect::<Vec<_>>(), [Pane::TaskProperties]);
         assert_eq!(state.sidebar.collapsed.iter().cloned().collect::<Vec<_>>(), [SidebarGroup::Bot("scout".into())]);
         assert!(state.filters.is_empty());
+    }
+
+    const V7: &str = include_str!("../tests/fixtures/ui-state-v7.json");
+    const V8: &str = include_str!("../tests/fixtures/ui-state-v8.json");
+
+    #[test]
+    fn real_files_of_each_current_version_are_imported() {
+        let project = Path::new("/home/user/work/app");
+        for (json, unread) in [(V7, None), (V8, Some("t2"))] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ui-state.json");
+            std::fs::write(&path, json).unwrap();
+            let state = open(&path).get();
+            assert_eq!(state.version, VERSION);
+            assert_eq!(state.projects[project].thread.as_deref(), Some("t1"));
+            assert_eq!((state.task, state.bot.as_deref()), (Some(12), Some("scout")));
+            assert_eq!(state.sidebar.section, SidebarSection::Tasks);
+            assert_eq!(state.scroll[&chat_view("t1")], Anchor { item: 4, offset: 12. });
+            assert_eq!(state.pane_widths[&WindowSizeClass::Wide][&Pane::TaskProperties], 385.5625);
+            assert!(state.filters[TASKS_BOARD].has("priority", "high"));
+            assert_eq!(state.quick_filters[TASKS].active.as_deref(), Some("mine"));
+            assert_eq!(
+                state.unread_threads.get(project).and_then(|threads| threads.iter().next()).map(String::as_str),
+                unread
+            );
+            // The file stays as it was; the hub keeps the state from now on.
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+            let hub = Hub::open(&dir.path().join("hub.db")).unwrap();
+            assert!(hub.read(|read| read.get::<crate::usage::Imported>(KIND)).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn frequent_changes_are_coalesced_into_one_action() {
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        let store = UiStore::new(hub.clone(), Duration::from_millis(50));
+        let commits = hub.subscribe();
+        for step in 1..=60u16 {
+            store.update_debounced(|state| {
+                let widths = state.pane_widths.entry(WindowSizeClass::Regular).or_default();
+                widths.insert(Pane::ChatPanel, f32::from(200 + step));
+            });
+            store.scrolled(BOARD_VIEW.into(), Anchor { item: usize::from(step), offset: 0. });
+        }
+        // The window sees each change at once.
+        assert_eq!(store.anchor(BOARD_VIEW), Some(Anchor { item: 60, offset: 0. }));
+        assert!(commits.try_recv().is_err(), "nothing is written while changes come");
+        let committed = commits.recv_blocking().unwrap();
+        assert!(committed.touches(KIND));
+        assert!(commits.try_recv().is_err(), "one commit for all of them");
+        let saved = hub.read(read).unwrap();
+        assert_eq!(saved.pane_widths[&WindowSizeClass::Regular][&Pane::ChatPanel], 260.);
+        assert_eq!(saved.scroll[BOARD_VIEW].item, 60);
+    }
+
+    #[test]
+    fn a_second_instance_sees_and_keeps_the_others_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.db");
+        let one = UiStore::new(Arc::new(Hub::open(&path).unwrap()), Duration::from_millis(10));
+        let two = UiStore::new(Arc::new(Hub::open(&path).unwrap()), Duration::from_millis(10));
+        one.update(|state| state.task = Some(3));
+        two.update(|state| state.bot = Some("scout".into()));
+        two.refresh();
+        assert_eq!((two.get().task, two.get().bot.as_deref()), (Some(3), Some("scout")));
+        // A change settling in one isn't lost when it follows the other's.
+        one.update_debounced(|state| state.board.list = true);
+        one.refresh();
+        assert!(one.get().board.list);
+        assert_eq!(one.get().bot.as_deref(), Some("scout"));
+        one.flush().unwrap();
+        two.refresh();
+        assert!(two.get().board.list && two.get().task == Some(3));
     }
 }

@@ -210,14 +210,30 @@ thread and the paused one stops waiting.
 
 ## Settings
 
-The settings live in one typed, versioned struct, `ar_store::settings::Settings`, kept by
-the settings store (`ar_store::settings::store`): read once, changed in memory, and written
-to `settings.json` by a background thread once changes stop for 400 ms (and on quit), through
-`ar_store::durable`. The app changes its own state (projects, window) with
-`Settings::update`; the settings page changes one setting at a time by id with `Store::set`
-and `Store::reset`. Every change reaches the store's listeners; the app forwards them to the
-UI thread, applies them (theme, text size, shortcuts) and emits them to the views that
-subscribe (`ui::settings::changes`).
+The settings live in one typed struct, `ar_data::settings::Settings`, kept in `hub.db` as one
+`settings` entity per top-level group (`appearance`, `agent_defaults`, `shortcuts`…). The
+settings store (`ar_data::settings::store::Store`, `crate::data::settings()` in the app) reads
+them through the hub and writes each change as one action, committed at once: the app changes
+its own state (projects, window) with `Store::update` as `Actor::App`; the settings page changes
+one setting at a time by id with `Store::set` and `Store::reset` as `Actor::Operator`. An edit
+applies to the latest committed settings and writes only the groups it changed, so two
+instances keep each other's changes. The app follows the settings through a `Live` query
+(`ui::settings::init`): each commit, from this process or another, takes effect (theme, text
+size, shortcuts) and reaches the views that subscribe (`ui::settings::changes`) as the ids of the
+settings that changed.
+
+Where the user left the app (`ar_data::ui_state::UiState`) is kept the same way, one
+`ui_state` entity per area (`projects`, `sidebar`, `pane_widths`, `scroll`…), through
+`ui_state::UiStore`. Rare changes commit at once (`UiStore::update`); frequent ones (the places
+noted on each draw, scrolling, dragging a pane's edge) change the window's copy at once and
+are coalesced into one action once they settle for 500 ms (`update_debounced`, `scrolled`),
+and on quit. The store follows other instances' commits through a `Live` query, keeping its
+own changes still settling.
+
+The first start with these in the hub imports `settings.json` and `ui-state.json` once, after
+copying each to `backup-<date>/` in the data folder, migrating them from any version (settings
+up to 3, UI state up to 8); an `imported` entity marks each as done. The files are left in
+place and no longer read or written.
 
 What the page shows is declared in `ar_store::settings::schema`: each setting's id (its path
 in the file, such as `appearance.theme`), tab, group, label, description, kind (toggle,
@@ -249,7 +265,7 @@ below show the defaults when the corresponding XDG variables are unset.
 
 | Default path | Contents | Schema version |
 | --- | --- | --- |
-| `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, window, and the settings page's settings by tab (`general`, `appearance`, `agent_defaults`, `shortcuts`) | 2 |
+| `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, window, and the settings page's settings, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 3 |
 | `~/.config/agent-hub/themes/` | User theme files in gpui-component format | Theme format |
 | `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-project Always allow rules | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/index.json` | Thread metadata, including state, session ID and plan | 1 |
@@ -262,11 +278,11 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's folder, moved here whole with `deleted` (Unix seconds) set in its `bot.json`. Restoring moves it back with its automations paused; it's removed at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage; other domains move in one at a time | `PRAGMA user_version` 1 |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings and where the user left the app; other domains move in one at a time | `PRAGMA user_version` 1 |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 2 |
-| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task, the bot and whether its settings are open, the sidebar's section and the Settings category, the board's layout, each list's filters (by view, such as `tasks.board`) and each section's quick filters, scroll positions, the window's position, and unsent task drafts (the new task dialog and each task's comment). Written in the background once changes settle. | 7 |
+| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each project's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 8 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
 | `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |

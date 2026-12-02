@@ -8,15 +8,14 @@ license = "MIT"
 publish = false
 
 [dependencies]
+jiff.workspace = true
+tempfile.workspace = true
 ar-agents = { path = "../ar-agents" }
 async-channel.workspace = true
 rusqlite = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

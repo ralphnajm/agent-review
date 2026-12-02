@@ -1,7 +1,10 @@
 //! The data layer in the app: the one [`Hub`] everything reads and writes
 //! through, and [`Live`] queries that views observe.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::future::{Future as _, poll_fn};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::task::Poll;
+use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 
@@ -20,14 +23,37 @@ pub fn hub(cx: &mut App) -> Arc<Hub> {
     if let Some(hub) = cx.try_global::<GlobalHub>() {
         return hub.0.clone();
     }
-    let path = settings::hub_file();
-    let hub = Hub::open(&path).unwrap_or_else(|err| {
-        tracing::error!("Could not open the data at {}: {err}; keeping it in memory this session", path.display());
-        Hub::in_memory().expect("a database in memory opens")
-    });
-    let hub = Arc::new(hub);
+    let hub = database().clone();
     cx.set_global(GlobalHub(hub.clone()));
     hub
+}
+
+/// Open the shared hub before agent detection or the UI reads preferences.
+pub fn database() -> &'static Arc<Hub> {
+    static HUB: LazyLock<Arc<Hub>> = LazyLock::new(|| {
+        let path = settings::hub_file();
+        let hub = Hub::open(&path).unwrap_or_else(|err| {
+            tracing::error!("Could not open the data at {}: {err}; keeping it in memory this session", path.display());
+            Hub::in_memory().expect("a database in memory opens")
+        });
+        let data_dir = settings::data_dir();
+        let file = settings::settings_file();
+        if let Err(err) = ar_data::settings::import(&hub, &file, &data_dir) {
+            tracing::error!("Could not import {}: {err}", file.display());
+        }
+        let file = settings::state_dir().join("ui-state.json");
+        if let Err(err) = ar_data::ui_state::import(&hub, &file, &data_dir) {
+            tracing::error!("Could not import {}: {err}", file.display());
+        }
+        Arc::new(hub)
+    });
+    &HUB
+}
+
+pub fn settings() -> &'static ar_data::settings::store::Store {
+    static SETTINGS: LazyLock<ar_data::settings::store::Store> =
+        LazyLock::new(|| ar_data::settings::store::Store::new(database().clone()));
+    &SETTINGS
 }
 
 /// Applies `action` for `actor` off the UI thread; views hear the changes
@@ -104,33 +130,55 @@ impl<T: Default + Send + 'static> Live<T> {
     ) -> Entity<Self> {
         let hub = hub(cx);
         let query: Query<T> = Arc::new(query);
-        let value = hub.read(|read| query(read)).unwrap_or_else(|err| {
+        let changes = hub.subscribe();
+        let (revision, value) = hub.read(|read| Ok((read.revision(kinds)?, query(read)?))).unwrap_or_else(|err| {
             tracing::error!("Could not read {kinds:?}: {err}");
-            T::default()
+            (0, T::default())
         });
         cx.new(|cx: &mut Context<Self>| {
-            let changes = hub.subscribe();
             let watch = cx.spawn(async move |this, cx| {
-                while let Ok(changed) = changes.recv().await {
-                    // Whatever else came meanwhile is covered by this read.
-                    let mut touched = kinds.iter().any(|kind| changed.touches(kind));
-                    while let Ok(more) = changes.try_recv() {
-                        touched |= kinds.iter().any(|kind| more.touches(kind));
-                    }
-                    if !touched {
-                        continue;
+                let mut revision = revision;
+                let executor = cx.background_executor().clone();
+                let mut tick = executor.timer(Duration::from_secs(1));
+                loop {
+                    let mut received = std::pin::pin!(changes.recv());
+                    let event = poll_fn(|cx| {
+                        if hub.path().is_some() && std::pin::Pin::new(&mut tick).poll(cx).is_ready() {
+                            return Poll::Ready(None);
+                        }
+                        received.as_mut().poll(cx).map(Some)
+                    })
+                    .await;
+                    match event {
+                        Some(Ok(commit)) if !kinds.iter().any(|kind| commit.touches(kind)) => continue,
+                        Some(Err(_)) => break,
+                        None => tick = executor.timer(Duration::from_secs(1)),
+                        Some(Ok(_)) => {}
                     }
                     let (hub, query) = (hub.clone(), query.clone());
-                    let read = cx.background_spawn(async move { hub.read(|read| query(read)) }).await;
-                    let updated = this.update(cx, |this, cx| match read {
-                        Ok(value) => {
-                            this.value = value;
-                            cx.notify();
+                    let read = cx
+                        .background_spawn(async move {
+                            hub.read(|read| {
+                                let next = read.revision(kinds)?;
+                                if next > revision { Ok(Some((next, query(read)?))) } else { Ok(None) }
+                            })
+                        })
+                        .await;
+                    match read {
+                        Ok(Some((next, value))) => {
+                            revision = next;
+                            if this
+                                .update(cx, |this, cx| {
+                                    this.value = value;
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
+                        Ok(None) => {}
                         Err(err) => tracing::error!("Could not read {kinds:?}: {err}"),
-                    });
-                    if updated.is_err() {
-                        break;
                     }
                 }
             });
@@ -142,5 +190,50 @@ impl<T: Default + Send + 'static> Live<T> {
 impl<T> Live<T> {
     pub fn get(&self) -> &T {
         &self.value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use ar_data::settings::{self as settings_data, Settings, store::Store};
+
+    use super::*;
+
+    fn live_settings(hub: &Arc<Hub>, cx: &mut TestAppContext) -> Entity<Live<Settings>> {
+        cx.update(|cx| {
+            cx.set_global(GlobalHub(hub.clone()));
+            Live::new(&[settings_data::KIND], settings_data::read, cx)
+        })
+    }
+
+    #[test]
+    fn a_setting_changed_reaches_the_live_query() {
+        let mut cx = TestAppContext::single();
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        let live = live_settings(&hub, &mut cx);
+        Store::new(hub.clone()).set("appearance.text_scale", 130.into()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(live.read_with(&cx, |live, _| live.get().appearance.text_scale), 130);
+        Store::new(hub).reset("appearance.text_scale").unwrap();
+        cx.run_until_parked();
+        assert_eq!(live.read_with(&cx, |live, _| live.get().appearance.text_scale), 100);
+    }
+
+    #[test]
+    fn another_instances_change_reaches_the_live_query() {
+        let mut cx = TestAppContext::single();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.db");
+        let hub = Arc::new(Hub::open(&path).unwrap());
+        let live = live_settings(&hub, &mut cx);
+        // Another app instance writes the same file, and this one hears no commit.
+        Store::new(Arc::new(Hub::open(&path).unwrap())).set("appearance.animations", false.into()).unwrap();
+        cx.run_until_parked();
+        assert!(live.read_with(&cx, |live, _| live.get().appearance.animations));
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!live.read_with(&cx, |live, _| live.get().appearance.animations));
     }
 }

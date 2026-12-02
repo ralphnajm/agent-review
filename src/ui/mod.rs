@@ -157,6 +157,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
         settings::init(cx);
+        places::init(cx);
         theme::init(store::themes_dir(), cx);
         // Stop the agents an earlier run left behind, record ours, and end them when the app quits.
         let record = store::state_dir().join("agents.json");
@@ -168,9 +169,6 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         supervisor::record_in(record);
         cx.on_app_quit(|_| {
             supervisor::shutdown_all(crate::runner::SHUTDOWN_GRACE);
-            if let Err(err) = settings::store().flush() {
-                tracing::error!("Could not save the settings: {err}");
-            }
             if let Err(err) = places::store().flush() {
                 tracing::error!("Could not save where the app was left: {err}");
             }
@@ -182,7 +180,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         let bindings = key_bindings(cx);
         cx.bind_keys(bindings);
         // The window opens maximized, unless the user last left it smaller.
-        let geometry = Settings::load().main_window;
+        let geometry = settings::store().settings().main_window;
         let restore = geometry.map_or_else(
             || size(px(1280.), px(820.)),
             |geometry| {
@@ -247,7 +245,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = Settings::load();
+        let settings = settings::store().settings();
         let set_up = settings.setup_done && !settings.agents.is_empty() && !settings.projects.is_empty();
         let screen = if set_up {
             Screen::Workspace(Self::workspace(&installed, settings.clone(), project.clone(), window, cx))
@@ -317,7 +315,7 @@ impl MainView {
             return;
         }
         self.geometry = Some(geometry);
-        if let Err(err) = Settings::update(|settings| settings.main_window = Some(geometry)) {
+        if let Err(err) = settings::store().try_update(|settings| settings.main_window = Some(geometry)) {
             tracing::error!("Could not save the window's size: {err}");
         }
     }
@@ -330,7 +328,7 @@ impl MainView {
             self.settings.add_project(project);
         }
         let (agents, projects) = (self.settings.agents.clone(), self.settings.projects.clone());
-        let saved = Settings::update(|settings| {
+        let saved = settings::store().try_update(|settings| {
             settings.setup_done = true;
             settings.agents = agents;
             settings.projects = projects;
