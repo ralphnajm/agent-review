@@ -9,7 +9,8 @@
 #
 # Lines `# setup: command` in a steps file run before the app starts, with
 # $PROJECT and $XDG set (to seed tasks or files). `# args: …` replaces the
-# app's arguments (the project). TOOLBOX, BIN and SIZE pass to screenshot.sh.
+# app's arguments (the project). `# env: NAME=value` sets a variable for the app,
+# such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). TOOLBOX, BIN and SIZE pass to screenshot.sh.
 # Results land in target/headless/ui/<name>/ (shots, the log, the fixture).
 set -uo pipefail
 
@@ -44,13 +45,15 @@ for steps in "${files[@]}"; do
 }
 JSON
     args=("$project")
+    env=()
     while IFS= read -r line; do
         case "$line" in
             "# setup: "*) PROJECT="$project" XDG="$dir/xdg" bash -c "${line#\# setup: }" ;;
             "# args: "*) read -ra args <<< "${line#\# args: }" ;;
+            "# env: "*) env+=("$(PROJECT="$project" envsubst <<< "${line#\# env: }")") ;;
         esac
     done < "$steps"
-    if OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" WAIT="${WAIT:-4}" \
+    if env "${env[@]}" OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" WAIT="${WAIT:-4}" \
         "$root/scripts/screenshot.sh" "$name" "${args[@]}" > "$dir/run.txt" 2>&1 \
         && ! grep -q "panicked" "$dir/$name.log"; then
         echo "pass  $name"
