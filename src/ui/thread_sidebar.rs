@@ -273,7 +273,8 @@ impl WorkspaceView {
             && self.workspace.active() == Some(project)
             && self.open_chat(project).is_some_and(|chat| {
                 let runner = chat.read(cx).runner().read(cx);
-                if runner.meta(cx).is_some() {
+                // A thread with no message yet; one emptied by editing its only message keeps its row.
+                if runner.meta(cx).is_some() || self.workspace.thread(project, runner.id()).is_some() {
                     return false;
                 }
                 let folder = runner.folder().read(cx);
