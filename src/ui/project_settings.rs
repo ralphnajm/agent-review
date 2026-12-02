@@ -1,7 +1,8 @@
 //! A project's agent setup, as its files say: MCP servers (with how they're
 //! doing in the project's sessions), commands and skills, subagents, hooks,
-//! permission rules, environment and model. Read from the agent's own
-//! files through its adapter ([`ar_agents::Adapter::project_config`]).
+//! permission rules, environment and model. The agent's connector reads it
+//! from the agent's own files ([`ar_agents::Adapter::project_config`]) into
+//! the data layer (`ar_data::catalog`), which this follows.
 
 use std::path::{Path, PathBuf};
 
@@ -17,10 +18,14 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
+use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::config::{ConfiguredServer, Decision, NewServer, ProjectConfig, Scope, Transport};
 use ar_agents::{AgentKind, Capabilities, DetectedAgent, McpStatus, Source};
+use ar_data::Actor;
+use ar_data::Entity as _;
+use ar_data::catalog::{Asked, CatalogAction, ProjectSetup, project_id};
 
 /// The widest the settings read.
 const COLUMN: f32 = 760.;
@@ -30,6 +35,8 @@ pub struct ProjectSettingsView {
     agent: DetectedAgent,
     /// The setup, once read.
     config: Option<ProjectConfig>,
+    /// The setup in the data layer, followed once asked for.
+    setup: Option<Entity<Live<Option<ProjectSetup>>>>,
     /// What the project's latest session said it offers, for the servers' status.
     live: Option<Capabilities>,
     /// The servers being changed or signed in to, by name.
@@ -56,6 +63,7 @@ impl ProjectSettingsView {
             project,
             agent,
             config: None,
+            setup: None,
             live: None,
             busy: std::collections::HashSet::default(),
             error: None,
@@ -209,21 +217,21 @@ impl ProjectSettingsView {
         self.agent.kind
     }
 
-    /// Reads the setup again, off the UI thread.
+    /// Has the agent's connector read the setup again, in the background.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let (project, agent) = (self.project.clone(), self.agent.kind);
-        let read = cx.background_executor().spawn(async move {
-            let home = std::env::home_dir().unwrap_or_default();
-            agents::adapter(agent).map_or_default(|adapter| adapter.project_config(&project, &home))
-        });
-        cx.spawn(async move |this, cx| {
-            let config = read.await;
-            let _ = this.update(cx, |this, cx| {
-                this.config = Some(config);
+        data::apply(Actor::App, CatalogAction::Ask { agent, project: project.clone(), asked: Asked::Setup }, cx);
+        if self.setup.is_none() {
+            let id = project_id(agent, &project);
+            let setup = Live::new(&[ProjectSetup::KIND], move |read| read.get::<ProjectSetup>(&id), cx);
+            cx.observe(&setup, |this: &mut Self, setup, cx| {
+                this.config = setup.read(cx).get().as_ref().map(|setup| setup.config.clone());
                 cx.notify();
-            });
-        })
-        .detach();
+            })
+            .detach();
+            self.config = setup.read(cx).get().as_ref().map(|setup| setup.config.clone());
+            self.setup = Some(setup);
+        }
     }
 
     /// What the project's sessions last said they offer.

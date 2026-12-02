@@ -17,6 +17,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 
 use crate::agents;
 use crate::clock::now_millis;
+use crate::data::{self, Live};
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
 use crate::ui::automations::SeenChanges;
@@ -39,11 +40,11 @@ use crate::ui::{
 use crate::ui::{places, sidebar};
 use crate::usage::UsageBook;
 use ar_agents::policy::ToolPolicy;
-use ar_agents::{
-    AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
-};
+use ar_agents::{AgentKind, Capabilities, DetectedAgent, ModelOption, Readiness};
+use ar_data::Actor;
+use ar_data::Entity as _;
+use ar_data::catalog::{AgentOffer, Asked, CatalogAction, ProjectOffer};
 use ar_profiles::{Profile, Profiles};
-use ar_store::agent_cache;
 use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::reviewed::ReviewedStore;
@@ -66,21 +67,63 @@ pub struct Catalog {
     /// The commands, skills and subagents each agent offers in a project,
     /// before a thread's own session says.
     pub capabilities: HashMap<(AgentKind, PathBuf), Capabilities>,
+    /// The data it's filled from, kept running.
+    live: Option<Following>,
 }
 
-/// `offered` with what the agent's files describe: which commands are
-/// skills, and the commands and subagents it didn't list.
-fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents: Vec<Subagent>) {
-    for command in commands {
-        match offered.commands.iter_mut().find(|known| known.name == command.name) {
-            Some(known) => known.skill |= command.skill,
-            None => offered.commands.push(command),
+/// The live queries a [`Catalog`] is filled from.
+#[derive(Debug)]
+pub struct Following {
+    _agents: Entity<Live<Vec<AgentOffer>>>,
+    _projects: Entity<Live<Vec<ProjectOffer>>>,
+}
+
+impl Catalog {
+    /// The catalog as the data layer has it (`ar_data::catalog`), following its changes.
+    pub fn follow(cx: &mut App) -> Entity<Self> {
+        let agents = Live::new(&[AgentOffer::KIND], data::all::<AgentOffer>, cx);
+        let projects = Live::new(&[ProjectOffer::KIND], data::all::<ProjectOffer>, cx);
+        cx.new(|cx| {
+            cx.observe(&agents, |this: &mut Self, agents, cx| {
+                this.fill_agents(agents.read(cx).get());
+                cx.notify();
+            })
+            .detach();
+            cx.observe(&projects, |this: &mut Self, projects, cx| {
+                this.fill_projects(projects.read(cx).get());
+                cx.notify();
+            })
+            .detach();
+            let mut this = Self::default();
+            this.fill_agents(agents.read(cx).get());
+            this.fill_projects(projects.read(cx).get());
+            this.live = Some(Following { _agents: agents.clone(), _projects: projects.clone() });
+            this
+        })
+    }
+
+    fn fill_agents(&mut self, offers: &[AgentOffer]) {
+        for offer in offers {
+            let agent = offer.agent;
+            match &offer.readiness {
+                Some(readiness) => self.readiness.insert(agent, readiness.clone()),
+                None => self.readiness.remove(&agent),
+            };
+            self.models.insert(agent, offer.models.clone());
+            match &offer.model {
+                Some(model) => self.model.insert(agent, model.clone()),
+                None => self.model.remove(&agent),
+            };
+            match &offer.effort {
+                Some(effort) => self.effort.insert(agent, effort.clone()),
+                None => self.effort.remove(&agent),
+            };
         }
     }
-    for subagent in subagents {
-        if !offered.subagents.iter().any(|known| known.name == subagent.name) {
-            offered.subagents.push(subagent);
-        }
+
+    fn fill_projects(&mut self, offers: &[ProjectOffer]) {
+        self.capabilities =
+            offers.iter().map(|offer| ((offer.agent, offer.project.clone()), offer.capabilities.clone())).collect();
     }
 }
 
@@ -170,7 +213,7 @@ impl WorkspaceView {
         if let Some(project) = project {
             workspace.add_project(project);
         }
-        let catalog = cx.new(|_| Catalog::default());
+        let catalog = Catalog::follow(cx);
         let reviews = cx.new(|_| Reviews::new(ReviewedStore::new(settings::reviewed_dir())));
         cx.subscribe(&reviews, |this: &mut Self, _, event: &ReviewEvent, cx| this.answer_review(event, cx)).detach();
         if let Some(changes) = app_settings::changes(cx) {
@@ -369,114 +412,16 @@ impl WorkspaceView {
     /// Starts each agent briefly to learn its models, model and effort.
     fn ask_models(&self, cx: &mut Context<Self>) {
         for agent in self.agents.clone() {
-            self.ask_models_of(agent, cx);
+            self.ask_models_of(&agent, cx);
         }
     }
 
-    /// Asks `agent` what it offers: its readiness, models and capabilities.
-    pub(super) fn ask_models_of(&self, agent: DetectedAgent, cx: &mut Context<Self>) {
-        let cwd = self.workspace.active().map_or_default(Path::to_path_buf);
-        {
-            // What the agent said last time shows at once, until it answers again.
-            let version = agent.version.clone().unwrap_or_default();
-            let cached = agent_cache::load(&agent_cache::dir(), agent.kind, &version);
-            self.catalog.update(cx, |catalog, cx| {
-                if !cached.models.is_empty() {
-                    catalog.models.insert(agent.kind, cached.models);
-                }
-                if let Some(model) = cached.model {
-                    catalog.model.insert(agent.kind, model);
-                }
-                if let Some(effort) = cached.effort {
-                    catalog.effort.insert(agent.kind, effort);
-                }
-                for (project, offered) in cached.capabilities {
-                    catalog.capabilities.insert((agent.kind, project), offered);
-                }
-                cx.notify();
-            });
-            let (catalog, cwd) = (self.catalog.clone(), cwd.clone());
-            cx.spawn(async move |_, cx| {
-                let Some(adapter) = agents::adapter(agent.kind) else { return };
-                // Whether it can be used: a supported version, signed in.
-                let readiness = cx.background_spawn({
-                    let agent = agent.clone();
-                    async move { adapter.check(&agent) }
-                });
-                let readiness = readiness.await;
-                let ready = readiness == Readiness::Ready || matches!(readiness, Readiness::Unknown(_));
-                catalog.update(cx, |catalog, cx| {
-                    catalog.readiness.insert(agent.kind, readiness);
-                    cx.notify();
-                });
-                if !ready {
-                    return;
-                }
-                let Ok(session) = adapter.launch(&agent, &cwd, &StartOptions::default()) else { return };
-                let events = session.events();
-                let (mut models, mut settings, mut capabilities) = (None, None, None);
-                while let Ok(event) = events.recv().await {
-                    match event {
-                        Event::Models(options) => models = Some(options),
-                        Event::Settings { model, effort } => settings = Some((model, effort)),
-                        Event::Capabilities(offered) => capabilities = Some(offered),
-                        Event::Exited { .. } => break,
-                        _ => {}
-                    }
-                    if models.is_some() && settings.is_some() {
-                        break;
-                    }
-                }
-                // Dropping the session ends the agent's process.
-                drop(session);
-                // The project's files say which commands are skills, which the agent says only once a
-                // conversation starts.
-                if let (Some(offered), Some(home)) = (capabilities.as_mut(), std::env::home_dir()) {
-                    let project = cwd.clone();
-                    let files = cx.background_spawn(async move { adapter.project_config(&project, &home) }).await;
-                    with_files(offered, files.commands, files.subagents);
-                }
-                // Kept for the next start.
-                let (kept_models, kept_settings, kept_offer, project) =
-                    (models.clone(), settings.clone(), capabilities.clone(), cwd.clone());
-                cx.background_spawn(async move {
-                    let saved = agent_cache::update(&agent_cache::dir(), agent.kind, &version, |cache| {
-                        if let Some(models) = kept_models {
-                            cache.models = models;
-                        }
-                        if let Some((model, effort)) = kept_settings {
-                            cache.model = model.or(cache.model.take());
-                            cache.effort = effort.or(cache.effort.take());
-                        }
-                        if let Some(offered) = kept_offer {
-                            cache.capabilities.insert(project, offered);
-                        }
-                    });
-                    if let Err(err) = saved {
-                        tracing::warn!("Could not keep what the agent offers: {err}");
-                    }
-                })
-                .detach();
-                catalog.update(cx, |catalog, cx| {
-                    if let Some(models) = models {
-                        catalog.models.insert(agent.kind, models);
-                    }
-                    if let Some(capabilities) = capabilities {
-                        catalog.capabilities.insert((agent.kind, cwd), capabilities);
-                    }
-                    if let Some((model, effort)) = settings {
-                        if let Some(model) = model {
-                            catalog.model.insert(agent.kind, model);
-                        }
-                        if let Some(effort) = effort {
-                            catalog.effort.insert(agent.kind, effort);
-                        }
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+    /// Asks `agent` what it offers in the active project: its readiness,
+    /// models and capabilities. Its connector answers in the background, and
+    /// the catalog follows the data; what it said last time shows meanwhile.
+    pub(super) fn ask_models_of(&self, agent: &DetectedAgent, cx: &mut Context<Self>) {
+        let project = self.workspace.active().map_or_default(Path::to_path_buf);
+        data::apply(Actor::App, CatalogAction::Ask { agent: agent.kind, project, asked: Asked::Offer }, cx);
     }
 
     /// Opens `project`, with the thread last open in it, or a new one.
@@ -938,7 +883,7 @@ impl WorkspaceView {
             runner.update(cx, |runner, cx| runner.set_agents_if_new(agents, cx));
         }
         for agent in added {
-            self.ask_models_of(agent, cx);
+            self.ask_models_of(&agent, cx);
         }
         cx.notify();
     }
@@ -1173,25 +1118,4 @@ pub(super) fn show_shortcuts(window: &mut Window, cx: &mut App) {
             )),
         )
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ar_agents::Source;
-
-    #[test]
-    fn the_files_say_which_commands_are_skills() {
-        let command = |name: &str, skill| SlashCommand {
-            name: name.into(),
-            description: String::new(),
-            argument_hint: None,
-            skill,
-            source: Source::User,
-        };
-        let mut offered = Capabilities { commands: vec![command("notes", false)], ..Capabilities::default() };
-        with_files(&mut offered, vec![command("notes", true), command("tidy", true)], Vec::new());
-        let commands: Vec<_> = offered.commands.iter().map(|c| (c.name.as_str(), c.skill)).collect();
-        assert_eq!(commands, [("notes", true), ("tidy", true)]);
-    }
 }

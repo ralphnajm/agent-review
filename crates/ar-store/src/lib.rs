@@ -3,7 +3,6 @@
 //! calls it always allows, the file versions the operator reviewed and the
 //! agents' plan usage.
 
-pub mod agent_cache;
 pub mod automations;
 pub mod bots;
 pub mod durable;

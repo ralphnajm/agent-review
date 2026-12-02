@@ -184,12 +184,21 @@ agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
 | Claude Code | `get_usage` control request with `skip_behaviors`: 5-hour, weekly and per-model weekly windows (percent, ISO reset), usage credits, the plan | `rate_limit_event` each turn: the 5-hour and weekly windows (fractions, Unix resets) and whether requests are refused | Assistant message with `api_error: usage_limit_reached` and its `rate_limit_info` (which window, when it resets), then an error result |
 | Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
 
+The agents' catalog lives in the data layer too ([`ar_data::catalog`](../crates/ar-data/src/catalog.rs)):
+each agent's readiness, models and defaults (`AgentOffer`), what it offers in a project (`ProjectOffer`:
+commands, skills, subagents, MCP servers) and the project's setup as its files say (`ProjectSetup`). The app
+asks with `catalog.ask`, which puts a `CatalogRequest`; the agent's connector pulls on it, answering an
+offer with a short session in the project and a setup from the agent's files, and retires the request
+unless it was asked again meanwhile. The workspace's `Catalog` and the project settings follow these
+entities through `Live` queries, so what an agent said last time shows at once on start. Changes to a
+project's MCP servers still go straight through the adapter, then ask for the setup again.
+
 Usage lives in the data layer ([`ar_data::usage`](../crates/ar-data/src/usage.rs): one
 `AgentUsage` entity per agent, its `UsageStatus` with the last read's error and whether the CLI
 answers reads), written by usage actions as the agent's connector. Each enabled agent is a
 connector on the sync engine ([`src/connectors.rs`](../src/connectors.rs)) whose pull reads its
 usage: at start, every 5 minutes (hourly when it has no plan data), 15 seconds after a window
-resets, and on the `usage.refresh` action (the status bar's refresh). Each turn's updates are
+resets, and when `usage.refresh` (the status bar's refresh) changes the `UsageRefresh` entity. Each turn's updates are
 recorded as they come. The app's [`UsageBook`](../src/usage.rs) follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)), which reads
 again after every commit that changes them; the status bar and Settings > Agents read that
 local copy, and the `usage_status` tool reads `hub.db` read-only. The first start with the data layer imports `usage.json` once (after copying it to
@@ -258,7 +267,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 2 |
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task, the bot and whether its settings are open, the sidebar's section and the Settings category, the board's layout, each list's filters (by view, such as `tasks.board`) and each section's quick filters, scroll positions, the window's position, and unsent task drafts (the new task dialog and each task's comment). Written in the background once changes settle. | 7 |
-| `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered last time (models, and each project's commands, skills and MCP servers), shown at start until it answers again | 1 |
+| `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
 | `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |
 | `~/.local/state/agent-hub/logs/` | Rolling application logs | Unversioned |

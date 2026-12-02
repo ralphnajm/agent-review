@@ -81,6 +81,11 @@ pub fn run_connectors(connectors: impl FnOnce() -> Vec<Box<dyn Connector>> + Sen
     .detach();
 }
 
+/// Every entity of kind `T`, as a [`Live`] query.
+pub fn all<T: ar_data::Entity>(read: &Reader<'_>) -> Result<Vec<T>, Error> {
+    read.all()
+}
+
 type Query<T> = Arc<dyn Fn(&Reader<'_>) -> Result<T, Error> + Send + Sync>;
 
 /// A query's result, read again whenever a commit changes one of its kinds;
