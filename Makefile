@@ -13,7 +13,7 @@
 #   make install-appimage / uninstall-appimage   install or remove the AppImage for the current user
 
 APP_ID   := io.github.ralphnajm.AgentHub
-BIN      := agent-hub
+PROGRAM  := agent-hub
 # What the app was installed as before it was Agent Hub; install removes it.
 OLD_APP_ID := io.github.ralphnajm.AgentReview
 OLD_BIN    := agent-review
@@ -123,27 +123,27 @@ check-cross:
 	done
 
 install: release
-	install -Dm755 $(or $(CARGO_TARGET_DIR),target)/release/$(BIN) $(BINDIR)/$(BIN)
+	install -Dm755 $(or $(CARGO_TARGET_DIR),target)/release/$(PROGRAM) $(BINDIR)/$(PROGRAM)
 	install -Dm644 data/$(APP_ID).desktop $(DATADIR)/applications/$(APP_ID).desktop
 	install -Dm644 data/$(APP_ID).metainfo.xml $(DATADIR)/metainfo/$(APP_ID).metainfo.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg
 	install -Dm644 data/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg $(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
-	install -Dm644 LICENSE $(DATADIR)/doc/$(BIN)/LICENSE
-	install -Dm644 THIRD-PARTY-NOTICES.md $(DATADIR)/doc/$(BIN)/THIRD-PARTY-NOTICES.md
-	$(MAKE) --no-print-directory uninstall APP_ID=$(OLD_APP_ID) BIN=$(OLD_BIN)
+	install -Dm644 LICENSE $(DATADIR)/doc/$(PROGRAM)/LICENSE
+	install -Dm644 THIRD-PARTY-NOTICES.md $(DATADIR)/doc/$(PROGRAM)/THIRD-PARTY-NOTICES.md
+	$(MAKE) --no-print-directory uninstall APP_ID=$(OLD_APP_ID) PROGRAM=$(OLD_BIN)
 	@if [ -z "$(DESTDIR)" ]; then \
 		gtk-update-icon-cache -qtf $(DATADIR)/icons/hicolor 2>/dev/null || true; \
 		update-desktop-database -q $(DATADIR)/applications 2>/dev/null || true; \
 	fi
 
 uninstall:
-	rm -f $(BINDIR)/$(BIN)
+	rm -f $(BINDIR)/$(PROGRAM)
 	rm -f $(DATADIR)/applications/$(APP_ID).desktop
 	rm -f $(DATADIR)/metainfo/$(APP_ID).metainfo.xml
 	rm -f $(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg
 	rm -f $(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
-	rm -f $(DATADIR)/doc/$(BIN)/LICENSE $(DATADIR)/doc/$(BIN)/THIRD-PARTY-NOTICES.md
-	rmdir $(DATADIR)/doc/$(BIN) 2>/dev/null || true
+	rm -f $(DATADIR)/doc/$(PROGRAM)/LICENSE $(DATADIR)/doc/$(PROGRAM)/THIRD-PARTY-NOTICES.md
+	rmdir $(DATADIR)/doc/$(PROGRAM) 2>/dev/null || true
 
 # Requires `cargo install cargo-generate-rpm`.
 # RPM versions can't contain '-': a pre-release (1.0.0-alpha.1) becomes 1.0.0~alpha.1,
