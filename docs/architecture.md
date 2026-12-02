@@ -282,7 +282,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.config/agent-hub/themes/` | User theme files in gpui-component format | Theme format |
 | `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-project Always allow rules | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/index.json` | Thread metadata, including state, session ID and plan, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/threads/<project-hash>/<id>.jsonl` | Transcript item updates, with the version in the first record (and, in logs from before the data layer, thread metadata) | 1 |
+| `~/.local/share/agent-hub/threads/<project-hash>/<id>.jsonl`, `<id>.json` | A thread's record and conversation (a log with its version first, or before logs all at once), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.queue.json` | Pending messages, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.draft.json`, `new.draft.json` | The message being written in a thread, or in the project's new thread, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
@@ -292,7 +292,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's folder, moved here whole with `deleted` (Unix seconds) set in its `bot.json`. Restoring moves it back with its automations paused; it's removed at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, and the threads' records, drafts and waiting messages; other domains move in one at a time | `PRAGMA user_version` 3 |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, and their conversations (in `sequences`, a row per item); other domains move in one at a time | `PRAGMA user_version` 4 |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |
@@ -325,10 +325,27 @@ the hub imports every project's index (version 0 or 1, or the records in the log
 drafts and queues once, after copying those files to `backup-<date>/`; a file from a newer version
 stops the import and the app says which file instead of starting with no threads.
 
-The [thread store](../crates/ar-store/src/threads.rs) keeps the conversations: it converts
-pre-log `<id>.json` conversations, appends transcript updates as they happen (a reply being
-written, once a second), skips unreadable log lines, and compacts logs on load when they grow far
-beyond the transcript, moving the lines it couldn't read to `<id>.jsonl.unreadable` first.
+A thread's conversation is a sequence in the data layer: `Tx::put_at` and `Tx::truncate` write an
+owner's items by place in the `sequences` table (kind, owner, place, body), and `Reader::seq_len`
+and `Reader::seq_range` read a window of them without the rest; a commit is heard as one change of
+the owner, however many items it wrote. Each item of a conversation is an `ar_agents::transcript::Item`
+there (`transcript_item`), written by `TranscriptAction`s: the items a turn changed, as the
+thread's agent's connector (`Actor::Connector`), saved as they change and, while a reply streams,
+once a second; and taking a message back (edit and resend) truncates from it, as the operator. A
+thread opens with its newest 200 items (`Transcript::offset` says how many come before);
+scrolling near the top of what's at hand brings the page before it in front, keeping the chat's
+place, and searching or exporting a thread brings it all. A scroll position is kept as the item's
+place in the whole conversation, so it comes back whatever is at hand. Measured in a debug build:
+a 5,000-item thread's newest 200 read in about 1.5 ms (all of it in about 30 ms), and the app opens
+such a thread in about 2 ms; a window of the generic entities table would need an index of its
+own, and reading all 5,000 there took longer than from the sequence.
+
+The first start with conversations in the hub imports every thread's log (and conversations kept
+before logs) once, a thread at a time, after copying them to `backup-<date>/threads`, with the
+lines each couldn't read (cut off by a crash, or of a kind this build doesn't know) beside it as
+`<id>.jsonl.unreadable`; a log from a newer version stops it with the data error screen. The
+[thread store](../crates/ar-store/src/threads.rs) only reads those files now, and keeps each
+thread's scratch folder.
 
 The tasks live in the data layer ([`ar_tasks::data`](../crates/ar-tasks/src/data.rs)): a `task`
 entity per task (deleted ones too, with what restoring needs), a `task_entry` per history entry
