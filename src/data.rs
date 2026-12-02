@@ -26,6 +26,12 @@ pub fn hub(cx: &mut App) -> Arc<Hub> {
     hub
 }
 
+/// Has the app use `hub`, for tests.
+#[cfg(test)]
+pub fn use_hub(hub: Arc<Hub>, cx: &mut App) {
+    cx.set_global(GlobalHub(hub));
+}
+
 static DATABASE: OnceLock<Arc<Hub>> = OnceLock::new();
 
 /// Opens the app's data (`hub.db` in its data folder), importing what older
@@ -43,6 +49,14 @@ pub fn open() -> Result<(), Error> {
     let file = settings::state_dir().join("ui-state.json");
     if let Err(err) = ar_data::ui_state::import(&hub, &file, &data_dir) {
         tracing::error!("Could not import {}: {err}", file.display());
+    }
+    let dir = settings::tasks_dir();
+    if let Err(err) = ar_tasks::legacy::import(&hub, &dir, &data_dir) {
+        tracing::error!("Could not import the tasks in {}: {err}", dir.display());
+    }
+    let reviewed = ar_store::reviewed::ReviewedStore::new(settings::reviewed_dir());
+    if let Err(err) = ar_tasks::reviews::import(&hub, &reviewed, &data_dir) {
+        tracing::error!("Could not import the reviewed marks in {}: {err}", reviewed.dir().display());
     }
     let _ = DATABASE.set(hub);
     Ok(())

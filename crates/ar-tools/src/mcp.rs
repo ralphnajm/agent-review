@@ -551,6 +551,112 @@ mod tests {
         (result["content"][0]["text"].as_str().unwrap().to_owned(), result["isError"].as_bool().unwrap_or(false))
     }
 
+    /// Calls `tool` with `arguments` on `server`, as the agent's CLI would; the text and whether it's an error.
+    fn call_on<H: Host>(server: &Server<H>, tool: &str, arguments: &Value) -> (String, bool) {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
+        let response: Value = serde_json::from_str(&server.handle(&request.to_string()).unwrap()).unwrap();
+        let result = &response["result"];
+        (result["content"][0]["text"].as_str().unwrap().to_owned(), result["isError"].as_bool().unwrap_or(false))
+    }
+
+    /// The task tools end to end: the agent's tool server asks the app over its
+    /// socket, and the app (here, a fake one with a session's thread) carries
+    /// the calls out as task actions on the data layer, as the agent.
+    #[cfg(unix)]
+    #[test]
+    fn the_task_tools_change_the_data_as_the_calling_agent() {
+        use std::sync::Arc;
+
+        use ar_data::Hub;
+        use ar_tasks::{Assignee, NewTask, Op, Role, Status, TaskAction, TaskId, ThreadRef, data};
+
+        use crate::ipc::{self, Request, Response};
+        use crate::tasks::{self as task_tools, HubTasks};
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let hub = Arc::new(Hub::open(&dir.path().join("hub.db")).unwrap());
+        let session = ThreadRef { project: project.clone(), id: "session-1".into() };
+        // The operator's task, which the session works on.
+        let agent = Assignee::Agent { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
+        let new = NewTask {
+            title: "Fix the parser".into(),
+            project: Some(project.clone()),
+            assignee: agent,
+            ready: true,
+            ..NewTask::default()
+        };
+        let operator = |op| hub.apply(&ar_data::Actor::Operator, &TaskAction::new(Role::Operator, op)).unwrap();
+        operator(Op::Create(new.clone()));
+        operator(Op::Start { id: TaskId(1), thread: session.clone() });
+        operator(Op::Create(NewTask { title: "The operator's own".into(), ..new }));
+
+        // The app: each task request carried out for the agent of its thread.
+        let socket = dir.path().join("app.sock");
+        let (listener, requests) = ipc::listen(&socket).unwrap();
+        let app_hub = hub.clone();
+        let app_project = project.clone();
+        std::thread::spawn(move || {
+            while let Ok((request, answer)) = requests.recv_blocking() {
+                let response = match request {
+                    Request::Workspace { .. } => Response::Workspace { folder: app_project.clone() },
+                    Request::Task { thread, tool, arguments } => {
+                        let caller = ThreadRef { project: app_project.clone(), id: thread };
+                        let role = Role::Agent { thread: caller.clone() };
+                        let mut base = HubTasks::new(app_hub.clone()).unwrap();
+                        let answered =
+                            task_tools::parse(&tool, &arguments).map_err(|err| format!("{err:#}")).and_then(|call| {
+                                task_tools::carry_out(&mut base, &role, &caller, call)
+                                    .unwrap_or_else(|_| Err("not here".into()))
+                            });
+                        match answered {
+                            Ok(text) => Response::Text { text },
+                            Err(message) => Response::Error { message },
+                        }
+                    }
+                    _ => Response::Done,
+                };
+                answer.send_blocking(response).unwrap();
+            }
+        });
+
+        let server = Server {
+            workspace: project.clone(),
+            role: ToolRole::Agent,
+            host: AppHost { socket: Some(socket), thread: session.id.clone() },
+            version: "1.0".into(),
+        };
+        // Its own task, without an id.
+        let (text, error) = call_on(&server, "task_get", &json!({}));
+        assert!(!error && text.contains("Fix the parser"), "{text}");
+        // A subtask of its own task, made by it.
+        let (text, error) = call_on(&server, "task_create", &json!({"title": "Add a test"}));
+        assert!(!error && text.contains("t3"), "{text}");
+        let made = hub.read(|read| read.get::<ar_tasks::Task>("t3")).unwrap().unwrap();
+        assert_eq!(made.created_by, ar_tasks::Actor::Agent { thread: session.clone() });
+        assert_eq!(made.parent, Some(TaskId(1)));
+        let (_, error) = call_on(&server, "task_update", &json!({"comment": "On it"}));
+        assert!(!error);
+        let (_, error) = call_on(&server, "task_complete", &json!({"outcome": "Fixed"}));
+        assert!(!error);
+        let tasks = hub.read(data::load).unwrap();
+        assert_eq!(tasks.get(TaskId(1)).unwrap().status, Status::InReview);
+        // The rules hold: it can't delete what the operator made, and nothing changes.
+        let before = hub.read(data::load).unwrap();
+        let (text, error) = call_on(&server, "task_delete", &json!({"id": "t2"}));
+        assert!(error, "{text}");
+        assert_eq!(hub.read(data::load).unwrap(), before);
+        // What it made, it can delete and restore.
+        assert!(!call_on(&server, "task_delete", &json!({"id": "t3"})).1);
+        assert!(hub.read(data::load).unwrap().get(TaskId(3)).is_none());
+        assert!(!call_on(&server, "task_restore", &json!({"id": "t3"})).1);
+        // Every change was the agent's own action in the log.
+        let history = hub.read(|read| data::history(read, TaskId(1))).unwrap();
+        assert!(history.iter().any(|entry| entry.actor == ar_tasks::Actor::Agent { thread: session.clone() }));
+        drop(listener);
+    }
+
     #[test]
     fn speaks_the_protocol_and_lists_its_tools() {
         let server = Server {

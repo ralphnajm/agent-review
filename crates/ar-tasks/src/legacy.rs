@@ -1,0 +1,223 @@
+//! The tasks as Agent Hub kept them before the data layer, imported once
+//! into `hub.db` (after a copy of the folder goes to `backup-<date>/`) and
+//! then left as they are, never written again:
+//!
+//! ```text
+//! tasks/
+//!   index.json   { version, next, tasks }: every task as it was, deleted ones too
+//!   t42.jsonl    { version }, then its history entries and its record, latest record wins
+//! ```
+//!
+//! The logs were written before the index, so a log's latest record is the
+//! truth; the index adds the counter (and any task without a log). A file
+//! from a newer version of the app stops the import, so that version's tasks
+//! aren't half read; they stay where they are for it.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use ar_data::usage::Imported;
+use ar_data::{Action, Actor, Hub, Refused, Tx};
+use ar_store::durable::{self, Migration};
+
+use crate::data::{Counter, HistoryEntry};
+use crate::history::Entry;
+use crate::model::{Task, TaskId};
+
+/// The versions of the index and of task logs this build reads.
+const INDEX_VERSION: u64 = 2;
+const LOG_VERSION: u64 = 2;
+/// Migrations from older versions, the one at index `n` turning version `n` into `n + 1`;
+/// version 0 (before versions) never existed for tasks, so the first is the identity.
+// Version 1 records have no `deleted` field. Serde supplies false when reading them.
+const INDEX_MIGRATIONS: &[Migration] = &[identity, identity];
+const LOG_MIGRATIONS: &[Migration] = &[identity, identity];
+
+/// What marks the tasks imported.
+pub const DOMAIN: &str = "tasks";
+
+fn identity(value: Value) -> Value {
+    value
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Index {
+    #[serde(default)]
+    version: u64,
+    /// The number the next task gets.
+    #[serde(default)]
+    next: u64,
+    #[serde(default)]
+    tasks: Vec<Task>,
+}
+
+/// One line of a task's log.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Line {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entry: Option<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<Task>,
+}
+
+/// Every task in a tasks folder, deleted ones included, with its history.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Folder {
+    pub tasks: Vec<Task>,
+    pub next: u64,
+    pub history: BTreeMap<TaskId, Vec<Entry>>,
+}
+
+/// Reads the tasks folder `dir` without changing it; refuses one with a
+/// file from a newer version.
+pub fn read(dir: &Path) -> io::Result<Folder> {
+    let index_path = dir.join("index.json");
+    let mut index = Index::default();
+    match std::fs::read(&index_path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(mut value) => {
+                let found = durable::version_of(&value);
+                if durable::keep_if_newer(&index_path, found, INDEX_VERSION) {
+                    return Err(newer(&index_path, found, INDEX_VERSION));
+                }
+                for migration in INDEX_MIGRATIONS.iter().skip(usize::try_from(found).unwrap_or(usize::MAX)) {
+                    value = migration(value);
+                }
+                match serde_json::from_value(value) {
+                    Ok(read) => index = read,
+                    Err(err) => tracing::warn!("The task list was unreadable ({err}); the tasks come from their logs"),
+                }
+            }
+            Err(err) => tracing::warn!("The task list was unreadable ({err}); the tasks come from their logs"),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let mut tasks: BTreeMap<TaskId, Task> = index.tasks.into_iter().map(|task| (task.id, task)).collect();
+    let mut history = BTreeMap::new();
+    for (log, id) in logs(dir) {
+        let (task, entries) = read_log(&log, LOG_MIGRATIONS)?;
+        if let Some(task) = task {
+            tasks.insert(task.id, task);
+        }
+        if !entries.is_empty() {
+            history.insert(id, entries);
+        }
+    }
+    let past_highest = tasks.keys().next_back().map_or(1, |id| id.0 + 1);
+    Ok(Folder { tasks: tasks.into_values().collect(), next: index.next.max(past_highest), history })
+}
+
+fn newer(path: &Path, found: u64, supported: u64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{} is from a newer Agent Hub (version {found}; this one reads up to {supported})", path.display()),
+    )
+}
+
+/// The task logs in `dir`, with the task each is for.
+fn logs(dir: &Path) -> Vec<(PathBuf, TaskId)> {
+    let mut logs: Vec<(PathBuf, TaskId)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let id = path.file_name()?.to_str()?.strip_suffix(".jsonl")?.parse().ok()?;
+            Some((path, id))
+        })
+        .collect();
+    logs.sort_by_key(|(_, id)| *id);
+    logs
+}
+
+/// A log's latest record and its history. Each line is migrated from the
+/// log's version; lines that can't be read, such as one cut off by a crash,
+/// are skipped.
+fn read_log(path: &Path, migrations: &[Migration]) -> io::Result<(Option<Task>, Vec<Entry>)> {
+    let text = std::fs::read_to_string(path)?;
+    let (mut task, mut history, mut version) = (None, Vec::new(), 0);
+    for (number, line) in text.lines().filter(|line| !line.trim().is_empty()).enumerate() {
+        let Ok(mut value) = serde_json::from_str::<Value>(line) else { continue };
+        if number == 0 {
+            version = durable::version_of(&value);
+            if durable::keep_if_newer(path, version, LOG_VERSION) {
+                return Err(newer(path, version, LOG_VERSION));
+            }
+            continue;
+        }
+        for migration in migrations.iter().skip(usize::try_from(version).unwrap_or(usize::MAX)) {
+            value = migration(value);
+        }
+        let Ok(line) = serde_json::from_value::<Line>(value) else { continue };
+        if let Some(entry) = line.entry {
+            history.push(entry);
+        }
+        if line.task.is_some() {
+            task = line.task;
+        }
+    }
+    Ok((task, history))
+}
+
+/// Puts the tasks of a folder in the data, once.
+#[derive(Debug)]
+struct Import(Option<Folder>);
+
+impl Action for Import {
+    fn name(&self) -> &'static str {
+        "task.import"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if *tx.actor() != Actor::App {
+            return Err(Refused::NotAllowed("only the app can import legacy data".into()));
+        }
+        if tx.read().get::<Imported>(DOMAIN).map_err(crate::data::invalid)?.is_some() {
+            return Ok(());
+        }
+        if let Some(folder) = &self.0 {
+            for task in &folder.tasks {
+                // A task made since (there are none before the import) keeps its place.
+                if tx.read().get::<Task>(&task.id.to_string()).map_err(crate::data::invalid)?.is_none() {
+                    tx.put(task);
+                }
+            }
+            for (task, entries) in &folder.history {
+                for (n, entry) in (1..).zip(entries) {
+                    tx.put(&HistoryEntry { task: *task, n, entry: entry.clone() });
+                }
+            }
+            let next = tx.read().get::<Counter>("next").map_err(crate::data::invalid)?.map_or(1, |c| c.next);
+            tx.put(&Counter { next: next.max(folder.next) });
+        }
+        tx.put(&Imported { domain: DOMAIN.into(), at: tx.now() });
+        Ok(())
+    }
+}
+
+/// Imports the tasks folder `dir` into `hub` once, after copying it to
+/// `backup-<date>/` in `data_dir`; the folder is left as it was. Without a
+/// folder, the tasks are marked imported (there's nothing to bring).
+pub fn import(hub: &Hub, dir: &Path, data_dir: &Path) -> io::Result<()> {
+    if hub.read(|read| read.get::<Imported>(DOMAIN)).map_err(io::Error::other)?.is_some() {
+        return Ok(());
+    }
+    let folder = if dir.is_dir() {
+        let folder = read(dir)?;
+        if let Some(backup) = ar_data::backup_folder(dir, data_dir)? {
+            tracing::info!("Backed up the tasks as {}", backup.display());
+        }
+        Some(folder)
+    } else {
+        None
+    };
+    hub.apply(&Actor::App, &Import(folder)).map_err(io::Error::other)?;
+    Ok(())
+}

@@ -11,10 +11,11 @@ use gpui::{Context, Entity};
 use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
 use crate::runner::{ThreadInit, ThreadRunner};
+use crate::tasks::TaskError;
 use ar_agents::delivery::Origin;
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, ThreadEvent};
-use ar_tasks::{Actor, Applied, Assignee, Op, Role, Status, StoreError, TaskId, ThreadRef};
+use ar_tasks::{Actor, Applied, Assignee, Op, Role, Status, TaskId, ThreadRef};
 use ar_tools::tasks::{self as task_tools, Call};
 
 /// Where a task starts.
@@ -29,19 +30,29 @@ pub struct StartTask {
 
 impl WorkspaceView {
     /// Applies `op` to the tasks for `role`, then what follows on threads.
-    pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, StoreError> {
-        let applied = self.tasks.apply(role, op, now())?;
+    pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, TaskError> {
+        let applied = self.tasks.apply(role, op)?;
+        self.applied_task(&applied, cx);
+        Ok(applied)
+    }
+
+    /// What follows a change to the tasks made here: the views, automations, and the threads.
+    pub(crate) fn applied_task(&mut self, applied: &Applied, cx: &mut Context<Self>) {
+        let effects = sync::effects(self.tasks.tasks(), applied);
+        self.automation_events_from(applied, cx);
+        self.tasks_followed(cx);
+        self.run_effects(effects, cx);
+    }
+
+    /// The tasks changed, here or (heard through the live query) elsewhere: the views follow.
+    pub(crate) fn tasks_followed(&mut self, cx: &mut Context<Self>) {
         if self.board.selected.is_some_and(|id| self.tasks.tasks().get(id).is_none()) {
             self.board.selected = None;
             self.board.comment = None;
             self.board.editing = None;
         }
-        let effects = sync::effects(self.tasks.tasks(), &applied);
-        self.automation_events_from(&applied, cx);
         self.tasks_changed(cx);
-        self.run_effects(effects, cx);
         cx.notify();
-        Ok(applied)
     }
 
     /// Moves the task of `runner`'s thread as `event` says.
@@ -58,7 +69,7 @@ impl WorkspaceView {
     pub(crate) fn follow_thread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
         let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event);
         for op in sync::on_thread(self.tasks.tasks(), thread, event) {
-            match self.tasks.apply(&Role::App, op, now()) {
+            match self.tasks.apply(&Role::App, op) {
                 Ok(applied) => {
                     effects.extend(sync::effects(self.tasks.tasks(), &applied));
                     self.automation_events_from(&applied, cx);
@@ -226,48 +237,11 @@ impl WorkspaceView {
             return self.automation_tool(&bot, tool, arguments, cx);
         }
         let call = task_tools::parse(tool, arguments).map_err(|err| format!("{err:#}"))?;
-        let own = self.tasks.tasks().executed_by(&caller).map(|task| task.id);
-        let resolve =
-            |id: Option<TaskId>| id.or(own).ok_or_else(|| "You have no task here; give the task's id".to_owned());
-        let failed = |err: StoreError| err.to_string();
+        let call = match task_tools::carry_out(&mut Base { view: self, cx }, &role, &caller, call) {
+            Ok(answer) => return answer,
+            Err(call) => *call,
+        };
         match call {
-            Call::Get(id) => {
-                let id = resolve(id)?;
-                let tasks = self.tasks.tasks();
-                let task = tasks.get(id).filter(|task| role.sees(task)).ok_or(format!("There's no task {id}"))?;
-                Ok(task_tools::full(tasks, task, &self.tasks.history(id)))
-            }
-            Call::List { mut filter, mine } => {
-                if mine {
-                    filter.created_by = Some(role.actor());
-                }
-                Ok(task_tools::lines(&self.tasks.tasks().list(&role, &filter)))
-            }
-            Call::Create(new) => {
-                let applied = self.apply_task(&role, Op::Create(new), cx).map_err(failed)?;
-                let task = applied.created.and_then(|id| self.tasks.tasks().get(id)).ok_or("The task wasn't made")?;
-                Ok(format!("Made {}", task_tools::line(task)))
-            }
-            Call::Delete { id, with_subtasks } => {
-                self.apply_task(&role, Op::Delete { id, with_subtasks }, cx).map_err(failed)?;
-                Ok(format!("Deleted {id}"))
-            }
-            Call::Restore { id, with_subtasks } => {
-                let applied = self.apply_task(&role, Op::Restore { id, with_subtasks }, cx).map_err(failed)?;
-                let restored = applied.changed().into_iter().filter(|task| self.tasks.tasks().get(*task).is_some());
-                Ok(format!("Restored {}", restored.map(|task| task.to_string()).collect::<Vec<_>>().join(", ")))
-            }
-            Call::Change { id, changes } => {
-                let id = resolve(id)?;
-                let project = self.tasks.tasks().get(id).and_then(|task| task.project.clone());
-                let project = project.unwrap_or_else(|| caller.project.clone());
-                for change in changes {
-                    let op = change.op(id, &project, Some(&caller)).map_err(|err| format!("{err:#}"))?;
-                    self.apply_task(&role, op, cx).map_err(failed)?;
-                }
-                let task = self.tasks.tasks().get(id).ok_or(format!("There's no task {id}"))?;
-                Ok(task_tools::line(task))
-            }
             Call::Review(new) => self.request_review(&role, &caller, new, cx),
             Call::Start { id, thread, worktree } => {
                 let project = self.tasks.tasks().get(id).and_then(|task| task.project.clone());
@@ -278,6 +252,7 @@ impl WorkspaceView {
                     None => Ok(format!("{id} is in progress")),
                 }
             }
+            _ => Err("The app couldn't carry out this call".into()),
         }
     }
 
@@ -330,6 +305,27 @@ impl WorkspaceView {
             Ok(None) => {}
             Err(err) => tracing::warn!("The test task didn't start: {err}"),
         }
+    }
+}
+
+/// The workspace's tasks, as the task tools change them: each change followed
+/// on the threads as any other.
+struct Base<'a, 'b> {
+    view: &'a mut WorkspaceView,
+    cx: &'a mut Context<'b, WorkspaceView>,
+}
+
+impl task_tools::TaskBase for Base<'_, '_> {
+    fn tasks(&self) -> &ar_tasks::Tasks {
+        self.view.tasks.tasks()
+    }
+
+    fn apply(&mut self, role: &Role, op: Op) -> Result<Applied, String> {
+        self.view.apply_task(role, op, self.cx).map_err(|err| err.to_string())
+    }
+
+    fn history(&self, id: TaskId) -> Vec<ar_tasks::history::Entry> {
+        self.view.tasks.history(id)
     }
 }
 

@@ -72,9 +72,9 @@ impl WorkspaceView {
 
     /// The operator answered a review in a chat.
     pub(crate) fn answer_review(&mut self, event: &ReviewEvent, cx: &mut Context<Self>) {
-        let op = Op::Answer { id: event.id, answer: event.answer.clone() };
-        if let Err(err) = self.apply_task(&Role::Operator, op, cx) {
-            tracing::error!("Couldn't answer review {}: {err}", event.id);
+        match self.tasks.answer(event.id, event.answer.clone()) {
+            Ok(applied) => self.applied_task(&applied, cx),
+            Err(err) => tracing::error!("Couldn't answer review {}: {err}", event.id),
         }
     }
 

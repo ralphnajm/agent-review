@@ -10,21 +10,27 @@
 //! - [`permissions`]: who may do what.
 //! - [`query`]: finding tasks, the board, what waits on the operator.
 //! - [`history`]: what happened to a task.
-//! - [`store`]: the tasks on disk.
+//! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
+//! - [`reviews`]: reviewed marks and review drafts in the data layer.
+//! - [`legacy`]: the tasks folder from before the data layer, imported once.
 //! - [`sync`]: keeping tasks and their threads in step.
 
+pub mod data;
 pub mod history;
+pub mod legacy;
 pub mod model;
 pub mod permissions;
 pub mod query;
-pub mod store;
+pub mod reviews;
 pub mod sync;
 pub mod tasks;
 
 #[cfg(test)]
+mod data_tests;
+#[cfg(test)]
 mod tests;
 
+pub use data::TaskAction;
 pub use model::{Actor, Assignee, Priority, Review, Status, Task, TaskId, TaskKind, ThreadRef};
 pub use permissions::Role;
-pub use store::{StoreError, TaskStore};
 pub use tasks::{Applied, Edit, NewTask, Op, Refused, Tasks};

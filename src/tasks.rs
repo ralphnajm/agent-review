@@ -1,0 +1,175 @@
+//! The tasks in the app: kept in the data layer (`ar_tasks::data`), changed
+//! only through task and review actions, and followed through a [`Live`]
+//! query so the board, the task page and the reviews show what's committed,
+//! from this process or (once the hub catches up) another.
+
+use std::sync::Arc;
+
+use gpui::{App, Entity};
+
+use crate::data::{self, Live};
+use ar_data::{Error, Hub, Reader};
+use ar_tasks::data::{self as stored, TaskAction};
+use ar_tasks::history::Entry;
+use ar_tasks::model::ReviewAnswer;
+use ar_tasks::reviews::ReviewAction;
+use ar_tasks::{Applied, Op, Role, TaskId, Tasks};
+
+/// Every task as last committed, with the change log's position it was read at.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub seq: i64,
+    pub tasks: Tasks,
+}
+
+/// Reads [`Snapshot`]: the tasks, and the last commit that changed them.
+pub fn snapshot(read: &Reader<'_>) -> Result<Snapshot, Error> {
+    Ok(Snapshot { seq: read.revision(stored::KINDS)?, tasks: stored::load(read)? })
+}
+
+/// Why a change to the tasks wasn't made.
+#[derive(Debug)]
+pub enum TaskError {
+    /// The rules or the caller's role don't allow it, or a task isn't there.
+    Refused(String),
+    /// The data couldn't be written.
+    Data(String),
+}
+
+impl std::fmt::Display for TaskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(why) => f.write_str(why),
+            Self::Data(err) => write!(f, "Couldn't save the tasks: {err}"),
+        }
+    }
+}
+
+impl From<Error> for TaskError {
+    fn from(err: Error) -> Self {
+        match err {
+            Error::Refused(why) => Self::Refused(why.to_string()),
+            err => Self::Data(err.to_string()),
+        }
+    }
+}
+
+/// The tasks as the app has them: the latest commit's, kept at hand for the
+/// views, which read them every frame.
+pub struct TaskBook {
+    hub: Arc<Hub>,
+    /// The tasks, as of the commit `seq`.
+    snapshot: Snapshot,
+    live: Entity<Live<Snapshot>>,
+}
+
+impl TaskBook {
+    /// The tasks in the app's hub, followed from now on (observe [`Self::live`]
+    /// and pass what it reads to [`Self::follow`]).
+    pub fn new(cx: &mut App) -> Self {
+        let hub = data::hub(cx);
+        let live = Live::new(stored::KINDS, snapshot, cx);
+        let snapshot = live.read(cx).get().clone();
+        Self { hub, snapshot, live }
+    }
+
+    /// The query the tasks come from, to observe.
+    pub fn live(&self) -> &Entity<Live<Snapshot>> {
+        &self.live
+    }
+
+    /// Takes `snapshot` from the live query, unless what's at hand is newer
+    /// (a change made here since it was read). Whether it took it.
+    pub fn follow(&mut self, snapshot: &Snapshot) -> bool {
+        if snapshot.seq < self.snapshot.seq {
+            return false;
+        }
+        self.snapshot = snapshot.clone();
+        true
+    }
+
+    pub fn tasks(&self) -> &Tasks {
+        &self.snapshot.tasks
+    }
+
+    /// Applies `op` for `role`: one task action, committed before it returns.
+    pub fn apply(&mut self, role: &Role, op: Op) -> Result<Applied, TaskError> {
+        let action = TaskAction::new(role.clone(), op);
+        let committed = self.hub.apply(&stored::actor(role), &action)?;
+        self.done(committed.changes.seq, action.take())
+    }
+
+    /// Answers review `id` as the operator, forgetting what was drafted on it.
+    pub fn answer(&mut self, id: TaskId, answer: ReviewAnswer) -> Result<Applied, TaskError> {
+        let action = ReviewAction::answer(id, answer);
+        let committed = self.hub.apply(&ar_data::Actor::Operator, &action)?;
+        self.done(committed.changes.seq, action.take())
+    }
+
+    fn done(&mut self, seq: i64, done: Option<(Applied, Tasks)>) -> Result<Applied, TaskError> {
+        let (applied, tasks) = done.ok_or_else(|| TaskError::Data("the change wasn't made".into()))?;
+        self.snapshot = Snapshot { seq, tasks };
+        Ok(applied)
+    }
+
+    /// Everything that happened to `id`, oldest first.
+    pub fn history(&self, id: TaskId) -> Vec<Entry> {
+        self.hub.read(|read| stored::history(read, id)).unwrap_or_else(|err| {
+            tracing::error!("Could not read the history of {id}: {err}");
+            Vec::new()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use ar_data::Actor;
+    use ar_tasks::{NewTask, Status};
+
+    use super::*;
+
+    fn new(title: &str) -> Op {
+        Op::Create(NewTask { title: title.into(), ready: true, ..NewTask::default() })
+    }
+
+    #[test]
+    fn the_board_follows_every_commit_and_keeps_its_own_newer_changes() {
+        let cx = TestAppContext::single();
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        let mut book = cx.update(|cx| {
+            data::use_hub(hub.clone(), cx);
+            TaskBook::new(cx)
+        });
+        let live = book.live().clone();
+        let board = |cx: &TestAppContext| {
+            live.read_with(cx, |live, _| {
+                live.get().tasks.all().map(|task| (task.title.clone(), task.status)).collect::<Vec<_>>()
+            })
+        };
+        // A change made elsewhere (the hub, not this book) reaches the live query.
+        hub.apply(&Actor::Operator, &TaskAction::new(Role::Operator, new("Elsewhere"))).unwrap();
+        cx.run_until_parked();
+        assert_eq!(board(&cx), [("Elsewhere".to_owned(), Status::ToDo)]);
+        assert!(book.follow(&live.read_with(&cx, |live, _| live.get().clone())));
+        assert_eq!(book.tasks().len(), 1);
+
+        // A change made here is at hand at once, and the query follows.
+        let stale = live.read_with(&cx, |live, _| live.get().clone());
+        let applied = book.apply(&Role::Operator, Op::SetStatus { id: TaskId(1), status: Status::Done, comment: None });
+        assert!(applied.is_ok());
+        assert_eq!(book.tasks().get(TaskId(1)).unwrap().status, Status::Done);
+        // A read from before it doesn't take its place.
+        assert!(!book.follow(&stale));
+        assert_eq!(book.tasks().get(TaskId(1)).unwrap().status, Status::Done);
+        cx.run_until_parked();
+        assert_eq!(board(&cx), [("Elsewhere".to_owned(), Status::Done)]);
+
+        // A refusal changes nothing.
+        let blocked =
+            book.apply(&Role::Operator, Op::SetStatus { id: TaskId(1), status: Status::Blocked, comment: None });
+        assert!(matches!(blocked, Err(TaskError::Refused(_))));
+        assert_eq!(book.tasks().get(TaskId(1)).unwrap().status, Status::Done);
+    }
+}

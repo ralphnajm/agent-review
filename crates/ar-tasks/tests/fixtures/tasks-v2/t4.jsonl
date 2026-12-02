@@ -1,0 +1,4 @@
+{"version":2}
+{"entry":{"at":1796000000,"actor":{"type":"operator"},"change":{"type":"created"}}}
+{"entry":{"at":1796000400,"actor":{"type":"operator"},"change":{"type":"deleted"}}}
+{"task":{"id":"t4","title":"Its step","purpose":"","project":"/home/user/projects/demo","kind":{"type":"work"},"assignee":{"type":"operator"},"status":"to_do","priority":"normal","created_by":{"type":"operator"},"parent":"t3","threads":{"executing":null},"review":{"type":"none"},"start_when_unblocked":false,"outcome":null,"blocked_reason":null,"created":1796000000,"updated":1796000400,"deleted":true,"deletion_batch":2}}

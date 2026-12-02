@@ -1,0 +1,5 @@
+{"version":1}
+{"entry":{"at":1790000100,"actor":{"type":"operator"},"change":{"type":"created"}}}
+{"entry":{"at":1790000200,"actor":{"type":"operator"},"change":{"type":"started","thread":{"project":"/home/user/projects/demo","id":"19a0c1f2e3d-4b5a6c-0"}}}}
+{"entry":{"at":1790000200,"actor":{"type":"app"},"change":{"type":"status","from":"to_do","to":"in_progress"}}}
+{"task":{"id":"t2","title":"Fix the parser","purpose":"","project":"/home/user/projects/demo","kind":{"type":"work"},"assignee":{"type":"agent","kind":"claude","model":null,"effort":null},"status":"in_progress","priority":"normal","created_by":{"type":"operator"},"parent":"t1","threads":{"executing":{"project":"/home/user/projects/demo","id":"19a0c1f2e3d-4b5a6c-0"}},"review":{"type":"operator"},"start_when_unblocked":false,"outcome":null,"blocked_reason":null,"created":1790000100,"updated":1790000200}}

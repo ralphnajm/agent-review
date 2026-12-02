@@ -1,0 +1,354 @@
+//! The tasks and reviews in the data layer: actions, refusals, queries and
+//! the one-time import of the folders from before.
+
+// Empty checks read best as checks.
+#![allow(clippy::assert_is_empty)]
+
+use std::path::{Path, PathBuf};
+
+use ar_data::usage::Imported;
+use ar_data::{Actor as DataActor, Error, Hub};
+use ar_store::reviewed::{Mark, ReviewedStore};
+
+use crate::data::{self, Counter, TaskAction};
+use crate::history::Change;
+use crate::model::{
+    Assignee, ReviewAnswer, ReviewItem, ReviewRequest, Status, Task, TaskId, TaskKind, ThreadRef, Verdict,
+};
+use crate::permissions::Role;
+use crate::query::{AssigneeFilter, Filter};
+use crate::reviews::{self, ReviewAction};
+use crate::sync::{self, Effect};
+use crate::tasks::{Applied, NewTask, Op};
+use crate::{Tasks, legacy};
+
+const PROJECT: &str = "/home/user/projects/demo";
+
+fn project() -> PathBuf {
+    PathBuf::from(PROJECT)
+}
+
+fn thread(id: &str) -> ThreadRef {
+    ThreadRef { project: project(), id: id.into() }
+}
+
+/// Applies `op` for `role` as its own actor.
+fn apply(hub: &Hub, role: &Role, op: Op) -> Result<(Applied, Tasks), Error> {
+    let action = TaskAction::new(role.clone(), op);
+    hub.apply(&data::actor(role), &action)?;
+    Ok(action.take().expect("an applied action says what it did"))
+}
+
+fn create(hub: &Hub, role: &Role, new: NewTask) -> TaskId {
+    apply(hub, role, Op::Create(new)).unwrap().0.created.unwrap()
+}
+
+fn work(title: &str) -> NewTask {
+    NewTask { title: title.into(), project: Some(project()), ready: true, ..NewTask::default() }
+}
+
+fn load(hub: &Hub) -> Tasks {
+    hub.read(data::load).unwrap()
+}
+
+#[test]
+fn actions_keep_the_tasks_their_history_and_the_next_number() {
+    let hub = Hub::in_memory().unwrap();
+    let one = create(&hub, &Role::Operator, work("One"));
+    apply(&hub, &Role::Operator, Op::Comment { id: one, text: "Short, please".into() }).unwrap();
+    let (_, after) =
+        apply(&hub, &Role::Operator, Op::SetStatus { id: one, status: Status::Done, comment: None }).unwrap();
+    // What the action hands back is what the data now holds.
+    assert_eq!(after, load(&hub));
+    assert_eq!(load(&hub).get(one).unwrap().status, Status::Done);
+    let history: Vec<Change> =
+        hub.read(|read| data::history(read, one)).unwrap().into_iter().map(|e| e.change).collect();
+    assert_eq!(history[0], Change::Created);
+    assert_eq!(history[1], Change::Comment { text: "Short, please".into() });
+    assert!(matches!(history[2], Change::Status { from: Status::ToDo, to: Status::Done, .. }));
+    assert_eq!(hub.read(|read| read.get::<Counter>("next")).unwrap(), Some(Counter { next: 2 }));
+    assert_eq!(create(&hub, &Role::Operator, work("Two")), TaskId(2));
+}
+
+#[test]
+fn refusals_inside_the_action_write_nothing() {
+    let hub = Hub::in_memory().unwrap();
+    let heard = hub.subscribe();
+    let id = create(&hub, &Role::Operator, work("The operator's"));
+    let elsewhere = ThreadRef { project: "/home/user/projects/other".into(), id: "a".into() };
+    let agent = Role::Agent { thread: thread("a") };
+    let before = load(&hub);
+    // Another project's agent doesn't see it.
+    let stranger = Role::Agent { thread: elsewhere };
+    let edit = Op::Comment { id, text: "Hi".into() };
+    assert!(matches!(apply(&hub, &stranger, edit), Err(Error::Refused(ar_data::Refused::NotFound(_)))));
+    // An agent doesn't assign, nor delete what it didn't make.
+    let assign = Op::Assign { id, assignee: Assignee::Operator };
+    assert!(matches!(apply(&hub, &agent, assign), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
+    let delete = Op::Delete { id, with_subtasks: false };
+    assert!(matches!(apply(&hub, &agent, delete), Err(Error::Refused(_))));
+    // The rules: a task isn't blocked by hand without a reason.
+    let blocked = Op::SetStatus { id, status: Status::Blocked, comment: None };
+    assert!(matches!(apply(&hub, &Role::Operator, blocked), Err(Error::Refused(ar_data::Refused::Invalid(_)))));
+    // An actor can't act as another role.
+    let action = TaskAction::new(Role::Operator, Op::Comment { id, text: "As the operator".into() });
+    let as_agent = DataActor::Agent { thread: "a".into() };
+    assert!(matches!(hub.apply(&as_agent, &action), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
+    assert_eq!(load(&hub), before);
+    assert_eq!(hub.read(|read| data::history(read, id)).unwrap().len(), 1);
+    // Only the create was committed.
+    assert_eq!(heard.len(), 1);
+}
+
+#[test]
+fn deleting_and_restoring_with_subtasks_goes_through_the_data() {
+    let hub = Hub::in_memory().unwrap();
+    let parent = create(&hub, &Role::Operator, work("Parent"));
+    let child = create(&hub, &Role::Operator, NewTask { parent: Some(parent), ..work("Child") });
+    apply(&hub, &Role::Operator, Op::Delete { id: parent, with_subtasks: true }).unwrap();
+    let tasks = load(&hub);
+    assert!(tasks.get(parent).is_none() && tasks.get(child).is_none());
+    assert_eq!(tasks.deleted().len(), 2);
+    assert!(hub.read(|read| data::board(read, 0)).unwrap().is_empty());
+    apply(&hub, &Role::Operator, Op::Restore { id: parent, with_subtasks: true }).unwrap();
+    let tasks = load(&hub);
+    assert_eq!(tasks.get(child).unwrap().parent, Some(parent));
+    let history = hub.read(|read| data::history(read, child)).unwrap();
+    let changes: Vec<Change> = history.into_iter().map(|entry| entry.change).collect();
+    assert_eq!(changes[changes.len() - 2..], [Change::Deleted, Change::Restored]);
+}
+
+#[test]
+fn the_boards_queries_answer_from_the_data() {
+    let hub = Hub::in_memory().unwrap();
+    let agent = Assignee::Agent { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
+    let one = create(&hub, &Role::Operator, NewTask { assignee: agent.clone(), ..work("One") });
+    let two = create(&hub, &Role::Operator, NewTask { parent: Some(one), ..work("Two") });
+    let other = create(&hub, &Role::Operator, NewTask { project: None, ..work("No project") });
+    apply(&hub, &Role::Operator, Op::SetStatus { id: two, status: Status::Done, comment: None }).unwrap();
+    let ids = |tasks: Vec<Task>| tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
+    let select = |filter: Filter| ids(hub.read(|read| data::select(read, &Role::Operator, &filter)).unwrap());
+    assert_eq!(select(Filter { project: Some(Some(project())), ..Filter::default() }).len(), 2);
+    assert_eq!(select(Filter { project: Some(None), ..Filter::default() }), [other]);
+    assert_eq!(select(Filter { statuses: vec![Status::Done], ..Filter::default() }), [two]);
+    assert_eq!(select(Filter { parent: Some(one), ..Filter::default() }), [two]);
+    let claude = AssigneeFilter::Agent(ar_agents::AgentKind::Claude);
+    assert_eq!(select(Filter { assignee: Some(claude), ..Filter::default() }), [one]);
+    // The same as the tasks in memory list.
+    let filter = Filter { text: Some("one".into()), ..Filter::default() };
+    let tasks = load(&hub);
+    assert_eq!(select(filter.clone()), tasks.list(&Role::Operator, &filter).iter().map(|t| t.id).collect::<Vec<_>>());
+    // The board drops what closed two weeks before.
+    let now = load(&hub).get(two).unwrap().updated;
+    assert_eq!(ids(hub.read(|read| data::board(read, now)).unwrap()).len(), 3);
+    let later = now + crate::query::BOARD_KEEPS_CLOSED + 1;
+    assert!(!ids(hub.read(|read| data::board(read, later)).unwrap()).contains(&two));
+}
+
+#[test]
+fn answering_a_review_delivers_it_and_forgets_its_draft() {
+    let hub = Hub::in_memory().unwrap();
+    let asker = thread("asker");
+    let agent = Role::Agent { thread: asker.clone() };
+    let request = ReviewRequest {
+        summary: "Check the parser".into(),
+        items: vec![ReviewItem::File { path: "src/parse.rs".into(), line: None, diff: true, version: None }],
+        ..ReviewRequest::default()
+    };
+    let review = create(
+        &hub,
+        &agent,
+        NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, ..work("Review the parser") },
+    );
+    let draft = serde_json::json!({ "comments": [], "resolved": [] });
+    let keep = ReviewAction::Draft { review, draft: Some(draft.clone()) };
+    hub.apply(&DataActor::Operator, &keep).unwrap();
+    assert_eq!(hub.read(reviews::drafts).unwrap()[0].draft, draft);
+    // Agents don't review.
+    let answer = ReviewAnswer { verdict: Verdict::Approved, comment: Some("Good".into()), line_comments: Vec::new() };
+    let by_agent = ReviewAction::answer(review, answer.clone());
+    assert!(hub.apply(&DataActor::Agent { thread: "asker".into() }, &by_agent).is_err());
+
+    let action = ReviewAction::answer(review, answer.clone());
+    hub.apply(&DataActor::Operator, &action).unwrap();
+    let (applied, tasks) = action.take().unwrap();
+    assert_eq!(tasks.get(review).unwrap().status, Status::Done);
+    assert!(hub.read(reviews::drafts).unwrap().is_empty());
+    let delivered = sync::effects(&tasks, &applied).into_iter().any(|effect| {
+        matches!(effect, Effect::Deliver { thread, text } if thread == asker && text == sync::answer_message(review, &answer))
+    });
+    assert!(delivered);
+}
+
+#[test]
+fn reviewed_marks_are_kept_by_project_and_cleared() {
+    let hub = Hub::in_memory().unwrap();
+    let mark = |blob: &str, reviewed: bool| Mark {
+        path: "a.rs".into(),
+        blob: blob.into(),
+        reviewed,
+        by: None,
+        at: 1,
+        review: Some("t1".into()),
+    };
+    for (blob, reviewed) in [("b1", true), ("b2", true), ("b2", false)] {
+        hub.apply(&DataActor::Operator, &ReviewAction::Mark { project: project(), mark: mark(blob, reviewed) })
+            .unwrap();
+    }
+    let other = Path::new("/elsewhere");
+    hub.apply(&DataActor::Operator, &ReviewAction::Mark { project: other.into(), mark: mark("b1", true) }).unwrap();
+    let marks = hub.read(|read| reviews::marks(read, &project())).unwrap();
+    assert!(marks.reviewed("a.rs", "b1").is_some() && marks.reviewed("a.rs", "b2").is_none());
+    assert_eq!(marks.history("a.rs").count(), 3);
+    let by_agent = ReviewAction::Mark { project: project(), mark: mark("b3", true) };
+    assert!(hub.apply(&DataActor::Agent { thread: "a".into() }, &by_agent).is_err());
+    hub.apply(&DataActor::Operator, &ReviewAction::ClearMarks { project: project() }).unwrap();
+    assert_eq!(hub.read(|read| reviews::marks(read, &project())).unwrap().files(), 0);
+    assert_eq!(hub.read(|read| reviews::marks(read, other)).unwrap().files(), 1);
+}
+
+/// A copy of the fixture folder `name`, to import from.
+fn fixture(name: &str, into: &Path) -> PathBuf {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+    let to = into.join(name);
+    copy(&from, &to);
+    to
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// Every file under `dir` with its bytes.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if entry.file_type().unwrap().is_dir() {
+            files.extend(snapshot(&entry.path()));
+        } else {
+            files.push((entry.path(), std::fs::read(entry.path()).unwrap()));
+        }
+    }
+    files.sort();
+    files
+}
+
+fn backups(data: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(data)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("backup-")))
+        .collect()
+}
+
+#[test]
+fn a_v1_folder_is_imported_once_after_a_backup_and_left_as_it_was() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture("tasks-v1", data.path());
+    let before = snapshot(&dir);
+    let hub = Hub::in_memory().unwrap();
+    legacy::import(&hub, &dir, data.path()).unwrap();
+    let tasks = load(&hub);
+    let (one, two) = (tasks.get(TaskId(1)).unwrap(), tasks.get(TaskId(2)).unwrap());
+    // The logs' latest records, without `deleted` in version 1.
+    assert_eq!((one.status, one.outcome.as_deref(), one.deleted), (Status::Done, Some("Planned"), false));
+    assert_eq!(two.threads.executing.as_ref().map(|t| t.id.as_str()), Some("19a0c1f2e3d-4b5a6c-0"));
+    assert_eq!(two.parent, Some(TaskId(1)));
+    assert_eq!(hub.read(|read| data::history(read, TaskId(2))).unwrap().len(), 3);
+    assert_eq!(tasks.next_number(), 3);
+    assert!(hub.read(|read| read.get::<Imported>(legacy::DOMAIN)).unwrap().is_some());
+    assert_eq!(snapshot(&dir), before);
+    let backup = backups(data.path());
+    assert_eq!(backup.len(), 1);
+    assert_eq!(
+        std::fs::read(backup[0].join("tasks-v1/t2.jsonl")).unwrap(),
+        std::fs::read(dir.join("t2.jsonl")).unwrap()
+    );
+
+    // Once: what changes since stays.
+    apply(&hub, &Role::Operator, Op::Comment { id: TaskId(1), text: "Since".into() }).unwrap();
+    legacy::import(&hub, &dir, data.path()).unwrap();
+    assert_eq!(hub.read(|read| data::history(read, TaskId(1))).unwrap().len(), 3);
+}
+
+#[test]
+fn a_v2_folder_brings_deleted_tasks_restore_data_and_the_latest_logs() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture("tasks-v2", data.path());
+    let hub = Hub::in_memory().unwrap();
+    legacy::import(&hub, &dir, data.path()).unwrap();
+    let tasks = load(&hub);
+    // The log written after the index wins; its cut-off last line is skipped.
+    assert_eq!(tasks.get(TaskId(6)).unwrap().title, "Ship it today");
+    assert_eq!(hub.read(|read| data::history(read, TaskId(6))).unwrap().len(), 2);
+    let review = tasks.get(TaskId(5)).unwrap();
+    let TaskKind::Review(request) = &review.kind else { panic!("t5 is a review") };
+    assert_eq!(request.answer.as_ref().unwrap().line_comments[0].text, "Why unwrap?");
+    assert_eq!(tasks.deleted().iter().map(|task| task.id).collect::<Vec<_>>(), [TaskId(3), TaskId(4)]);
+    assert_eq!(tasks.deleted_subtasks(TaskId(3)), [TaskId(4)]);
+    assert_eq!(tasks.next_number(), 7);
+    // Restoring brings the subtask deleted with it back.
+    apply(&hub, &Role::Operator, Op::Restore { id: TaskId(3), with_subtasks: true }).unwrap();
+    assert!(load(&hub).get(TaskId(4)).is_some());
+    assert_eq!(create(&hub, &Role::Operator, work("New")), TaskId(7));
+}
+
+#[test]
+fn a_folder_from_a_newer_version_is_refused_and_left_alone() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture("tasks-v2", data.path());
+    std::fs::write(dir.join("t9.jsonl"), "{\"version\":3}\n{\"task\":{\"id\":\"t9\"}}\n").unwrap();
+    let before = snapshot(&dir);
+    let hub = Hub::in_memory().unwrap();
+    let refused = legacy::import(&hub, &dir, data.path()).unwrap_err();
+    assert!(refused.to_string().contains("newer"));
+    assert!(load(&hub).is_empty());
+    assert!(hub.read(|read| read.get::<Imported>(legacy::DOMAIN)).unwrap().is_none());
+    assert_eq!(snapshot(&dir), before);
+
+    let index = r#"{"version":3,"next":1,"tasks":[]}"#;
+    let newer = fixture("tasks-v1", &data.path().join("newer"));
+    std::fs::write(newer.join("index.json"), index).unwrap();
+    assert!(legacy::import(&hub, &newer, data.path()).is_err());
+}
+
+#[test]
+fn without_a_folder_the_tasks_are_marked_imported() {
+    let data = tempfile::tempdir().unwrap();
+    let hub = Hub::in_memory().unwrap();
+    legacy::import(&hub, &data.path().join("tasks"), data.path()).unwrap();
+    assert!(hub.read(|read| read.get::<Imported>(legacy::DOMAIN)).unwrap().is_some());
+    assert!(backups(data.path()).is_empty());
+}
+
+#[test]
+fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture("reviewed-v1", data.path());
+    let before = snapshot(&dir);
+    let hub = Hub::in_memory().unwrap();
+    let store = ReviewedStore::new(dir.clone());
+    reviews::import(&hub, &store, data.path()).unwrap();
+    let marks = hub.read(|read| reviews::marks(read, &project())).unwrap();
+    assert!(marks.reviewed("src/parse.rs", "ce013625030ba8dba906f756967f9e9ca394464a").is_some());
+    assert!(marks.reviewed("src/lib.rs", "8ab686eafeb1f44702738c8b0f24f2567c36da6d").is_none());
+    assert_eq!(marks.history("src/lib.rs").count(), 2);
+    let drafts = hub.read(reviews::drafts).unwrap();
+    assert_eq!(drafts[0].review, TaskId(5));
+    assert_eq!(drafts[0].draft["comments"][0]["text"], "And here?");
+    assert_eq!(snapshot(&dir), before);
+    let backup = backups(data.path());
+    assert!(backup[0].join("reviewed-v1/drafts/t5.json").exists());
+    // Once.
+    hub.apply(&DataActor::Operator, &ReviewAction::ClearMarks { project: project() }).unwrap();
+    reviews::import(&hub, &store, data.path()).unwrap();
+    assert_eq!(hub.read(|read| reviews::marks(read, &project())).unwrap().files(), 0);
+}

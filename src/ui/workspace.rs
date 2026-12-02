@@ -20,6 +20,7 @@ use crate::clock::now_millis;
 use crate::data::{self, Live};
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{ItemsChanged, MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
+use crate::tasks::TaskBook;
 use crate::ui::automations::SeenChanges;
 use crate::ui::board::{Board, Rail};
 use crate::ui::bot_settings::{AutomationForm, BotSettings};
@@ -47,11 +48,9 @@ use ar_data::catalog::{AgentOffer, Asked, CatalogAction, ProjectOffer};
 use ar_profiles::{Profile, Profiles};
 use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
-use ar_store::reviewed::ReviewedStore;
 use ar_store::settings::{self, Settings};
 use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_store::ui_state::{SidebarGroup, SidebarState};
-use ar_tasks::TaskStore;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
 
@@ -137,7 +136,7 @@ pub struct WorkspaceView {
     pub(super) workspace: Workspace,
     pub(super) store: ThreadStore,
     /// Every task, for every project.
-    pub(super) tasks: TaskStore,
+    pub(super) tasks: TaskBook,
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
     pub(super) settings: Settings,
@@ -214,7 +213,14 @@ impl WorkspaceView {
             workspace.add_project(project);
         }
         let catalog = Catalog::follow(cx);
-        let reviews = cx.new(|_| Reviews::new(ReviewedStore::new(settings::reviewed_dir())));
+        let reviews = cx.new(Reviews::new);
+        let tasks = TaskBook::new(cx);
+        cx.observe(tasks.live(), |this: &mut Self, live, cx| {
+            if this.tasks.follow(live.read(cx).get()) {
+                this.tasks_followed(cx);
+            }
+        })
+        .detach();
         cx.subscribe(&reviews, |this: &mut Self, _, event: &ReviewEvent, cx| this.answer_review(event, cx)).detach();
         if let Some(changes) = app_settings::changes(cx) {
             cx.subscribe(&changes, |this: &mut Self, _, change: &Change, cx| this.settings_changed(change, cx))
@@ -236,7 +242,7 @@ impl WorkspaceView {
             detecting: 0,
             workspace,
             store: ThreadStore::new(settings::threads_dir()),
-            tasks: TaskStore::open(settings::tasks_dir()),
+            tasks,
             reviews,
             settings,
             window: window.window_handle(),
@@ -817,9 +823,13 @@ impl WorkspaceView {
             }
             PageEvent::RestoreBot(id) => self.restore_deleted_bot(id, cx),
             PageEvent::ClearReviewed(project) => {
-                let cleared = self.reviews.update(cx, |reviews, cx| reviews.clear_marks(project, cx));
-                if let Err(err) = cleared {
+                // At once, so the settings page shows none left as it draws again.
+                let clear = ar_tasks::reviews::ReviewAction::ClearMarks { project: project.clone() };
+                if let Err(err) = data::hub(cx).apply(&Actor::Operator, &clear) {
                     tracing::error!("Could not forget the reviewed files of {}: {err}", project.display());
+                }
+                if let Some(page) = self.app_settings.clone() {
+                    page.update(cx, |_, cx| cx.notify());
                 }
             }
         }

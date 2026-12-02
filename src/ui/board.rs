@@ -14,9 +14,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::filter::chips::{OnEdit, chips};
 use super::filter::menu::{FilterMenu, MenuData, Source, filter_button};
@@ -441,27 +439,21 @@ impl WorkspaceView {
     }
 
     fn task_context_menu(
-        &self,
         id: TaskId,
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let view = cx.weak_entity();
-        let writable = self.tasks.is_writable();
         move |menu, _, _| {
             let view = view.clone();
-            menu.item(
-                PopupMenuItem::new("Delete")
-                    .icon(icon(IconName::Trash, IconSize::Sm))
-                    .danger()
-                    .disabled(!writable)
-                    .on_click(move |_, window, cx| {
-                        // Let the menu dismiss and restore focus before opening the dialog.
-                        let view = view.clone();
-                        window.defer(cx, move |window, cx| {
-                            let _ = view.update(cx, |this, cx| this.confirm_task_delete(id, window, cx));
-                        });
-                    }),
-            )
+            menu.item(PopupMenuItem::new("Delete").icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
+                move |_, window, cx| {
+                    // Let the menu dismiss and restore focus before opening the dialog.
+                    let view = view.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = view.update(cx, |this, cx| this.confirm_task_delete(id, window, cx));
+                    });
+                },
+            ))
         }
     }
 
@@ -807,7 +799,7 @@ impl WorkspaceView {
                 let subtasks = tasks.deleted_subtasks(task.id);
                 if query.is_empty() || Self::task_matches_search(task, &query) {
                     let depth = if query.is_empty() { depth } else { 0 };
-                    rows.push(self.render_deleted_row(task, depth, subtasks.len(), cx));
+                    rows.push(Self::render_deleted_row(task, depth, subtasks.len(), cx));
                 }
                 let mut children: Vec<_> = subtasks
                     .iter()
@@ -843,10 +835,9 @@ impl WorkspaceView {
 
     /// A deleted task's row: `depth` under the task it was deleted with, and
     /// how many subtasks were deleted with it.
-    fn render_deleted_row(&self, task: &Task, depth: usize, subtasks: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_deleted_row(task: &Task, depth: usize, subtasks: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
-        let writable = self.tasks.is_writable();
         let (glyph, color) = status_icon(task.status, cx);
         #[allow(clippy::cast_precision_loss, reason = "a handful of levels")]
         let indent = px(20. * depth as f32);
@@ -908,7 +899,6 @@ impl WorkspaceView {
                                 .label(SharedString::from(label))
                                 .ghost()
                                 .small()
-                                .disabled(!writable)
                                 .on_click(cx.listener(move |this, _, _, cx| this.restore_task(id, true, cx))),
                         )
                     })
@@ -918,7 +908,6 @@ impl WorkspaceView {
                             .icon(icon(IconName::ArchiveRestore, IconSize::Sm))
                             .ghost()
                             .small()
-                            .disabled(!writable)
                             .on_click(cx.listener(move |this, _, _, cx| this.restore_task(id, false, cx))),
                     ),
             )
@@ -986,16 +975,6 @@ impl WorkspaceView {
                                 .text(Text::Sm, cx)
                                 .text_color(theme.danger)
                                 .child(SharedString::from(error)),
-                        )
-                    })
-                    .when(!self.tasks.is_writable(), |this| {
-                        this.child(
-                            div()
-                                .px_4()
-                                .pt_3()
-                                .text(Text::Sm, cx)
-                                .text_color(theme.muted_foreground)
-                                .child("Read only: another Agent Hub has the tasks open"),
                         )
                     })
                     .children(chips.map(|chips| div().px_4().pt_3().child(chips)))
@@ -1160,7 +1139,7 @@ impl WorkspaceView {
                             .map(|project| div().truncate().child(SharedString::from(path_name(project)))),
                     ),
             )
-            .context_menu(self.task_context_menu(id, cx))
+            .context_menu(Self::task_context_menu(id, cx))
             .into_any_element()
     }
 
@@ -1275,7 +1254,7 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
             )
-            .context_menu(self.task_context_menu(id, cx))
+            .context_menu(Self::task_context_menu(id, cx))
             .into_any_element()
     }
 }

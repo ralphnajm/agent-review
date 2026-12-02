@@ -1,7 +1,9 @@
 //! The reviews agents ask the operator for, as the app keeps them at hand:
-//! the review tasks (kept in step with the task store by the workspace), the
+//! the review tasks (kept in step with the tasks by the workspace), the
 //! versions of their files and which of those the operator marked reviewed,
-//! and the comments being written on each before it's answered.
+//! and the comments being written on each before it's answered. The marks
+//! and drafts live in the data layer (`ar_tasks::reviews`), followed here
+//! through [`Live`] queries and changed through review actions.
 //!
 //! The chats show a review as a card and in the file viewer; answering one
 //! goes back to the workspace as a [`ReviewEvent`], which applies it to the
@@ -12,13 +14,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use gpui::{Context, EventEmitter};
+use gpui::{Context, Entity, EventEmitter};
 
 use crate::clock::now;
+use crate::data::{self, Live};
+use ar_data::{Actor, Entity as _};
 use ar_repo::files::{self, Contents};
 use ar_repo::hash;
-use ar_store::reviewed::{Mark, Marks, ReviewedStore};
+use ar_store::reviewed::{Mark, Marks, ReviewedStore, project_key};
+use ar_store::settings;
 use ar_tasks::model::{LineComment, ReviewAnswer, ReviewRequest, Verdict};
+use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
 use ar_tasks::{Task, TaskId, TaskKind, Tasks};
 
 /// The operator answered a review.
@@ -61,23 +67,43 @@ type Version = (SystemTime, u64, Option<String>);
 /// Every review, and what the operator did with them.
 pub struct Reviews {
     tasks: BTreeMap<TaskId, Task>,
+    /// Where the versions' contents are kept.
     store: ReviewedStore,
-    /// Each project's marks, loaded when one of its reviews is first seen.
-    marks: HashMap<PathBuf, Marks>,
+    /// Each project's marks, by its key ([`project_key`]), as the data layer has them.
+    marks: HashMap<String, Marks>,
+    /// The drafts as the data layer has them.
+    stored_drafts: HashMap<TaskId, Draft>,
     /// The blob id of each file as last read, with the time it was changed
     /// and its size then, so it's read again only when it changed.
     versions: RefCell<HashMap<PathBuf, Version>>,
     drafts: HashMap<TaskId, Draft>,
+    /// The live queries the marks and drafts come from, kept running.
+    _marks: Entity<Live<Vec<ReviewedMark>>>,
+    _drafts: Entity<Live<Vec<ReviewDraft>>>,
 }
 
 impl Reviews {
-    pub fn new(store: ReviewedStore) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let marks = Live::new(&[ReviewedMark::KIND], data::all::<ReviewedMark>, cx);
+        let drafts = Live::new(&[ReviewDraft::KIND], data::all::<ReviewDraft>, cx);
+        cx.observe(&marks, |this: &mut Self, marks, cx| {
+            this.marks = by_project(marks.read(cx).get());
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&drafts, |this: &mut Self, drafts, cx| {
+            this.stored_drafts = by_review(drafts.read(cx).get());
+        })
+        .detach();
         Self {
             tasks: BTreeMap::new(),
-            store,
-            marks: HashMap::new(),
+            store: ReviewedStore::new(settings::reviewed_dir()),
+            marks: by_project(marks.read(cx).get()),
+            stored_drafts: by_review(drafts.read(cx).get()),
             versions: RefCell::new(HashMap::new()),
             drafts: HashMap::new(),
+            _marks: marks,
+            _drafts: drafts,
         }
     }
 
@@ -85,36 +111,29 @@ impl Reviews {
     pub fn sync(&mut self, tasks: &Tasks, cx: &mut Context<Self>) {
         self.tasks =
             tasks.all().filter(|task| matches!(task.kind, TaskKind::Review(_))).map(|t| (t.id, t.clone())).collect();
-        for project in self.tasks.values().filter_map(|task| task.project.clone()).collect::<Vec<_>>() {
-            if !self.marks.contains_key(&project) {
-                let marks = self.store.load(&project);
-                self.marks.insert(project, marks);
-            }
-        }
         // What was written on open reviews before, and nothing of closed ones.
-        let closed: Vec<TaskId> =
-            self.drafts.keys().filter(|id| !self.tasks.get(id).is_some_and(Task::is_open)).copied().collect();
+        let closed: Vec<TaskId> = self
+            .drafts
+            .keys()
+            .chain(self.stored_drafts.keys())
+            .filter(|id| !self.tasks.get(id).is_some_and(Task::is_open))
+            .copied()
+            .collect();
         for id in closed {
             self.drafts.remove(&id);
-            self.keep_draft(id);
+            if self.stored_drafts.remove(&id).is_some() {
+                self.keep_draft(id, cx);
+            }
         }
         let open: Vec<TaskId> = self.tasks.values().filter(|task| task.is_open()).map(|task| task.id).collect();
         for id in open {
             if !self.drafts.contains_key(&id)
-                && let Some(draft) = self.store.draft(id.0).and_then(|value| serde_json::from_value(value).ok())
+                && let Some(draft) = self.stored_drafts.get(&id)
             {
-                self.drafts.insert(id, draft);
+                self.drafts.insert(id, draft.clone());
             }
         }
         cx.notify();
-    }
-
-    /// Forgets the files of `project` the operator marked reviewed.
-    pub fn clear_marks(&mut self, project: &Path, cx: &mut Context<Self>) -> std::io::Result<()> {
-        self.store.clear(project)?;
-        self.marks.insert(project.to_path_buf(), Marks::default());
-        cx.notify();
-        Ok(())
     }
 
     pub fn get(&self, id: TaskId) -> Option<&Task> {
@@ -166,7 +185,7 @@ impl Reviews {
     /// they reviewed that version, in any review of `project`.
     pub fn reviewed(&self, project: &Path, folder: &Path, path: &str) -> Option<&Mark> {
         let blob = self.version(folder, path)?;
-        self.marks.get(project)?.reviewed(path, &blob)
+        self.marks.get(&project_key(project))?.reviewed(path, &blob)
     }
 
     /// How many of review `id`'s files the operator reviewed as they are
@@ -185,10 +204,9 @@ impl Reviews {
         let Some(blob) = self.keep_version(folder, path) else { return };
         let by = ar_repo::git::Repo::discover(folder).ok().and_then(|repo| repo.author()).map(|author| author.name);
         let mark = Mark { path: path.to_owned(), blob, reviewed, by, at: now(), review: Some(id.to_string()) };
-        let marks = self.marks.entry(project.clone()).or_default();
-        if let Err(err) = self.store.record(&project, marks, mark) {
-            tracing::error!("Couldn't save the reviewed mark of {path}: {err}");
-        }
+        // Shown at once; the live query brings the same mark back once it's committed.
+        self.marks.entry(project_key(&project)).or_default().push(mark.clone());
+        data::apply(Actor::Operator, ReviewAction::Mark { project, mark }, cx);
         cx.notify();
     }
 
@@ -220,7 +238,9 @@ impl Reviews {
         {
             baselines.push(Baseline { label: format!("Since {}", previous.id), blob: blob.to_owned() });
         }
-        if let Some(mark) = task.project.as_ref().and_then(|p| self.marks.get(p)).and_then(|m| m.last_reviewed(path)) {
+        if let Some(mark) =
+            task.project.as_ref().and_then(|p| self.marks.get(&project_key(p))).and_then(|m| m.last_reviewed(path))
+        {
             baselines.push(Baseline { label: "Since reviewed".to_owned(), blob: mark.blob.clone() });
         }
         let mut seen = Vec::new();
@@ -258,7 +278,7 @@ impl Reviews {
             return;
         }
         self.drafts.entry(id).or_default().comments.push(comment);
-        self.keep_draft(id);
+        self.keep_draft(id, cx);
         cx.notify();
     }
 
@@ -273,17 +293,15 @@ impl Reviews {
         {
             draft.resolved.push(index);
         }
-        self.keep_draft(id);
+        self.keep_draft(id, cx);
         cx.notify();
     }
 
     /// Saves what was written on review `id`, or forgets it when there's nothing.
-    fn keep_draft(&self, id: TaskId) {
+    fn keep_draft(&self, id: TaskId, cx: &mut Context<Self>) {
         let draft = self.drafts.get(&id).filter(|draft| **draft != Draft::default());
-        let value = draft.and_then(|draft| serde_json::to_value(draft).ok());
-        if let Err(err) = self.store.save_draft(id.0, value.as_ref()) {
-            tracing::error!("Could not keep the comments on {id}: {err}");
-        }
+        let draft = draft.and_then(|draft| serde_json::to_value(draft).ok());
+        data::apply(Actor::Operator, ReviewAction::Draft { review: id, draft }, cx);
     }
 
     /// Answers review `id`: approved, or changes requested with the open
@@ -292,10 +310,31 @@ impl Reviews {
         let line_comments = if approve { Vec::new() } else { self.open_comments(id) };
         let verdict = if approve { Verdict::Approved } else { Verdict::ChangesRequested };
         let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        // Answering forgets the draft with it.
         self.drafts.remove(&id);
-        self.keep_draft(id);
+        self.stored_drafts.remove(&id);
         cx.emit(ReviewEvent { id, answer: ReviewAnswer { verdict, comment, line_comments } });
     }
+}
+
+/// Every project's marks, by its key, in the order they were made.
+fn by_project(marks: &[ReviewedMark]) -> HashMap<String, Marks> {
+    let mut projects: HashMap<String, Vec<&ReviewedMark>> = HashMap::new();
+    for mark in marks {
+        projects.entry(mark.project_key.clone()).or_default().push(mark);
+    }
+    projects
+        .into_iter()
+        .map(|(key, mut marks)| {
+            marks.sort_by_key(|mark| mark.n);
+            (key, marks.into_iter().map(|mark| mark.mark.clone()).collect())
+        })
+        .collect()
+}
+
+/// The drafts that read as drafts, by review.
+fn by_review(drafts: &[ReviewDraft]) -> HashMap<TaskId, Draft> {
+    drafts.iter().filter_map(|draft| Some((draft.review, serde_json::from_value(draft.draft.clone()).ok()?))).collect()
 }
 
 /// The id of the review a `request_review` call opened, from what it answered.

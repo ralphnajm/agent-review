@@ -341,6 +341,7 @@ name = "ar-tasks"
 version = "0.1.0"
 dependencies = [
  "ar-agents",
+ "ar-data",
  "ar-store",
  "jiff",
  "serde",

@@ -10,13 +10,14 @@ publish = false
 [dependencies]
 jiff.workspace = true
 ar-agents = { path = "../ar-agents" }
+ar-data = { path = "../ar-data" }
 ar-store = { path = "../ar-store" }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -12,7 +12,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::board::status_icon;
 use super::places;
@@ -463,7 +463,6 @@ impl WorkspaceView {
                             .primary()
                             .small()
                             .tooltip("Ctrl+Enter")
-                            .disabled(!self.tasks.is_writable())
                             .on_click(cx.listener(|this, _, window, cx| this.create_new_task(window, cx))),
                     ),
             )

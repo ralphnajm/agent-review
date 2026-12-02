@@ -19,7 +19,8 @@ use ar_tasks::history::{Change as Changed, Entry};
 use ar_tasks::model::{ReviewItem, ReviewRequest};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
-    Actor, Assignee, Edit, NewTask, Op, Priority, Review, Status, Task, TaskId, TaskKind, Tasks, ThreadRef,
+    Actor, Applied, Assignee, Edit, NewTask, Op, Priority, Review, Role, Status, Task, TaskId, TaskKind, Tasks,
+    ThreadRef,
 };
 
 /// Who the tool server serves, for which tools it lists.
@@ -166,6 +167,112 @@ impl Change {
             Self::Comment(text) => Op::Comment { id, text },
             Self::Complete(outcome) => Op::Complete { id, outcome },
         })
+    }
+}
+
+/// Where task calls are carried out: the tasks as they are, and their changes.
+pub trait TaskBase {
+    fn tasks(&self) -> &Tasks;
+    /// Applies `op` for `role`, all of it or nothing; what it changed, or why not.
+    fn apply(&mut self, role: &Role, op: Op) -> std::result::Result<Applied, String>;
+    /// Everything that happened to `id`, oldest first.
+    fn history(&self, id: TaskId) -> Vec<Entry>;
+}
+
+/// The tasks of a data layer, changed through task actions: what the app's
+/// own book does, without the app (the tool calls' tests use it).
+pub struct HubTasks {
+    hub: std::sync::Arc<ar_data::Hub>,
+    tasks: Tasks,
+}
+
+impl HubTasks {
+    pub fn new(hub: std::sync::Arc<ar_data::Hub>) -> std::result::Result<Self, ar_data::Error> {
+        let tasks = hub.read(ar_tasks::data::load)?;
+        Ok(Self { hub, tasks })
+    }
+}
+
+impl TaskBase for HubTasks {
+    fn tasks(&self) -> &Tasks {
+        &self.tasks
+    }
+
+    fn apply(&mut self, role: &Role, op: Op) -> std::result::Result<Applied, String> {
+        let action = ar_tasks::TaskAction::new(role.clone(), op);
+        self.hub.apply(&ar_tasks::data::actor(role), &action).map_err(|err| err.to_string())?;
+        let (applied, tasks) = action.take().ok_or("The change wasn't made")?;
+        self.tasks = tasks;
+        Ok(applied)
+    }
+
+    fn history(&self, id: TaskId) -> Vec<Entry> {
+        self.hub.read(|read| ar_tasks::data::history(read, id)).unwrap_or_default()
+    }
+}
+
+/// Carries out `call` by `role`, from the thread `caller`, on `base`: what
+/// the tool answers. Starting a task and asking for a review need the app's
+/// threads; they come back as they are, for the app to carry out.
+pub fn carry_out(
+    base: &mut impl TaskBase,
+    role: &Role,
+    caller: &ThreadRef,
+    call: Call,
+) -> std::result::Result<std::result::Result<String, String>, Box<Call>> {
+    if matches!(call, Call::Review(_) | Call::Start { .. }) {
+        return Err(Box::new(call));
+    }
+    Ok(answer(base, role, caller, call))
+}
+
+fn answer(
+    base: &mut impl TaskBase,
+    role: &Role,
+    caller: &ThreadRef,
+    call: Call,
+) -> std::result::Result<String, String> {
+    let own = base.tasks().executed_by(caller).map(|task| task.id);
+    let resolve = |id: Option<TaskId>| id.or(own).ok_or_else(|| "You have no task here; give the task's id".to_owned());
+    match call {
+        Call::Get(id) => {
+            let id = resolve(id)?;
+            let tasks = base.tasks();
+            let task = tasks.get(id).filter(|task| role.sees(task)).ok_or(format!("There's no task {id}"))?;
+            Ok(full(tasks, task, &base.history(id)))
+        }
+        Call::List { mut filter, mine } => {
+            if mine {
+                filter.created_by = Some(role.actor());
+            }
+            Ok(lines(&base.tasks().list(role, &filter)))
+        }
+        Call::Create(new) => {
+            let applied = base.apply(role, Op::Create(new))?;
+            let task = applied.created.and_then(|id| base.tasks().get(id)).ok_or("The task wasn't made")?;
+            Ok(format!("Made {}", line(task)))
+        }
+        Call::Delete { id, with_subtasks } => {
+            base.apply(role, Op::Delete { id, with_subtasks })?;
+            Ok(format!("Deleted {id}"))
+        }
+        Call::Restore { id, with_subtasks } => {
+            let applied = base.apply(role, Op::Restore { id, with_subtasks })?;
+            let restored = applied.changed().into_iter().filter(|task| base.tasks().get(*task).is_some());
+            Ok(format!("Restored {}", restored.map(|task| task.to_string()).collect::<Vec<_>>().join(", ")))
+        }
+        Call::Change { id, changes } => {
+            let id = resolve(id)?;
+            let project = base.tasks().get(id).and_then(|task| task.project.clone());
+            let project = project.unwrap_or_else(|| caller.project.clone());
+            for change in changes {
+                let op = change.op(id, &project, Some(caller)).map_err(|err| format!("{err:#}"))?;
+                base.apply(role, op)?;
+            }
+            let task = base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
+            Ok(line(task))
+        }
+        Call::Review(_) | Call::Start { .. } => Err("Only the app starts tasks and opens reviews".into()),
     }
 }
 
@@ -917,7 +1024,7 @@ mod tests {
     #[test]
     fn writes_tasks_as_text() {
         let mut tasks = Tasks::default();
-        let role = ar_tasks::Role::Operator;
+        let role = Role::Operator;
         let new = |title: &str| NewTask { title: title.into(), ready: true, ..NewTask::default() };
         let parent = tasks.apply(&role, Op::Create(new("Ship search")), 1).unwrap().created.unwrap();
         let child =

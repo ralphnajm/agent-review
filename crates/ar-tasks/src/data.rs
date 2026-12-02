@@ -1,0 +1,244 @@
+//! The tasks in the data layer (`hub.db`): each task an entity, each history
+//! entry an entity, and the number the next task gets. Every change runs as a
+//! [`TaskAction`]: it loads the tasks in its transaction, applies its [`Op`]
+//! with the same rules and permission checks as in memory, and writes the
+//! tasks it changed with their new history, all at once or not at all.
+
+use std::sync::{Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+
+use ar_data::{Action, Entity, Error, Reader, Refused as DataRefused, Tx};
+
+use crate::history::Entry;
+use crate::model::{Status, Task, TaskId};
+use crate::permissions::Role;
+use crate::query::{AssigneeFilter, Filter};
+use crate::tasks::{Applied, Op, Refused, Tasks};
+
+impl Entity for Task {
+    const KIND: &'static str = "task";
+    fn id(&self) -> String {
+        self.id.to_string()
+    }
+}
+
+/// One entry of a task's history, numbered in its task's order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub task: TaskId,
+    pub n: u64,
+    #[serde(flatten)]
+    pub entry: Entry,
+}
+
+impl Entity for HistoryEntry {
+    const KIND: &'static str = "task_entry";
+    fn id(&self) -> String {
+        // Zero-padded, so the ids sort in the task's order.
+        format!("{}.{:08}", self.task, self.n)
+    }
+}
+
+/// The number the next task gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counter {
+    pub next: u64,
+}
+
+impl Entity for Counter {
+    const KIND: &'static str = "task_counter";
+    fn id(&self) -> String {
+        "next".into()
+    }
+}
+
+/// The kinds a view of the tasks follows.
+pub const KINDS: &[&str] = &[Task::KIND, Counter::KIND];
+
+/// Every task (the deleted ones too, for restoring) and the next number.
+pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
+    let next = read.get::<Counter>("next")?.map_or(1, |counter| counter.next);
+    Ok(Tasks::new(read.all::<Task>()?, next))
+}
+
+/// Everything that happened to `id`, oldest first.
+pub fn history(read: &Reader<'_>, id: TaskId) -> Result<Vec<Entry>, Error> {
+    let task = id.to_string();
+    let entries = read.filter::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&task])?;
+    Ok(entries.into_iter().map(|entry| entry.entry).collect())
+}
+
+/// The tasks the board shows at `now`: open ones, and those closed in the
+/// last two weeks (see [`crate::query::BOARD_KEEPS_CLOSED`]), not deleted.
+pub fn board(read: &Reader<'_>, now: i64) -> Result<Vec<Task>, Error> {
+    let since = now - crate::query::BOARD_KEEPS_CLOSED;
+    read.filter::<Task>(
+        "json_extract(body, '$.deleted') IS NOT 1
+         AND (json_extract(body, '$.status') NOT IN ('done', 'cancelled') OR json_extract(body, '$.updated') >= ?2)",
+        &[&since],
+    )
+}
+
+/// The tasks `role` sees that match `filter`, as [`Tasks::list`] sorts them:
+/// what the indexes answer (project, status, parent, kind of assignee) is
+/// asked of the database, the rest checked here.
+pub fn select(read: &Reader<'_>, role: &Role, filter: &Filter) -> Result<Vec<Task>, Error> {
+    let mut conditions = vec!["json_extract(body, '$.deleted') IS NOT 1".to_owned()];
+    // Every value is text; `?1` is the kind.
+    let mut values: Vec<String> = Vec::new();
+    let place = |value: String, values: &mut Vec<String>| {
+        values.push(value);
+        format!("?{}", values.len() + 1)
+    };
+    match &filter.project {
+        Some(Some(project)) => {
+            let at = place(project.to_string_lossy().into_owned(), &mut values);
+            conditions.push(format!("json_extract(body, '$.project') = {at}"));
+        }
+        Some(None) => conditions.push("json_extract(body, '$.project') IS NULL".into()),
+        None => {}
+    }
+    if !filter.statuses.is_empty() {
+        let names: Vec<String> =
+            filter.statuses.iter().map(|status| place(status_name(*status), &mut values)).collect();
+        conditions.push(format!("json_extract(body, '$.status') IN ({})", names.join(", ")));
+    }
+    if let Some(parent) = filter.parent {
+        let at = place(parent.to_string(), &mut values);
+        conditions.push(format!("json_extract(body, '$.parent') = {at}"));
+    }
+    if let Some(assignee) = &filter.assignee {
+        let kind = match assignee {
+            AssigneeFilter::Unassigned => "unassigned",
+            AssigneeFilter::Operator => "operator",
+            AssigneeFilter::Bot(_) => "bot",
+            AssigneeFilter::Agent(_) => "agent",
+        };
+        let at = place(kind.to_owned(), &mut values);
+        conditions.push(format!("json_extract(body, '$.assignee.type') = {at}"));
+    }
+    let values: Vec<&dyn ar_data::ToSql> = values.iter().map(|value| value as &dyn ar_data::ToSql).collect();
+    let found = read.filter::<Task>(&conditions.join(" AND "), &values)?;
+    let mut tasks: Vec<&Task> = found.iter().filter(|task| role.sees(task) && filter.matches(task)).collect();
+    crate::query::sort(&mut tasks);
+    Ok(tasks.into_iter().cloned().collect())
+}
+
+/// A status as the tasks are written: `in_progress`.
+fn status_name(status: Status) -> String {
+    serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// Whether the data layer's `actor` is who `role` says acts: the same
+/// operator, app, bot, or agent's thread.
+pub fn acts_as(actor: &ar_data::Actor, role: &Role) -> bool {
+    match (actor, role) {
+        (ar_data::Actor::Operator, Role::Operator) | (ar_data::Actor::App, Role::App) => true,
+        (ar_data::Actor::Bot { id }, Role::Bot { id: bot, .. }) => id == bot,
+        (ar_data::Actor::Agent { thread }, Role::Agent { thread: own }) => *thread == own.id,
+        _ => false,
+    }
+}
+
+/// The data layer's actor for `role`.
+pub fn actor(role: &Role) -> ar_data::Actor {
+    match role {
+        Role::Operator => ar_data::Actor::Operator,
+        Role::App => ar_data::Actor::App,
+        Role::Bot { id, .. } => ar_data::Actor::Bot { id: id.clone() },
+        Role::Agent { thread } => ar_data::Actor::Agent { thread: thread.id.clone() },
+    }
+}
+
+/// A change to the tasks, for `role`, which the action's actor must be.
+#[derive(Debug)]
+pub struct TaskAction {
+    pub role: Role,
+    pub op: Op,
+    /// What it did and the tasks after it, once it applied.
+    done: Mutex<Option<(Applied, Tasks)>>,
+}
+
+impl TaskAction {
+    pub fn new(role: Role, op: Op) -> Self {
+        Self { role, op, done: Mutex::new(None) }
+    }
+
+    /// What it did and the tasks after it, once applied (and committed).
+    pub fn take(&self) -> Option<(Applied, Tasks)> {
+        self.done.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl Action for TaskAction {
+    fn name(&self) -> &'static str {
+        match &self.op {
+            Op::Create(_) => "task.create",
+            Op::Delete { .. } => "task.delete",
+            Op::Restore { .. } => "task.restore",
+            Op::Edit { .. } => "task.edit",
+            Op::SetStatus { .. } => "task.set_status",
+            Op::Assign { .. } => "task.assign",
+            Op::SetParent { .. } => "task.set_parent",
+            Op::Block { .. } => "task.block",
+            Op::Unblock { .. } => "task.unblock",
+            Op::Attach { .. } => "task.attach",
+            Op::Detach { .. } => "task.detach",
+            Op::Start { .. } => "task.start",
+            Op::Comment { .. } => "task.comment",
+            Op::Complete { .. } => "task.complete",
+            Op::Answer { .. } => "task.answer",
+        }
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
+        let done = run(tx, &self.role, self.op.clone())?;
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
+        Ok(())
+    }
+}
+
+/// Applies `op` for `role` in `tx`: the tasks as the transaction sees them,
+/// changed by the rules, and what changed written back.
+pub(crate) fn run(tx: &mut Tx<'_>, role: &Role, op: Op) -> Result<(Applied, Tasks), DataRefused> {
+    if !acts_as(tx.actor(), role) {
+        return Err(DataRefused::NotAllowed(format!("{:?} can't act on the tasks as {role:?}", tx.actor())));
+    }
+    let mut tasks = load(&tx.read()).map_err(invalid)?;
+    let before = tasks.clone();
+    let applied = tasks.apply(role, op, tx.now()).map_err(refused)?;
+    for task in tasks.records() {
+        if before.get_including_deleted(task.id) != Some(task) {
+            tx.put(task);
+        }
+    }
+    for id in applied.changed() {
+        let task = id.to_string();
+        let kept =
+            tx.read().count_where::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&task]).map_err(invalid)?;
+        let first = u64::try_from(kept).unwrap_or(u64::MAX - 1) + 1;
+        for (n, (_, entry)) in (first..).zip(applied.entries.iter().filter(|(of, _)| *of == id)) {
+            tx.put(&HistoryEntry { task: id, n, entry: entry.clone() });
+        }
+    }
+    if tasks.next_number() != before.next_number() {
+        tx.put(&Counter { next: tasks.next_number() });
+    }
+    Ok((applied, tasks))
+}
+
+/// The tasks' refusal, as the data layer's.
+pub fn refused(refused: Refused) -> DataRefused {
+    match refused {
+        Refused::NotFound(_) => DataRefused::NotFound(refused.to_string()),
+        Refused::NotAllowed(why) => DataRefused::NotAllowed(why),
+        Refused::Invalid(why) => DataRefused::Invalid(why),
+    }
+}
+
+// By value, to pass to `map_err`.
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn invalid(err: Error) -> DataRefused {
+    DataRefused::Invalid(err.to_string())
+}

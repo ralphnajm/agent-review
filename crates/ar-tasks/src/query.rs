@@ -121,6 +121,6 @@ impl Tasks {
     }
 }
 
-fn sort(tasks: &mut [&Task]) {
+pub(crate) fn sort(tasks: &mut [&Task]) {
     tasks.sort_by(|a, b| a.priority.cmp(&b.priority).then(b.updated.cmp(&a.updated)).then(b.id.cmp(&a.id)));
 }

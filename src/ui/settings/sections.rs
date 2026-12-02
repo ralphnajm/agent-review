@@ -24,9 +24,8 @@ use ar_agents::AgentKind;
 use ar_profiles::{Avatar, GithubStatus, Profile};
 use ar_store::automations::{describe_trigger, store_of};
 use ar_store::bots::BotStore;
-use ar_store::reviewed::ReviewedStore;
 use ar_store::settings::schema::Tab;
-use ar_store::settings::{ProjectDefaults, bots_dir, bots_trash_dir, reviewed_dir};
+use ar_store::settings::{ProjectDefaults, bots_dir, bots_trash_dir};
 use ar_store::threads::relative_time;
 
 /// The widest the rows read, as the declared settings.
@@ -319,11 +318,12 @@ impl SettingsPage {
     }
 
     fn render_reviewed(cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let store = ReviewedStore::new(reviewed_dir());
-        let projects = super::store().read(|settings| settings.projects.clone());
+        let hub = crate::data::hub(cx);
+        let projects = store().read(|settings| settings.projects.clone());
         let mut rows = vec![group("Reviewed files", cx)];
         for project in projects {
-            let (count, name) = (store.count(&project), path_name(&project));
+            let count = hub.read(|read| ar_tasks::reviews::marks(read, &project)).map_or(0, |marks| marks.files());
+            let name = path_name(&project);
             let description = match count {
                 0 => "No files marked reviewed".to_owned(),
                 1 => "1 file marked reviewed".to_owned(),

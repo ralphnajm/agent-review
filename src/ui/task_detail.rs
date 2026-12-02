@@ -17,7 +17,7 @@ use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 
 use super::board::{Editing, Rail, status_icon};
@@ -44,9 +44,6 @@ impl WorkspaceView {
     pub(super) fn confirm_task_delete(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let tasks = self.tasks.tasks();
         let Some(task) = tasks.get(id) else { return };
-        if !self.tasks.is_writable() {
-            return;
-        }
         let title = SharedString::from(task.title.clone());
         let has_subtasks = tasks.children(id).next().is_some();
         let include_subtasks = Rc::new(Cell::new(false));
@@ -438,7 +435,6 @@ impl WorkspaceView {
                         .ghost()
                         .small()
                         .tooltip("Delete")
-                        .disabled(!self.tasks.is_writable())
                         .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, window, cx))),
                 )
                 .child(pane_toggle(Pane::TaskProperties, Side::Right, "task properties"))
@@ -600,7 +596,6 @@ impl WorkspaceView {
                                     .label("Add subtask")
                                     .ghost()
                                     .small()
-                                    .disabled(!self.tasks.is_writable())
                                     .on_click(cx.listener(|this, _, window, cx| this.open_subtask(window, cx))),
                             ),
                         )
@@ -765,7 +760,6 @@ impl WorkspaceView {
         let entries: Vec<AnyElement> =
             history.iter().enumerate().map(|(index, entry)| self.render_entry(index, entry, cx)).collect();
         let comment = self.board.comment.clone();
-        let writable = self.tasks.is_writable();
         v_flex()
             .gap_3()
             .text(Text::Sm, cx)
@@ -792,7 +786,6 @@ impl WorkspaceView {
                                     .primary()
                                     .small()
                                     .tooltip("Comment")
-                                    .disabled(!writable)
                                     .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
                             ),
                     )
