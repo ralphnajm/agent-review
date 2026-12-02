@@ -1,0 +1,15 @@
+# Deny, on a permission card, refuses the tool; the thread shows it denied.
+click 835 444
+type run it with permission
+key Return
+# The agent asks to run a Bash command: a card with Allow, Always allow and Deny.
+file data/agent-hub/threads/**/*.jsonl "asking":
+wait 500
+shot card
+click 681 218
+file data/agent-hub/threads/**/*.jsonl "status":"denied"
+nofile data/agent-hub/policies/*.json
+shot answered
+# The agent hears the refusal and doesn't carry on with the command.
+file data/agent-hub/threads/**/*.jsonl I won't run it.
+sh ! grep -q '"DONE"' "$XDG"/data/agent-hub/threads/*/*.jsonl

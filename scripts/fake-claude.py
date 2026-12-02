@@ -18,7 +18,9 @@ each user message plays a recorded turn picked by a word in it:
     anything else      the reply "OK: <the message>"
 
 A permission or a question waits for the app's answer before the turn goes
-on. An interrupt (Stop) ends the turn at once.
+on; a denied one ends with the tool's error and "Understood, I won't run it."
+An interrupt (Stop) ends the turn at once. Keep these words out of messages
+meant only as plain replies.
 """
 
 import json
@@ -138,11 +140,24 @@ class Session:
             line = self.own(line, recorded)
             self.emit(line)
             if line.get("type") == "control_request":
-                if self.wait_for(line["request_id"]) is None:
+                answer = self.wait_for(line["request_id"])
+                if answer is None:
                     return self.end()
+                behavior = answer.get("response", {}).get("response", {}).get("behavior")
+                if behavior == "deny":
+                    return self.denied(line)
             elif self.interrupted(0.02):
                 return self.end()
         return None
+
+    def denied(self, request):
+        """The rest of a turn whose tool the app denied: the tool's error, then a short reply."""
+        tool_id = request.get("request", {}).get("tool_use_id") or "toolu_denied"
+        self.emit({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
+             "content": "The user doesn't want to proceed with this tool use."}]},
+            "parent_tool_use_id": None, "session_id": self.id})
+        return self.reply(["Understood,", "I", "won't", "run", "it."], 0.01)
 
     def reply(self, words, pause):
         """A reply of `words`, from reply.jsonl's shape."""
