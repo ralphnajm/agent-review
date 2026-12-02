@@ -551,6 +551,7 @@ mod tests {
         (result["content"][0]["text"].as_str().unwrap().to_owned(), result["isError"].as_bool().unwrap_or(false))
     }
 
+    #[cfg(unix)]
     /// Calls `tool` with `arguments` on `server`, as the agent's CLI would; the text and whether it's an error.
     fn call_on<H: Host>(server: &Server<H>, tool: &str, arguments: &Value) -> (String, bool) {
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
