@@ -194,6 +194,7 @@ fn control(which: Control, glyph: IconName, tip: &'static str, cx: &App) -> impl
 pub fn brand(cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
+        .id("title-brand")
         .flex_none()
         .gap_2()
         .text(Text::Sm, cx)
@@ -201,6 +202,7 @@ pub fn brand(cx: &App) -> impl IntoElement {
         .text_color(theme.foreground)
         .child(app_mark().size(IconSize::Md.px()).text_color(theme.foreground))
         .child(config::APP_NAME)
+        .tooltip(|window, cx| Tooltip::new(format!("{} {}", config::APP_NAME, config::BUILD)).build(window, cx))
 }
 
 /// The bar's left part above the sidebar, as wide as it.

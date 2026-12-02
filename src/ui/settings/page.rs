@@ -347,7 +347,7 @@ impl SettingsPage {
     /// What the app works out for the setting `id`, such as a version.
     pub(super) fn info(&self, id: &str, cx: &App) -> Option<String> {
         if id == "about.version" {
-            return Some(config::VERSION.to_owned());
+            return Some(config::BUILD.to_owned());
         }
         let (kind, what) = id.strip_prefix("agents.")?.split_once('.')?;
         let kind = AgentKind::ALL.into_iter().find(|agent| serde_json::to_value(agent).is_ok_and(|v| v == kind))?;

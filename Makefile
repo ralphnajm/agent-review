@@ -9,6 +9,8 @@
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
 #   sudo make install                  install system-wide into /usr/local
 #   make rpm / make deb                build a Fedora / Ubuntu package
+#   make appimage                      build a Linux x86-64 AppImage using the claude-review toolbox
+#   make install-appimage / uninstall-appimage   install or remove the AppImage for the current user
 
 APP_ID   := io.github.ralphnajm.AgentHub
 BIN      := agent-hub
@@ -25,6 +27,8 @@ DATADIR  := $(DESTDIR)$(PREFIX)/share
 
 # Checks and tests never reach the desktop's display, even when a toolbox passes it in.
 NO_DISPLAY := env -u DISPLAY -u WAYLAND_DISPLAY
+APPIMAGE := target/AgentHub-$(shell scripts/version.sh)-x86_64.AppImage
+APPIMAGE_TOOLBOX ?= claude-review
 
 # make run, dev and hot show the app on the desktop: they're for the user, never a coding
 # agent (whose shells set CLAUDECODE or ORCA_AGENT_SESSION_ID). Agents use make screenshot.
@@ -34,7 +38,7 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version install-cargo-about licenses check-licenses check check-cross install uninstall rpm deb clean
+.PHONY: all build release run dev hot screenshot test fmt fmt-check lint validate check-version install-cargo-about licenses check-licenses check check-cross install uninstall rpm deb appimage install-appimage uninstall-appimage clean
 
 all: release
 
@@ -150,6 +154,15 @@ rpm: release
 # Requires `cargo install cargo-deb`.
 deb: release
 	$(CARGO) deb --no-build
+
+appimage:
+	$(NO_DISPLAY) scripts/build-appimage.sh "$(APPIMAGE_TOOLBOX)" "$(CARGO)" "$(APPIMAGE)"
+
+install-appimage:
+	scripts/install-appimage.sh install "$(APPIMAGE)"
+
+uninstall-appimage:
+	scripts/install-appimage.sh uninstall
 
 clean:
 	$(CARGO) clean

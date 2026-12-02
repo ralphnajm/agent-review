@@ -9,4 +9,5 @@ Terminal=false
 Categories=Development;
 Keywords=agent;ai;claude;chat;code;review;git;
 StartupNotify=true
+StartupWMClass=io.github.ralphnajm.AgentHub
 DBusActivatable=false

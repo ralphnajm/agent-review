@@ -84,6 +84,25 @@ published builds. The [install script](scripts/install.sh) uses the latest stabl
 and installs its x86-64 `.deb` with APT or `.rpm` with DNF. Build from source to use
 the GPUI rewrite from this branch.
 
+### AppImage on x86-64 Linux
+
+From the host, run `make appimage`. It builds the release in the `claude-review`
+toolbox and writes `target/AgentHub-<version>-x86_64.AppImage`. The build bundles
+the app libraries missing from the host and uses the host's glibc and graphics
+stack. It caches the pinned AppImage packager and runtime under `target/`.
+
+Run `make install-appimage` to install or replace `~/Applications/AgentHub.AppImage`
+and add **Agent Hub** to the app launcher. On replacement the running instance
+keeps its build until it exits, and the previous image is saved as
+`~/Applications/AgentHub.previous.AppImage` for rollback. Launch that file
+directly to use the previous build. `make uninstall-appimage` removes both
+images and their launcher and icons. Installation and removal need no sudo.
+
+If you still have the old system-wide RPM, remove it with
+`sudo dnf remove agent-review`. The AppImage uses the host's `PATH` for
+`gh`, `claude`, and `codex`. The version and Git commit are shown in
+**Settings > About** and when you hover over **Agent Hub** in the title bar.
+
 ### From source
 
 With the [build dependencies](#building) installed:
@@ -139,6 +158,8 @@ toolbox run -c claude-review make check
 | `make validate`, `make check-version` | Validate desktop and AppStream files or verify the changelog and AppStream version entries |
 | `make install`, `make uninstall` | Install or remove the app under `PREFIX` (default `/usr/local`) |
 | `make deb`, `make rpm` | Build Linux packages |
+| `make appimage` | Build the x86-64 AppImage using the toolbox |
+| `make install-appimage`, `make uninstall-appimage` | Install or remove the AppImage for the current user |
 | `make clean` | Remove Cargo build output |
 
 `make run`, `make dev` and `make hot` open the app on the desktop and refuse
@@ -148,6 +169,13 @@ target on the host. Pass `TOOLBOX=claude-review` to run the binary in the toolbo
 ```sh
 toolbox run -c claude-review make build
 make screenshot TOOLBOX=claude-review NAME=thread ARGS=path/to/project
+```
+
+To capture the AppImage on the host's private display, use
+the screenshot target with the built image.
+
+```sh
+make screenshot NAME=appimage BIN="target/AgentHub-$(scripts/version.sh)-x86_64.AppImage"
 ```
 
 The script uses headless Mutter with Xwayland, a private D-Bus session, `xprop` and

@@ -69,8 +69,9 @@ socket="$(basename "$run")-wayland"
 bus=""
 compositor=""
 app=""
+window_pid=""
 cleanup() {
-    [ -n "$app" ] && kill $app 2> /dev/null || true
+    [ -n "${window_pid:-$app}" ] && kill "${window_pid:-$app}" 2> /dev/null || true
     [ -n "$compositor" ] && kill "$compositor" 2> /dev/null || true
     [ -n "$bus" ] && kill "$bus" 2> /dev/null || true
     [ -n "${KEEP:-}" ] || rm -rf "$run"
@@ -103,8 +104,8 @@ while IFS= read -r variable; do forwarded+=("$variable=${!variable}"); done \
 launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSION_BUS_ADDRESS="$bus_address"
     XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" XDG_CACHE_HOME="$xdg/cache" "${forwarded[@]}" "$bin" "$@")
 [ -n "${TOOLBOX:-}" ] && launch=(toolbox run -c "$TOOLBOX" "${launch[@]}")
-before=$(pgrep -x agent-hub | sort || true)
 "${launch[@]}" > "$out/$name.log" 2>&1 &
+app=$!
 
 window=""
 for _ in $(seq 100); do
@@ -112,9 +113,10 @@ for _ in $(seq 100); do
     [ -n "$window" ] && break
     sleep 0.2
 done
-# Only the app this script started is stopped, never another one.
-app=$(comm -13 <(echo "$before") <(pgrep -x agent-hub | sort) || true)
 [ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
+# AppImage and toolbox launchers may wrap the process. Use the PID of the
+# window on this run's private display to stop only this app.
+window_pid=$(x xprop -id "$window" _NET_WM_PID | sed -n 's/^_NET_WM_PID(CARDINAL) = \([1-9][0-9]*\)$/\1/p')
 sleep "${WAIT:-8}"
 # A window that stopped answering mustn't hang the run.
 if [ -n "${FRAMES:-}" ]; then
