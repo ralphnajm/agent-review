@@ -341,6 +341,35 @@ pub(super) fn render_item(
     }
 }
 
+/// Where a turn cut short (the app quit, or the agent ended, mid-turn) ended,
+/// with Continue to let the agent go on.
+pub(super) fn render_carry_on(view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement {
+    let view = view.clone();
+    h_flex()
+        .w_full()
+        .max_w(px(COLUMN))
+        .mx_auto()
+        .px_4()
+        .py_1p5()
+        .gap_1p5()
+        .min_h(px(28.))
+        .text(Text::Sm, cx)
+        .text_color(cx.theme().muted_foreground)
+        .child(icon(IconName::CircleAlert, IconSize::Sm).text_color(cx.theme().warning))
+        .child("Interrupted")
+        .child(
+            Button::new("carry-on")
+                .icon(icon(IconName::Play, IconSize::Sm))
+                .label("Continue")
+                .ghost()
+                .small()
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.runner.update(cx, ThreadRunner::carry_on));
+                }),
+        )
+        .into_any_element()
+}
+
 /// What the agent is doing, where its reply's text will appear.
 pub(super) fn render_activity(activity: Option<Activity>, cx: &App) -> gpui::AnyElement {
     let Some(activity) = activity else { return div().into_any_element() };

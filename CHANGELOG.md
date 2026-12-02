@@ -148,6 +148,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- A thread cut short by Agent Hub quitting or crashing mid-turn stays marked Interrupted when you open it (it showed as idle), and shows Continue, which lets the agent go on where it stopped.
 - A reply is saved as the agent writes it, every second, so a crash or a forced quit mid-reply loses at most the last moment of it instead of the whole reply.
 - Logging out, shutting down or ending Agent Hub with `kill` (SIGTERM, SIGHUP, SIGINT) now quits it like closing it: its agents are asked to finish and then stopped, and unsaved settings are written. Before, an agent could go on working for a while with nobody watching.
 - When Agent Hub crashes, the panic and its backtrace are written to its log (and to `panic.log` beside it in `~/.local/state/agent-hub/logs`), so a crash no longer leaves nothing behind.

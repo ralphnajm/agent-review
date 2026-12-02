@@ -134,6 +134,9 @@ pub struct ThreadRunner {
     /// Saves what the agent is writing once [`STREAM_SAVE`] has passed since it started
     /// changing; any other save takes its place.
     stream_save: Option<Task<()>>,
+    /// Whether its last turn was cut short by the agent or the app ending, such as
+    /// the app quitting mid-turn, until something is sent again.
+    interrupted: bool,
 }
 
 /// The usage limit that refused a turn, as the agent said: when it resets, if it did.
@@ -244,6 +247,7 @@ impl ThreadRunner {
             pause,
             resume_timer: None,
             stream_save: None,
+            interrupted: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Interrupted),
         };
         if this.is_done() {
             this.check_worktree(cx);
@@ -386,6 +390,7 @@ impl ThreadRunner {
         match self.transcript.items.last() {
             Some(Item::Error { .. }) => ThreadState::Failed,
             Some(Item::Tool(tool)) if tool.status == ToolStatus::Interrupted => ThreadState::Interrupted,
+            _ if self.interrupted => ThreadState::Interrupted,
             _ if self.awaiting_review => ThreadState::NeedsReview,
             _ => ThreadState::Idle,
         }
@@ -846,6 +851,7 @@ impl ThreadRunner {
         self.session = None;
         self.events_task = None;
         self.stopping = false;
+        self.interrupted = false;
         self.delivery.ended();
         let rewind = self.transcript.rewind(index)?;
         self.resume_at = match rewind {
@@ -865,6 +871,39 @@ impl ThreadRunner {
 
     /// Sends the user's last message again, after its turn failed or was
     /// stopped; what waits goes after it.
+    /// Whether the thread's last turn was cut short, by the app quitting or
+    /// its agent ending, and can go on with [`Self::carry_on`].
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupted && !self.transcript.busy && !self.is_done()
+    }
+
+    /// Asks the agent to go on with the turn that was cut short, resuming its
+    /// session, before what waits.
+    pub fn carry_on(&mut self, cx: &mut Context<Self>) {
+        if !self.is_interrupted() {
+            return;
+        }
+        self.interrupted = false;
+        let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
+        for queued in &waiting {
+            self.delivery.take(&queued.id);
+        }
+        let mut steps = self.delivery.release();
+        let message = Queued {
+            id: message_id(),
+            text: CARRY_ON_MESSAGE.to_owned(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::App,
+        };
+        steps.extend(self.delivery.deliver(message));
+        for queued in waiting {
+            steps.extend(self.delivery.deliver(queued));
+        }
+        self.run(steps, cx);
+        self.changed(self.transcript.items.len(), cx);
+    }
+
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(last) = self.last_message() {
             self.send_user(last.text, last.attachments, last.images, cx);
@@ -922,6 +961,7 @@ impl ThreadRunner {
     fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         self.finished_at = None;
+        self.interrupted = false;
         if message.origin == Origin::User {
             self.last_sent = Some(message.clone());
         }
@@ -1084,6 +1124,8 @@ impl ThreadRunner {
         );
         // What the agent writes is saved as it comes, a moment at a time.
         let streamed = writes(&event);
+        // A turn the user stopped ends with its own notice and Retry; others cut short can go on.
+        let stopped = self.stopping;
         let changed = match event {
             Event::TurnFinished { .. } if std::mem::take(&mut self.stopping) => Some(self.transcript.stopped()),
             event => self.transcript.apply(event),
@@ -1101,6 +1143,9 @@ impl ThreadRunner {
         }
         if exited {
             self.session = None;
+        }
+        if matches!(thread_event, Some(ThreadEvent::Interrupted)) && !stopped {
+            self.interrupted = true;
         }
         self.add_hint();
         // A bot's session gives way to a fresh one when it's full or old, after saving its memory.
@@ -1348,6 +1393,8 @@ impl ThreadRunner {
     }
 }
 
+/// What a thread cut short tells its agent when the user carries on.
+const CARRY_ON_MESSAGE: &str = "Your last turn was cut short before it finished. Carry on where you left off.";
 /// What a thread paused by a usage limit tells its agent when the limit resets.
 const LIMIT_RESET_MESSAGE: &str = "Your usage limit has reset. Carry on where you left off.";
 /// How often a pause without a time checks the agent's usage, in seconds.

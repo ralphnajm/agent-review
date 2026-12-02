@@ -20,7 +20,7 @@ mod tool;
 mod tool_diff;
 
 pub use items::activity_orb;
-use items::{render_activity, render_item};
+use items::{render_activity, render_carry_on, render_item};
 pub(super) use picker::effort_label;
 
 use std::path::{Path, PathBuf};
@@ -183,6 +183,11 @@ impl ChatView {
         #[cfg(debug_assertions)]
         if std::env::var_os("AR_TEST_HELD").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_hold);
+        }
+        // And for going on with a thread cut short, as its Continue does.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("AR_TEST_CARRY_ON").is_some() && !empty {
+            runner.update(cx, ThreadRunner::carry_on);
         }
         // And for a thread its agent's usage limit paused.
         #[cfg(debug_assertions)]
@@ -599,6 +604,7 @@ impl Render for ChatView {
                     let transcript = &view.read(cx).runner.read(cx).transcript;
                     match transcript.items.get(index).cloned() {
                         Some(item) => render_item(&item, index, &cwd, cx, &view),
+                        None if view.read(cx).runner.read(cx).is_interrupted() => render_carry_on(&view, cx),
                         None => render_activity(transcript.activity(), cx),
                     }
                 })

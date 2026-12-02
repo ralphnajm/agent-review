@@ -28,6 +28,7 @@
 #   AR_TEST_HELD=1         ... with two messages held, as after a stopped turn
 #   AR_TEST_PROMPT=1       ... with a question and a plan the agent asks about
 #   AR_TEST_PAUSED=1       ... paused by its agent's usage limit
+#   AR_TEST_CARRY_ON=1     ... cut short and going on, as with its Continue
 #   AR_TEST_REVIEW="title|summary|path:line,path"   the open thread's agent asks for a review
 #                          of those files, and it opens (debug builds); with AR_TEST_FOLLOW_UP=1
 #                          it follows up on one answered with changes requested, with
