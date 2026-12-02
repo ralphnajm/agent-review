@@ -17,6 +17,7 @@ anyhow.workspace = true
 ar-agents = { path = "crates/ar-agents" }
 ar-claude = { path = "crates/ar-claude" }
 ar-codex = { path = "crates/ar-codex" }
+ar-data = { path = "crates/ar-data" }
 ar-orbs = { path = "crates/ar-orbs" }
 ar-profiles = { path = "crates/ar-profiles" }
 ar-repo = { path = "crates/ar-repo" }

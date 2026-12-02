@@ -1,0 +1,101 @@
+//! The data layer in the app: the one [`Hub`] everything reads and writes
+//! through, and [`Live`] queries that views observe.
+
+use std::sync::Arc;
+
+use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+
+use ar_data::{Action, Actor, Error, Hub, Reader};
+use ar_store::settings;
+
+struct GlobalHub(Arc<Hub>);
+
+impl Global for GlobalHub {}
+
+/// The app's data layer, opened at the first use: `hub.db` in the app's data
+/// folder, or (if that can't be opened) a database in memory, so the app still
+/// works this session.
+pub fn hub(cx: &mut App) -> Arc<Hub> {
+    if let Some(hub) = cx.try_global::<GlobalHub>() {
+        return hub.0.clone();
+    }
+    let path = settings::hub_file();
+    let hub = Hub::open(&path).unwrap_or_else(|err| {
+        tracing::error!("Could not open the data at {}: {err}; keeping it in memory this session", path.display());
+        Hub::in_memory().expect("a database in memory opens")
+    });
+    let hub = Arc::new(hub);
+    cx.set_global(GlobalHub(hub.clone()));
+    hub
+}
+
+/// Applies `action` for `actor` off the UI thread; views hear the changes
+/// through their [`Live`] queries.
+pub fn apply<A: Action + Send + 'static>(actor: Actor, action: A, cx: &mut App) {
+    let hub = hub(cx);
+    cx.background_spawn(async move {
+        if let Err(err) = hub.apply(&actor, &action) {
+            tracing::error!("Could not apply {}: {err}", action.name());
+        }
+    })
+    .detach();
+}
+
+type Query<T> = Arc<dyn Fn(&Reader<'_>) -> Result<T, Error> + Send + Sync>;
+
+/// A query's result, read again whenever a commit changes one of its kinds;
+/// observe it to follow them.
+pub struct Live<T> {
+    value: T,
+    _watch: Task<()>,
+}
+
+impl<T: Default + Send + 'static> Live<T> {
+    /// `query`'s result now, and again after every commit touching `kinds`.
+    pub fn new(
+        kinds: &'static [&'static str],
+        query: impl Fn(&Reader<'_>) -> Result<T, Error> + Send + Sync + 'static,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let hub = hub(cx);
+        let query: Query<T> = Arc::new(query);
+        let value = hub.read(|read| query(read)).unwrap_or_else(|err| {
+            tracing::error!("Could not read {kinds:?}: {err}");
+            T::default()
+        });
+        cx.new(|cx: &mut Context<Self>| {
+            let changes = hub.subscribe();
+            let watch = cx.spawn(async move |this, cx| {
+                while let Ok(changed) = changes.recv().await {
+                    // Whatever else came meanwhile is covered by this read.
+                    let mut touched = kinds.iter().any(|kind| changed.touches(kind));
+                    while let Ok(more) = changes.try_recv() {
+                        touched |= kinds.iter().any(|kind| more.touches(kind));
+                    }
+                    if !touched {
+                        continue;
+                    }
+                    let (hub, query) = (hub.clone(), query.clone());
+                    let read = cx.background_spawn(async move { hub.read(|read| query(read)) }).await;
+                    let updated = this.update(cx, |this, cx| match read {
+                        Ok(value) => {
+                            this.value = value;
+                            cx.notify();
+                        }
+                        Err(err) => tracing::error!("Could not read {kinds:?}: {err}"),
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            });
+            Self { value, _watch: watch }
+        })
+    }
+}
+
+impl<T> Live<T> {
+    pub fn get(&self) -> &T {
+        &self.value
+    }
+}

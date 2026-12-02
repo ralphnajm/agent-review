@@ -117,6 +117,7 @@ dependencies = [
  "ar-agents",
  "ar-claude",
  "ar-codex",
+ "ar-data",
  "ar-orbs",
  "ar-profiles",
  "ar-repo",
@@ -261,6 +262,7 @@ dependencies = [
 name = "ar-data"
 version = "0.1.0"
 dependencies = [
+ "ar-agents",
  "async-channel",
  "rusqlite",
  "serde",
@@ -332,6 +334,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ar-agents",
+ "ar-data",
  "ar-repo",
  "ar-store",
  "ar-tasks",

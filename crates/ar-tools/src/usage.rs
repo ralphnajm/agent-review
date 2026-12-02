@@ -1,5 +1,5 @@
 //! The `usage_status` tool: every agent's plan usage, from the app's local
-//! copy (`ar_store::usage`), so agents and bots can see the limits and pick
+//! copy (`ar_data::usage`), so agents and bots can see the limits and pick
 //! an agent with room.
 
 use serde_json::{Value, json};

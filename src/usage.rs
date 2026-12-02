@@ -1,17 +1,22 @@
-//! The agents' plan usage in the app: the local copy everything reads (the
-//! status bar, Settings, the threads paused by a limit), kept up to date by
-//! each turn's updates and by reading every agent's usage in the background.
+//! The agents' plan usage in the app: kept in the data layer
+//! (`ar_data::usage`), which everything reads (the status bar, Settings, the
+//! threads paused by a limit), and kept up to date by each turn's updates and
+//! by reading every agent's usage in the background.
 
+use std::path::Path;
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 
 use crate::agents;
 use crate::clock::now;
+use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
 use ar_agents::{AgentKind, DetectedAgent};
+use ar_data::usage::{self as stored, AgentUsage, UsageAction};
+use ar_data::{Actor, Hub};
 use ar_store::settings;
-use ar_store::usage::{Usage, UsageStore};
+use ar_store::usage::UsageStore;
 
 /// How often every agent's usage is read again while the app is open.
 const REFRESH: Duration = Duration::from_mins(5);
@@ -22,15 +27,12 @@ const AFTER_RESET: i64 = 15;
 
 /// Every agent's usage, as last known; observe it to follow changes.
 pub struct UsageBook {
-    usage: Usage,
-    store: UsageStore,
+    /// The usage as the data layer has it, copied from the data layer's live query as it changes.
+    usage: Vec<AgentUsage>,
+    _live: Entity<Live<Vec<AgentUsage>>>,
     agents: Vec<DetectedAgent>,
     /// The agents being read now.
     reading: Vec<AgentKind>,
-    /// What went wrong reading each agent last, until a read works.
-    errors: Vec<(AgentKind, String)>,
-    /// The agents whose CLI doesn't answer usage reads (too old or too new).
-    unsupported: Vec<AgentKind>,
     /// The agents with no plan data (such as signed in with an API key), and
     /// when their usage is read again on schedule: hourly, not every few minutes.
     quiet_until: Vec<(AgentKind, i64)>,
@@ -45,17 +47,25 @@ struct GlobalBook(Entity<UsageBook>);
 impl Global for GlobalBook {}
 
 impl UsageBook {
-    /// Starts keeping the usage of `agents`, from what's on disk, and reads it again now.
+    /// Starts keeping the usage of `agents`, from the data layer, and reads it again now.
     pub fn init(agents: Vec<DetectedAgent>, cx: &mut App) -> Entity<Self> {
-        let store = UsageStore::new(settings::usage_file());
+        import(&data::hub(cx), &settings::usage_file(), &settings::data_dir());
+        let live = Live::new(&[<AgentUsage as ar_data::Entity>::KIND], stored::all, cx);
         let book = cx.new(|cx| {
+            cx.observe(&live, |this: &mut Self, live, cx| {
+                if this.frozen {
+                    return;
+                }
+                this.usage = live.read(cx).get().clone();
+                this.schedule(cx);
+                cx.notify();
+            })
+            .detach();
             let mut book = Self {
-                usage: store.load(),
-                store,
+                usage: live.read(cx).get().clone(),
+                _live: live.clone(),
                 agents,
                 reading: Vec::new(),
-                errors: Vec::new(),
-                unsupported: Vec::new(),
                 quiet_until: Vec::new(),
                 timer: None,
                 frozen: false,
@@ -74,7 +84,11 @@ impl UsageBook {
 
     /// What's known of `agent`'s usage.
     pub fn status(&self, agent: AgentKind) -> Option<&UsageStatus> {
-        self.usage.get(agent)
+        self.usage(agent).map(|usage| &usage.status)
+    }
+
+    fn usage(&self, agent: AgentKind) -> Option<&AgentUsage> {
+        self.usage.iter().find(|usage| usage.status.agent == agent)
     }
 
     /// The agents whose usage the app keeps, in order.
@@ -86,37 +100,28 @@ impl UsageBook {
         !self.reading.is_empty()
     }
 
-    /// Why reading `agent`'s usage failed last, if it did.
     /// Whether the agent's CLI doesn't answer usage reads.
     pub fn is_unsupported(&self, agent: AgentKind) -> bool {
-        self.unsupported.contains(&agent)
+        self.usage(agent).is_some_and(|usage| usage.unsupported)
     }
 
+    /// Why reading `agent`'s usage failed last, if it did.
     pub fn error(&self, agent: AgentKind) -> Option<&str> {
-        self.errors.iter().find(|(kind, _)| *kind == agent).map(|(_, error)| error.as_str())
+        self.usage(agent).and_then(|usage| usage.error.as_deref())
     }
 
     /// Takes in what `agent` said about its usage, such as during a turn.
     pub fn record(&mut self, agent: AgentKind, update: UsageUpdate, cx: &mut Context<Self>) {
+        self.write(agent, UsageAction::Record { agent, update }, cx);
+    }
+
+    /// Writes `action` to the data layer, for `agent`'s connector; the book
+    /// hears it back through its live query.
+    fn write(&self, agent: AgentKind, action: UsageAction, cx: &mut Context<Self>) {
         if self.frozen {
             return;
         }
-        self.usage.record(agent, update, now());
-        self.errors.retain(|(kind, _)| *kind != agent);
-        self.save(cx);
-        self.schedule(cx);
-        cx.notify();
-    }
-
-    /// Writes the usage to disk, off the UI thread.
-    fn save(&self, cx: &mut Context<Self>) {
-        let (store, usage) = (self.store.clone(), self.usage.clone());
-        cx.background_spawn(async move {
-            if let Err(err) = store.save(&usage) {
-                tracing::error!("Could not save the agents' usage: {err}");
-            }
-        })
-        .detach();
+        data::apply(Actor::Connector { name: stored::key(agent) }, action, cx);
     }
 
     /// Keeps the usage of `agents` only: the ones the user has on.
@@ -163,17 +168,16 @@ impl UsageBook {
                     if no_data {
                         this.quiet_until.push((kind, now + QUIET.as_secs().cast_signed()));
                     }
-                    this.unsupported.retain(|agent| *agent != kind);
-                    match read {
-                        Ok(Some(update)) => this.record(kind, update, cx),
+                    let action = match read {
+                        Ok(Some(update)) => UsageAction::Record { agent: kind, update },
                         // The CLI didn't answer the read: it doesn't support it.
-                        Ok(None) => this.unsupported.push(kind),
+                        Ok(None) => UsageAction::Unsupported { agent: kind },
                         Err(err) => {
                             tracing::warn!("Couldn't read {}'s usage: {err:#}", kind.name());
-                            this.errors.retain(|(agent, _)| *agent != kind);
-                            this.errors.push((kind, format!("{err:#}")));
+                            UsageAction::ReadFailed { agent: kind, error: format!("{err:#}") }
                         }
-                    }
+                    };
+                    this.write(kind, action, cx);
                     cx.notify();
                 });
             })
@@ -186,7 +190,7 @@ impl UsageBook {
     /// Reads again at the next refresh, or just after a window resets if that's sooner.
     fn schedule(&mut self, cx: &mut Context<Self>) {
         let now = now();
-        let reset = self.usage.all().iter().filter_map(|status| status.next_reset(now)).min();
+        let reset = self.usage.iter().filter_map(|usage| usage.status.next_reset(now)).min();
         let refresh = i64::try_from(REFRESH.as_secs()).unwrap_or(i64::MAX);
         let wait = reset.map_or(refresh, |reset| (reset - now + AFTER_RESET).clamp(1, refresh));
         let wait = Duration::from_secs(u64::try_from(wait).unwrap_or(1));
@@ -199,9 +203,40 @@ impl UsageBook {
     /// Shows `update` as `agent`'s usage, without saving it, for screenshots.
     #[cfg(debug_assertions)]
     fn test_status(&mut self, agent: AgentKind, update: UsageUpdate, cx: &mut Context<Self>) {
-        self.usage.record(agent, update, now());
+        let mut usage = self.usage(agent).cloned().unwrap_or(AgentUsage {
+            status: UsageStatus::new(agent),
+            error: None,
+            unsupported: false,
+        });
+        usage.status.apply(update, now());
+        self.usage.retain(|known| known.status.agent != agent);
+        self.usage.push(usage);
+        self.usage.sort_by_key(|usage| usage.status.agent);
         self.timer = None;
         cx.notify();
+    }
+}
+
+/// Brings in the usage `file` (`usage.json`) kept, once, after copying it to
+/// `backup-<date>/` in `data_dir`; the file itself is left as it was.
+fn import(hub: &Hub, file: &Path, data_dir: &Path) {
+    if hub.read(stored::imported).unwrap_or(true) {
+        return;
+    }
+    if file.exists() {
+        let date =
+            jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d").to_string();
+        let backup = data_dir.join(format!("backup-{date}"));
+        let copied = std::fs::create_dir_all(&backup).and_then(|()| std::fs::copy(file, backup.join("usage.json")));
+        if let Err(err) = copied {
+            tracing::error!("Could not back up {}, so it's not imported: {err}", file.display());
+            return;
+        }
+    }
+    let statuses = UsageStore::new(file.to_path_buf()).load().all().to_vec();
+    match hub.apply(&Actor::App, &UsageAction::Import(statuses)) {
+        Ok(_) => tracing::info!("Imported the agents' usage into the data layer"),
+        Err(err) => tracing::error!("Could not import the agents' usage: {err}"),
     }
 }
 
@@ -284,6 +319,27 @@ pub fn span(seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_json_is_imported_once_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("usage.json");
+        let mut usage = ar_store::usage::Usage::default();
+        usage.record(AgentKind::Claude, UsageUpdate { plan: Some("team".into()), ..UsageUpdate::default() }, 10);
+        UsageStore::new(file.clone()).save(&usage).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let hub = Hub::in_memory().unwrap();
+        import(&hub, &file, dir.path());
+        let all = hub.read(stored::all).unwrap();
+        assert_eq!(all[0].status.plan.as_deref(), Some("team"));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let backups: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|entry| entry.path()).collect();
+        assert!(backups.iter().any(|path| path.join("usage.json").is_file()));
+        // A later change to the file isn't imported again.
+        std::fs::remove_file(&file).unwrap();
+        import(&hub, &file, dir.path());
+        assert_eq!(hub.read(stored::all).unwrap().len(), 1);
+    }
 
     #[test]
     fn spans_read_briefly() {

@@ -455,6 +455,11 @@ pub fn usage_file() -> PathBuf {
     data_dir().join("usage.json")
 }
 
+/// The data layer's database (`ar_data::Hub`).
+pub fn hub_file() -> PathBuf {
+    data_dir().join("hub.db")
+}
+
 /// Where the projects' threads are kept.
 pub fn threads_dir() -> PathBuf {
     data_dir().join("threads")

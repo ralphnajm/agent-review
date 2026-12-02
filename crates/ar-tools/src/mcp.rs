@@ -157,10 +157,19 @@ impl Host for AppHost {
         self.ask(&request).map(Option::unwrap_or_default)
     }
 
-    /// Read from disk, so it answers at once and without the app too.
+    /// Read from the data layer, so it answers at once and without the app too.
     fn usage(&self) -> Vec<ar_agents::usage::UsageStatus> {
-        let store = ar_store::usage::UsageStore::new(ar_store::settings::usage_file());
-        store.load().all().to_vec()
+        let path = ar_store::settings::hub_file();
+        if !path.exists() {
+            return Vec::new();
+        }
+        match ar_data::Hub::read_file(&path, ar_data::usage::all) {
+            Ok(usage) => usage.into_iter().map(|usage| usage.status).collect(),
+            Err(err) => {
+                tracing::warn!("Couldn't read the agents' usage: {err}");
+                Vec::new()
+            }
+        }
     }
 }
 

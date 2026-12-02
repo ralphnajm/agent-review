@@ -38,8 +38,8 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, and message delivery. | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, Claude configuration and MCP settings, typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
-| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions and argument parsing, and local IPC for requests the app handles. | `ar-agents`, `ar-repo`, `ar-tasks` |
-| [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes and versioned migrations that back the file up first. Domains move into it one at a time. | None |
+| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions and argument parsing, and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-tasks` |
+| [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes and versioned migrations that back the file up first. Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries, history and persistence. Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
@@ -156,10 +156,14 @@ agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
 | Claude Code | `get_usage` control request with `skip_behaviors`: 5-hour, weekly and per-model weekly windows (percent, ISO reset), usage credits, the plan | `rate_limit_event` each turn: the 5-hour and weekly windows (fractions, Unix resets) and whether requests are refused | Assistant message with `api_error: usage_limit_reached` and its `rate_limit_info` (which window, when it resets), then an error result |
 | Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
 
-The app's [`UsageBook`](../src/usage.rs) applies them to one `UsageStatus` per agent, saves
-it to `usage.json` and reads every agent again every 5 minutes and just after a window
-resets. The status bar, Settings > Agents and the `usage_status` tool read only that local
-copy. A turn the limit refuses pauses its thread (`ThreadState::Paused`, with the reset time
+The app's [`UsageBook`](../src/usage.rs) writes them to the data layer as usage actions
+([`ar_data::usage`](../crates/ar-data/src/usage.rs): one `AgentUsage` entity per agent, its
+`UsageStatus` with the last read's error and whether the CLI answers reads), for the agent's
+connector, and reads every agent again every 5 minutes and just after a window resets. It
+follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)), which reads
+again after every commit that changes them; the status bar and Settings > Agents read that
+local copy, and the `usage_status` tool reads `hub.db` read-only. The first start with the data layer imports `usage.json` once (after copying it to
+`backup-<date>/`) and leaves the file as it was. A turn the limit refuses pauses its thread (`ThreadState::Paused`, with the reset time
 in its metadata): its delivery holds, and at the reset (or, without one, once a read says
 the agent takes work again) it delivers "carry on" before what waited. Tasks tell their
 watchers, so a bot can move the task to another agent; starting it then opens a new
@@ -219,7 +223,8 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's folder, moved here whole with `deleted` (Unix seconds) set in its `bot.json`. Restoring moves it back with its automations paused; it's removed at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
-| `~/.local/share/agent-hub/usage.json` | Each agent's plan usage as last read: windows, limit, credits, when read | 1 |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage; other domains move in one at a time | `PRAGMA user_version` 1 |
+| `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task append-only history and record log | 2 |
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app: each project's open thread, settings and file viewer, the open task, the bot and whether its settings are open, the sidebar's section and the Settings category, the board's layout, each list's filters (by view, such as `tasks.board`) and each section's quick filters, scroll positions, the window's position, and unsent task drafts (the new task dialog and each task's comment). Written in the background once changes settle. | 7 |
