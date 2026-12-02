@@ -28,6 +28,12 @@ Linear, Sentry and multiplayer): each pulls into the data layer in the backgroun
 Today's JSON and JSONL files move in one domain at a time (usage first), each imported once after a backup and kept
 read-only for a release.
 
+The app opens `hub.db` first thing at start (`data::open`, before anything reads a setting),
+importing what older builds kept in files. If it can't be opened, such as a file a newer build
+migrated past this one's schema (`Error::Newer`), the app shows why on a screen of its own with
+Quit (`ui::run_data_error`) and leaves the file alone: it never starts over with empty data,
+which would look like a first run.
+
 ### Sync engine
 
 [`ar_data::sync`](../crates/ar-data/src/sync) runs one worker per connector against the shared

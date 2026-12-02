@@ -8,6 +8,7 @@ mod bot_delete;
 mod bot_settings;
 mod bots;
 mod chat;
+mod data_error;
 mod empty;
 pub(crate) mod files;
 mod filter;
@@ -154,6 +155,8 @@ pub fn apply_key_bindings(cx: &mut App) {
     cx.bind_keys(others);
     cx.bind_keys(ours);
 }
+
+pub use data_error::run_data_error;
 
 /// `project` is the folder the app was opened on, if any.
 pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {

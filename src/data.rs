@@ -1,7 +1,7 @@
 //! The data layer in the app: the one [`Hub`] everything reads and writes
 //! through, and [`Live`] queries that views observe.
 
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
@@ -26,26 +26,32 @@ pub fn hub(cx: &mut App) -> Arc<Hub> {
     hub
 }
 
-/// Open the shared hub before agent detection or the UI reads preferences.
+static DATABASE: OnceLock<Arc<Hub>> = OnceLock::new();
+
+/// Opens the app's data (`hub.db` in its data folder), importing what older
+/// builds kept in files, before anything reads it. When it can't be opened,
+/// such as a file a newer build wrote, the app shows why and quits instead
+/// of starting over with nothing ([`crate::ui::run_data_error`]).
+pub fn open() -> Result<(), Error> {
+    let path = settings::hub_file();
+    let hub = Arc::new(Hub::open(&path)?);
+    let data_dir = settings::data_dir();
+    let file = settings::settings_file();
+    if let Err(err) = ar_data::settings::import(&hub, &file, &data_dir) {
+        tracing::error!("Could not import {}: {err}", file.display());
+    }
+    let file = settings::state_dir().join("ui-state.json");
+    if let Err(err) = ar_data::ui_state::import(&hub, &file, &data_dir) {
+        tracing::error!("Could not import {}: {err}", file.display());
+    }
+    let _ = DATABASE.set(hub);
+    Ok(())
+}
+
+/// The app's data, as [`open`] opened it. Only tests get here without it,
+/// and get a database in memory.
 pub fn database() -> &'static Arc<Hub> {
-    static HUB: LazyLock<Arc<Hub>> = LazyLock::new(|| {
-        let path = settings::hub_file();
-        let hub = Hub::open(&path).unwrap_or_else(|err| {
-            tracing::error!("Could not open the data at {}: {err}; keeping it in memory this session", path.display());
-            Hub::in_memory().expect("a database in memory opens")
-        });
-        let data_dir = settings::data_dir();
-        let file = settings::settings_file();
-        if let Err(err) = ar_data::settings::import(&hub, &file, &data_dir) {
-            tracing::error!("Could not import {}: {err}", file.display());
-        }
-        let file = settings::state_dir().join("ui-state.json");
-        if let Err(err) = ar_data::ui_state::import(&hub, &file, &data_dir) {
-            tracing::error!("Could not import {}: {err}", file.display());
-        }
-        Arc::new(hub)
-    });
-    &HUB
+    DATABASE.get_or_init(|| Arc::new(Hub::in_memory().expect("a database in memory opens")))
 }
 
 pub fn settings() -> &'static ar_data::settings::store::Store {

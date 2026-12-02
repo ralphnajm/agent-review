@@ -39,6 +39,15 @@ pub fn init(dir: PathBuf, cx: &mut App) {
     }
 }
 
+/// The app's own dark theme at its own size, for when the settings can't be read.
+pub fn init_default(cx: &mut App) {
+    load_built_in(cx);
+    let theme = ThemeRegistry::global(cx).themes().get(DEFAULT).map(Rc::clone);
+    if let Some(theme) = theme {
+        install(&theme, 1., cx);
+    }
+}
+
 fn load_built_in(cx: &mut App) {
     // Themes already loaded from the folder keep their place, so a theme file
     // there overrides the built-in theme of the same name.

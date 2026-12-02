@@ -66,6 +66,13 @@ fn main() -> ExitCode {
             Err(err) => tracing::warn!(%from, %to, "Could not move the app's folder: {err}"),
         }
     }
+    // The data first: if it can't be opened (a newer build wrote it), say so and stop,
+    // rather than start over with nothing.
+    if let Err(err) = data::open() {
+        tracing::error!("Could not open the app's data: {err}");
+        ui::run_data_error(&err);
+        return ExitCode::FAILURE;
+    }
     let detected = agents::with_settings_paths(ar_agents::detect(), &data::settings().settings());
     ui::run(detected, project);
     ExitCode::SUCCESS
