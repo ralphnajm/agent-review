@@ -22,7 +22,7 @@ use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
 use ar_profiles::{Avatar, GithubStatus, Profile};
-use ar_store::automations::{describe_trigger, store_of};
+use ar_store::automations::describe_trigger;
 use ar_store::bots::BotStore;
 use ar_store::settings::schema::Tab;
 use ar_store::settings::{ProjectDefaults, bots_dir, bots_trash_dir};
@@ -223,19 +223,19 @@ impl SettingsPage {
     fn render_automations(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let zone = TimeZone::system();
-        let bots = BotStore::new(bots_dir(), bots_trash_dir());
+        let bots = BotStore::new(crate::data::hub(cx), bots_dir(), bots_trash_dir());
         let mut rows = vec![group("Automations", cx)];
         let mut any = false;
         for bot in bots.list() {
-            let automations = store_of(&bots.home(&bot.id));
+            let automations = bots.automations(&bot.id);
             for automation in automations.list() {
                 any = true;
-                let (bot_id, home, id) = (bot.id.clone(), bots.home(&bot.id), automation.id.clone());
+                let (bot_id, store, id) = (bot.id.clone(), bots.automations(&bot.id), automation.id.clone());
                 let switch = Switch::new(SharedString::from(format!("automation-{}-{}", bot.id, automation.id)))
                     .checked(automation.enabled)
                     .on_click(cx.listener(move |_, checked: &bool, _, cx| {
                         let enabled = *checked;
-                        if let Err(err) = store_of(&home).update(&id, |automation| automation.enabled = enabled) {
+                        if let Err(err) = store.set_paused(&id, !enabled) {
                             tracing::error!("Could not change the automation: {err}");
                         }
                         cx.notify();
@@ -287,7 +287,7 @@ impl SettingsPage {
     /// The deleted bots, kept for a while to restore. Nothing when there are none.
     fn render_deleted_bots(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = crate::clock::now();
-        let deleted = BotStore::new(bots_dir(), bots_trash_dir()).deleted(now);
+        let deleted = BotStore::new(crate::data::hub(cx), bots_dir(), bots_trash_dir()).deleted(now);
         if deleted.is_empty() {
             return Vec::new();
         }

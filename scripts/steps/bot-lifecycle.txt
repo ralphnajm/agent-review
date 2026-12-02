@@ -1,0 +1,33 @@
+# A bot made from the Bots side is kept in the data, deleted to the trash from
+# its context menu, and restored from Settings › Storage, its home back in place.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+click 25 65
+wait 800
+click 835 492
+wait 800
+type Keeper
+click 572 464
+wait 1500
+sql SELECT json_extract(body, '$.name') FROM entities WHERE kind = 'bot' => Keeper
+file data/agent-hub/bots/keeper/instructions.md
+nofile data/agent-hub/bots/keeper/bot.json
+shot made
+rclick 140 135
+wait 600
+click 190 188
+wait 800
+click 825 574
+wait 800
+sql SELECT json_extract(body, '$.deleted') IS NOT NULL FROM entities WHERE kind = 'bot' => 1
+nofile data/agent-hub/bots/keeper/instructions.md
+file data/agent-hub/trash/bots/keeper/instructions.md
+click 25 845
+wait 1000
+click 113 333
+wait 800
+shot deleted
+click 1115 453
+wait 800
+sql SELECT json_extract(body, '$.deleted') IS NULL FROM entities WHERE kind = 'bot' => 1
+file data/agent-hub/bots/keeper/instructions.md
+shot restored

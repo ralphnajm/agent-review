@@ -60,17 +60,21 @@ pub fn open() -> Result<(), Error> {
     if let Err(err) = ar_tasks::reviews::import(&hub, &reviewed, &data_dir) {
         tracing::error!("Could not import the reviewed marks in {}: {err}", reviewed.dir().display());
     }
-    // The threads are the app's own: a file a newer build wrote stops it with
-    // that notice, rather than an empty sidebar.
-    let dir = settings::threads_dir();
-    let imports: [Import; 2] = [ar_store::thread_data::import, ar_store::thread_data::import_transcripts];
-    for import in imports {
+    // The threads, bots and rules are the app's own: a file a newer build wrote
+    // stops it with that notice, rather than an empty sidebar or bot list.
+    let imports: [(std::path::PathBuf, Import); 4] = [
+        (settings::threads_dir(), ar_store::thread_data::import),
+        (settings::threads_dir(), ar_store::thread_data::import_transcripts),
+        (settings::policies_dir(), ar_store::policy::import),
+        (settings::bots_dir(), import_bots),
+    ];
+    for (dir, import) in imports {
         match import(&hub, &dir, &data_dir) {
             Ok(()) => {}
             Err(ImportError::Newer { path, found, supported }) => {
                 return Err(Error::NewerFile { path, found, supported });
             }
-            Err(err) => tracing::error!("Could not import the threads in {}: {err}", dir.display()),
+            Err(err) => tracing::error!("Could not import {}: {err}", dir.display()),
         }
     }
     // Threads that were running when the app stopped didn't finish.
@@ -79,6 +83,11 @@ pub fn open() -> Result<(), Error> {
     }
     let _ = DATABASE.set(hub);
     Ok(())
+}
+
+/// Imports the bots in `dir`, and those in the trash.
+fn import_bots(hub: &Hub, dir: &Path, data_dir: &Path) -> Result<(), ImportError> {
+    ar_store::bots::import(hub, dir, &settings::bots_trash_dir(), data_dir, crate::clock::now())
 }
 
 /// A one-time import of files from before the data layer.

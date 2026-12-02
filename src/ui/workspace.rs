@@ -143,6 +143,8 @@ pub struct WorkspaceView {
     /// The change log's position the threads were last read at, or changed here.
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
+    _bots: Entity<Live<Vec<Bot>>>,
+    _automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
     pub(super) settings: Settings,
@@ -225,6 +227,18 @@ impl WorkspaceView {
         let threads = Live::new(thread_data::KINDS, threads_snapshot, cx);
         workspace.set_all(threads.read(cx).get().1.clone());
         let threads_seq = threads.read(cx).get().0;
+        // The bots and their automations, as the data layer has them: the bot
+        // list, its settings, the Workers and automations views follow.
+        let bots = Live::new(&[<Bot as ar_data::Entity>::KIND], ar_store::bots::all, cx);
+        cx.observe(&bots, |this: &mut Self, bots, cx| {
+            let all = bots.read(cx).get();
+            this.bots = ar_store::bots::in_use(all);
+            this.deleted_bots = ar_store::bots::in_trash(all);
+            this.bots_changed(cx);
+        })
+        .detach();
+        let automations = Live::new(ar_store::automations::KINDS, ar_store::automations::all, cx);
+        cx.observe(&automations, |this: &mut Self, _, cx| this.bots_changed(cx)).detach();
         cx.observe(&threads, |this: &mut Self, threads, cx| {
             let (seq, threads) = threads.read(cx).get().clone();
             // A read from before a change made here doesn't take its place.
@@ -265,6 +279,8 @@ impl WorkspaceView {
             tasks,
             threads_seq,
             _threads: threads,
+            _bots: bots,
+            _automations: automations,
             reviews,
             settings,
             window: window.window_handle(),
@@ -274,7 +290,7 @@ impl WorkspaceView {
             catalog,
             runners: HashMap::new(),
             chats: HashMap::new(),
-            policies: PolicyStore::new(settings::policies_dir()),
+            policies: PolicyStore::new(data::hub(cx)),
             policy: HashMap::new(),
             open: HashMap::new(),
             folders: HashMap::new(),
@@ -286,8 +302,8 @@ impl WorkspaceView {
             profiles: Profiles::new(settings::cache_dir().join("profiles")),
             operator: None,
             board: Board::default(),
-            bot_store: BotStore::new(settings::bots_dir(), settings::bots_trash_dir()),
-            bots: BotStore::new(settings::bots_dir(), settings::bots_trash_dir()).list(),
+            bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
+            bots: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()).list(),
             deleted_bots: Vec::new(),
             bot_focus: cx.focus_handle(),
             open_bot_id: None,
@@ -725,6 +741,14 @@ impl WorkspaceView {
             if let Err(err) = data::database().apply(&connector, &write) {
                 tracing::error!("Could not save the thread: {err}");
             }
+        }
+        cx.notify();
+    }
+
+    /// The bots or their automations changed: the views that show them draw again.
+    fn bots_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.app_settings.clone() {
+            page.update(cx, |_, cx| cx.notify());
         }
         cx.notify();
     }

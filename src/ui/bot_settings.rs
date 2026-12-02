@@ -20,7 +20,7 @@ use crate::clock::now;
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::automations::{Action, Automation, describe_trigger, parse_trigger, store_of};
+use ar_store::automations::{Action, Automation, describe_trigger, parse_trigger};
 use ar_store::bots::{Bot, MEMORY_CAP};
 use ar_store::threads::relative_time;
 use ar_tasks::{Actor, Assignee, Task};
@@ -187,7 +187,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let store = store_of(&self.bot_store.home(&bot.id));
+        let store = self.bot_store.automations(&bot.id);
         let saved = match form.editing.clone() {
             Some(id) => store
                 .update(&id, |automation| {
@@ -212,7 +212,7 @@ impl WorkspaceView {
     fn render_bot_automations(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let zone = TimeZone::system();
-        let store = store_of(&self.bot_store.home(&bot.id));
+        let store = self.bot_store.automations(&bot.id);
         let automations = store.list();
         let names: std::collections::HashMap<String, String> =
             automations.iter().map(|automation| (automation.id.clone(), automation.name.clone())).collect();
@@ -311,9 +311,7 @@ impl WorkspaceView {
                                     .small()
                                     .tooltip("Delete")
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Err(err) =
-                                            store_of(&this.bot_store.home(&bot_delete.id)).remove(&deleted)
-                                        {
+                                        if let Err(err) = this.bot_store.automations(&bot_delete.id).remove(&deleted) {
                                             tracing::error!("Could not delete the automation: {err}");
                                         }
                                         cx.notify();
@@ -322,7 +320,9 @@ impl WorkspaceView {
                             .child(Switch::new(("automation-on", index)).checked(automation.enabled).on_click(
                                 cx.listener(move |this, on: &bool, _, cx| {
                                     let on = *on;
-                                    if let Err(err) = store_of(&this.bot_store.home(&bot_toggle.id))
+                                    if let Err(err) = this
+                                        .bot_store
+                                        .automations(&bot_toggle.id)
                                         .update(&toggled.id, |automation| automation.enabled = on)
                                     {
                                         tracing::error!("Could not change the automation: {err}");

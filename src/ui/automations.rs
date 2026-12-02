@@ -13,9 +13,7 @@ use serde_json::Value;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use ar_agents::delivery::Origin;
-use ar_store::automations::{
-    Action, AppEvent, Automation, AutomationStore, Trigger, describe_trigger, parse_trigger, store_of,
-};
+use ar_store::automations::{Action, AppEvent, Automation, AutomationStore, Trigger, describe_trigger, parse_trigger};
 use ar_store::bots::Bot;
 use ar_tasks::history::Change;
 use ar_tasks::{Actor, Applied, NewTask, Op, Role, ThreadRef};
@@ -25,7 +23,7 @@ const TICK: Duration = Duration::from_secs(20);
 
 impl WorkspaceView {
     pub(super) fn automations_of(&self, bot: &Bot) -> AutomationStore {
-        store_of(&self.bot_store.home(&bot.id))
+        self.bot_store.automations(&bot.id)
     }
 
     /// Starts the scheduler: every tick, the automations due run, and the

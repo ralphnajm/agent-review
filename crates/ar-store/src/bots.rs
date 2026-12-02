@@ -20,7 +20,13 @@ use serde::{Deserialize, Serialize};
 
 use ar_agents::AgentKind;
 
-use crate::durable::{self, Loaded};
+use std::sync::Arc;
+
+use ar_data::usage::Imported;
+use ar_data::{Action, Actor, Entity, Hub, Reader, Refused, Tx};
+
+use crate::durable;
+use crate::thread_data::ImportError;
 
 const VERSION: u64 = 3;
 
@@ -152,98 +158,181 @@ impl Access {
     }
 }
 
-/// The bots, one folder each.
+/// The bots: their definitions in the app's data (`bot` entities, changed by
+/// [`BotAction`]s), their homes (instructions, memory) as folders.
 #[derive(Debug, Clone)]
 pub struct BotStore {
+    hub: Arc<Hub>,
     dir: PathBuf,
     /// Where deleted bots' folders wait.
     trash: PathBuf,
 }
 
-/// Writes `bot.json` of `bot`'s folder in `dir`.
-fn save_in(dir: &Path, bot: &Bot) -> std::io::Result<()> {
-    let json = serde_json::to_vec_pretty(bot).map_err(std::io::Error::other)?;
-    durable::write_atomic(&dir.join(&bot.id).join("bot.json"), &json)
+impl Entity for Bot {
+    const KIND: &'static str = "bot";
+    fn id(&self) -> String {
+        self.id.clone()
+    }
 }
 
-/// The bots with a folder in `dir`.
-fn read_bots(dir: &Path) -> Vec<Bot> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| match durable::read_versioned::<Bot>(&entry.path().join("bot.json"), &MIGRATIONS) {
-            Loaded::Read(bot) if entry.file_name().to_str() == Some(bot.id.as_str()) => Some(bot),
-            Loaded::Read(_) | Loaded::Missing => None,
-            Loaded::SetAside(path) => {
-                tracing::warn!("Couldn't read a bot and kept it as {}", path.display());
-                None
+/// The changes to bots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotAction {
+    /// A new bot; refused when its id is taken, by a deleted one too.
+    Create(Bot),
+    /// The bot as it is now: its name, purpose, agent, access, workers or session.
+    Save(Bot),
+    /// The bot `id` deleted at `at`: it waits in the trash.
+    Delete { id: String, at: i64 },
+    /// The deleted bot `id` back, with its automations paused.
+    Restore { id: String },
+    /// The deleted bot `id` gone for good, with its automations and their runs.
+    Purge { id: String },
+}
+
+impl Action for BotAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Create(_) => "bot.create",
+            Self::Save(_) => "bot.save",
+            Self::Delete { .. } => "bot.delete",
+            Self::Restore { .. } => "bot.restore",
+            Self::Purge { .. } => "bot.purge",
+        }
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if !matches!(tx.actor(), Actor::Operator | Actor::App) {
+            return Err(Refused::NotAllowed("Only the user makes, changes and deletes bots".into()));
+        }
+        let get = |tx: &Tx<'_>, id: &str| tx.read().get::<Bot>(id).map_err(invalid);
+        match self {
+            Self::Create(bot) => {
+                if get(tx, &bot.id)?.is_some() {
+                    return Err(Refused::Invalid(format!("There's a bot {} already", bot.id)));
+                }
+                tx.put(bot);
             }
-        })
-        .collect()
+            Self::Save(bot) => {
+                let Some(known) = get(tx, &bot.id)? else { return Err(not_found(&bot.id)) };
+                // Deleting and restoring have their own actions.
+                let bot = Bot { deleted: known.deleted, ..bot.clone() };
+                if bot != known {
+                    tx.put(&bot);
+                }
+            }
+            Self::Delete { id, at } => {
+                let mut bot = get(tx, id)?.filter(|bot| bot.deleted.is_none()).ok_or_else(|| not_found(id))?;
+                bot.deleted = Some(*at);
+                tx.put(&bot);
+            }
+            Self::Restore { id } => {
+                let mut bot = get(tx, id)?.filter(|bot| bot.deleted.is_some()).ok_or_else(|| not_found(id))?;
+                bot.deleted = None;
+                tx.put(&bot);
+                crate::automations::pause_all(tx, id)?;
+            }
+            Self::Purge { id } => {
+                get(tx, id)?.filter(|bot| bot.deleted.is_some()).ok_or_else(|| not_found(id))?;
+                tx.delete::<Bot>(id);
+                crate::automations::forget(tx, id)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn not_found(id: &str) -> Refused {
+    Refused::NotFound(format!("There's no bot {id}"))
+}
+
+// By value, to pass to `map_err`.
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn invalid(err: ar_data::Error) -> Refused {
+    Refused::Invalid(err.to_string())
+}
+
+/// Every bot, deleted ones too.
+pub fn all(read: &Reader<'_>) -> Result<Vec<Bot>, ar_data::Error> {
+    read.all::<Bot>()
+}
+
+/// The bots in use, by name.
+pub fn in_use(bots: &[Bot]) -> Vec<Bot> {
+    let mut bots: Vec<Bot> = bots.iter().filter(|bot| bot.deleted.is_none()).cloned().collect();
+    bots.sort_by_key(|bot| (bot.name.to_lowercase(), bot.id.clone()));
+    bots
+}
+
+/// The deleted bots, the last deleted first.
+pub fn in_trash(bots: &[Bot]) -> Vec<Bot> {
+    let mut bots: Vec<Bot> = bots.iter().filter(|bot| bot.deleted.is_some()).cloned().collect();
+    bots.sort_by_key(|bot| (std::cmp::Reverse(bot.deleted), bot.id.clone()));
+    bots
 }
 
 impl BotStore {
-    /// The bots kept in `dir`, and deleted to `trash` (`settings::bots_dir()`
-    /// and `settings::bots_trash_dir()` for the app's own).
-    pub fn new(dir: PathBuf, trash: PathBuf) -> Self {
-        Self { dir, trash }
+    /// The bots in `hub`, their homes kept in `dir` and deleted ones' in `trash`
+    /// (`settings::bots_dir()` and `settings::bots_trash_dir()` for the app's own).
+    pub fn new(hub: Arc<Hub>, dir: PathBuf, trash: PathBuf) -> Self {
+        Self { hub, dir, trash }
+    }
+
+    fn all(&self) -> Vec<Bot> {
+        self.hub.read(all).unwrap_or_else(|err| {
+            tracing::error!("Could not read the bots: {err}");
+            Vec::new()
+        })
+    }
+
+    fn apply(&self, action: &BotAction) -> std::io::Result<()> {
+        self.hub.apply(&Actor::Operator, action).map(drop).map_err(std::io::Error::other)
     }
 
     /// Every bot, by name.
     pub fn list(&self) -> Vec<Bot> {
-        let mut bots: Vec<Bot> = read_bots(&self.dir).into_iter().filter(|bot| bot.deleted.is_none()).collect();
-        bots.sort_by_key(|bot| (bot.name.to_lowercase(), bot.id.clone()));
-        bots
+        in_use(&self.all())
     }
 
-    /// The deleted bots in the trash, the last deleted first. One whose
-    /// deletion wasn't stamped (the app stopped halfway) counts as deleted `now`.
-    pub fn deleted(&self, now: i64) -> Vec<Bot> {
-        let mut bots = read_bots(&self.trash);
-        for bot in bots.iter_mut().filter(|bot| bot.deleted.is_none()) {
-            bot.deleted = Some(now);
-            if let Err(err) = save_in(&self.trash, bot) {
-                tracing::warn!("Couldn't stamp the deleted bot {}: {err}", bot.id);
-            }
-        }
-        bots.sort_by_key(|bot| (std::cmp::Reverse(bot.deleted), bot.id.clone()));
-        bots
+    /// The deleted bots in the trash, the last deleted first.
+    pub fn deleted(&self, _now: i64) -> Vec<Bot> {
+        in_trash(&self.all())
     }
 
-    /// Deletes the bot `id`: its folder (instructions, memory, automations)
-    /// moves to the trash, stamped `now`. Its threads and tasks are kept
-    /// elsewhere and stay.
+    /// Deletes the bot `id`: its home (instructions, memory) moves to the
+    /// trash and it's marked deleted `now`. Its threads, tasks and
+    /// automations are kept and stay.
     pub fn delete(&self, id: &str, now: i64) -> std::io::Result<Bot> {
-        let mut bot = self.get(id).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No such bot"))?;
+        let bot = self.get(id).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No such bot"))?;
         let trashed = self.trash.join(id);
         if trashed.exists() {
             return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "A deleted bot has its id"));
         }
         std::fs::create_dir_all(&self.trash)?;
-        std::fs::rename(self.home(id), &trashed)?;
-        bot.deleted = Some(now);
-        save_in(&self.trash, &bot)?;
-        Ok(bot)
+        if self.home(id).exists() {
+            std::fs::rename(self.home(id), &trashed)?;
+        }
+        self.apply(&BotAction::Delete { id: id.to_owned(), at: now })?;
+        Ok(Bot { deleted: Some(now), ..bot })
     }
 
     /// Brings the deleted bot `id` back from the trash, with its home, its
     /// automations paused.
     pub fn restore(&self, id: &str) -> std::io::Result<Bot> {
-        let trashed = self.trash.join(id);
-        let mut bot = match durable::read_versioned::<Bot>(&trashed.join("bot.json"), &MIGRATIONS) {
-            Loaded::Read(bot) if bot.id == id => bot,
-            _ => return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "No such deleted bot")),
-        };
+        let bot = self
+            .all()
+            .into_iter()
+            .find(|bot| bot.id == id && bot.deleted.is_some())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No such deleted bot"))?;
         if self.home(id).exists() {
             return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "Another bot has its id"));
         }
         std::fs::create_dir_all(&self.dir)?;
-        std::fs::rename(&trashed, self.home(id))?;
-        bot.deleted = None;
-        self.save(&bot)?;
-        crate::automations::store_of(&self.home(id)).pause_all()?;
-        Ok(bot)
+        if self.trash.join(id).exists() {
+            std::fs::rename(self.trash.join(id), self.home(id))?;
+        }
+        self.apply(&BotAction::Restore { id: id.to_owned() })?;
+        Ok(Bot { deleted: None, ..bot })
     }
 
     /// Removes the deleted bots kept past [`TRASH_DAYS`]; their ids.
@@ -251,21 +340,26 @@ impl BotStore {
         self.deleted(now)
             .into_iter()
             .filter(|bot| bot.purged_at().is_some_and(|at| at <= now))
-            .filter_map(|bot| match std::fs::remove_dir_all(self.trash.join(&bot.id)) {
-                Ok(()) => Some(bot.id),
-                Err(err) => {
-                    tracing::warn!("Couldn't remove the deleted bot {}: {err}", bot.id);
-                    None
+            .filter_map(|bot| {
+                let home = self.trash.join(&bot.id);
+                let removed = if home.exists() { std::fs::remove_dir_all(&home) } else { Ok(()) };
+                match removed.and_then(|()| self.apply(&BotAction::Purge { id: bot.id.clone() })) {
+                    Ok(()) => Some(bot.id),
+                    Err(err) => {
+                        tracing::warn!("Couldn't remove the deleted bot {}: {err}", bot.id);
+                        None
+                    }
                 }
             })
             .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<Bot> {
-        self.list().into_iter().find(|bot| bot.id == id)
+        self.hub.read(|read| read.get::<Bot>(id)).ok().flatten().filter(|bot| bot.deleted.is_none())
     }
 
-    /// Makes a bot: its folder, instructions and an empty memory index.
+    /// Makes a bot: its home with instructions and an empty memory index,
+    /// then its definition.
     pub fn create(&self, new: &NewBot, agent: AgentKind, thread: String, now: i64) -> std::io::Result<Bot> {
         let id = self.free_id(&new.name);
         let bot = Bot {
@@ -290,12 +384,18 @@ impl BotStore {
             &home.join("memory/MEMORY.md"),
             b"# Memory\n\nOne line per memory, linking to its file in this folder.\n",
         )?;
-        self.save(&bot)?;
+        self.apply(&BotAction::Create(bot.clone()))?;
         Ok(bot)
     }
 
+    /// Saves the bot's definition as it is now.
     pub fn save(&self, bot: &Bot) -> std::io::Result<()> {
-        save_in(&self.dir, bot)
+        self.apply(&BotAction::Save(bot.clone()))
+    }
+
+    /// The automations of the bot `id`.
+    pub fn automations(&self, id: &str) -> crate::automations::AutomationStore {
+        crate::automations::AutomationStore::new(self.hub.clone(), id)
     }
 
     /// The bot's folder: where its session works.
@@ -389,11 +489,140 @@ impl BotStore {
             .collect::<Vec<_>>()
             .join("-");
         let base = if base.is_empty() { "bot".to_owned() } else { base };
+        let known = self.all();
         (1..=10_000)
             .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
-            .find(|id| !self.home(id).exists() && !self.trash.join(id).exists())
+            .find(|id| {
+                !self.home(id).exists() && !self.trash.join(id).exists() && !known.iter().any(|bot| bot.id == *id)
+            })
             .unwrap_or(base)
     }
+}
+
+/// What marks the bots imported.
+pub const DOMAIN: &str = "bots";
+
+/// A bot's `bot.json` from before the data layer, brought to this version;
+/// none when it can't be read. Refused when it's from a newer version.
+fn read_legacy_bot(file: &Path) -> Result<Option<Bot>, ImportError> {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        tracing::warn!("Skipped the unreadable {}", file.display());
+        return Ok(None);
+    };
+    let found = durable::version_of(&value);
+    if durable::keep_if_newer(file, found, VERSION) {
+        return Err(ImportError::Newer { path: file.to_path_buf(), found, supported: VERSION });
+    }
+    for migration in MIGRATIONS.iter().skip(usize::try_from(found).unwrap_or(usize::MAX)) {
+        value = migration(value);
+    }
+    Ok(serde_json::from_value(value).inspect_err(|err| tracing::warn!("Skipped {}: {err}", file.display())).ok())
+}
+
+/// The bots, deleted ones too, with their automations, kept in the folders
+/// `dir` and `trash` before the data layer; refused when a file is from a newer version.
+pub fn read_legacy(
+    dir: &Path,
+    trash: &Path,
+    now: i64,
+) -> Result<Vec<(Bot, crate::automations::LegacyAutomations)>, ImportError> {
+    let mut bots = Vec::new();
+    for (folder, deleted) in [(dir, false), (trash, true)] {
+        let mut homes: Vec<PathBuf> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        homes.sort();
+        for home in homes {
+            let Some(mut bot) = read_legacy_bot(&home.join("bot.json"))? else { continue };
+            if home.file_name().and_then(|name| name.to_str()) != Some(bot.id.as_str()) {
+                continue;
+            }
+            // One moved to the trash without its stamp (the app stopped halfway) was deleted.
+            if deleted {
+                bot.deleted = bot.deleted.or(Some(now));
+            } else {
+                bot.deleted = None;
+            }
+            let automations = crate::automations::read_legacy(&home)?;
+            bots.push((bot, automations));
+        }
+    }
+    Ok(bots)
+}
+
+#[derive(Debug)]
+struct Import(Vec<(Bot, crate::automations::LegacyAutomations)>);
+
+impl Action for Import {
+    fn name(&self) -> &'static str {
+        "bot.import"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if *tx.actor() != Actor::App {
+            return Err(Refused::NotAllowed("only the app can import legacy data".into()));
+        }
+        if tx.read().get::<Imported>(DOMAIN).map_err(invalid)?.is_some() {
+            return Ok(());
+        }
+        for (bot, automations) in &self.0 {
+            if tx.read().get::<Bot>(&bot.id).map_err(invalid)?.is_none() {
+                tx.put(bot);
+                crate::automations::import(tx, &bot.id, automations);
+            }
+        }
+        tx.put(&Imported { domain: DOMAIN.into(), at: tx.now() });
+        Ok(())
+    }
+}
+
+/// Imports the bots kept in `dir` and `trash` (their definitions, their
+/// automations and runs) into `hub` once, after copying those files to
+/// `backup-<date>/` in `data_dir`. Their homes (instructions, memory) stay
+/// where they are, as files; nothing there is written. A file from a newer
+/// version stops the import.
+pub fn import(hub: &Hub, dir: &Path, trash: &Path, data_dir: &Path, now: i64) -> Result<(), ImportError> {
+    if hub.read(|read| read.get::<Imported>(DOMAIN)).map_err(ImportError::Data)?.is_some() {
+        return Ok(());
+    }
+    let bots = read_legacy(dir, trash, now)?;
+    if !bots.is_empty() {
+        backup(&[dir, trash], data_dir)?;
+    }
+    hub.apply(&Actor::App, &Import(bots)).map_err(ImportError::Data)?;
+    Ok(())
+}
+
+/// Copies each bot's `bot.json`, `automations.json` and `runs.jsonl` to the backup.
+fn backup(folders: &[&Path], data_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    let scratch = tempfile::tempdir_in(data_dir)?;
+    let copy = scratch.path().join("bots");
+    for (index, folder) in folders.iter().enumerate() {
+        let target = if index == 0 { copy.clone() } else { copy.join(".trash") };
+        for home in std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
+            for name in ["bot.json", "automations.json", "runs.jsonl"] {
+                let file = home.path().join(name);
+                if file.is_file() {
+                    std::fs::create_dir_all(target.join(home.file_name()))?;
+                    std::fs::copy(&file, target.join(home.file_name()).join(name))?;
+                }
+            }
+        }
+    }
+    if let Some(backup) = ar_data::backup_folder(&copy, data_dir)? {
+        tracing::info!("Backed up the bots as {}", backup.display());
+    }
+    Ok(())
 }
 
 /// What a bot's sessions start with, after the app's own context: who it
@@ -465,7 +694,8 @@ mod tests {
     #[test]
     fn bots_have_a_home_with_instructions_and_a_memory() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_path_buf(), dir.path().join(".trash"));
+        let store =
+            BotStore::new(Arc::new(Hub::in_memory().unwrap()), dir.path().to_path_buf(), dir.path().join(".trash"));
         let bot = store.create(&new("Docs Keeper"), AgentKind::Claude, "t1".into(), 5).unwrap();
         assert_eq!(bot.id, "docs-keeper");
         assert_eq!(store.instructions(&bot.id), "Check the README weekly.");
@@ -483,7 +713,8 @@ mod tests {
     #[test]
     fn memory_documents_open_and_save_only_inside_the_folder_and_unchanged() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_path_buf(), dir.path().join(".trash"));
+        let store =
+            BotStore::new(Arc::new(Hub::in_memory().unwrap()), dir.path().to_path_buf(), dir.path().join(".trash"));
         let bot = store.create(&new("Keeper"), AgentKind::Claude, "t".into(), 0).unwrap();
         let original = store.memory_document(&bot.id, "MEMORY.md").unwrap();
         store.save_memory_document(&bot.id, "MEMORY.md", &original, "# Memory\n\n- one\n").unwrap();
@@ -508,7 +739,8 @@ mod tests {
     #[test]
     fn a_long_memory_is_cut_and_the_prompt_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_path_buf(), dir.path().join(".trash"));
+        let store =
+            BotStore::new(Arc::new(Hub::in_memory().unwrap()), dir.path().to_path_buf(), dir.path().join(".trash"));
         let bot = store.create(&new("Big"), AgentKind::Claude, "t".into(), 0).unwrap();
         std::fs::write(store.memory_dir(&bot.id).join("MEMORY.md"), "é".repeat(MEMORY_CAP)).unwrap();
         let (memory, cut) = store.memory_index(&bot.id);
@@ -528,16 +760,19 @@ mod tests {
     #[test]
     fn a_bot_of_a_project_becomes_the_apps_with_access_to_it() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_path_buf(), dir.path().join(".trash"));
+        let (bots, trash) = (dir.path().join("bots"), dir.path().join("trash"));
         let write = |id: &str, projects: &str| {
-            std::fs::create_dir_all(dir.path().join(id)).unwrap();
+            std::fs::create_dir_all(bots.join(id)).unwrap();
             let bot = format!(
                 r#"{{"version":1,"id":"{id}","name":"{id}","agent":"claude","projects":{projects},"thread":"t","created":0}}"#
             );
-            std::fs::write(dir.path().join(id).join("bot.json"), bot).unwrap();
+            std::fs::write(bots.join(id).join("bot.json"), bot).unwrap();
         };
         write("kept", r#"["/work/a"]"#);
         write("open", "[]");
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        import(&hub, &bots, &trash, dir.path(), 0).unwrap();
+        let store = BotStore::new(hub, bots.clone(), trash);
         let kept = store.get("kept").unwrap();
         assert_eq!(kept.access, Access::Chosen(vec![PathBuf::from("/work/a")]));
         assert!(kept.access.allows(Path::new("/work/a")) && !kept.access.allows(Path::new("/work/b")));
@@ -550,9 +785,10 @@ mod tests {
     #[test]
     fn a_deleted_bot_waits_in_the_trash_and_comes_back_with_its_automations_paused() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().join("bots"), dir.path().join("trash"));
+        let store =
+            BotStore::new(Arc::new(Hub::in_memory().unwrap()), dir.path().join("bots"), dir.path().join("trash"));
         let bot = store.create(&new("Keeper"), AgentKind::Claude, "t".into(), 0).unwrap();
-        let automations = crate::automations::store_of(&store.home(&bot.id));
+        let automations = store.automations(&bot.id);
         let trigger = crate::automations::parse_trigger("every 30m", &jiff::tz::TimeZone::UTC).unwrap();
         let action = crate::automations::Action::Message { text: "Look".into() };
         automations.add("Check", trigger, action, None, 0).unwrap();
@@ -572,7 +808,7 @@ mod tests {
         assert_eq!(store.deleted(200), []);
         assert_eq!(store.get(&bot.id), Some(restored));
         assert_eq!(store.checkpoint(&bot.id).as_deref(), Some("Halfway"));
-        let automations = crate::automations::store_of(&store.home(&bot.id)).list();
+        let automations = store.automations(&bot.id).list();
         assert_eq!(automations.len(), 1);
         assert!(!automations[0].enabled);
         assert!(store.restore(&bot.id).is_err());
@@ -581,7 +817,8 @@ mod tests {
     #[test]
     fn a_deleted_bot_is_removed_after_thirty_days() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().join("bots"), dir.path().join("trash"));
+        let store =
+            BotStore::new(Arc::new(Hub::in_memory().unwrap()), dir.path().join("bots"), dir.path().join("trash"));
         let old = store.create(&new("Old"), AgentKind::Claude, "t1".into(), 0).unwrap();
         let recent = store.create(&new("Recent"), AgentKind::Claude, "t2".into(), 0).unwrap();
         let day = 24 * 60 * 60;
@@ -596,13 +833,59 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_moved_to_the_trash_without_its_stamp_counts_as_deleted_when_found() {
+    fn the_folders_are_imported_once_with_deleted_bots_automations_and_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let store = BotStore::new(dir.path().join("bots"), dir.path().join("trash"));
-        let bot = store.create(&new("Halfway"), AgentKind::Claude, "t".into(), 0).unwrap();
-        std::fs::create_dir_all(dir.path().join("trash")).unwrap();
-        std::fs::rename(store.home(&bot.id), dir.path().join("trash").join(&bot.id)).unwrap();
-        assert_eq!(store.deleted(50)[0].deleted, Some(50));
-        assert_eq!(store.deleted(80)[0].deleted, Some(50));
+        let (bots, trash) = (dir.path().join("bots"), dir.path().join("trash"));
+        let bot = |id: &str, extra: &str| {
+            format!(
+                r#"{{"version":3,"id":"{id}","name":"{id}","agent":"claude","access":"all","thread":"t-{id}","created":0{extra}}}"#
+            )
+        };
+        std::fs::create_dir_all(bots.join("keeper/memory")).unwrap();
+        std::fs::write(bots.join("keeper/bot.json"), bot("keeper", "")).unwrap();
+        std::fs::write(bots.join("keeper/instructions.md"), "Keep the docs.").unwrap();
+        std::fs::write(
+            bots.join("keeper/automations.json"),
+            r#"{"version":1,"next":3,"items":[{"id":"a2","name":"Check","trigger":{"type":"every","minutes":30},"action":{"type":"message","text":"Look"},"runs":1,"last_run":50,"created":0}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            bots.join("keeper/runs.jsonl"),
+            "{\"version\":1}\n{\"at\":50,\"automation\":\"a2\",\"outcome\":\"Sent\"}\n",
+        )
+        .unwrap();
+        // Deleted, and one moved to the trash without its stamp (the app stopped halfway).
+        std::fs::create_dir_all(trash.join("old")).unwrap();
+        std::fs::write(trash.join("old/bot.json"), bot("old", r#","deleted":10"#)).unwrap();
+        std::fs::create_dir_all(trash.join("halfway")).unwrap();
+        std::fs::write(trash.join("halfway/bot.json"), bot("halfway", "")).unwrap();
+        let before = std::fs::read(bots.join("keeper/automations.json")).unwrap();
+
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        import(&hub, &bots, &trash, dir.path(), 99).unwrap();
+        let store = BotStore::new(hub.clone(), bots.clone(), trash.clone());
+        assert_eq!(store.list().iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>(), ["keeper"]);
+        let deleted: Vec<_> = store.deleted(0).into_iter().map(|bot| (bot.id, bot.deleted)).collect();
+        assert_eq!(deleted, [("halfway".to_owned(), Some(99)), ("old".to_owned(), Some(10))]);
+        let automations = store.automations("keeper");
+        assert_eq!(automations.list()[0].runs, 1);
+        assert_eq!(automations.runs(5)[0].outcome, "Sent");
+        // Its numbering goes on.
+        let trigger = crate::automations::Trigger::Every { minutes: 5 };
+        let action = crate::automations::Action::Message { text: "x".into() };
+        assert_eq!(automations.add("Next", trigger, action, None, 0).unwrap().id, "a4");
+        assert_eq!(store.instructions("keeper"), "Keep the docs.");
+        assert_eq!(std::fs::read(bots.join("keeper/automations.json")).unwrap(), before);
+        // Once.
+        store.delete("keeper", 100).unwrap();
+        import(&hub, &bots, &trash, dir.path(), 200).unwrap();
+        assert!(store.get("keeper").is_none());
+
+        // A newer bot.json stops it.
+        let newer = dir.path().join("newer");
+        std::fs::create_dir_all(newer.join("x")).unwrap();
+        std::fs::write(newer.join("x/bot.json"), r#"{"version":4,"id":"x"}"#).unwrap();
+        let fresh = Hub::in_memory().unwrap();
+        assert!(matches!(import(&fresh, &newer, &trash, dir.path(), 0), Err(ImportError::Newer { found: 4, .. })));
     }
 }

@@ -1,5 +1,10 @@
 //! A bot's automations: what makes it act without being asked, and what
-//! it does then. Kept in the bot's folder, run by the app while it runs.
+//! it does then. Kept in the app's data (`automation` entities, by bot, and
+//! each bot's runs as a sequence), changed through [`AutomationAction`]s, run
+//! by the app's scheduler while it runs.
+//!
+//! Before the data layer they were files in the bot's folder, imported once
+//! (see [`crate::bots::import`]):
 //!
 //! ```text
 //! bots/<id>/
@@ -20,7 +25,13 @@ use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
-use crate::durable::{self, Loaded};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ar_data::{Actor as ActorKind, Entity, Hub, Reader, Refused, SeqItem, Tx};
+
+use crate::bots::invalid;
+use crate::durable;
+use crate::thread_data::ImportError;
 
 const VERSION: u64 = 1;
 /// An event-triggered automation runs at most this often, in seconds, so
@@ -110,9 +121,289 @@ pub struct Run {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct File {
+    #[serde(default)]
     version: u64,
+    #[serde(default)]
     next: u32,
+    #[serde(default)]
     items: Vec<Automation>,
+}
+
+impl SeqItem for Run {
+    const KIND: &'static str = "automation_run";
+}
+
+/// An automation, with the bot it's of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredAutomation {
+    pub bot: String,
+    #[serde(flatten)]
+    pub automation: Automation,
+}
+
+impl Entity for StoredAutomation {
+    const KIND: &'static str = "automation";
+    fn id(&self) -> String {
+        format!("{}/{}", self.bot, self.automation.id)
+    }
+}
+
+/// The number a bot's next automation gets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationCounter {
+    pub bot: String,
+    pub next: u32,
+}
+
+impl Entity for AutomationCounter {
+    const KIND: &'static str = "automation_counter";
+    fn id(&self) -> String {
+        self.bot.clone()
+    }
+}
+
+/// The kinds the automations' views follow.
+pub const KINDS: &[&str] = &[StoredAutomation::KIND, <Run as SeqItem>::KIND];
+
+/// Every bot's automations.
+pub fn all(read: &Reader<'_>) -> Result<Vec<StoredAutomation>, ar_data::Error> {
+    read.all::<StoredAutomation>()
+}
+
+/// The automations of bot `bot`, by id.
+pub fn of(read: &Reader<'_>, bot: &str) -> Result<Vec<Automation>, ar_data::Error> {
+    let mut automations: Vec<Automation> = read
+        .filter::<StoredAutomation>("json_extract(body, '$.bot') = ?2", &[&bot])?
+        .into_iter()
+        .map(|stored| stored.automation)
+        .collect();
+    automations.sort_by_key(|automation| (automation.id.len(), automation.id.clone()));
+    Ok(automations)
+}
+
+/// The changes to automations: by the user, the app's scheduler, or the bot
+/// itself (through its tools), for its own.
+#[derive(Debug)]
+pub enum AutomationAction {
+    /// A new automation of `bot`; it gets the bot's next id.
+    Add {
+        bot: String,
+        name: String,
+        trigger: Trigger,
+        action: Action,
+        max_runs: Option<u32>,
+        /// When it's made (Unix seconds): its schedule counts from it.
+        created: i64,
+        made: Mutex<Option<Automation>>,
+    },
+    /// An automation as it is now (its name, trigger, action, whether it's on).
+    Save {
+        bot: String,
+        automation: Automation,
+    },
+    /// Turns it off, or on again.
+    Pause {
+        bot: String,
+        id: String,
+        paused: bool,
+    },
+    Remove {
+        bot: String,
+        id: String,
+    },
+    /// It ran at `at`, with what happened.
+    RecordRun {
+        bot: String,
+        id: String,
+        at: i64,
+        outcome: String,
+    },
+}
+
+impl AutomationAction {
+    pub fn add(bot: &str, name: &str, trigger: Trigger, action: Action, max_runs: Option<u32>, created: i64) -> Self {
+        let name = name.trim().to_owned();
+        Self::Add { bot: bot.to_owned(), name, trigger, action, max_runs, created, made: Mutex::new(None) }
+    }
+
+    /// The automation [`Self::Add`] made, once applied.
+    pub fn made(&self) -> Option<Automation> {
+        match self {
+            Self::Add { made, .. } => made.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            _ => None,
+        }
+    }
+
+    fn bot(&self) -> &str {
+        match self {
+            Self::Add { bot, .. }
+            | Self::Save { bot, .. }
+            | Self::Pause { bot, .. }
+            | Self::Remove { bot, .. }
+            | Self::RecordRun { bot, .. } => bot,
+        }
+    }
+}
+
+impl ar_data::Action for AutomationAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "automation.add",
+            Self::Save { .. } => "automation.save",
+            Self::Pause { .. } => "automation.pause",
+            Self::Remove { .. } => "automation.remove",
+            Self::RecordRun { .. } => "automation.record_run",
+        }
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        let bot = self.bot();
+        let allowed = match tx.actor() {
+            ActorKind::Operator | ActorKind::App => true,
+            ActorKind::Bot { id } => id == bot,
+            _ => false,
+        };
+        if !allowed {
+            return Err(Refused::NotAllowed("A bot changes only its own automations".into()));
+        }
+        let get = |tx: &Tx<'_>, id: &str| tx.read().get::<StoredAutomation>(&format!("{bot}/{id}")).map_err(invalid);
+        match self {
+            Self::Add { name, trigger, action, max_runs, created, made, .. } => {
+                let next = tx.read().get::<AutomationCounter>(bot).map_err(invalid)?.map_or(0, |c| c.next) + 1;
+                tx.put(&AutomationCounter { bot: bot.to_owned(), next });
+                let automation = Automation {
+                    id: format!("a{next}"),
+                    name: name.clone(),
+                    trigger: trigger.clone(),
+                    action: action.clone(),
+                    enabled: true,
+                    max_runs: *max_runs,
+                    runs: 0,
+                    last_run: None,
+                    created: *created,
+                };
+                tx.put(&StoredAutomation { bot: bot.to_owned(), automation: automation.clone() });
+                *made.lock().unwrap_or_else(PoisonError::into_inner) = Some(automation);
+            }
+            Self::Save { automation, .. } => {
+                let known = get(tx, &automation.id)?.ok_or_else(|| not_found(&automation.id))?;
+                // Its runs are the scheduler's to count.
+                let automation = Automation {
+                    runs: known.automation.runs,
+                    last_run: known.automation.last_run,
+                    ..automation.clone()
+                };
+                if automation != known.automation {
+                    tx.put(&StoredAutomation { bot: bot.to_owned(), automation });
+                }
+            }
+            Self::Pause { id, paused, .. } => {
+                let mut stored = get(tx, id)?.ok_or_else(|| not_found(id))?;
+                if stored.automation.enabled == *paused {
+                    stored.automation.enabled = !*paused;
+                    tx.put(&stored);
+                }
+            }
+            Self::Remove { id, .. } => {
+                get(tx, id)?.ok_or_else(|| not_found(id))?;
+                tx.delete::<StoredAutomation>(&format!("{bot}/{id}"));
+            }
+            Self::RecordRun { id, at, outcome, .. } => {
+                let mut stored = get(tx, id)?.ok_or_else(|| not_found(id))?;
+                stored.automation.runs += 1;
+                stored.automation.last_run = Some(*at);
+                tx.put(&stored);
+                let index = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
+                tx.put_at(bot, index, &Run { at: *at, automation: id.clone(), outcome: outcome.clone() });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn not_found(id: &str) -> Refused {
+    Refused::NotFound(format!("There's no automation {id}"))
+}
+
+/// Turns every automation of `bot` off, in an action's transaction (such as
+/// a bot brought back from the trash).
+pub(crate) fn pause_all(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
+    for automation in of(&tx.read(), bot).map_err(invalid)? {
+        if automation.enabled {
+            tx.put(&StoredAutomation { bot: bot.to_owned(), automation: Automation { enabled: false, ..automation } });
+        }
+    }
+    Ok(())
+}
+
+/// Forgets every automation of `bot`, its runs and its counter, in an action's transaction.
+pub(crate) fn forget(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
+    for automation in of(&tx.read(), bot).map_err(invalid)? {
+        tx.delete::<StoredAutomation>(&format!("{bot}/{}", automation.id));
+    }
+    tx.delete::<AutomationCounter>(bot);
+    tx.truncate::<Run>(bot, 0);
+    Ok(())
+}
+
+/// What a bot's folder kept of its automations before the data layer.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LegacyAutomations {
+    pub items: Vec<Automation>,
+    pub next: u32,
+    pub runs: Vec<Run>,
+}
+
+/// Reads the automations and runs kept in the bot folder `home`, without
+/// changing them; refused when a file is from a newer version.
+pub fn read_legacy(home: &Path) -> Result<LegacyAutomations, ImportError> {
+    let mut legacy = LegacyAutomations::default();
+    let file = home.join("automations.json");
+    match std::fs::read(&file) {
+        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(value) => {
+                let found = durable::version_of(&value);
+                if durable::keep_if_newer(&file, found, VERSION) {
+                    return Err(ImportError::Newer { path: file, found, supported: VERSION });
+                }
+                let read: File = serde_json::from_value(value).unwrap_or_default();
+                legacy.items = read.items;
+                legacy.next = read.next;
+            }
+            Err(err) => tracing::warn!("Skipped the unreadable {}: {err}", file.display()),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let runs = home.join("runs.jsonl");
+    if let Ok(text) = std::fs::read_to_string(&runs) {
+        for (number, line) in text.lines().enumerate() {
+            if number == 0
+                && let Ok(header) = serde_json::from_str::<RunsHeader>(line)
+            {
+                if durable::keep_if_newer(&runs, header.version, VERSION) {
+                    return Err(ImportError::Newer { path: runs, found: header.version, supported: VERSION });
+                }
+                continue;
+            }
+            if let Ok(run) = serde_json::from_str::<Run>(line) {
+                legacy.runs.push(run);
+            }
+        }
+    }
+    Ok(legacy)
+}
+
+/// Puts a bot's automations from its folder in the data, in an import's transaction.
+pub(crate) fn import(tx: &mut Tx<'_>, bot: &str, legacy: &LegacyAutomations) {
+    for automation in &legacy.items {
+        tx.put(&StoredAutomation { bot: bot.to_owned(), automation: automation.clone() });
+    }
+    let highest = legacy.items.iter().filter_map(|a| a.id.strip_prefix('a')?.parse::<u32>().ok()).max().unwrap_or(0);
+    tx.put(&AutomationCounter { bot: bot.to_owned(), next: legacy.next.max(highest) });
+    for (index, run) in legacy.runs.iter().enumerate() {
+        tx.put_at(bot, index, run);
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -163,37 +454,28 @@ impl Automation {
     }
 }
 
-/// A bot's automations, in its folder.
+/// A bot's automations, in the app's data.
 #[derive(Debug, Clone)]
 pub struct AutomationStore {
-    dir: PathBuf,
+    hub: Arc<Hub>,
+    bot: String,
 }
 
 impl AutomationStore {
-    /// The automations of the bot whose folder is `dir`.
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    /// The automations of the bot `bot`.
+    pub fn new(hub: Arc<Hub>, bot: &str) -> Self {
+        Self { hub, bot: bot.to_owned() }
     }
 
-    fn file(&self) -> File {
-        match durable::read_versioned::<File>(&self.dir.join("automations.json"), &[]) {
-            Loaded::Read(file) => file,
-            Loaded::Missing => File::default(),
-            Loaded::SetAside(path) => {
-                tracing::warn!("Couldn't read the automations and kept them as {}", path.display());
-                File::default()
-            }
-        }
-    }
-
-    fn save(&self, mut file: File) -> std::io::Result<()> {
-        file.version = VERSION;
-        let json = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
-        durable::write_atomic(&self.dir.join("automations.json"), &json)
+    fn apply(&self, action: &AutomationAction) -> std::io::Result<()> {
+        self.hub.apply(&ActorKind::App, action).map(drop).map_err(std::io::Error::other)
     }
 
     pub fn list(&self) -> Vec<Automation> {
-        self.file().items
+        self.hub.read(|read| of(read, &self.bot)).unwrap_or_else(|err| {
+            tracing::error!("Could not read the automations of {}: {err}", self.bot);
+            Vec::new()
+        })
     }
 
     pub fn get(&self, id: &str) -> Option<Automation> {
@@ -209,81 +491,47 @@ impl AutomationStore {
         max_runs: Option<u32>,
         now: i64,
     ) -> std::io::Result<Automation> {
-        let mut file = self.file();
-        file.next += 1;
-        let automation = Automation {
-            id: format!("a{}", file.next),
-            name: name.trim().to_owned(),
-            trigger,
-            action,
-            enabled: true,
-            max_runs,
-            runs: 0,
-            last_run: None,
-            created: now,
-        };
-        file.items.push(automation.clone());
-        self.save(file)?;
-        Ok(automation)
+        let add = AutomationAction::add(&self.bot, name, trigger, action, max_runs, now);
+        self.apply(&add)?;
+        add.made().ok_or_else(|| std::io::Error::other("The automation wasn't made"))
     }
 
     /// Changes automation `id`; false when there's none.
     pub fn update(&self, id: &str, change: impl FnOnce(&mut Automation)) -> std::io::Result<bool> {
-        let mut file = self.file();
-        let Some(automation) = file.items.iter_mut().find(|automation| automation.id == id) else {
-            return Ok(false);
-        };
-        change(automation);
-        self.save(file)?;
+        let Some(mut automation) = self.get(id) else { return Ok(false) };
+        change(&mut automation);
+        self.apply(&AutomationAction::Save { bot: self.bot.clone(), automation })?;
         Ok(true)
     }
 
-    /// Turns every automation off, such as for a bot brought back from the trash.
-    pub fn pause_all(&self) -> std::io::Result<()> {
-        let mut file = self.file();
-        if file.items.iter().all(|automation| !automation.enabled) {
-            return Ok(());
-        }
-        for automation in &mut file.items {
-            automation.enabled = false;
-        }
-        self.save(file)
+    /// Turns automation `id` off, or on again.
+    pub fn set_paused(&self, id: &str, paused: bool) -> std::io::Result<()> {
+        self.apply(&AutomationAction::Pause { bot: self.bot.clone(), id: id.to_owned(), paused })
     }
 
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {
-        let mut file = self.file();
-        let before = file.items.len();
-        file.items.retain(|automation| automation.id != id);
-        if file.items.len() == before {
+        if self.get(id).is_none() {
             return Ok(false);
         }
-        self.save(file)?;
+        self.apply(&AutomationAction::Remove { bot: self.bot.clone(), id: id.to_owned() })?;
         Ok(true)
     }
 
     /// Notes that automation `id` ran at `at`, with what happened.
     pub fn record_run(&self, id: &str, at: i64, outcome: &str) -> std::io::Result<()> {
-        self.update(id, |automation| {
-            automation.runs += 1;
-            automation.last_run = Some(at);
-        })?;
-        let path = self.dir.join("runs.jsonl");
-        let mut lines = Vec::new();
-        if !path.exists() {
-            lines.push(serde_json::to_string(&RunsHeader { version: VERSION }).map_err(std::io::Error::other)?);
-        }
-        let run = Run { at, automation: id.to_owned(), outcome: outcome.to_owned() };
-        lines.push(serde_json::to_string(&run).map_err(std::io::Error::other)?);
-        durable::append_lines(&path, &lines)
+        let action =
+            AutomationAction::RecordRun { bot: self.bot.clone(), id: id.to_owned(), at, outcome: outcome.to_owned() };
+        self.apply(&action)
     }
 
     /// The last `limit` runs, newest first.
     pub fn runs(&self, limit: usize) -> Vec<Run> {
-        let text = std::fs::read_to_string(self.dir.join("runs.jsonl")).unwrap_or_default();
-        let mut runs: Vec<Run> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
-        runs.reverse();
-        runs.truncate(limit);
-        runs
+        self.hub
+            .read(|read| {
+                let len = read.seq_len::<Run>(&self.bot)?;
+                read.seq_range::<Run>(&self.bot, len.saturating_sub(limit)..len)
+            })
+            .map_or_default(|runs| runs.into_iter().rev().map(|(_, run)| run).collect())
     }
 }
 
@@ -480,11 +728,6 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
     go(pattern.as_bytes(), path.as_bytes())
 }
 
-/// The automations of the bot whose folder is `home`.
-pub fn store_of(home: &Path) -> AutomationStore {
-    AutomationStore::new(home.to_path_buf())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,8 +774,7 @@ mod tests {
 
     #[test]
     fn automations_run_when_due_and_stop_at_their_limit() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AutomationStore::new(dir.path().to_path_buf());
+        let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
         let start = at("2026-12-04T10:00:00Z");
         let message = Action::Message { text: "Check the docs".into() };
         let looped = store.add("loop", Trigger::Every { minutes: 10 }, message.clone(), Some(2), start).unwrap();
@@ -557,8 +799,7 @@ mod tests {
 
     #[test]
     fn events_set_off_their_automations_but_not_in_a_loop() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AutomationStore::new(dir.path().to_path_buf());
+        let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
         let trigger = parse_trigger("on files changed /p docs/**", &utc()).unwrap();
         let docs = store.add("docs", trigger, Action::Message { text: "Docs changed".into() }, None, 0).unwrap();
         let changed = |path: &str| AppEvent::FilesChanged { project: "/p".into(), pattern: path.into() };
