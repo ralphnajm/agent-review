@@ -25,6 +25,15 @@ pub trait Connector: Send + 'static {
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError>;
     fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError>;
     fn schedule(&self) -> Schedule;
+    /// How long from now the next scheduled pull is due, for a connector whose
+    /// pulls follow its data (such as a limit's reset) rather than a fixed
+    /// interval; `None` keeps [`Schedule::interval`]. Asked at the start,
+    /// after each pull and after each batch of commits, so keep it to local
+    /// reads. Triggers and retries after failures still apply.
+    fn next_pull(&self, ctx: &Context<'_>) -> Option<Duration> {
+        let _ = ctx;
+        None
+    }
     /// A fast availability check. Report `Offline` or `NeedsSignIn` to pause
     /// network work. The runtime persists these and tracks operation results.
     fn status(&self) -> ConnectorStatus;

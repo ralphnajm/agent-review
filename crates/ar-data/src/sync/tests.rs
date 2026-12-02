@@ -27,6 +27,8 @@ struct Remote {
     waiting_for_shutdown: AtomicBool,
     dropped: AtomicBool,
     status_checks: std::sync::atomic::AtomicUsize,
+    /// What `next_pull` answers; each pull sets it to an hour.
+    next_pull: Mutex<Option<Duration>>,
 }
 
 struct FakeConnector {
@@ -71,6 +73,11 @@ impl Connector for FakeConnector {
         pulls.push(ctx.cursor().cloned());
         ctx.set_cursor(Some(json!(pulls.len())));
         drop(pulls);
+        let mut next = self.remote.next_pull.lock().unwrap();
+        if next.is_some() {
+            *next = Some(Duration::from_secs(3600));
+        }
+        drop(next);
         if self.block_pull {
             self.remote.waiting_for_shutdown.store(true, Ordering::Release);
             while !ctx.is_stopping() {
@@ -78,6 +85,10 @@ impl Connector for FakeConnector {
             }
         }
         Ok(self.pull_title.map_or_else(Vec::new, |title| vec![Box::new(PullTitle(title)) as Box<dyn Action>]))
+    }
+
+    fn next_pull(&self, _: &Context<'_>) -> Option<Duration> {
+        *self.remote.next_pull.lock().unwrap()
     }
 
     fn push(&self, effect: &Effect, _: &Context<'_>) -> Result<Outcome, SyncError> {
@@ -412,4 +423,24 @@ fn an_idle_worker_waits_and_a_commit_wakes_it() {
     hub.apply(&Actor::Operator, &Queue(1)).unwrap();
     eventually(|| remote.pushes.lock().unwrap().len() == 1);
     assert!(queued.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn the_connector_can_say_when_it_pulls_next() {
+    let hub = hub();
+    let mut fake = FakeConnector::new();
+    fake.schedule.interval = Some(Duration::from_millis(10));
+    let remote = Arc::clone(&fake.remote);
+    *remote.next_pull.lock().unwrap() = Some(Duration::from_secs(3600));
+    let _engine = fake.start(&hub);
+    eventually(|| state(&hub).is_some());
+    thread::sleep(Duration::from_millis(100));
+    // Its hour overrides the interval, from the start.
+    assert_eq!(remote.pulls.lock().unwrap().len(), 0);
+    // Its data changed: due now, and an hour after that pull.
+    *remote.next_pull.lock().unwrap() = Some(Duration::ZERO);
+    hub.apply(&Actor::Operator, &WriteTitle("x")).unwrap();
+    eventually(|| remote.pulls.lock().unwrap().len() == 1);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(remote.pulls.lock().unwrap().len(), 1);
 }

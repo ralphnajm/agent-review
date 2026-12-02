@@ -172,6 +172,7 @@ impl Worker<'_> {
             next_push: Some(0),
             network_recheck: None,
         };
+        worker.plan_pull(false);
         hub.apply(actor, &OutboxAction::Recover(name))?;
         if saved.is_none() {
             hub.apply(actor, &SaveState(&worker.state))?;
@@ -196,6 +197,8 @@ impl Worker<'_> {
         let batch: Vec<_> = std::iter::from_fn(|| changes.try_recv().ok()).take(256).collect();
         if !batch.is_empty() {
             self.next_push = Some(0);
+            // What changed may move the connector's next pull, such as a new reset time.
+            self.plan_pull(false);
             if !self.triggered && !self.schedule.triggers.is_empty() {
                 self.triggered = self.hub.read(|read| {
                     for commit in &batch {
@@ -247,6 +250,16 @@ impl Worker<'_> {
         Ok(())
     }
 
+    /// Sets when the next scheduled pull is due: when the connector says, or
+    /// else (after a pull) an interval later.
+    fn plan_pull(&mut self, pulled: bool) {
+        if let Some(wait) = self.connector.next_pull(&self.context()) {
+            self.next_pull = Some(after(wait));
+        } else if pulled {
+            self.next_pull = self.schedule.interval.map(|interval| after(interval.max(Duration::from_millis(1))));
+        }
+    }
+
     fn pull_due(&self) -> bool {
         let now = Instant::now();
         self.pull_retry.map_or_else(|| self.triggered || self.next_pull.is_some_and(|at| at <= now), |at| at <= now)
@@ -279,10 +292,7 @@ impl Worker<'_> {
                 self.triggered = false;
                 self.pull_retry = None;
                 self.pull_failures = 0;
-                self.next_pull = self
-                    .schedule
-                    .interval
-                    .and_then(|interval| Instant::now().checked_add(interval.max(Duration::from_millis(1))));
+                self.plan_pull(true);
             }
             Err(SyncError::Failed(message)) => {
                 self.pull_failures = self.pull_failures.saturating_add(1);
