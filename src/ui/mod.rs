@@ -177,6 +177,8 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
             async {}
         })
         .detach();
+        // Logging out, shutting down or `kill` quits the same way, ending the agents with the app.
+        crate::signals::quit_on_signals(cx);
         let bindings = key_bindings(cx);
         cx.bind_keys(bindings);
         // The window opens maximized, unless the user last left it smaller.

@@ -25,6 +25,7 @@ ar-store = { path = "crates/ar-store" }
 ar-tasks = { path = "crates/ar-tasks" }
 ar-tools = { path = "crates/ar-tools" }
 async-channel.workspace = true
+ctrlc = { version = "3.5.3", features = ["termination"] }
 gpui = { version = "=0.3.15", package = "gpui-pre" }
 gpui-component = { version = "0.12.0", features = ["syntect"] }
 gpui-kit-assets = "0.12.0"

@@ -10,6 +10,7 @@ mod logging;
 mod projects;
 mod reviews;
 mod runner;
+mod signals;
 // Check for Updates comes back with the new app's menu.
 mod ui;
 #[allow(dead_code)]
