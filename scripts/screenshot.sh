@@ -15,6 +15,13 @@
 #   FRAMES=n        take n shots instead of one, as NAME-00.png and on, to see motion;
 #                   NAME.times lists when each was taken, in ms after the first
 #   EVERY=100       milliseconds between the frames' starts (each shot takes some too)
+#   INPUT=steps     drive the app with the steps in this file (clicks, drags, keys, typing,
+#                   waits, mid-run shots, clipboard checks: see scripts/interact.py) after
+#                   WAIT, then take the shot. Runs on Xvfb, which takes XTest input where
+#                   mutter's Xwayland doesn't; scripts/xvfb-setup.sh unpacks it under
+#                   target/headless/xvfb the first time (no system install). A failing
+#                   step fails the run, naming its line.
+#   XVFB=1          use Xvfb without input steps
 #
 # AGENT_HUB_* and AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
 # reach the app, in a toolbox too.
@@ -83,19 +90,41 @@ trap cleanup EXIT
 bus_address="unix:path=$run/bus"
 bus=$(dbus-daemon --session --address="$bus_address" --fork --print-pid)
 
-# The display: headless mutter with a virtual monitor, and Xwayland in it.
-env -u DISPLAY -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS="$bus_address" \
-    mutter --headless --wayland --wayland-display="$socket" --virtual-monitor "${SIZE:-1300x900}" \
-    > "$run/mutter.log" 2>&1 &
-compositor=$!
 display=""
-for _ in $(seq 50); do
-    display=$(grep -aoE "public X11 display :[0-9]+" "$run/mutter.log" | grep -oE ":[0-9]+" || true)
-    [ -n "$display" ] && break
-    sleep 0.2
-done
-[ -n "$display" ] || { echo "The headless display didn't start:" >&2; cat "$run/mutter.log" >&2; exit 1; }
-auth=$(ls -t "${XDG_RUNTIME_DIR:-/tmp}"/.mutter-Xwaylandauth.* | head -1)
+auth=""
+if [ -n "${INPUT:-}" ] || [ -n "${XVFB:-}" ]; then
+    # The display: Xvfb, private to this run (a display number nothing else holds, no TCP).
+    [ -z "${INPUT:-}" ] || [ -f "$INPUT" ] || { echo "No steps file $INPUT" >&2; exit 1; }
+    "$root/scripts/xvfb-setup.sh"
+    xvfb=$(command -v Xvfb || true)
+    xroot=${XVFB_DIR:-${CARGO_TARGET_DIR:-$root/target}/headless/xvfb}/root
+    [ -n "$xvfb" ] || xvfb="$xroot/usr/bin/Xvfb"
+    number=90
+    while [ -e "/tmp/.X11-unix/X$number" ] || [ -e "/tmp/.X$number-lock" ]; do number=$((number + 1)); done
+    display=":$number"
+    env -u DISPLAY -u WAYLAND_DISPLAY LD_LIBRARY_PATH="$xroot/usr/lib64" PATH="$xroot/usr/bin:$PATH" \
+        "$xvfb" "$display" -screen 0 "${SIZE:-1300x900}x24" -nolisten tcp -xkbdir /usr/share/X11/xkb \
+        > "$run/xvfb.log" 2>&1 &
+    compositor=$!
+    for _ in $(seq 50); do
+        [ -e "/tmp/.X11-unix/X$number" ] && break
+        sleep 0.1
+    done
+    [ -e "/tmp/.X11-unix/X$number" ] || { echo "Xvfb didn't start:" >&2; cat "$run/xvfb.log" >&2; exit 1; }
+else
+    # The display: headless mutter with a virtual monitor, and Xwayland in it.
+    env -u DISPLAY -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS="$bus_address" \
+        mutter --headless --wayland --wayland-display="$socket" --virtual-monitor "${SIZE:-1300x900}" \
+        > "$run/mutter.log" 2>&1 &
+    compositor=$!
+    for _ in $(seq 50); do
+        display=$(grep -aoE "public X11 display :[0-9]+" "$run/mutter.log" | grep -oE ":[0-9]+" || true)
+        [ -n "$display" ] && break
+        sleep 0.2
+    done
+    [ -n "$display" ] || { echo "The headless display didn't start:" >&2; cat "$run/mutter.log" >&2; exit 1; }
+    auth=$(ls -t "${XDG_RUNTIME_DIR:-/tmp}"/.mutter-Xwaylandauth.* | head -1)
+fi
 x() { env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" "$@"; }
 
 # The app, on that display only.
@@ -109,16 +138,25 @@ launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSIO
 app=$!
 
 window=""
-for _ in $(seq 100); do
-    window=$(x xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -oE '0x[0-9a-f]+' | head -1 || true)
-    [ -n "$window" ] && break
-    sleep 0.2
-done
+if [ -n "$auth" ]; then
+    for _ in $(seq 100); do
+        window=$(x xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -oE '0x[0-9a-f]+' | head -1 || true)
+        [ -n "$window" ] && break
+        sleep 0.2
+    done
+else
+    # No window manager on Xvfb to list the windows: look for it.
+    window=$(x python3 "$root/scripts/interact.py" window 2> /dev/null || true)
+fi
 [ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
 # AppImage and toolbox launchers may wrap the process. Use the PID of the
 # window on this run's private display to stop only this app.
 window_pid=$(x xprop -id "$window" _NET_WM_PID | sed -n 's/^_NET_WM_PID(CARDINAL) = \([1-9][0-9]*\)$/\1/p')
 sleep "${WAIT:-8}"
+if [ -n "${INPUT:-}" ]; then
+    x python3 "$root/scripts/interact.py" run "$INPUT" "$window" "$out" "$name"
+    sleep 0.5
+fi
 # A window that stopped answering mustn't hang the run.
 if [ -n "${FRAMES:-}" ]; then
     start=$(date +%s%3N)

@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Drives the app's window on a private X display (Xvfb) with XTest input,
+for scripts/screenshot.sh with INPUT=steps. Never point it at the desktop's
+display: screenshot.sh runs it with DISPLAY set to its own Xvfb.
+
+    interact.py window              prints the app's window id once it shows
+    interact.py run STEPS WINDOW OUT NAME
+
+STEPS is a text file, one step a line; `#` starts a comment. Coordinates are
+in the window, from its top left, in pixels:
+
+    wait 500                  milliseconds
+    move 120 40
+    click 120 40              left button; `rclick` right, `dclick` double
+    drag 100 200 300 200      press, move, release
+    scroll 600 400 3          wheel down 3 notches (negative: up)
+    key ctrl+f                one or more chords: `key Return`, `key shift+Tab Escape`
+    type hello world          the rest of the line, as typed (US layout)
+    shot after-click          a screenshot now, as OUT/NAME-after-click.png
+    clipboard some text       fails unless the clipboard holds the text
+
+A step that fails stops the run with its line number, and the exit status is 1.
+"""
+
+import ctypes as c
+import subprocess
+import sys
+import time
+
+x11 = c.CDLL("libX11.so.6")
+xtst = c.CDLL("libXtst.so.6")
+P, I, U, L, CHAR = c.c_void_p, c.c_int, c.c_uint, c.c_ulong, c.c_char_p
+
+
+def api(lib, name, returns, *args):
+    func = getattr(lib, name)
+    func.restype = returns
+    func.argtypes = args
+    return func
+
+
+open_display = api(x11, "XOpenDisplay", P, CHAR)
+default_root = api(x11, "XDefaultRootWindow", L, P)
+query_tree = api(x11, "XQueryTree", I, P, L, P, P, P, P)
+free = api(x11, "XFree", I, P)
+fetch_name = api(x11, "XFetchName", I, P, L, P)
+intern = api(x11, "XInternAtom", L, P, CHAR, I)
+get_property = api(x11, "XGetWindowProperty", I, P, L, L, c.c_long, c.c_long, I, L, P, P, P, P, P)
+translate = api(x11, "XTranslateCoordinates", I, P, L, L, I, I, P, P, P)
+set_focus = api(x11, "XSetInputFocus", I, P, L, I, L)
+raise_window = api(x11, "XRaiseWindow", I, P, L)
+sync = api(x11, "XSync", I, P, I)
+keysym_of = api(x11, "XStringToKeysym", L, CHAR)
+keycode_of = api(x11, "XKeysymToKeycode", U, P, L)
+motion = api(xtst, "XTestFakeMotionEvent", I, P, I, I, I, L)
+button = api(xtst, "XTestFakeButtonEvent", I, P, U, I, L)
+key_event = api(xtst, "XTestFakeKeyEvent", I, P, U, I, L)
+
+
+class WindowAttributes(c.Structure):
+    _fields_ = [("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I), ("depth", I),
+                ("visual", P), ("root", L), ("class", I), ("bit_gravity", I), ("win_gravity", I),
+                ("backing_store", I), ("backing_planes", L), ("backing_pixel", L), ("save_under", I),
+                ("colormap", L), ("map_installed", I), ("map_state", I), ("all_event_masks", c.c_long),
+                ("your_event_mask", c.c_long), ("do_not_propagate_mask", c.c_long),
+                ("override_redirect", I), ("screen", P)]
+
+
+attributes_of = api(x11, "XGetWindowAttributes", I, P, L, P)
+display = open_display(None)
+if not display:
+    sys.exit("interact.py: can't open the display")
+root = default_root(display)
+
+# Modifier names as chords spell them, and their keysyms.
+MODIFIERS = {"ctrl": "Control_L", "control": "Control_L", "shift": "Shift_L", "alt": "Alt_L",
+             "super": "Super_L", "meta": "Meta_L"}
+# Characters `type` types, by keysym name, and whether they need Shift (US layout).
+NAMED = {" ": "space", "\n": "Return", "\t": "Tab", "-": "minus", "=": "equal", "[": "bracketleft",
+         "]": "bracketright", "\\": "backslash", ";": "semicolon", "'": "apostrophe", ",": "comma",
+         ".": "period", "/": "slash", "`": "grave"}
+SHIFTED = {"~": "grave", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8",
+           "(": "9", ")": "0", "_": "minus", "+": "equal", "{": "bracketleft", "}": "bracketright",
+           "|": "backslash", ":": "semicolon", '"': "apostrophe", "<": "comma", ">": "period", "?": "slash"}
+
+
+def settle(seconds=0.16):
+    sync(display, 0)
+    time.sleep(seconds)
+
+
+def name_of(window):
+    name = P()
+    if fetch_name(display, window, c.byref(name)) and name.value:
+        text = c.string_at(name).decode(errors="replace")
+        free(name)
+        return text
+    return ""
+
+
+def children(window):
+    root_out, parent, kids, count = L(), L(), P(), U()
+    if not query_tree(display, window, c.byref(root_out), c.byref(parent), c.byref(kids), c.byref(count)):
+        return []
+    found = [c.cast(kids, c.POINTER(L))[i] for i in range(count.value)] if kids.value else []
+    if kids.value:
+        free(kids)
+    return found
+
+
+def viewable(window):
+    attributes = WindowAttributes()
+    return attributes_of(display, window, c.byref(attributes)) and attributes.map_state == 2 \
+        and attributes.width > 100 and attributes.height > 100
+
+
+def find_window(timeout=20.0):
+    """The app's top-level window: a viewable one named Agent Hub, or else the first viewable one."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        shown = [window for window in children(root) if viewable(window)]
+        named = [window for window in shown if name_of(window) == "Agent Hub"]
+        if named or shown:
+            return (named or shown)[0]
+        time.sleep(0.2)
+    return None
+
+
+def origin(window):
+    x, y, child = I(), I(), L()
+    translate(display, window, root, 0, 0, c.byref(x), c.byref(y), c.byref(child))
+    return x.value, y.value
+
+
+def keycode(name):
+    code = keycode_of(display, keysym_of(name.encode()))
+    if not code:
+        raise ValueError(f"no key {name!r}")
+    return code
+
+
+def chord(text):
+    """Presses the keys of `ctrl+shift+n`, modifiers first, and lets them go in reverse."""
+    parts = text.split("+") if text != "+" else ["plus"]
+    codes = [keycode(MODIFIERS.get(part.lower(), part)) for part in parts]
+    for code in codes:
+        key_event(display, code, 1, 0)
+    for code in reversed(codes):
+        key_event(display, code, 0, 0)
+    settle(0.08)
+
+
+def type_text(text):
+    for char in text:
+        if char in SHIFTED:
+            chord(f"shift+{SHIFTED[char]}")
+        elif char.isascii() and char.isupper():
+            chord(f"shift+{char.lower()}")
+        else:
+            chord(NAMED.get(char, char))
+
+
+def clipboard_text():
+    selection, target, holder = (intern(display, name, 0) for name in (b"CLIPBOARD", b"UTF8_STRING", b"INTERACT"))
+    requester = api(x11, "XCreateSimpleWindow", L, P, L, I, I, U, U, U, L, L)(display, root, 0, 0, 1, 1, 0, 0, 0)
+    api(x11, "XConvertSelection", I, P, L, L, L, L, L)(display, selection, target, holder, requester, 0)
+    settle(0.3)
+    kind, form, count, remains, data = L(), I(), L(), L(), P()
+    got = get_property(display, requester, holder, 0, 1 << 16, 0, target, c.byref(kind), c.byref(form),
+                       c.byref(count), c.byref(remains), c.byref(data))
+    if got != 0 or not data.value:
+        return ""
+    return c.string_at(data, count.value).decode(errors="replace")
+
+
+def run(steps, window, out, name):
+    set_focus(display, window, 2, 0)
+    raise_window(display, window)
+    settle()
+    left, top = origin(window)
+
+    def move(x, y):
+        motion(display, -1, left + int(x), top + int(y), 0)
+        settle(0.05)
+
+    def press(number, times=1):
+        for _ in range(times):
+            button(display, number, 1, 0)
+            button(display, number, 0, 0)
+            settle(0.05)
+
+    for number, line in enumerate(open(steps, encoding="utf-8"), 1):
+        line = line.split("#", 1)[0].rstrip() if not line.lstrip().startswith(("type ", "clipboard ")) \
+            else line.rstrip("\n")
+        if not line.strip():
+            continue
+        verb, _, rest = line.strip().partition(" ")
+        args = rest.split()
+        try:
+            if verb == "wait":
+                settle(int(args[0]) / 1000)
+            elif verb == "move":
+                move(*args[:2])
+            elif verb in ("click", "rclick", "dclick"):
+                move(*args[:2])
+                press(3 if verb == "rclick" else 1, 2 if verb == "dclick" else 1)
+            elif verb == "drag":
+                move(*args[:2])
+                button(display, 1, 1, 0)
+                settle(0.1)
+                # In steps, so the app sees a drag rather than a jump.
+                (x1, y1, x2, y2) = map(int, args[:4])
+                for step in range(1, 11):
+                    move(x1 + (x2 - x1) * step / 10, y1 + (y2 - y1) * step / 10)
+                button(display, 1, 0, 0)
+            elif verb == "scroll":
+                move(*args[:2])
+                notches = int(args[2])
+                press(5 if notches > 0 else 4, abs(notches))
+            elif verb == "key":
+                for each in args:
+                    chord(each)
+            elif verb == "type":
+                type_text(rest)
+            elif verb == "shot":
+                settle(0.3)
+                path = f"{out}/{name}-{args[0]}.png"
+                subprocess.run(["timeout", "30", "import", "-window", hex(window), path], check=True)
+                print(path)
+            elif verb == "clipboard":
+                # The app answers a clipboard request on its own time: ask again for a while.
+                deadline = time.time() + 2
+                held = clipboard_text()
+                while rest not in held and time.time() < deadline:
+                    held = clipboard_text()
+                if rest not in held:
+                    raise AssertionError(f"the clipboard holds {held!r}")
+            else:
+                raise ValueError(f"unknown step {verb!r}")
+            settle()
+        except Exception as err:  # noqa: BLE001 - every failure stops the run the same way
+            sys.exit(f"{steps}:{number}: {line.strip()}: {err}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["window"]:
+        found = find_window()
+        if not found:
+            sys.exit("interact.py: no window showed")
+        print(hex(found))
+    elif sys.argv[1:2] == ["run"] and len(sys.argv) == 6:
+        run(sys.argv[2], int(sys.argv[3], 16), sys.argv[4], sys.argv[5])
+    else:
+        sys.exit(__doc__)

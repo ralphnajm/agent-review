@@ -1,0 +1,11 @@
+# An example for `make screenshot INPUT=scripts/steps/settings-search.txt`: opens
+# Settings from the rail, searches it, and checks the search can be copied.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+click 25 845
+wait 800
+click 210 60
+type Theme file
+wait 600
+shot searched
+key ctrl+a ctrl+c
+clipboard Theme file

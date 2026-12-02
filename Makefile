@@ -3,6 +3,7 @@
 #   make dev ARGS=path/to/project      run, and rebuild and restart on every saved change (needs watchexec)
 #   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
 #   make screenshot NAME=x ARGS=…      run the built app on a headless display and screenshot it
+#   make screenshot NAME=x INPUT=steps  ... driving it first with clicks, keys and typing (scripts/interact.py)
 #   make check                         format, lint, test, validate data files and release notes
 #   make licenses                      regenerate the bundled third-party notices
 #   make check-cross                   compile-check installed Windows and macOS targets
