@@ -86,9 +86,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# A session bus of its own, so nothing reaches the desktop's.
+# A session bus of its own, so nothing reaches the desktop's. What it starts (desktop
+# portals, a folder chooser) mustn't reach the desktop's display either: no DISPLAY, and a
+# Wayland display that doesn't exist (libwayland falls back to wayland-0, the desktop's).
+# Once this run's display is up, the bus's services get it instead (below).
 bus_address="unix:path=$run/bus"
-bus=$(dbus-daemon --session --address="$bus_address" --fork --print-pid)
+bus=$(env -u DISPLAY WAYLAND_DISPLAY=agent-hub-headless-none GDK_BACKEND=x11 \
+    dbus-daemon --session --address="$bus_address" --fork --print-pid)
 
 display=""
 auth=""
@@ -126,6 +130,9 @@ else
     auth=$(ls -t "${XDG_RUNTIME_DIR:-/tmp}"/.mutter-Xwaylandauth.* | head -1)
 fi
 x() { env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" "$@"; }
+# Whatever the bus starts from now on shows on this run's display, never the desktop's.
+DBUS_SESSION_BUS_ADDRESS="$bus_address" dbus-update-activation-environment \
+    DISPLAY="$display" XAUTHORITY="$auth" WAYLAND_DISPLAY=agent-hub-headless-none GDK_BACKEND=x11 2> /dev/null || true
 
 # The app, on that display only.
 forwarded=()
