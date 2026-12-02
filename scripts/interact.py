@@ -142,12 +142,6 @@ def find_window(timeout=20.0):
     return None
 
 
-def window_size(window):
-    attributes = WindowAttributes()
-    attributes_of(display, window, c.byref(attributes))
-    return attributes.width, attributes.height
-
-
 def origin(window):
     x, y, child = I(), I(), L()
     translate(display, window, root, 0, 0, c.byref(x), c.byref(y), c.byref(child))
@@ -201,10 +195,28 @@ ENV = {**os.environ, "XDG": XDG, "HUB": os.path.join(XDG, "data/agent-hub/hub.db
        "PROJECT": os.environ.get("AR_UI_PROJECT", "")}
 
 
-def region(window, x, y, width, height):
-    """The raw pixels of a region of the window."""
-    return subprocess.run(["timeout", "30", "import", "-window", hex(window), "-crop",
-                           f"{width}x{height}+{x}+{y}", "rgb:-"], check=True, capture_output=True).stdout
+def grab(window):
+    """The window's pixels as (width, height, 8-bit RGB rows), as the X server has them now."""
+    data = subprocess.run(["timeout", "30", "import", "-window", hex(window), "-depth", "8", "ppm:-"],
+                          check=True, capture_output=True).stdout
+    # A binary PPM: P6, width, height, maxval, each after whitespace, then the pixels.
+    fields, at = [], 0
+    while len(fields) < 4:
+        while data[at:at + 1].isspace():
+            at += 1
+        end = at
+        while not data[end:end + 1].isspace():
+            end += 1
+        fields.append(data[at:end])
+        at = end
+    return int(fields[1]), int(fields[2]), data[at + 1:]
+
+
+def cut(grabbed, x, y, width, height):
+    """The rows of a region of a grab."""
+    full, rows, pixels = grabbed
+    width, height = min(width, full - x), min(height, rows - y)
+    return b"".join(pixels[((y + row) * full + x) * 3:((y + row) * full + x + width) * 3] for row in range(height))
 
 
 def eventually(check, seconds=3.0):
@@ -306,19 +318,14 @@ def run(steps, window, out, name):
                     raise AssertionError(f"the clipboard holds {held!r}")
             elif verb == "mark":
                 settle(0.3)
-                marked["window"] = region(window, 0, 0, 4000, 4000)
+                marked["window"] = grab(window)
             elif verb in ("changed", "unchanged"):
                 x, y, width, height = map(int, args[:4])
                 if "window" not in marked:
                     raise ValueError("no `mark` before")
-                before = marked["window"]
-                # The marked window's rows, cut to the region (3 bytes a pixel).
-                full = window_size(window)
-                def cut(pixels):
-                    return b"".join(pixels[((y + row) * full[0] + x) * 3:((y + row) * full[0] + x + width) * 3]
-                                    for row in range(height))
+                before = cut(marked["window"], x, y, width, height)
                 def check():
-                    differs = cut(region(window, 0, 0, 4000, 4000)) != cut(before)
+                    differs = cut(grab(window), x, y, width, height) != before
                     if differs == (verb == "changed"):
                         return None
                     return "the region didn't change" if verb == "changed" else "the region changed"

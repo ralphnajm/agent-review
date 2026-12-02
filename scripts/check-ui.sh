@@ -58,7 +58,7 @@ JSON
         && ! grep -q "panicked" "$dir/$name.log"; then
         echo "pass  $name"
     else
-        echo "FAIL  $name: $(grep -v '^/' "$dir/run.txt" | tail -1)"
+        echo "FAIL  $name: $(grep -v '\.png$' "$dir/run.txt" | tail -1)"
         grep -q "panicked" "$dir/$name.log" && grep -m1 -A2 "panicked" "$dir/$name.log"
         failed+=("$name")
     fi
