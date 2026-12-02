@@ -8,6 +8,7 @@ use std::path::Path;
 
 use gpui::{App, ElementId, HighlightStyle, InteractiveText, StyledText, UnderlineStyle, px};
 use gpui_component::ActiveTheme as _;
+use gpui_component::text::TextView;
 
 use super::ChatView;
 use ar_repo::links;
@@ -42,6 +43,47 @@ fn target(link: &Link) -> String {
     match link.line {
         Some(number) => format!("{SCHEME}{}#L{number}", link.path),
         None => format!("{SCHEME}{}", link.path),
+    }
+}
+
+/// Keeps the user's own formatting and makes file references clickable inside selectable text.
+pub(super) fn selectable_links(
+    id: impl Into<ElementId>,
+    text: &str,
+    links: Vec<Link>,
+    view: &gpui::Entity<ChatView>,
+) -> TextView {
+    let mut html = "<p>".to_owned();
+    let mut start = 0;
+    for link in &links {
+        escape_html(&mut html, &text[start..link.range.start]);
+        html.push_str("<a href=\"");
+        escape_html(&mut html, &target(link));
+        html.push_str("\">");
+        escape_html(&mut html, &text[link.range.clone()]);
+        html.push_str("</a>");
+        start = link.range.end;
+    }
+    escape_html(&mut html, &text[start..]);
+    html.push_str("</p>");
+    let view = view.clone();
+    TextView::html(id, html).selectable(true).on_link_click(move |url, _, _, cx| {
+        if let Some((path, line)) = parse_url(url) {
+            view.update(cx, |this, cx| this.reveal(path, line, cx));
+        }
+    })
+}
+
+fn escape_html(output: &mut String, text: &str) {
+    for character in text.chars() {
+        match character {
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            '"' => output.push_str("&quot;"),
+            '\n' => output.push_str("<br>"),
+            _ => output.push(character),
+        }
     }
 }
 

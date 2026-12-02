@@ -122,7 +122,7 @@ fn render_plan(plan: &str, index: usize, view: &Entity<ChatView>, cx: &App) -> i
                 .border_1()
                 .border_color(theme.border)
                 .text(Text::Base, cx)
-                .child(TextView::markdown(("plan", index), SharedString::from(plan.to_owned()))),
+                .child(TextView::markdown(("plan", index), SharedString::from(plan.to_owned())).selectable(true)),
         )
         .child(
             h_flex()

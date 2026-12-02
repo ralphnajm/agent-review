@@ -19,6 +19,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, canvas, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
+use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::text::TextView;
@@ -1012,8 +1013,11 @@ impl FilesPanel {
                 }),
         );
         if !request.summary.trim().is_empty() {
-            body = body
-                .child(div().text(Text::Sm, cx).child(TextView::markdown("review-summary", request.summary.clone())));
+            body = body.child(
+                div()
+                    .text(Text::Sm, cx)
+                    .child(TextView::markdown("review-summary", request.summary.clone()).selectable(true)),
+            );
         }
         if let Some(comment) = previous_answer {
             body = body.child(
@@ -1486,7 +1490,7 @@ impl FilesPanel {
                                 commented: at.is_some_and(|at| commented.contains(&at)),
                                 picked: at.is_some() && at == place,
                             };
-                            let element = render_row(row, &marks, old_numbers, cx);
+                            let element = render_row(row, &marks, old_numbers, index, cx);
                             clickable_line(element, at.filter(|_| clickable), ("line", index), &view, cx)
                         })
                         .collect()
@@ -1500,8 +1504,10 @@ impl FilesPanel {
                 let list = uniform_list("file-pairs", rows.len(), move |range, _, cx| {
                     range
                         .map(|index| match &rows[index] {
-                            SplitRow::Hunk(header) => render_row(&Row::Hunk(header.clone()), &RowMarks::NONE, true, cx),
-                            SplitRow::Note(note) => render_row(&Row::Note(note), &RowMarks::NONE, true, cx),
+                            SplitRow::Hunk(header) => {
+                                render_row(&Row::Hunk(header.clone()), &RowMarks::NONE, true, index, cx)
+                            }
+                            SplitRow::Note(note) => render_row(&Row::Note(note), &RowMarks::NONE, true, index, cx),
                             SplitRow::Pair(old, new) => {
                                 let side = |half: Option<&Half>, id: &'static str| {
                                     let at = half.and_then(|half| half.place);
@@ -1510,7 +1516,7 @@ impl FilesPanel {
                                         commented: at.is_some_and(|at| commented.contains(&at)),
                                         picked: at.is_some() && at == place,
                                     };
-                                    let element = render_half(half, &marks, cx);
+                                    let element = render_half(half, &marks, (id, index), cx);
                                     clickable_line(element, at.filter(|_| clickable), (id, index), &view, cx)
                                 };
                                 h_flex()
@@ -1768,7 +1774,15 @@ fn clickable_line(
                 .w_full()
                 .cursor_pointer()
                 .hover(|style| style.bg(cx.theme().accent.opacity(0.5)))
-                .on_click(move |_, window, cx| view.update(cx, |this, cx| this.pick(at, window, cx)))
+                .on_click(move |event, window, cx| {
+                    if let gpui::ClickEvent::Mouse(event) = event {
+                        let moved = event.up.position - event.down.position;
+                        if moved.x.abs() > px(3.) || moved.y.abs() > px(3.) || event.down.click_count > 1 {
+                            return;
+                        }
+                    }
+                    view.update(cx, |this, cx| this.pick(at, window, cx));
+                })
                 .child(element)
                 .into_any_element()
         }
@@ -1777,7 +1791,7 @@ fn clickable_line(
 }
 
 /// One side of a side-by-side row: blank where that side has no line.
-fn render_half(half: Option<&Half>, marks: &RowMarks, cx: &App) -> AnyElement {
+fn render_half(half: Option<&Half>, marks: &RowMarks, id: (&'static str, usize), cx: &App) -> AnyElement {
     let theme = cx.theme();
     let Some(half) = half else {
         return div().size_full().bg(theme.muted.opacity(0.4)).into_any_element();
@@ -1807,12 +1821,12 @@ fn render_half(half: Option<&Half>, marks: &RowMarks, cx: &App) -> AnyElement {
                 .child(SharedString::from(half.number.map_or_default(|n| n.to_string()))),
         )
         .child(div().w(px(14.)).flex_none().text_color(theme.muted_foreground).child(sign))
-        .child(div().whitespace_nowrap().child(SharedString::from(half.text.replace('\t', "    "))))
+        .child(div().whitespace_nowrap().child(SelectableText::new(id, half.text.replace('\t', "    "))))
         .into_any_element()
 }
 
 /// A row of the unified view; `old_numbers` shows the lines' numbers before beside those now.
-fn render_row(row: &Row, marks: &RowMarks, old_numbers: bool, cx: &App) -> AnyElement {
+fn render_row(row: &Row, marks: &RowMarks, old_numbers: bool, index: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let number = |n: Option<u32>| {
         div()
@@ -1851,7 +1865,11 @@ fn render_row(row: &Row, marks: &RowMarks, old_numbers: bool, cx: &App) -> AnyEl
                 .when(old_numbers, |this| this.child(number(*old)))
                 .child(number(*new))
                 .child(div().w(px(14.)).flex_none().text_color(theme.muted_foreground).child(sign))
-                .child(div().whitespace_nowrap().child(SharedString::from(text.replace('\t', "    "))))
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .child(SelectableText::new(("file-text", index), text.replace('\t', "    "))),
+                )
                 .into_any_element()
         }
     }

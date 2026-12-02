@@ -21,6 +21,7 @@ same on Linux, macOS and Windows.
 
 
 ### Added
+- Select and copy parts of messages, tool output, files and diffs.
 - Background threads show an unread dot and add to the navigation badge when they finish, fail or need input. Desktop notifications can open the thread and can be turned off in Settings > General.
 - Build and install Agent Hub as a Linux x86-64 AppImage. Replacing it keeps a rollback copy, and Settings > About and the title bar tooltip show the running build's Git commit.
 - Delete a bot from its right-click menu in the Bots sidebar, from its settings, or with Delete when it's selected. Agent Hub asks first: the bot stops, its automations are removed and its running workers stop (or finish, with "Let running workers finish"). Its threads and tasks stay: its workers' threads show "bot deleted" in their projects' lists, and its open tasks become unassigned, noted in their history. Restore it from Settings > Storage within 30 days, with its home and memory, its automations paused; after that it's removed when Agent Hub starts.

@@ -6,6 +6,7 @@ use super::items::activity_orb;
 use super::links::{self, linked_text};
 use super::{ChatView, TOOL_RADIUS};
 use super::{prompt, review_card, subagent, tool_diff};
+use gpui_base::SelectableText;
 use std::path::Path;
 
 use gpui::{
@@ -80,7 +81,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         // A subagent's calls, then its answer.
         Some(subagent::render_run(run, body(tool, index, cx, view), cx).into_any_element())
     } else if !edits.is_empty() && !failed {
-        Some(tool_diff::render_edits(&edits, cx).into_any_element())
+        Some(tool_diff::render_edits(&edits, index, cx).into_any_element())
     } else if described.is_none() || failed {
         // The app's own calls say all there is in their row, unless they failed.
         body(tool, index, cx, view)
@@ -199,7 +200,7 @@ fn body(tool: &Tool, index: usize, cx: &App, view: &Entity<ChatView>) -> Option<
             .child(
                 block(cx)
                     .when(tool.status == ToolStatus::Failed, |this| this.text_color(theme.danger))
-                    .child(SharedString::from(lines[..shown].join("\n"))),
+                    .child(SelectableText::new(("tool-output", index), lines[..shown].join("\n"))),
             )
             .when(more > 0, |this| {
                 this.child(
@@ -214,7 +215,9 @@ fn body(tool: &Tool, index: usize, cx: &App, view: &Entity<ChatView>) -> Option<
     Some(
         v_flex()
             .gap_1p5()
-            .when_some(command, |this, command| this.child(block(cx).child(SharedString::from(format!("$ {command}")))))
+            .when_some(command, |this, command| {
+                this.child(block(cx).child(SelectableText::new(("tool-command", index), format!("$ {command}"))))
+            })
             .children(output)
             .into_any_element(),
     )

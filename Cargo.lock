@@ -126,6 +126,7 @@ dependencies = [
  "ar-tools",
  "async-channel",
  "ctrlc",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

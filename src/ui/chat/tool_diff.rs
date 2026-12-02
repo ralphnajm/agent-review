@@ -1,8 +1,10 @@
 //! The changes a tool call makes to files, as diff rows inside its card.
 
+use gpui::InteractiveElement as _;
 use gpui::{
     App, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, px,
 };
+use gpui_base::SelectableText;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::ui::sizes::{SizeExt as _, Text};
@@ -49,7 +51,7 @@ pub(super) fn render_counts(edits: &[FileEdit], cx: &App) -> impl IntoElement {
 }
 
 /// The edits' lines, removed and added, with a little unchanged text around them.
-pub(super) fn render_edits(edits: &[FileEdit], cx: &App) -> impl IntoElement {
+pub(super) fn render_edits(edits: &[FileEdit], index: usize, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let all: Vec<Row> = edits
         .iter()
@@ -62,13 +64,14 @@ pub(super) fn render_edits(edits: &[FileEdit], cx: &App) -> impl IntoElement {
         .collect();
     let hidden = all.len().saturating_sub(MAX_ROWS);
     v_flex()
+        .id(("tool-diff", index))
         .rounded(px(4.))
         .bg(theme.muted)
         .py_1()
         .font_family(theme.mono_font_family.clone())
         .text(Text::Sm, cx)
         .overflow_hidden()
-        .children(all.into_iter().take(MAX_ROWS).map(|row| render_row(row, cx)))
+        .children(all.into_iter().take(MAX_ROWS).enumerate().map(|(index, row)| render_row(row, index, cx)))
         .when(hidden > 0, |this| {
             this.child(
                 div()
@@ -79,14 +82,19 @@ pub(super) fn render_edits(edits: &[FileEdit], cx: &App) -> impl IntoElement {
         })
 }
 
-fn render_row(row: Row, cx: &App) -> gpui::AnyElement {
+fn render_row(row: Row, index: usize, cx: &App) -> gpui::AnyElement {
     let theme = cx.theme();
     let line = |sign: &'static str, text: String, background: Option<Hsla>| {
         h_flex()
             .px_2()
             .when_some(background, gpui::Styled::bg)
             .child(div().w(px(14.)).flex_none().text_color(theme.muted_foreground).child(sign))
-            .child(div().min_w_0().whitespace_nowrap().child(SharedString::from(text.replace('\t', "    "))))
+            .child(
+                div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .child(SelectableText::new(("changed-text", index), text.replace('\t', "    "))),
+            )
             .into_any_element()
     };
     match row {

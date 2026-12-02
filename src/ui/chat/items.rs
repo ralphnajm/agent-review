@@ -1,7 +1,7 @@
 //! The conversation's items: messages, notices, errors, and what the agent is doing.
 
 use super::fold;
-use super::links::{self, link_markdown, linked_text, parse_url};
+use super::links::{self, link_markdown, parse_url};
 use super::marks::{render_compacted, render_thinking};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
@@ -15,8 +15,9 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
+use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::text::TextView;
+use gpui_component::text::{SelectionFormat, TextView};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_component::{Disableable as _, Sizable as _};
 
@@ -33,9 +34,9 @@ fn user_text(text: &str, index: usize, cx: &App, view: &Entity<ChatView>) -> gpu
     let folder = view.read(cx).folder.read(cx);
     let found = links::find(text, folder.path(), |path| folder.has_file(path));
     if found.is_empty() {
-        return SharedString::from(text.to_owned()).into_any_element();
+        return SelectableText::new(("user-text", index), text.to_owned()).into_any_element();
     }
-    linked_text(("user-text", index), text, found, view, cx).into_any_element()
+    links::selectable_links(("user-text", index), text, found, view).into_any_element()
 }
 
 /// A button that copies `text`, and shows a check for a moment once it has.
@@ -257,6 +258,8 @@ pub(super) fn render_item(
             let linked = link_markdown(text, folder.path(), |path| folder.has_file(path));
             let (links_view, blocks_view) = (view.clone(), view.clone());
             let markdown = TextView::markdown(("agent", index), SharedString::from(linked))
+                .selectable(true)
+                .selection_format(SelectionFormat::Plain)
                 .on_link_click(move |url, _, _, cx| match parse_url(url) {
                     Some((path, line)) => links_view.update(cx, |this, cx| this.reveal(path, line, cx)),
                     None => cx.open_url(url),
