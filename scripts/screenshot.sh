@@ -146,21 +146,30 @@ launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSIO
 [ -n "${TOOLBOX:-}" ] && launch=(toolbox run -c "$TOOLBOX" "${launch[@]}")
 : > "$out/$name.log"
 
-# Starts the app and waits for its window.
+# Starts the app and waits for its window; tries again (three times in all) if no
+# window shows, as when the display was slow to let a restarted app connect.
 start_app() {
-    "${launch[@]}" >> "$out/$name.log" 2>&1 &
-    app=$!
-    window=""
-    if [ -n "$auth" ]; then
-        for _ in $(seq 100); do
-            window=$(x xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -oE '0x[0-9a-f]+' | head -1 || true)
-            [ -n "$window" ] && break
-            sleep 0.2
-        done
-    else
-        # No window manager on Xvfb to list the windows: look for it.
-        window=$(x python3 "$root/scripts/interact.py" window 2> /dev/null || true)
-    fi
+    local attempt
+    for attempt in 1 2 3; do
+        "${launch[@]}" >> "$out/$name.log" 2>&1 &
+        app=$!
+        window=""
+        if [ -n "$auth" ]; then
+            for _ in $(seq 100); do
+                window=$(x xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -oE '0x[0-9a-f]+' | head -1 || true)
+                [ -n "$window" ] && break
+                sleep 0.2
+            done
+        else
+            # No window manager on Xvfb to list the windows: look for it.
+            window=$(x python3 "$root/scripts/interact.py" window 2> /dev/null || true)
+        fi
+        [ -n "$window" ] && break
+        echo "screenshot.sh: no window on attempt $attempt; starting the app again" >> "$out/$name.log"
+        kill "$app" 2> /dev/null || true
+        wait "$app" 2> /dev/null || true
+        sleep 1
+    done
     [ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
     # AppImage and toolbox launchers may wrap the process. Use the PID of the
     # window on this run's private display to stop only this app.
@@ -177,6 +186,15 @@ quit_app() {
     done
     wait "$app" 2> /dev/null || true
     window_pid=""
+    # Gone from the display, and its one-instance lock let go, before the next starts:
+    # else that one finds it still running and hands over to it, or finds its window.
+    for _ in $(seq 100); do
+        if ! x python3 "$root/scripts/interact.py" shown 2> /dev/null \
+            && flock -n "$xdg/state/agent-hub/app.lock" true 2> /dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
 }
 
 start_app

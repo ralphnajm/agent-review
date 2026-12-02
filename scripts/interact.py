@@ -4,6 +4,7 @@ for scripts/screenshot.sh with INPUT=steps. Never point it at the desktop's
 display: screenshot.sh runs it with DISPLAY set to its own Xvfb.
 
     interact.py window              prints the app's window id once it shows
+    interact.py shown               succeeds if a window shows now
     interact.py run STEPS WINDOW OUT NAME
 
 STEPS is a text file, one step a line; `#` starts a comment. Coordinates are
@@ -416,6 +417,9 @@ def run(steps, window, out, name):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["shown"]:
+        # Whether a window shows on the display now (no waiting).
+        sys.exit(0 if any(viewable(window) for window in children(root)) else 1)
     if sys.argv[1:2] == ["window"]:
         found = find_window()
         if not found:
