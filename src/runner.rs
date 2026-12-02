@@ -869,8 +869,6 @@ impl ThreadRunner {
         Some(message)
     }
 
-    /// Sends the user's last message again, after its turn failed or was
-    /// stopped; what waits goes after it.
     /// Whether the thread's last turn was cut short, by the app quitting or
     /// its agent ending, and can go on with [`Self::carry_on`].
     pub fn is_interrupted(&self) -> bool {
@@ -904,6 +902,8 @@ impl ThreadRunner {
         self.changed(self.transcript.items.len(), cx);
     }
 
+    /// Sends the user's last message again, after its turn failed or was
+    /// stopped; what waits goes after it.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(last) = self.last_message() {
             self.send_user(last.text, last.attachments, last.images, cx);
@@ -1404,7 +1404,6 @@ const LIMIT_CHECK: i64 = 300;
 const MAX_AUTO_RESUMES: u32 = 5;
 /// How long after a limit's reset a paused thread goes on, in seconds.
 const LIMIT_GRACE: i64 = 15;
-/// How long an agent whose session ends for good has to finish, as when the app quits.
 /// How long what an agent writes may go unsaved: a crash loses at most this much of it.
 const STREAM_SAVE: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -1417,6 +1416,7 @@ fn writes(event: &Event) -> bool {
     }
 }
 
+/// How long an agent whose session ends for good has to finish, as when the app quits.
 pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// An id for a message on its way to the agent.

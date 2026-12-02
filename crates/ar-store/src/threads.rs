@@ -490,8 +490,6 @@ fn to_line(line: &Line) -> std::io::Result<String> {
     serde_json::to_string(line).map_err(std::io::Error::other)
 }
 
-/// A log's latest record, its conversation, and how many lines it has. Lines
-/// that can't be read, such as one cut off by a crash, are skipped.
 /// What a thread's log holds.
 #[derive(Debug, Default)]
 struct Log {
@@ -510,7 +508,9 @@ fn unreadable_file(log: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Reads a thread's log; one from a newer version of the app is kept read-only.
+/// Reads a thread's log: its latest record, its conversation, and how many
+/// lines it has. Lines that can't be read, such as one cut off by a crash, are
+/// skipped and kept aside. One from a newer version of the app is kept read-only.
 fn read_log(path: &Path) -> Log {
     let Ok(text) = std::fs::read_to_string(path) else { return Log::default() };
     let (mut meta, mut items, mut lines, mut unreadable) = (None, Vec::<Item>::new(), 0, Vec::new());
