@@ -353,12 +353,13 @@ fn migrate(mut value: serde_json::Value, themes: &Path) -> std::io::Result<Setti
             value["appearance"] = serde_json::json!({ "theme": "light" });
         }
     }
-    if version < 3 {
-        if let Some(shortcuts) = value.get_mut("shortcuts").and_then(Value::as_object_mut) {
-            shortcuts.remove("full_screen");
-        }
-        value["version"] = SETTINGS_VERSION.into();
+    if version < 3
+        && let Some(shortcuts) = value.get_mut("shortcuts").and_then(Value::as_object_mut)
+    {
+        shortcuts.remove("full_screen");
     }
+    // Version 4 added a field with its default; the rest reads as it is.
+    value["version"] = SETTINGS_VERSION.into();
     Ok(serde_json::from_value(value)?)
 }
 
@@ -394,7 +395,8 @@ mod tests {
     fn a_current_file_is_imported_as_it_was_backed_up_and_left_in_place() {
         let (dir, hub) = imported(V3);
         let settings = settings(&hub);
-        let expected: Settings = serde_json::from_str(V3).unwrap();
+        let mut expected: Settings = serde_json::from_str(V3).unwrap();
+        expected.version = SETTINGS_VERSION;
         assert_eq!(settings, expected);
         assert_eq!(settings.appearance.text_scale, 120);
         assert_eq!(settings.channel, Some(Channel::Prerelease));
