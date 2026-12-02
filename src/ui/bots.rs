@@ -234,7 +234,13 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn open_bot_worker(&mut self, bot: &str, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_bot_worker(
+        &mut self,
+        bot: &str,
+        thread: ThreadRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_bot_settings(cx);
         self.restore_bot(bot, window, cx);
         self.restore_worker(thread, window, cx);
@@ -313,6 +319,7 @@ impl WorkspaceView {
                     return None;
                 }
                 let selected = self.open_worker.as_ref() == Some(thread);
+                let unread = super::notifications::thread_unread(&thread.project, &thread.id);
                 let (glyph, color) = status_icon(task.status, cx);
                 let id = bot.id.clone();
                 let thread = thread.clone();
@@ -333,7 +340,8 @@ impl WorkspaceView {
                             this.open_bot_worker(&id, thread.clone(), window, cx);
                         }))
                         .child(icon(glyph, IconSize::Sm).text_color(color))
-                        .child(div().min_w_0().truncate().child(SharedString::from(name.to_owned()))),
+                        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name.to_owned())))
+                        .when(unread, |row| row.child(super::notifications::unread_dot(cx))),
                 )
             })
             .collect();
@@ -483,6 +491,9 @@ impl WorkspaceView {
                                 })
                                 .hover(|style| style.bg(theme.sidebar_accent))
                                 .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&home_id, window, cx)))
+                                .when(super::notifications::thread_unread(&home, &bot.thread), |row| {
+                                    row.child(super::notifications::unread_dot(cx))
+                                })
                                 .child(icon(IconName::House, IconSize::Sm).text_color(theme.muted_foreground))
                                 .child("Home thread"),
                         )

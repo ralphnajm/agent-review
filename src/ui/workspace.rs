@@ -19,7 +19,7 @@ use crate::agents;
 use crate::clock::now_millis;
 use crate::data::{self, Live};
 use crate::reviews::{ReviewEvent, Reviews};
-use crate::runner::{MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
+use crate::runner::{ItemsChanged, MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
 use crate::ui::automations::SeenChanges;
 use crate::ui::board::{Board, Rail};
 use crate::ui::bot_settings::{AutomationForm, BotSettings};
@@ -141,6 +141,7 @@ pub struct WorkspaceView {
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
     pub(super) settings: Settings,
+    pub(super) window: gpui::AnyWindowHandle,
     /// The sidebar's state, kept with the UI state.
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
@@ -239,6 +240,7 @@ impl WorkspaceView {
             tasks: TaskStore::open(settings::tasks_dir()),
             reviews,
             settings,
+            window: window.window_handle(),
             sidebar,
             sidebar_search,
             sidebar_scroll: sidebar::scroll_handles(),
@@ -608,6 +610,12 @@ impl WorkspaceView {
             }),
             // Its task follows it.
             cx.subscribe(&runner, |this, runner, event: &ThreadEvent, cx| this.thread_event(&runner, event, cx)),
+            {
+                let mut requests = HashMap::new();
+                cx.subscribe(&runner, move |this, runner, ItemsChanged(first): &ItemsChanged, cx| {
+                    this.thread_prompt(&runner, *first, &mut requests, cx);
+                })
+            },
             // The sidebar shows which threads are working.
             cx.observe(&runner, |_, _, cx| cx.notify()),
         ];
@@ -919,13 +927,14 @@ impl WorkspaceView {
         Some(settings)
     }
 
-    fn active_chat(&self) -> Option<&Entity<ChatView>> {
+    pub(super) fn active_chat(&self) -> Option<&Entity<ChatView>> {
         self.workspace.active().and_then(|project| self.open_chat(project))
     }
 }
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.clear_visible_unread(cx);
         self.note_places(cx);
         let theme = cx.theme().clone();
         let app_settings = self.app_settings.clone();

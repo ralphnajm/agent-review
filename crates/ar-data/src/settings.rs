@@ -29,8 +29,9 @@ impl Channel {
     }
 }
 
-/// The current version of the settings file.
-const SETTINGS_VERSION: u64 = 3;
+/// The latest version of the settings file the import reads (version 4 added
+/// the desktop notifications setting, on unless set).
+const SETTINGS_VERSION: u64 = 4;
 
 const MAX_RECENT_PROJECTS: usize = 20;
 
@@ -65,12 +66,20 @@ pub enum OnStart {
 }
 
 /// The settings of the General tab.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
     pub on_start: OnStart,
     /// The project opened on start, when [`OnStart::DefaultProject`]; the first project when unset.
     pub default_project: Option<PathBuf>,
+    /// Whether another thread finishing, failing or asking shows a desktop notification.
+    pub desktop_notifications: bool,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self { on_start: OnStart::default(), default_project: None, desktop_notifications: true }
+    }
 }
 
 /// Light, dark, or as the system is.
@@ -484,7 +493,8 @@ mod tests {
         assert_eq!(settings.start_project(), Some("/a".into()));
         settings.last_project = Some("/b".into());
         assert_eq!(settings.start_project(), Some("/b".into()));
-        settings.general = General { on_start: OnStart::DefaultProject, default_project: Some("/a".into()) };
+        settings.general =
+            General { on_start: OnStart::DefaultProject, default_project: Some("/a".into()), ..General::default() };
         assert_eq!(settings.start_project(), Some("/a".into()));
         // A project no longer on the list falls back to the first.
         settings.general.default_project = Some("/gone".into());

@@ -360,6 +360,8 @@ fn build() -> Vec<Def> {
         .describe("Which project opens when the app starts"),
         Def::new("general.default_project", General, "Default project", Kind::Pick(Source::Projects))
             .describe("The project opened on start; the first one when unset"),
+        Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)
+            .describe("When another thread finishes, fails or needs your input"),
         Def::new(
             "appearance.theme",
             Appearance,

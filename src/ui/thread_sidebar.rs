@@ -582,6 +582,9 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(relative_time(now(), timestamp))),
             )
+            .when(super::notifications::thread_unread(&project, &id), |row| {
+                row.child(super::notifications::unread_dot(cx))
+            })
             .context_menu(move |menu, window, cx| {
                 let menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone()));
                 if matches!(state, ThreadState::Done) {

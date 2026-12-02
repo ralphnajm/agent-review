@@ -203,8 +203,15 @@ impl WorkspaceView {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
-            .child(entry("rail-bots", IconName::Bot, "Bots", Rail::Bots, self.bots_needing_operator(cx), cx))
-            .child(entry("rail-threads", IconName::MessagesSquare, "Threads", Rail::Threads, 0, cx))
+            .child(entry("rail-bots", IconName::Bot, "Bots", Rail::Bots, self.bot_rail_count(cx), cx))
+            .child(entry(
+                "rail-threads",
+                IconName::MessagesSquare,
+                "Threads",
+                Rail::Threads,
+                self.unread_project_count(),
+                cx,
+            ))
             .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
             .child(div().flex_1())
             .child(

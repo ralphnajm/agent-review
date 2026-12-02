@@ -50,6 +50,7 @@ impl WorkspaceView {
             let runner = runner.read(cx);
             ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
         };
+        self.notify_thread_event(&thread, event, cx);
         self.follow_thread(&thread, event, cx);
     }
 
