@@ -15,6 +15,14 @@ pub trait Entity: Serialize + DeserializeOwned {
     fn id(&self) -> String;
 }
 
+/// An item of an ordered sequence an owner has, such as a thread's
+/// transcript: kept a row per item by its place (in the `sequences` table),
+/// so a window of a long one reads without the rest.
+pub trait SeqItem: Serialize + DeserializeOwned {
+    /// Such as `transcript_item`; stable, since it's what the rows are filed under.
+    const KIND: &'static str;
+}
+
 /// Reads entities over one connection: a read connection, or the write
 /// transaction an action runs in.
 #[derive(Debug)]
@@ -71,6 +79,36 @@ impl Reader<'_> {
         Ok(usize::try_from(count).unwrap_or_default())
     }
 
+    /// How many items `owner`'s sequence of `T` has (the place after its last).
+    pub fn seq_len<T: SeqItem>(&self, owner: &str) -> Result<usize, Error> {
+        let next: i64 = self.conn.query_row(
+            "SELECT coalesce(max(idx) + 1, 0) FROM sequences WHERE kind = ?1 AND owner = ?2",
+            params![T::KIND, owner],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(next).unwrap_or_default())
+    }
+
+    /// The items of `owner`'s sequence of `T` in `range`, in order, with their places.
+    pub fn seq_range<T: SeqItem>(&self, owner: &str, range: std::ops::Range<usize>) -> Result<Vec<(usize, T)>, Error> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT idx, body FROM sequences WHERE kind = ?1 AND owner = ?2 AND idx >= ?3 AND idx < ?4 ORDER BY idx",
+        )?;
+        let (start, end) =
+            (i64::try_from(range.start).unwrap_or(i64::MAX), i64::try_from(range.end).unwrap_or(i64::MAX));
+        let rows = statement.query_map(params![T::KIND, owner, start, end], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (index, body) = row?;
+            let item = serde_json::from_str(&body)
+                .map_err(|err| Error::Corrupt(format!("{} {owner}.{index}: {err}", T::KIND)))?;
+            items.push((usize::try_from(index).unwrap_or_default(), item));
+        }
+        Ok(items)
+    }
+
     /// How many entities of kind `T` there are.
     pub fn count<T: Entity>(&self) -> Result<usize, Error> {
         let count: i64 =
@@ -81,4 +119,9 @@ impl Reader<'_> {
 
 fn parse<T: Entity>(body: &str, id: &str) -> Result<T, Error> {
     serde_json::from_str(body).map_err(|err| Error::Corrupt(format!("{} {id}: {err}", T::KIND)))
+}
+
+/// A thread's transcript, item by item (`ar_store::thread_data` writes and reads it).
+impl SeqItem for ar_agents::transcript::Item {
+    const KIND: &'static str = "transcript_item";
 }

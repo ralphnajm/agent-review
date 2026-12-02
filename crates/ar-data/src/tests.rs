@@ -221,3 +221,89 @@ fn the_task_queries_use_their_indexes() {
         assert!(plan.iter().any(|step| step.contains(index)), "{field}: {plan:?}");
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Line {
+    text: String,
+}
+
+impl crate::SeqItem for Line {
+    const KIND: &'static str = "line";
+}
+
+struct Lines {
+    owner: &'static str,
+    from: usize,
+    lines: Vec<Line>,
+    truncate: bool,
+}
+
+impl Action for Lines {
+    fn name(&self) -> &'static str {
+        "line.write"
+    }
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if self.truncate {
+            tx.truncate::<Line>(self.owner, self.from);
+        }
+        for (index, line) in (self.from..).zip(&self.lines) {
+            tx.put_at(self.owner, index, line);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_sequence_writes_reads_windows_and_truncates() {
+    let hub = Hub::in_memory().unwrap();
+    let heard = hub.subscribe();
+    let line = |text: &str| Line { text: text.into() };
+    let lines = vec![line("a"), line("b"), line("c")];
+    hub.apply(&Actor::App, &Lines { owner: "t1", from: 0, lines, truncate: false }).unwrap();
+    // One change for the owner, however many items.
+    let changes = heard.try_recv().unwrap();
+    assert_eq!((changes.changes.len(), changes.changes[0].id.as_str()), (1, "t1"));
+    assert_eq!(hub.read(|read| read.seq_len::<Line>("t1")).unwrap(), 3);
+    assert_eq!(hub.read(|read| read.seq_len::<Line>("t2")).unwrap(), 0);
+    let window = hub.read(|read| read.seq_range::<Line>("t1", 1..10)).unwrap();
+    assert_eq!(window, [(1, line("b")), (2, line("c"))]);
+    hub.apply(&Actor::App, &Lines { owner: "t1", from: 1, lines: vec![line("B")], truncate: true }).unwrap();
+    assert_eq!(hub.read(|read| read.seq_range::<Line>("t1", 0..10)).unwrap(), [(0, line("a")), (1, line("B"))]);
+}
+
+/// How long a 5,000-item thread takes to open, kept as a sequence (the
+/// newest 200 read) or as entities (all read, as the entities table can't
+/// read a window by place without an index of its own).
+#[test]
+fn a_long_sequence_opens_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::open(&dir.path().join("hub.db")).unwrap();
+    let body = "Some reply text that runs on for a while, as agents' replies do. ".repeat(6);
+    let lines: Vec<Line> = (0..5000).map(|n| Line { text: format!("{n} {body}") }).collect();
+    let notes: Vec<Note> =
+        (0..5000).map(|n| Note { id: format!("t1.{n:06}"), text: format!("{n} {body}"), project: None }).collect();
+    let started = std::time::Instant::now();
+    hub.apply(&Actor::App, &Lines { owner: "t1", from: 0, lines, truncate: false }).unwrap();
+    let written = started.elapsed();
+    hub.apply(&Actor::App, &Write(notes)).unwrap();
+    let started = std::time::Instant::now();
+    let window = hub
+        .read(|read| {
+            let len = read.seq_len::<Line>("t1")?;
+            read.seq_range::<Line>("t1", len.saturating_sub(200)..len)
+        })
+        .unwrap();
+    let opened = started.elapsed();
+    let started = std::time::Instant::now();
+    let whole = hub.read(|read| read.seq_range::<Line>("t1", 0..usize::MAX)).unwrap();
+    let all = started.elapsed();
+    let started = std::time::Instant::now();
+    let entities = hub.read(|read| read.all::<Note>()).unwrap();
+    let as_entities = started.elapsed();
+    eprintln!(
+        "5,000 items: written in {written:?}; newest 200 read in {opened:?}; all read in {all:?} \
+         (as entities: {as_entities:?})"
+    );
+    assert_eq!((window.len(), window[0].0, whole.len(), entities.len()), (200, 4800, 5000, 5000));
+    assert!(opened < std::time::Duration::from_millis(500), "{opened:?}");
+}

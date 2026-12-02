@@ -72,6 +72,15 @@ pub const STEPS: &[&str] = &[
     CREATE INDEX tasks_by_updated ON entities (kind, json_extract(body, '$.updated'));
     CREATE INDEX entries_by_task ON entities (kind, json_extract(body, '$.task'));
     CREATE INDEX marks_by_project ON entities (kind, json_extract(body, '$.project_key'));",
+    // 4: sequences: long ordered lists of one owner, such as a thread's transcript, a row per
+    // item by its place, so a window of them reads without the rest.
+    "CREATE TABLE sequences (
+        kind TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        idx INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (kind, owner, idx)
+    ) WITHOUT ROWID;",
 ];
 
 /// The latest version.

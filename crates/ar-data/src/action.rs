@@ -6,7 +6,7 @@ use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::entity::{Entity, Reader};
+use crate::entity::{Entity, Reader, SeqItem};
 use crate::hub::Error;
 use crate::sync::RemoteField;
 
@@ -165,6 +165,44 @@ impl Tx<'_> {
             Ok(0) => {}
             Ok(_) => self.changes.push(Change { kind: T::KIND, id: id.to_owned(), op: Op::Delete }),
             Err(err) => self.fail(err.into()),
+        }
+    }
+
+    /// Writes `item` at place `index` of `owner`'s sequence of `T`, replacing
+    /// what's there. Subscribers hear one change of kind `T::KIND` for `owner`
+    /// however many items the action writes.
+    pub fn put_at<T: SeqItem>(&mut self, owner: &str, index: usize, item: &T) {
+        let written = serde_json::to_string(item).map_err(|err| Error::Corrupt(err.to_string())).and_then(|body| {
+            self.tx
+                .execute(
+                    "INSERT INTO sequences (kind, owner, idx, body) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (kind, owner, idx) DO UPDATE SET body = excluded.body",
+                    params![T::KIND, owner, i64::try_from(index).unwrap_or(i64::MAX), body],
+                )
+                .map_err(Error::from)
+        });
+        match written {
+            Ok(_) => self.sequence_changed(T::KIND, owner, Op::Put),
+            Err(err) => self.fail(err),
+        }
+    }
+
+    /// Removes the items of `owner`'s sequence of `T` from place `from` on.
+    pub fn truncate<T: SeqItem>(&mut self, owner: &str, from: usize) {
+        let from = i64::try_from(from).unwrap_or(i64::MAX);
+        match self.tx.execute(
+            "DELETE FROM sequences WHERE kind = ?1 AND owner = ?2 AND idx >= ?3",
+            params![T::KIND, owner, from],
+        ) {
+            Ok(0) => {}
+            Ok(_) => self.sequence_changed(T::KIND, owner, Op::Delete),
+            Err(err) => self.fail(err.into()),
+        }
+    }
+
+    fn sequence_changed(&mut self, kind: &'static str, owner: &str, op: Op) {
+        if !self.changes.iter().any(|change| change.kind == kind && change.id == owner && change.op == op) {
+            self.changes.push(Change { kind, id: owner.to_owned(), op });
         }
     }
 
