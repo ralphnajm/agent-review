@@ -2,6 +2,7 @@
 //! call in full and what it returned; with the permission prompt when it
 //! waits for the user.
 
+use super::find::{self, Part};
 use super::items::activity_orb;
 use super::links::{self, linked_text};
 use super::{ChatView, TOOL_RADIUS};
@@ -41,11 +42,13 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     // The app's own tools read as words; the plan has a card of its own.
     let described =
         (tool.server.as_deref() == Some(mcp::SERVER_NAME)).then(|| mcp::describe(tool.label(), &tool.input)).flatten();
-    if described == Some(Described::Hidden) && !asking {
+    let show_match = view.read(cx).find_item() == Some(index);
+    if described == Some(Described::Hidden) && !asking && !show_match {
         return div().into_any_element();
     }
     // A review the agent asked for shows as the review's card.
     if described == Some(Described::Review)
+        && !show_match
         && tool.status == ToolStatus::Done
         && let Some(id) = tool.output.as_deref().and_then(review_id)
     {
@@ -80,6 +83,8 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     let body = if let Some(run) = run {
         // A subagent's calls, then its answer.
         Some(subagent::render_run(run, body(tool, index, cx, view), cx).into_any_element())
+    } else if show_match {
+        body(tool, index, cx, view)
     } else if !edits.is_empty() && !failed {
         Some(tool_diff::render_edits(&edits, index, cx).into_any_element())
     } else if described.is_none() || failed {
@@ -90,7 +95,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     };
     let has_body = body.is_some();
     // A failed call opens to its error, a change to its diff.
-    let open = has_body && view.read(cx).is_open(index, failed || !edits.is_empty());
+    let open = has_body && (show_match || view.read(cx).is_open(index, failed || !edits.is_empty()));
     let what = match (&prompt, described) {
         // What the agent asks reads as what it is; the question or plan follows below.
         (Some(prompt), _) => h_flex()
@@ -190,22 +195,23 @@ fn body(tool: &Tool, index: usize, cx: &App, view: &Entity<ChatView>) -> Option<
         return None;
     }
     let output = output.map(|output| {
-        let lines: Vec<&str> = output.lines().collect();
-        let full = view.read(cx).shows_full_output(index);
-        let shown = if full || lines.len() <= OUTPUT_LINES { lines.len() } else { OUTPUT_LINES };
-        let more = lines.len() - shown;
+        let chat = view.read(cx);
+        let full = chat.shows_full_output(index) || chat.find_item() == Some(index);
+        let preview = (!full).then(|| output.match_indices('\n').nth(OUTPUT_LINES - 1)).flatten();
+        let shown = preview.map_or(output, |(end, _)| &output[..end]);
+        let lines = output.lines().count();
         let show_all = view.clone();
         v_flex()
             .gap_1()
             .child(
                 block(cx)
                     .when(tool.status == ToolStatus::Failed, |this| this.text_color(theme.danger))
-                    .child(SelectableText::new(("tool-output", index), lines[..shown].join("\n"))),
+                    .child(find::text(("tool-output", index), shown, index, Part::Text, view, cx)),
             )
-            .when(more > 0, |this| {
+            .when(preview.is_some(), |this| {
                 this.child(
                     Button::new(("show-all", index))
-                        .label(SharedString::from(format!("Show all {} lines", lines.len())))
+                        .label(SharedString::from(format!("Show all {lines} lines")))
                         .ghost()
                         .small()
                         .on_click(move |_, _, cx| show_all.update(cx, |this, cx| this.show_full_output(index, cx))),

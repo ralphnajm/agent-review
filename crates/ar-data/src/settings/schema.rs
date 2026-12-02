@@ -225,7 +225,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("show_shortcuts", "Shortcuts", secondary("/")),
         ("open_settings", "Settings", secondary(",")),
         ("fixed.filter_tasks", "Filter tasks", "f".into()),
-        ("fixed.search_tasks", "Search tasks", "ctrl-f".into()),
+        ("fixed.search_tasks", "Find in thread or search tasks", "ctrl-f".into()),
     ]
 }
 

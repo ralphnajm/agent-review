@@ -21,6 +21,7 @@ same on Linux, macOS and Windows.
 
 
 ### Added
+- Press Ctrl+F in a thread to find text in the conversation. Enter moves to the next match, Shift+Enter moves back, and Esc closes Find.
 - Select and copy parts of messages, tool output, files and diffs.
 - Background threads show an unread dot and add to the navigation badge when they finish, fail or need input. Desktop notifications can open the thread and can be turned off in Settings > General.
 - Build and install Agent Hub as a Linux x86-64 AppImage. Replacing it keeps a rollback copy, and Settings > About and the title bar tooltip show the running build's Git commit.

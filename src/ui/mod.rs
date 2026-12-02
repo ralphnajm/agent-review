@@ -74,6 +74,7 @@ actions!(
         OpenThread9,
         /// Stops the turn the agent is working on.
         StopTurn,
+        DismissFind,
         /// Shows the keyboard shortcuts.
         ShowShortcuts,
         /// Opens the Settings section.
@@ -134,6 +135,7 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     for (number, action) in (1..).zip(threads) {
         bindings.extend(KeyBinding::load(&schema::secondary(&number.to_string()), action, None, false, None, cx).ok());
     }
+    bindings.push(KeyBinding::new("escape", DismissFind, Some("ChatFind")));
     bindings
 }
 

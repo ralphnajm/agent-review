@@ -133,6 +133,7 @@ dependencies = [
  "gpui-pre-platform",
  "jiff",
  "notify-rust",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

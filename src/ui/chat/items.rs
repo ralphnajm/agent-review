@@ -1,5 +1,6 @@
 //! The conversation's items: messages, notices, errors, and what the agent is doing.
 
+use super::find::{self, Part};
 use super::fold;
 use super::links::{self, link_markdown, parse_url};
 use super::marks::{render_compacted, render_thinking};
@@ -15,7 +16,6 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{SelectionFormat, TextView};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -34,9 +34,10 @@ fn user_text(text: &str, index: usize, cx: &App, view: &Entity<ChatView>) -> gpu
     let folder = view.read(cx).folder.read(cx);
     let found = links::find(text, folder.path(), |path| folder.has_file(path));
     if found.is_empty() {
-        return SelectableText::new(("user-text", index), text.to_owned()).into_any_element();
+        return find::text(("user-text", index), text, index, Part::Text, view, cx).into_any_element();
     }
-    links::selectable_links(("user-text", index), text, found, view).into_any_element()
+    let marks = view.read(cx).find_marks(index, Part::Text, cx);
+    links::selectable_links(("user-text", index), text, &found, &marks, view).into_any_element()
 }
 
 /// A button that copies `text`, and shows a check for a moment once it has.
@@ -254,10 +255,17 @@ pub(super) fn render_item(
             )
             .into_any_element(),
         Item::Agent { text } => {
-            let folder = view.read(cx).folder.read(cx);
-            let linked = link_markdown(text, folder.path(), |path| folder.has_file(path));
+            let chat = view.read(cx);
+            let markdown = chat.find_document(index).map_or_else(
+                || {
+                    let folder = chat.folder.read(cx);
+                    let linked = link_markdown(text, folder.path(), |path| folder.has_file(path));
+                    TextView::markdown(("agent", index), SharedString::from(linked))
+                },
+                TextView::new,
+            );
             let (links_view, blocks_view) = (view.clone(), view.clone());
-            let markdown = TextView::markdown(("agent", index), SharedString::from(linked))
+            let markdown = markdown
                 .selectable(true)
                 .selection_format(SelectionFormat::Plain)
                 .on_link_click(move |url, _, _, cx| match parse_url(url) {
@@ -285,9 +293,12 @@ pub(super) fn render_item(
             // A run of finished reads and searches shows as one row until opened.
             let chat = view.read(cx);
             let items = &chat.transcript(cx).items;
+            let open = |run: &std::ops::Range<usize>| {
+                chat.unfolded.contains(&run.start) || chat.find_item().is_some_and(|item| run.contains(&item))
+            };
             match fold::run_at(items, index) {
                 Some(run) if run.start == index => {
-                    let open = chat.unfolded.contains(&run.start);
+                    let open = open(&run);
                     let header = fold::render_header(run, items, open, view, cx);
                     row.child(
                         v_flex()
@@ -297,7 +308,7 @@ pub(super) fn render_item(
                     )
                     .into_any_element()
                 }
-                Some(run) if !chat.unfolded.contains(&run.start) => div().into_any_element(),
+                Some(run) if !open(&run) => div().into_any_element(),
                 _ => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
             }
         }
@@ -316,7 +327,7 @@ pub(super) fn render_item(
                     .text(Text::Sm, cx)
                     .text_color(theme.muted_foreground)
                     .child(icon(IconName::Square, IconSize::Sm))
-                    .child(SharedString::from(text.clone()))
+                    .child(find::text(("notice", index), text, index, Part::Text, view, cx))
                     .children(retry_button(index, view, cx)),
             )
             .into_any_element(),
@@ -332,12 +343,23 @@ pub(super) fn render_item(
                     .border_color(theme.danger.opacity(0.5))
                     .text(Text::Sm, cx)
                     .child(div().pt_0p5().child(icon(IconName::CircleAlert, IconSize::Md).text_color(theme.danger)))
-                    .child(v_flex().flex_1().min_w_0().gap_1().child(SharedString::from(error.clone())).when_some(
-                        hint.clone(),
-                        |this, hint| {
-                            this.child(div().text_color(theme.muted_foreground).child(SharedString::from(hint)))
-                        },
-                    ))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(find::text(("error", index), error, index, Part::Text, view, cx))
+                            .when_some(hint.as_deref(), |this, hint| {
+                                this.child(div().text_color(theme.muted_foreground).child(find::text(
+                                    ("error-hint", index),
+                                    hint,
+                                    index,
+                                    Part::Hint,
+                                    view,
+                                    cx,
+                                )))
+                            }),
+                    )
                     .child(div().flex_none().min_h(px(28.)).children(retry_button(index, view, cx))),
             )
             .into_any_element(),

@@ -53,16 +53,19 @@ impl WorkspaceView {
         if unread > 0 { unread } else { self.bots_needing_operator(cx) }
     }
 
-    fn visible_thread<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadRunner> {
-        let chat = match self.rail() {
-            Rail::Threads if self.project_settings.is_none() => self.active_chat()?,
+    pub(super) fn visible_chat(&self) -> Option<&gpui::Entity<super::chat::ChatView>> {
+        match self.rail() {
+            Rail::Threads if self.project_settings.is_none() => self.active_chat(),
             Rail::Bots if self.bot_form.is_none() && self.bot_settings.is_none() => {
                 let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id))?;
-                self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id))?
+                self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id))
             }
-            _ => return None,
-        };
-        Some(chat.read(cx).runner().read(cx))
+            _ => None,
+        }
+    }
+
+    fn visible_thread<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadRunner> {
+        Some(self.visible_chat()?.read(cx).runner().read(cx))
     }
 
     pub(super) fn clear_visible_unread(&self, cx: &App) {

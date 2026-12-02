@@ -4,6 +4,7 @@
 
 mod composer;
 mod export;
+mod find;
 mod fold;
 mod header;
 mod history;
@@ -109,6 +110,7 @@ pub struct ChatView {
     picks: std::collections::HashMap<usize, Vec<Vec<usize>>>,
     folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
+    find: Option<find::Find>,
     /// Saves the message being written once typing pauses.
     draft_save: Option<Task<()>>,
     /// The workspace, which draws the chip of the thread's task.
@@ -254,6 +256,7 @@ impl ChatView {
             picks: std::collections::HashMap::new(),
             folder_observer,
             scroller,
+            find: None,
             draft_save: None,
             workspace: None,
             _subscriptions: subscriptions,
@@ -566,6 +569,7 @@ impl ChatView {
             }
             scroller.remeasure_items(first.min(known)..known.min(count), cx);
         });
+        self.update_find_documents(first, false, cx);
         cx.notify();
     }
 }
@@ -573,7 +577,7 @@ impl ChatView {
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        if std::mem::take(&mut self.refocus_input) {
+        if std::mem::take(&mut self.refocus_input) && self.find.is_none() {
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
         // A file opened from the viewer shows in the conversation's place; the
@@ -632,9 +636,11 @@ impl Render for ChatView {
             } else {
                 space_below.into_any_element()
             };
+            let find = self.render_find(cx);
             v_flex()
                 .flex_1()
                 .min_h_0()
+                .children(find)
                 .child(above.flex_1().min_h_0())
                 .child(self.render_composer(cx))
                 .child(space_below)

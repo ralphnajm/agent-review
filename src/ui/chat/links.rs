@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::Path;
 
-use gpui::{App, ElementId, HighlightStyle, InteractiveText, StyledText, UnderlineStyle, px};
+use gpui::{App, ElementId, HighlightStyle, Hsla, InteractiveText, Rgba, StyledText, UnderlineStyle, px};
 use gpui_component::ActiveTheme as _;
 use gpui_component::text::TextView;
 
@@ -50,21 +50,22 @@ fn target(link: &Link) -> String {
 pub(super) fn selectable_links(
     id: impl Into<ElementId>,
     text: &str,
-    links: Vec<Link>,
+    links: &[Link],
+    marks: &[(Range<usize>, Hsla)],
     view: &gpui::Entity<ChatView>,
 ) -> TextView {
     let mut html = "<p>".to_owned();
     let mut start = 0;
-    for link in &links {
-        escape_html(&mut html, &text[start..link.range.start]);
+    for link in links {
+        marked_html(&mut html, text, start..link.range.start, marks);
         html.push_str("<a href=\"");
         escape_html(&mut html, &target(link));
         html.push_str("\">");
-        escape_html(&mut html, &text[link.range.clone()]);
+        marked_html(&mut html, text, link.range.clone(), marks);
         html.push_str("</a>");
         start = link.range.end;
     }
-    escape_html(&mut html, &text[start..]);
+    marked_html(&mut html, text, start..text.len(), marks);
     html.push_str("</p>");
     let view = view.clone();
     TextView::html(id, html).selectable(true).on_link_click(move |url, _, _, cx| {
@@ -72,6 +73,23 @@ pub(super) fn selectable_links(
             view.update(cx, |this, cx| this.reveal(path, line, cx));
         }
     })
+}
+
+fn marked_html(output: &mut String, text: &str, visible: Range<usize>, marks: &[(Range<usize>, Hsla)]) {
+    let mut start = visible.start;
+    for (range, color) in marks {
+        let left = visible.start.max(range.start);
+        let right = visible.end.min(range.end);
+        if left < right {
+            escape_html(output, &text[start..left]);
+            let color = u32::from(Rgba::from(*color));
+            let _ = write!(output, "<mark color=\"#{color:08x}\">");
+            escape_html(output, &text[left..right]);
+            output.push_str("</mark>");
+            start = right;
+        }
+    }
+    escape_html(output, &text[start..visible.end]);
 }
 
 fn escape_html(output: &mut String, text: &str) {

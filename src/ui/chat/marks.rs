@@ -3,6 +3,7 @@
 //! compacted.
 
 use super::ChatView;
+use super::find::{self, Part};
 
 use gpui::{
     App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -29,7 +30,8 @@ pub(super) fn render_thinking(
         Some(seconds) => format!("Thought for {}", duration(seconds)).into(),
     };
     let has_text = !text.trim().is_empty();
-    let open = has_text && view.read(cx).is_open(index, false);
+    let chat = view.read(cx);
+    let open = has_text && (chat.is_open(index, false) || chat.find_item() == Some(index));
     let toggle = view.clone();
     v_flex()
         .gap_1()
@@ -52,12 +54,14 @@ pub(super) fn render_thinking(
         )
         .when(open, |this| {
             this.child(
-                div()
-                    .ml(IconSize::Sm.px() / 2.)
-                    .pl_3()
-                    .border_l_1()
-                    .border_color(theme.border)
-                    .child(SharedString::from(text.trim().to_owned())),
+                div().ml(IconSize::Sm.px() / 2.).pl_3().border_l_1().border_color(theme.border).child(find::text(
+                    ("thinking-text", index),
+                    text.trim(),
+                    index,
+                    Part::Text,
+                    view,
+                    cx,
+                )),
             )
         })
         .into_any_element()

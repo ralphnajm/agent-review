@@ -1003,9 +1003,13 @@ impl Render for WorkspaceView {
                     chat.update(cx, |chat, cx| chat.focus_input(window, cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &StopTurn, _, cx| {
-                if let Some(chat) = this.active_chat().cloned() {
-                    chat.update(cx, ChatView::stop_turn);
+            .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
+                if let Some(chat) = this.visible_chat().cloned() {
+                    chat.update(cx, |chat, cx| {
+                        if !chat.close_find(window, cx) {
+                            chat.stop_turn(cx);
+                        }
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &NextThread, window, cx| this.step_thread(1, window, cx)))
@@ -1036,18 +1040,21 @@ impl Render for WorkspaceView {
                     }
                     return;
                 }
-                if !tasks
-                    || event.is_held
-                    || window.has_active_dialog(cx)
-                    || this.board.new_task.as_ref().is_some_and(|form| form.open)
-                {
+                if event.is_held || window.has_active_dialog(cx) {
                     return;
                 }
                 let key = event.keystroke.key.as_str();
                 let modifiers = event.keystroke.modifiers;
-                if (key == "f" && modifiers == (gpui::Modifiers { control: true, ..Default::default() }))
-                    || (key == "/" && !modifiers.modified() && !window.has_focused_input(cx))
-                {
+                let find_key = key == "f" && modifiers == (gpui::Modifiers { control: true, ..Default::default() });
+                if find_key && let Some(chat) = this.visible_chat().cloned() {
+                    cx.stop_propagation();
+                    chat.update(cx, |chat, cx| chat.open_find(window, cx));
+                    return;
+                }
+                if !tasks || this.board.new_task.as_ref().is_some_and(|form| form.open) {
+                    return;
+                }
+                if find_key || (key == "/" && !modifiers.modified() && !window.has_focused_input(cx)) {
                     cx.stop_propagation();
                     this.focus_task_search(window, cx);
                 } else if key == "f" && !modifiers.modified() && !window.has_focused_input(cx) {
