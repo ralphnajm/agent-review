@@ -30,6 +30,8 @@ pub struct UsageBook {
     _connectors: Entity<Live<Vec<ConnectorState>>>,
     /// Made-up usage for screenshots, which reads don't change.
     frozen: bool,
+    /// Whether the sync engine was started with the agents' connectors.
+    engine_started: bool,
 }
 
 struct GlobalBook(Entity<UsageBook>);
@@ -64,6 +66,7 @@ impl UsageBook {
                 _usage: usage.clone(),
                 _connectors: connectors.clone(),
                 frozen: false,
+                engine_started: false,
             }
         });
         book.update(cx, |book, cx| book.set_agents(agents, cx));
@@ -119,7 +122,9 @@ impl UsageBook {
     /// engine runs their connectors, which read their usage at once.
     pub fn set_agents(&mut self, agents: Vec<DetectedAgent>, cx: &mut Context<Self>) {
         let kinds = |agents: &[DetectedAgent]| agents.iter().map(|agent| agent.kind).collect::<Vec<_>>();
-        if kinds(&agents) != kinds(&self.agents) {
+        // The engine runs from the start, with no agents too: the app's own connectors (git) are on it.
+        if kinds(&agents) != kinds(&self.agents) || !self.engine_started {
+            self.engine_started = true;
             let connectors = agents.clone();
             data::run_connectors(move || AgentConnector::all(connectors), cx);
         }

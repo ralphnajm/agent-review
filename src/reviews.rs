@@ -202,7 +202,9 @@ impl Reviews {
     pub fn set_reviewed(&mut self, id: TaskId, folder: &Path, path: &str, reviewed: bool, cx: &mut Context<Self>) {
         let Some(project) = self.get(id).and_then(|task| task.project.clone()) else { return };
         let Some(blob) = self.keep_version(folder, path) else { return };
-        let by = ar_repo::git::Repo::discover(folder).ok().and_then(|repo| repo.author()).map(|author| author.name);
+        // Who: the operator as their project's git config names them (the profile connector read it).
+        let by =
+            crate::ui::avatar::operator(Some(&project), cx).map(|profile| profile.name).filter(|name| !name.is_empty());
         let mark = Mark { path: path.to_owned(), blob, reviewed, by, at: now(), review: Some(id.to_string()) };
         // Shown at once; the live query brings the same mark back once it's committed.
         self.marks.entry(project_key(&project)).or_default().push(mark.clone());

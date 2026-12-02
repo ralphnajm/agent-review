@@ -148,7 +148,9 @@ pub fn run_connectors(connectors: impl FnOnce() -> Vec<Box<dyn Connector>> + Sen
         let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
         // Its workers stop before the next takes the database's sync lock.
         drop(engine.take());
-        match Engine::start(&hub, connectors()) {
+        let mut connectors = connectors();
+        connectors.extend(crate::connectors::app_connectors());
+        match Engine::start(&hub, connectors) {
             Ok(started) => *engine = Some(started),
             Err(err) => tracing::error!("Could not start syncing: {err}"),
         }

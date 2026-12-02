@@ -23,7 +23,7 @@ const DIFF_ARGS: [&str; 7] =
 const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
 
 /// A commit, with its full message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Commit {
     pub id: String,
     pub author: String,

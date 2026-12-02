@@ -47,7 +47,8 @@ use ar_agents::{AgentKind, Capabilities, DetectedAgent, ModelOption, Readiness};
 use ar_data::Actor;
 use ar_data::Entity as _;
 use ar_data::catalog::{AgentOffer, Asked, CatalogAction, ProjectOffer};
-use ar_profiles::{Profile, Profiles};
+use ar_profiles::Profile;
+use ar_profiles::data::{AuthorProfile, OperatorProfile};
 use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
@@ -175,8 +176,8 @@ pub struct WorkspaceView {
     pub(super) app_settings: Option<Entity<SettingsPage>>,
     /// What the settings page asks, while it's open.
     pub(super) app_settings_events: Option<Subscription>,
-    /// Git identities and avatars.
-    profiles: Profiles,
+    /// Who the operator is and who made commits, as the profile connector resolves them.
+    _people: People,
     /// The operator's profile in the open project, for the rail's avatar.
     pub(super) operator: Option<(PathBuf, Profile)>,
     /// The Tasks side: the board, its views and the open task.
@@ -238,6 +239,7 @@ impl WorkspaceView {
         })
         .detach();
         let automations = Live::new(ar_store::automations::KINDS, ar_store::automations::all, cx);
+        let people = follow_people(cx);
         cx.observe(&automations, |this: &mut Self, _, cx| this.bots_changed(cx)).detach();
         cx.observe(&threads, |this: &mut Self, threads, cx| {
             let (seq, threads) = threads.read(cx).get().clone();
@@ -299,7 +301,7 @@ impl WorkspaceView {
             project_settings: None,
             app_settings: None,
             app_settings_events: None,
-            profiles: Profiles::new(settings::cache_dir().join("profiles")),
+            _people: people,
             operator: None,
             board: Board::default(),
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
@@ -316,8 +318,7 @@ impl WorkspaceView {
         this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
         this.tasks_changed(cx);
         // Who's who, for the faces the views show.
-        cx.default_global::<crate::ui::avatar::People>().profiles = Some(this.profiles.clone());
-        look_up_operators(&this.profiles, this.workspace.projects(), cx);
+        look_up_operators(this.workspace.projects(), cx);
         this.ask_models(cx);
         this.listen(cx);
         this.resume_waiting(cx);
@@ -840,42 +841,25 @@ impl WorkspaceView {
 
     fn ensure_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.app_settings.is_none() {
-            let (detected, catalog, profiles) = (self.detected.clone(), self.catalog.clone(), self.profiles.clone());
-            let page = cx.new(|cx| SettingsPage::new(detected, catalog, profiles, window, cx));
+            let (detected, catalog) = (self.detected.clone(), self.catalog.clone());
+            let page = cx.new(|cx| SettingsPage::new(detected, catalog, window, cx));
             self.app_settings_events = Some(cx.subscribe_in(&page, window, Self::settings_page_event));
             cx.observe(&page, |_, _, cx| cx.notify()).detach();
             self.app_settings = Some(page);
         }
     }
 
-    /// The operator's profile in `project`: their Git identity and GitHub avatar, as they resolve.
+    /// The operator's profile in `project`: their Git identity and GitHub
+    /// avatar, asked of the profile connector; the people the workspace
+    /// follows bring it.
     fn look_up_operator(&mut self, project: &Path, cx: &mut Context<Self>) {
         if self.operator.as_ref().is_some_and(|(of, _)| of == project) {
             return;
         }
-        let lookup = self.profiles.operator(project);
-        let project = project.to_path_buf();
-        remember_operator(&project, &lookup.initial, cx);
-        self.operator = Some((project.clone(), lookup.initial));
-        let updates = lookup.updates;
-        cx.spawn(async move |this, cx| {
-            while let Ok(profile) = updates.recv().await {
-                let current = this.update(cx, |this, cx| {
-                    remember_operator(&project, &profile, cx);
-                    let Some((of, shown)) = &mut this.operator else { return false };
-                    if *of != project {
-                        return false;
-                    }
-                    *shown = profile;
-                    cx.notify();
-                    true
-                });
-                if !current.unwrap_or(false) {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let known =
+            cx.try_global::<crate::ui::avatar::People>().and_then(|people| people.operators.get(project).cloned());
+        self.operator = known.map(|profile| (project.to_path_buf(), profile));
+        crate::ui::avatar::ask_operator(project, false, cx);
     }
 
     /// Opens Settings > Agents at `agent`'s usage.
@@ -1185,26 +1169,60 @@ fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent
         .collect()
 }
 
+/// The live queries of who the operator is and who made commits.
+type People = (Entity<Live<Vec<OperatorProfile>>>, Entity<Live<Vec<AuthorProfile>>>);
+
+/// Follows who the operator is in each project and who made each commit, as
+/// the profile connector resolves them: kept in [`crate::ui::avatar::People`]
+/// for every view that shows them.
+fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
+    let operators = Live::new(&[<OperatorProfile as ar_data::Entity>::KIND], ar_profiles::data::operators, cx);
+    let authors = Live::new(&[<AuthorProfile as ar_data::Entity>::KIND], data::all::<AuthorProfile>, cx);
+    let take_operators = |this: &mut WorkspaceView, operators: &[OperatorProfile], cx: &mut Context<WorkspaceView>| {
+        for known in operators {
+            remember_operator(&known.project, &known.profile, cx);
+            if let Some((of, shown)) = &mut this.operator
+                && *of == known.project
+            {
+                shown.clone_from(&known.profile);
+            } else if this.operator.is_none() && this.workspace.active() == Some(known.project.as_path()) {
+                this.operator = Some((known.project.clone(), known.profile.clone()));
+            }
+        }
+        cx.notify();
+    };
+    cx.observe(&operators, move |this, operators, cx| {
+        let operators = operators.read(cx).get().clone();
+        take_operators(this, &operators, cx);
+    })
+    .detach();
+    cx.observe(&authors, |_, authors, cx| {
+        let known: HashMap<String, Profile> =
+            authors.read(cx).get().iter().map(|author| (author.sha.clone(), author.profile.clone())).collect();
+        cx.default_global::<crate::ui::avatar::People>().authors = known;
+        cx.refresh_windows();
+    })
+    .detach();
+    // What was resolved before shows at once.
+    for known in operators.read(cx).get().clone() {
+        remember_operator(&known.project, &known.profile, cx);
+    }
+    let known: HashMap<String, Profile> =
+        authors.read(cx).get().iter().map(|author| (author.sha.clone(), author.profile.clone())).collect();
+    cx.default_global::<crate::ui::avatar::People>().authors = known;
+    (operators, authors)
+}
+
 /// Keeps who the operator is in `project`, for every view that shows them.
 fn remember_operator(project: &Path, profile: &Profile, cx: &mut App) {
     cx.default_global::<crate::ui::avatar::People>().operators.insert(project.to_path_buf(), profile.clone());
     cx.refresh_windows();
 }
 
-/// Looks up who the operator is in each of `projects`, for the views that show them.
-fn look_up_operators(profiles: &Profiles, projects: &[PathBuf], cx: &mut Context<WorkspaceView>) {
+/// Asks who the operator is in each of `projects`, for the views that show them.
+fn look_up_operators(projects: &[PathBuf], cx: &mut Context<WorkspaceView>) {
     for project in projects {
-        let lookup = profiles.operator(project);
-        remember_operator(project, &lookup.initial, cx);
-        let (updates, project) = (lookup.updates, project.clone());
-        cx.spawn(async move |this, cx| {
-            while let Ok(profile) = updates.recv().await {
-                if this.update(cx, |_, cx| remember_operator(&project, &profile, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        crate::ui::avatar::ask_operator(project, false, cx);
     }
 }
 

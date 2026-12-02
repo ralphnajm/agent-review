@@ -2,7 +2,7 @@
 
 mod assets;
 mod automations;
-mod avatar;
+pub(crate) mod avatar;
 mod board;
 mod bot_delete;
 mod bot_settings;

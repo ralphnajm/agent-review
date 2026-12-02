@@ -299,6 +299,7 @@ version = "0.1.0"
 name = "ar-profiles"
 version = "0.1.0"
 dependencies = [
+ "ar-data",
  "ar-store",
  "async-channel",
  "image",
@@ -306,6 +307,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "tempfile",
+ "tracing",
  "url",
 ]
 

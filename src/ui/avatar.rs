@@ -13,15 +13,17 @@ use gpui_component::ActiveTheme as _;
 
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_profiles::{Avatar, Profile, Profiles};
+use ar_profiles::{Avatar, Profile};
 use ar_tasks::Actor;
 
-/// Who the operator is in each project, as resolved so far, and the
-/// profiles lookups for commit authors; set by the workspace.
+/// Who the operator is in each project and who made each commit, as the
+/// profile connector resolved them (`ar_profiles::data`); kept by the
+/// workspace from its live queries.
 #[derive(Default)]
 pub struct People {
     pub operators: HashMap<PathBuf, Profile>,
-    pub profiles: Option<Profiles>,
+    /// By commit.
+    pub authors: HashMap<String, Profile>,
 }
 
 impl Global for People {}
@@ -32,9 +34,19 @@ pub fn operator(project: Option<&Path>, cx: &App) -> Option<Profile> {
     project.and_then(|project| people.operators.get(project)).or_else(|| people.operators.values().next()).cloned()
 }
 
-/// The profiles lookups, once the workspace set them.
-pub fn profiles(cx: &App) -> Option<Profiles> {
-    cx.try_global::<People>()?.profiles.clone()
+/// Who made commit `sha`, once resolved.
+pub fn author(sha: &str, cx: &App) -> Option<Profile> {
+    cx.try_global::<People>()?.authors.get(sha).cloned()
+}
+
+/// Asks the profile connector who the operator is in `project` (again now, when `refresh`).
+pub fn ask_operator(project: &Path, refresh: bool, cx: &mut App) {
+    let ask = ar_profiles::data::Ask::Operator { refresh };
+    crate::data::apply(
+        ar_data::Actor::App,
+        ar_profiles::data::ProfileAction::Ask { project: project.to_path_buf(), ask },
+        cx,
+    );
 }
 
 /// A person's face at `size`: their picture, or their initials on a color of

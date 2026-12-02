@@ -17,6 +17,7 @@ use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
 use ar_data::usage::{self as stored, AgentUsage, UsageAction, UsageRefresh};
 use ar_data::{Action, Effect, Entity as _};
+use ar_store::git_data::{self, GitAction, GitRequest};
 
 use crate::agents;
 use crate::clock::now;
@@ -245,6 +246,51 @@ fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents
         if !offered.subagents.iter().any(|known| known.name == subagent.name) {
             offered.subagents.push(subagent);
         }
+    }
+}
+
+/// The app's own connectors, beside the agents': git, and the people the
+/// views show (`ar_profiles`).
+pub fn app_connectors() -> Vec<Box<dyn Connector>> {
+    let profiles = ar_profiles::Profiles::new(ar_store::settings::cache_dir().join("profiles"));
+    vec![Box::new(GitConnector), Box::new(ar_profiles::data::ProfileConnector::new(profiles))]
+}
+
+/// Git, as the sync engine's connector: it reads the folders the app asks
+/// for (`ar_store::git_data`), on the engine's thread, so the views never
+/// run git themselves.
+pub struct GitConnector;
+
+impl Connector for GitConnector {
+    fn name(&self) -> &str {
+        git_data::CONNECTOR
+    }
+
+    fn schedule(&self) -> Schedule {
+        Schedule { interval: None, triggers: vec![Trigger::Change(GitRequest::KIND)], ..Schedule::default() }
+    }
+
+    /// Git is local: it's always there to ask.
+    fn status(&self) -> ConnectorStatus {
+        ConnectorStatus::Synced { at: 0 }
+    }
+
+    fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        let started = now();
+        let requests = ctx.read(git_data::requests)?;
+        let mut actions: Vec<Box<dyn Action>> = Vec::new();
+        for request in requests {
+            if ctx.is_stopping() {
+                break;
+            }
+            let state = git_data::read_folder(&request.folder, started);
+            actions.push(Box::new(GitAction::Read { state: Box::new(state), asked_at: started }));
+        }
+        Ok(actions)
+    }
+
+    fn push(&self, _effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        Ok(Outcome::Done)
     }
 }
 

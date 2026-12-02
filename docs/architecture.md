@@ -100,6 +100,25 @@ are refreshed after one day, with stale entries available offline. The library
 reuses the store's atomic file writes. An update can repeat an image path when
 the image at that path has been refreshed.
 
+The app reaches it only through the data layer ([`ar_profiles::data`](../crates/ar-profiles/src/data.rs)):
+it asks (`ProfileAction::Ask`, a `profile_request` for the operator in a project, again now
+on Settings' refresh, or for the authors of commits), and the `github-profile` connector on
+the sync engine answers each request, waiting for its lookup to settle, as `operator_profile`
+and `author_profile` entities; it also looks every known operator up again each hour. The
+workspace follows both through `Live` queries into the people every view draws
+(`ui::avatar::People`); the pictures stay files in the cache, which the profiles name.
+
+## Git state
+
+The views never run git. A workspace folder's branch, base, changes (with their diffs) and
+commits since its base are a `git_state` entity per folder ([`ar_store::git_data`](../crates/ar-store/src/git_data.rs)),
+written by the `git` connector on the sync engine ([`src/connectors.rs`](../src/connectors.rs)),
+which reads the folders the app asks for (`GitAction::Ask`, a `git_request`): as a folder
+opens and whenever its repository's files change (the watcher, on its own thread, once the
+first read named the git folder). The `Folder` model follows its folder's entity through a
+`Live` query, so the changes panel, the header's and message box's branch chips and the
+commits list show what was read last at once, offline too.
+
 ## Sessions and message delivery
 
 1. [`WorkspaceView`](../src/ui/workspace.rs) owns the running threads and subscribes
@@ -280,7 +299,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | --- | --- | --- |
 | `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, window, and the settings page's settings, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 3 |
 | `~/.config/agent-hub/themes/` | User theme files in gpui-component format | Theme format |
-| `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-project Always allow rules | 1 |
+| `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-project Always allow rules, as Agent Hub kept them before the data layer: imported once into `hub.db` (a `policy` entity per project, changed by `PolicyAction`s) and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/index.json` | Thread metadata, including state, session ID and plan, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.jsonl`, `<id>.json` | A thread's record and conversation (a log with its version first, or before logs all at once), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.queue.json` | Pending messages, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
@@ -289,10 +308,10 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/<project-hash>.jsonl` | Reviewed marks (which versions of each project's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/blobs/` | The contents of each file version reviewed or asked to be reviewed, by git blob id, to show what changed since | Content-addressed |
-| `~/.local/share/agent-hub/bots/<id>/` | A bot: `bot.json` (its definition), `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with. Its thread is kept under `threads/` with the bot's folder as its project | 3 |
-| `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's folder, moved here whole with `deleted` (Unix seconds) set in its `bot.json`. Restoring moves it back with its automations paused; it's removed at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
-| `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations (trigger, action, runs) and their run history; run by the app's scheduler while it's open | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, and their conversations (in `sequences`, a row per item); other domains move in one at a time | `PRAGMA user_version` 4 |
+| `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md`. Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread's project is the bot's folder | 3 |
+| `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
+| `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there) and no longer written | 1 |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, git state and profiles; other domains move in one at a time | `PRAGMA user_version` 4 |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |

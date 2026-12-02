@@ -15,7 +15,7 @@ use crate::diff::{FileDiff, MAX_TEXT_BYTES};
 use crate::git::{self, Commit, EMPTY_TREE, Repo};
 
 /// Where a thread works.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceInfo {
     /// The folder the agent runs in.
     pub folder: PathBuf,
@@ -58,7 +58,7 @@ impl WorkspaceInfo {
 }
 
 /// A changed file and how much changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileChange {
     pub path: String,
     pub kind: ChangeKind,
@@ -67,7 +67,7 @@ pub struct FileChange {
 }
 
 /// What changed in a workspace.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Changes {
     /// What the changes are measured from: `HEAD`, or the base branch.
     pub base: String,

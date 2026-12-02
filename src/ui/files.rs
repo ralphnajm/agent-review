@@ -27,28 +27,30 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 
+use crate::data::Live;
 use crate::reviews::{Baseline, Reviews, SincePrevious, text_of};
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::Split;
 use crate::ui::review::status_chip;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::{Actor, Entity as _};
 use ar_repo::changes::ChangeKind;
 use ar_repo::diff::{DiffLine, LineKind};
 use ar_repo::files::{self, Changes, Contents, Entry, WorkspaceInfo};
 use ar_repo::git::Repo;
 use ar_repo::watcher::{self, WatchHandle};
+use ar_store::git_data::{self, GitAction, GitState};
 use ar_store::threads::relative_time;
 use ar_tasks::TaskId;
 use ar_tasks::model::{LineComment, ReviewItem};
 
-/// A workspace folder, its branch and what changed there, kept up to date.
+/// A workspace folder, its branch and what changed there, kept up to date:
+/// as the git connector last read them (`ar_store::git_data`), read again when
+/// its files change.
 pub struct Folder {
     pub info: WorkspaceInfo,
     pub changes: Changes,
-    /// Whether a refresh is running, and whether another is wanted after it.
-    refreshing: bool,
-    again: bool,
     /// Every file and folder, for finding them by name; read when first
     /// asked for, and again after files change.
     index: Option<Arc<[Entry]>>,
@@ -56,70 +58,81 @@ pub struct Folder {
     files: HashSet<String>,
     index_stale: bool,
     indexing: bool,
-    _watch: Option<WatchHandle>,
+    /// Watches the repository's files, once its git folder is known.
+    watch: Option<WatchHandle>,
     _changes_task: Option<Task<()>>,
+    /// Hears the watcher, from its own thread.
+    changed: async_channel::Sender<()>,
+    _git: Entity<Live<Option<GitState>>>,
 }
 
 impl Folder {
     pub fn new(folder: &Path, cx: &mut Context<Self>) -> Self {
-        let info = WorkspaceInfo::of(folder);
-        // The watcher reports from its own thread; refresh on the app's.
-        let (sender, changed) = async_channel::unbounded::<()>();
-        let watch = info.root.as_ref().and_then(|root| Repo::discover(root).ok()).map(|repo| {
-            watcher::watch(repo, move || {
-                let _ = sender.try_send(());
-            })
-        });
+        let id = folder.to_path_buf();
+        let git = Live::new(&[GitState::KIND], move |read| git_data::state(read, &id), cx);
+        cx.observe(&git, |this: &mut Self, git, cx| {
+            if let Some(state) = git.read(cx).get().clone() {
+                this.take(state, cx);
+            }
+        })
+        .detach();
+        // The watcher reports from its own thread; the folder is read again on the app's.
+        let (changed, heard) = async_channel::unbounded::<()>();
         let task = cx.spawn(async move |this, cx| {
-            while changed.recv().await.is_ok() {
+            while heard.recv().await.is_ok() {
                 if this.update(cx, Self::refresh).is_err() {
                     break;
                 }
             }
         });
+        let known = git.read(cx).get().clone();
         let mut this = Self {
-            info,
+            info: WorkspaceInfo {
+                folder: folder.to_path_buf(),
+                root: None,
+                worktree_of: None,
+                branch: None,
+                base_branch: None,
+            },
             changes: Changes::default(),
-            refreshing: false,
-            again: false,
             index: None,
             files: HashSet::new(),
             index_stale: false,
             indexing: false,
-            _watch: watch,
+            watch: None,
             _changes_task: Some(task),
+            changed,
+            _git: git,
         };
+        // What was read last time shows at once; it's read again now.
+        if let Some(state) = known {
+            this.take(state, cx);
+        }
         this.refresh(cx);
         this
     }
 
-    /// Reads the branch and the changes again, in the background.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing {
-            self.again = true;
-            return;
+    /// Takes what git last said of the folder, and watches its repository once known.
+    fn take(&mut self, state: GitState, cx: &mut Context<Self>) {
+        if self.watch.is_none()
+            && let (Some(root), Some(git_dir)) = (state.info.root.clone(), state.git_dir.clone())
+        {
+            let sender = self.changed.clone();
+            let repo = Repo { root, git_dir, scope: None };
+            self.watch = Some(watcher::watch(repo, move || {
+                let _ = sender.try_send(());
+            }));
         }
-        self.refreshing = true;
+        self.info = state.info;
+        self.changes = state.changes;
         self.index_stale = true;
-        let folder = self.info.folder.clone();
-        let work = cx.background_spawn(async move {
-            let info = WorkspaceInfo::of(&folder);
-            let changes = files::changes(&info).unwrap_or_default();
-            (info, changes)
-        });
-        cx.spawn(async move |this, cx| {
-            let (info, changes) = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.info = info;
-                this.changes = changes;
-                this.refreshing = false;
-                cx.notify();
-                if std::mem::take(&mut this.again) {
-                    this.refresh(cx);
-                }
-            });
-        })
-        .detach();
+        cx.notify();
+    }
+
+    /// Asks for the branch and the changes to be read again (by the git
+    /// connector, in the background); they come through the live query.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        crate::data::apply(Actor::App, GitAction::Ask { folder: self.info.folder.clone() }, cx);
     }
 
     pub fn path(&self) -> &Path {
@@ -385,9 +398,7 @@ pub struct FilesPanel {
     answer_input: Option<Entity<TextareaState>>,
     subscription: Subscription,
     subscriptions: Vec<Subscription>,
-    /// The commits since the base branch's authors, by commit, as they resolve,
-    /// and the commits they were looked up for.
-    authors: HashMap<String, ar_profiles::Profile>,
+    /// The commits whose authors were asked for last.
     authors_of: Vec<String>,
 }
 
@@ -414,7 +425,6 @@ impl FilesPanel {
             answer_input: None,
             subscription,
             subscriptions: vec![observing],
-            authors: HashMap::new(),
             authors_of: Vec::new(),
         };
         this.look_up_authors(cx);
@@ -757,16 +767,16 @@ impl FilesPanel {
         }
     }
 
-    /// Finds who made the commits since the base branch: their GitHub
-    /// pictures and names, in the background, initials until then.
+    /// Asks who made the commits since the base branch: their GitHub
+    /// pictures and names come through the people the workspace follows,
+    /// initials until then.
     fn look_up_authors(&mut self, cx: &mut Context<Self>) {
         let commits = self.folder.read(cx).changes.commits.clone();
         let shas: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
-        if shas == self.authors_of {
+        if shas == self.authors_of || shas.is_empty() {
             return;
         }
         self.authors_of.clone_from(&shas);
-        let Some(profiles) = crate::ui::avatar::profiles(cx) else { return };
         let authors: Vec<ar_profiles::CommitAuthor> = commits
             .iter()
             .map(|commit| ar_profiles::CommitAuthor {
@@ -775,26 +785,9 @@ impl FilesPanel {
                 email: commit.email.clone(),
             })
             .collect();
-        let lookup = profiles.resolve_authors(&self.project, &authors);
-        self.authors = shas.iter().cloned().zip(lookup.initial).collect();
-        let updates = lookup.updates;
-        cx.spawn(async move |this, cx| {
-            while let Ok(resolved) = updates.recv().await {
-                let shas = shas.clone();
-                let current = this.update(cx, |this, cx| {
-                    if this.authors_of != shas {
-                        return false;
-                    }
-                    this.authors = shas.into_iter().zip(resolved).collect();
-                    cx.notify();
-                    true
-                });
-                if !current.unwrap_or(false) {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let ask = ar_profiles::data::Ask::Authors { authors };
+        let action = ar_profiles::data::ProfileAction::Ask { project: self.project.clone(), ask };
+        crate::data::apply(Actor::App, action, cx);
     }
 
     /// The commits since the base branch, each with its author's face.
@@ -805,7 +798,8 @@ impl FilesPanel {
             return None;
         }
         let rows = commits.iter().map(|commit| {
-            let author = self.authors.get(&commit.id);
+            let author = crate::ui::avatar::author(&commit.id, cx);
+            let author = author.as_ref();
             let name = author.map_or_else(|| commit.author.clone(), |profile| profile.name.clone());
             h_flex()
                 .px_2()

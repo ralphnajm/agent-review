@@ -2,6 +2,7 @@
 
 mod cache;
 mod commands;
+pub mod data;
 mod github;
 
 use std::collections::{BTreeSet, HashMap};
@@ -13,7 +14,7 @@ use async_channel::{Receiver, Sender};
 use cache::{Cache, Entry};
 use github::{Account, Repository};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Profile {
     pub name: String,
     pub email: Option<String>,
@@ -22,7 +23,7 @@ pub struct Profile {
     pub avatar: Avatar,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GithubStatus {
     #[default]
     Checking,
@@ -32,7 +33,7 @@ pub enum GithubStatus {
     Unavailable,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Avatar {
     Image(PathBuf),
     /// Palette index in 0..12, stable across processes.
@@ -42,7 +43,7 @@ pub enum Avatar {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CommitAuthor {
     pub sha: String,
     pub name: String,

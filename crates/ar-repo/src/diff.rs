@@ -5,14 +5,14 @@ use crate::hash::Fnv64;
 /// Files larger than this are not read for their unchanged lines.
 pub const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LineKind {
     Context,
     Added,
     Removed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiffLine {
     pub kind: LineKind,
     pub old_no: Option<u32>,
@@ -20,7 +20,7 @@ pub struct DiffLine {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Hunk {
     /// The complete `@@ … @@ section` line.
     pub header: String,
@@ -35,7 +35,7 @@ impl Hunk {
 }
 
 /// Unchanged lines a diff leaves out: before a hunk, or after the last one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Gap {
     /// The hunk the gap comes before, or the number of hunks for the end of the file.
     pub before: usize,
@@ -51,7 +51,7 @@ impl Gap {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileDiff {
     pub old_path: Option<String>,
     pub new_path: Option<String>,

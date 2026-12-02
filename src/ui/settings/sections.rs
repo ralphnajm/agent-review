@@ -347,7 +347,7 @@ impl SettingsPage {
         let projects = store().read(|settings| settings.projects.clone());
         self.look_up_profiles(&projects, false, cx);
         let project = projects.first().map_or_else(|| Path::new("."), PathBuf::as_path);
-        let detail = match self.profiles_seen.get(project) {
+        let detail = match seen(project, cx).as_ref() {
             Some(profile) => match profile.github_status {
                 GithubStatus::SignedIn => h_flex()
                     .gap_2()
@@ -366,7 +366,7 @@ impl SettingsPage {
         let mut rows = vec![column(row("GitHub status", "", detail, cx)).into_any_element()];
         rows.push(group("Git identity, by project", cx));
         for project in projects {
-            let detail = match self.profiles_seen.get(&project) {
+            let detail = match seen(&project, cx).as_ref() {
                 Some(profile) => person(profile, profile.email.as_deref().unwrap_or("No email set"), cx),
                 None => muted("Reading…", cx).into_any_element(),
             };
@@ -378,44 +378,22 @@ impl SettingsPage {
         rows
     }
 
-    /// Reads who the user is in each of `projects`, once, or again when `refresh`.
+    /// Asks who the user is in each of `projects`, once, or again when
+    /// `refresh` (the GitHub account looked up again now, for the first);
+    /// the answers come through the people the workspace follows.
     pub(super) fn look_up_profiles(&mut self, projects: &[PathBuf], refresh: bool, cx: &mut Context<Self>) {
         let fallback = [PathBuf::from(".")];
         let projects = if projects.is_empty() { &fallback } else { projects };
         for (index, project) in projects.iter().enumerate() {
-            if !refresh && self.profiles_seen.contains_key(project) {
+            if !refresh && !self.profiles_asked.insert(project.clone()) {
                 continue;
             }
             let refresh_account = refresh && index == 0;
-            let lookup = if refresh_account {
-                if let Some(Profile { avatar: Avatar::Image(path), .. }) = self.profiles_seen.get(project) {
-                    gpui::ImageSource::from(path.clone()).remove_asset(cx);
-                }
-                self.profiles.refresh_operator(project)
-            } else {
-                self.profiles.operator(project)
-            };
-            self.profiles_seen.insert(project.clone(), lookup.initial);
-            let (updates, project) = (lookup.updates, project.clone());
-            let lookup_project = project.clone();
-            let task = cx.spawn(async move |this, cx| {
-                while let Ok(profile) = updates.recv().await {
-                    let project = project.clone();
-                    if this
-                        .update(cx, |this, cx| {
-                            if refresh_account && let Avatar::Image(path) = &profile.avatar {
-                                gpui::ImageSource::from(path.clone()).remove_asset(cx);
-                            }
-                            this.profiles_seen.insert(project, profile);
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            self.profile_tasks.insert(lookup_project, task);
+            if refresh_account && let Some(Profile { avatar: Avatar::Image(path), .. }) = seen(project, cx) {
+                // The picture at the same path may change: it's read again.
+                gpui::ImageSource::from(path).remove_asset(cx);
+            }
+            crate::ui::avatar::ask_operator(project, refresh_account, cx);
         }
     }
 }
@@ -537,4 +515,9 @@ fn person(profile: &Profile, detail: &str, cx: &App) -> AnyElement {
 
 fn path_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+/// Who the user is in `project`, as resolved so far.
+fn seen(project: &Path, cx: &App) -> Option<Profile> {
+    cx.try_global::<crate::ui::avatar::People>()?.operators.get(project).cloned()
 }

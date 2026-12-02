@@ -74,11 +74,8 @@ impl gpui::EventEmitter<PageEvent> for SettingsPage {}
 
 pub struct SettingsPage {
     pub(super) tab: Tab,
-    /// Who the user is, from git and GitHub.
-    pub(super) profiles: ar_profiles::Profiles,
-    /// Who the user is in each project, as read so far.
-    pub(super) profiles_seen: HashMap<PathBuf, ar_profiles::Profile>,
-    pub(super) profile_tasks: HashMap<PathBuf, gpui::Task<()>>,
+    /// The projects whose operator was asked for, from this page.
+    pub(super) profiles_asked: std::collections::HashSet<PathBuf>,
     /// The project picked in the Projects tab, and its setup.
     pub(super) project: Option<PathBuf>,
     pub(super) project_view: Option<Entity<crate::ui::project_settings::ProjectSettingsView>>,
@@ -109,7 +106,6 @@ impl SettingsPage {
     pub fn new(
         detected: Vec<DetectedAgent>,
         catalog: Entity<Catalog>,
-        profiles: ar_profiles::Profiles,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -182,9 +178,7 @@ impl SettingsPage {
             subscriptions.push(cx.observe(&book, |_, _, cx| cx.notify()));
         }
         Self {
-            profiles,
-            profiles_seen: HashMap::new(),
-            profile_tasks: HashMap::new(),
+            profiles_asked: std::collections::HashSet::new(),
             project: None,
             project_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
