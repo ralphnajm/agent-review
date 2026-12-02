@@ -148,6 +148,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- A reply is saved as the agent writes it, every second, so a crash or a forced quit mid-reply loses at most the last moment of it instead of the whole reply.
 - Logging out, shutting down or ending Agent Hub with `kill` (SIGTERM, SIGHUP, SIGINT) now quits it like closing it: its agents are asked to finish and then stopped, and unsaved settings are written. Before, an agent could go on working for a while with nobody watching.
 - When Agent Hub crashes, the panic and its backtrace are written to its log (and to `panic.log` beside it in `~/.local/state/agent-hub/logs`), so a crash no longer leaves nothing behind.
 - Agent Hub can use the host GitHub CLI for profiles and avatars when running in a toolbox or Flatpak. Settings distinguishes a missing CLI from a signed-out account, and Refresh retries the account and picture lookup.

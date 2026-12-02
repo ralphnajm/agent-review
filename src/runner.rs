@@ -131,6 +131,9 @@ pub struct ThreadRunner {
     pause: Option<Pause>,
     /// Goes on after a pause once its time comes, or checks the agent's usage again.
     resume_timer: Option<Task<()>>,
+    /// Saves what the agent is writing once [`STREAM_SAVE`] has passed since it started
+    /// changing; any other save takes its place.
+    stream_save: Option<Task<()>>,
 }
 
 /// The usage limit that refused a turn, as the agent said: when it resets, if it did.
@@ -240,6 +243,7 @@ impl ThreadRunner {
             auto_resumes: 0,
             pause,
             resume_timer: None,
+            stream_save: None,
         };
         if this.is_done() {
             this.check_worktree(cx);
@@ -1078,6 +1082,8 @@ impl ThreadRunner {
                 | Event::PermissionRequest(_)
                 | Event::Plan(_)
         );
+        // What the agent writes is saved as it comes, a moment at a time.
+        let streamed = writes(&event);
         let changed = match event {
             Event::TurnFinished { .. } if std::mem::take(&mut self.stopping) => Some(self.transcript.stopped()),
             event => self.transcript.apply(event),
@@ -1088,7 +1094,10 @@ impl ThreadRunner {
             let _ = session.request_context_usage();
         }
         if save {
+            self.stream_save = None;
             cx.emit(SaveThread);
+        } else if streamed {
+            self.save_soon(cx);
         }
         if exited {
             self.session = None;
@@ -1134,6 +1143,20 @@ impl ThreadRunner {
             self.auto_resumes = 0;
         }
         self.run(steps, cx);
+    }
+
+    /// Saves the thread after [`STREAM_SAVE`], unless a save is already on its way.
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        if self.stream_save.is_some() {
+            return;
+        }
+        self.stream_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STREAM_SAVE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.stream_save = None;
+                cx.emit(SaveThread);
+            });
+        }));
     }
 
     /// Ends a bot's session after it saved its memory: its reply is kept as
@@ -1335,6 +1358,18 @@ const MAX_AUTO_RESUMES: u32 = 5;
 /// How long after a limit's reset a paused thread goes on, in seconds.
 const LIMIT_GRACE: i64 = 15;
 /// How long an agent whose session ends for good has to finish, as when the app quits.
+/// How long what an agent writes may go unsaved: a crash loses at most this much of it.
+const STREAM_SAVE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether `event` is the agent writing: its reply or its thinking, its own or a subagent's.
+fn writes(event: &Event) -> bool {
+    match event {
+        Event::TextStarted | Event::TextDelta(_) | Event::ThinkingStarted | Event::ThinkingDelta(_) => true,
+        Event::Subagent { event, .. } => writes(event),
+        _ => false,
+    }
+}
+
 pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// An id for a message on its way to the agent.
@@ -1359,5 +1394,19 @@ fn image(path: &Path) -> Attachment {
             tracing::warn!("Could not read the image {}: {err}", path.display());
             Attachment::Path(path.to_path_buf())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_agent_writes_is_saved_as_it_streams() {
+        assert!(writes(&Event::TextDelta("Hel".into())));
+        assert!(writes(&Event::ThinkingDelta("Hmm".into())));
+        let nested = Event::Subagent { tool_call_id: "t".into(), event: Box::new(Event::TextDelta("x".into())) };
+        assert!(writes(&nested));
+        assert!(!writes(&Event::TurnFinished { error: None }));
     }
 }
