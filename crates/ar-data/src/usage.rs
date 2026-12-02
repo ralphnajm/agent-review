@@ -65,13 +65,28 @@ pub enum UsageAction {
     Unsupported { agent: AgentKind },
     /// Usage as `usage.json` kept it, once: none is replaced.
     Import(Vec<UsageStatus>),
-    /// Read every agent's usage again now: it writes nothing, and the agents'
-    /// connectors pull on it ([`REFRESH`]).
+    /// Read every agent's usage again now ([`UsageRefresh`]).
     Refresh,
 }
 
-/// The action the agents' connectors pull on, as [`UsageAction::Refresh`] names it.
-pub const REFRESH: &str = "usage.refresh";
+/// When every agent's usage was last asked to be read again; the agents'
+/// connectors read it on a change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageRefresh {
+    pub at: i64,
+}
+
+impl Entity for UsageRefresh {
+    const KIND: &'static str = "usage_refresh";
+    fn id(&self) -> String {
+        "all".into()
+    }
+}
+
+/// When every agent's usage was last asked to be read again, if it was.
+pub fn refreshed_at(read: &Reader<'_>) -> Result<Option<i64>, crate::Error> {
+    Ok(read.get::<UsageRefresh>("all")?.map(|refresh| refresh.at))
+}
 
 impl Action for UsageAction {
     fn name(&self) -> &'static str {
@@ -80,7 +95,7 @@ impl Action for UsageAction {
             Self::ReadFailed { .. } => "usage.read_failed",
             Self::Unsupported { .. } => "usage.unsupported",
             Self::Import(_) => "usage.import",
-            Self::Refresh => REFRESH,
+            Self::Refresh => "usage.refresh",
         }
     }
 
@@ -118,7 +133,7 @@ impl Action for UsageAction {
                 }
                 tx.put(&Imported { domain: "usage".into(), at: tx.now() });
             }
-            Self::Refresh => {}
+            Self::Refresh => tx.put(&UsageRefresh { at: tx.now() }),
         }
         Ok(())
     }

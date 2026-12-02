@@ -60,7 +60,8 @@ impl AgentKind {
 }
 
 /// Whether an installed agent can be used.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Readiness {
     Ready,
     /// Its version is older than its adapter supports.

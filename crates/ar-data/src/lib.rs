@@ -20,6 +20,7 @@
 //! effects out) sits on top and writes through the same actions.
 
 mod action;
+pub mod catalog;
 mod entity;
 mod hub;
 pub mod migrate;
