@@ -40,7 +40,7 @@ use gpui::{
     Action, App, AppContext as _, Bounds, Context, Entity, IntoElement, KeyBinding, Render, Subscription, Window,
     WindowBounds, WindowOptions, actions, point, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, WindowExt as _};
 
 use ar_agents::supervisor;
 
@@ -269,7 +269,32 @@ impl MainView {
         // The System theme follows the system's light or dark.
         let appearance = cx.observe_window_appearance(window, |_, _, cx| theme::apply(cx));
         let geometry = settings.main_window;
+        Self::report_newer_files(window, cx);
         Self { installed, project, settings, screen, geometry, _bounds: bounds, _appearance: appearance }
+    }
+
+    /// Tells the user about files a newer version of the app wrote, which this one keeps
+    /// read-only, as they're found (some are read only once their thread or task opens).
+    fn report_newer_files(window: &mut Window, cx: &mut Context<Self>) {
+        struct NewerFiles;
+        cx.spawn_in(window, async move |_, cx| {
+            let mut shown = 0;
+            loop {
+                let newer = ar_store::durable::newer_files();
+                if newer.len() > shown {
+                    shown = newer.len();
+                    let note = gpui_component::notification::Notification::error(newer_files_message(&newer))
+                        .title("Files from a newer Agent Hub")
+                        .id::<NewerFiles>()
+                        .autohide(false);
+                    if cx.update(|window, cx| window.push_notification(note, cx)).is_err() {
+                        return;
+                    }
+                }
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
     }
 
     fn save_geometry(&mut self, window: &Window) {
@@ -329,6 +354,25 @@ impl MainView {
         let installed = installed.to_vec();
         cx.new(|cx| workspace::WorkspaceView::new(installed, settings, project, window, cx))
     }
+}
+
+/// What the notification about files from a newer version says.
+fn newer_files_message(newer: &[(PathBuf, u64)]) -> String {
+    const SHOWN: usize = 3;
+    let home = std::env::home_dir();
+    let short = |path: &PathBuf| match home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    };
+    let mut names: Vec<String> = newer.iter().take(SHOWN).map(|(path, _)| short(path)).collect();
+    if newer.len() > SHOWN {
+        names.push(format!("and {} more", newer.len() - SHOWN));
+    }
+    format!(
+        "A newer version of Agent Hub wrote {}. This version reads them but doesn't save changes to them; \
+         open them with the newer version.",
+        names.join(", ")
+    )
 }
 
 impl Render for MainView {

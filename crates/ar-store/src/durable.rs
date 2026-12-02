@@ -4,7 +4,9 @@
 //! Every file the app keeps carries a schema version. Reading one runs the
 //! migrations from its version to the current one on the raw JSON, so old
 //! files keep working; an unreadable file is set aside (never overwritten)
-//! and reported.
+//! and reported. A file a newer version of the app wrote is read as far as
+//! this version understands it and kept read-only: it's never written,
+//! appended to or set aside, so going back to an older build loses nothing.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -40,11 +42,17 @@ pub type Migration = fn(Value) -> Value;
 
 /// Reads the versioned file `path`, migrating it with `migrations` (the one
 /// at index `n` turns version `n` into `n + 1`). Files from before versions
-/// are version 0.
+/// are version 0; the current version is `migrations.len()`, and at least 1.
+/// A file from a newer version is kept read-only (see [`keep_if_newer`]),
+/// read as far as its fields are understood, and never set aside.
 pub fn read_versioned<T: DeserializeOwned>(path: &Path, migrations: &[Migration]) -> Loaded<T> {
     let Ok(bytes) = std::fs::read(path) else { return Loaded::Missing };
+    let current = u64::try_from(migrations.len()).unwrap_or(u64::MAX).max(1);
     let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else { return set_aside(path) };
     let found = version_of(&value);
+    if keep_if_newer(path, found, current) {
+        return serde_json::from_value(value).map_or(Loaded::Missing, Loaded::Read);
+    }
     for migration in migrations.iter().skip(usize::try_from(found).unwrap_or(usize::MAX)) {
         value = migration(value);
     }
@@ -57,6 +65,47 @@ pub fn read_versioned<T: DeserializeOwned>(path: &Path, migrations: &[Migration]
 /// A file's schema version: its `version` field, or 0 before there was one.
 pub fn version_of(value: &Value) -> u64 {
     value.get("version").and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The files a newer version of the app wrote, kept read-only, with their versions.
+static NEWER: std::sync::Mutex<std::collections::BTreeMap<PathBuf, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Keeps `path` read-only from now on if its version `found` is newer than
+/// `current`, the version this app writes; returns whether it is.
+pub fn keep_if_newer(path: &Path, found: u64, current: u64) -> bool {
+    if found <= current {
+        return false;
+    }
+    let first =
+        NEWER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), found).is_none();
+    if first {
+        tracing::error!(
+            "{} was written by a newer version of Agent Hub (format {found}, this version writes {current}); \
+             it's kept read-only until that version runs again",
+            path.display()
+        );
+    }
+    true
+}
+
+/// The files kept read-only because a newer version of the app wrote them, with their versions.
+pub fn newer_files() -> Vec<(PathBuf, u64)> {
+    NEWER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(path, v)| (path.clone(), *v)).collect()
+}
+
+/// Refuses to change `path` when a newer version of the app wrote it.
+fn writable(path: &Path) -> std::io::Result<()> {
+    match NEWER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path) {
+        Some(version) => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{} was written by a newer version of Agent Hub (format {version}); this version doesn't change it",
+                path.display()
+            ),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Moves the unreadable `path` aside, keeping it for the user.
@@ -75,6 +124,7 @@ fn set_aside<T>(path: &Path) -> Loaded<T> {
 /// even if the app or the machine stops halfway: a temporary file, flushed
 /// to disk, renamed over the old one.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    writable(path)?;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mut temporary = path.as_os_str().to_owned();
@@ -94,6 +144,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Appends `lines` to `path` and flushes them to disk.
 pub fn append_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
+    writable(path)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -211,6 +262,29 @@ mod tests {
         write_atomic(&path, br#"{"version": 1, "names": ["c"]}"#).unwrap();
         let Loaded::Read(current) = read_versioned::<Shape>(&path, &[to_v1]) else { panic!() };
         assert_eq!(current.names, ["c"]);
+    }
+
+    #[test]
+    fn files_from_a_newer_version_are_read_but_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("newer.json");
+        std::fs::write(&path, r#"{"version": 9, "names": ["a"], "added_later": true}"#).unwrap();
+        let read = read_versioned::<Shape>(&path, &[to_v1]);
+        assert!(matches!(read, Loaded::Read(Shape { version: 9, ref names }) if names == &["a"]));
+        assert!(newer_files().contains(&(path.clone(), 9)));
+        assert_eq!(write_atomic(&path, b"{}").unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(append_lines(&path, &["x".into()]).is_err());
+        assert!(std::fs::read_to_string(&path).unwrap().contains("added_later"), "the file is untouched");
+        // One it can't read at all isn't set aside either.
+        let other = dir.path().join("other.json");
+        std::fs::write(&other, r#"{"version": 5, "names": 3}"#).unwrap();
+        assert!(matches!(read_versioned::<Shape>(&other, &[to_v1]), Loaded::Missing));
+        assert!(other.exists());
+        // The current version is written as usual.
+        let current = dir.path().join("current.json");
+        std::fs::write(&current, r#"{"version": 1, "names": []}"#).unwrap();
+        assert!(matches!(read_versioned::<Shape>(&current, &[to_v1]), Loaded::Read(_)));
+        write_atomic(&current, b"{}").unwrap();
     }
 
     #[test]

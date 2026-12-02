@@ -162,6 +162,8 @@ impl ReviewedStore {
             };
             if index == 0 {
                 version = durable::version_of(&value);
+                // A newer version's log is only read here, never added to.
+                durable::keep_if_newer(&self.marks_file(project), version, VERSION);
                 continue;
             }
             for migration in MIGRATIONS.iter().skip(usize::try_from(version).unwrap_or(usize::MAX)) {

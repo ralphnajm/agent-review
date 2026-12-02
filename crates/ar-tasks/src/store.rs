@@ -230,6 +230,8 @@ fn read_log(path: &Path, migrations: &[Migration]) -> (Option<Task>, Vec<Entry>)
         let Ok(mut value) = serde_json::from_str::<Value>(line) else { continue };
         if number == 0 {
             version = durable::version_of(&value);
+            // A newer version's log is only read here, never added to.
+            durable::keep_if_newer(path, version, LOG_VERSION);
             continue;
         }
         for migration in migrations.iter().skip(usize::try_from(version).unwrap_or(usize::MAX)) {

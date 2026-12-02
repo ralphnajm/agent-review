@@ -268,12 +268,16 @@ below show the defaults when the corresponding XDG variables are unset.
 by flushing a temporary file before renaming it into place. Versioned JSON readers
 treat a file without a version as version 0, apply the format's migrations, and
 set aside malformed or unparseable files with an `.unreadable-<timestamp>` suffix
-when the rename succeeds.
+when the rename succeeds. A file whose version is newer than the one this build writes (left by a
+newer build) is read as far as its fields are understood and kept read-only: it's
+never written, appended to, compacted or set aside, and the app says so in a
+notification.
 
 The [thread store](../crates/ar-store/src/threads.rs) converts old bare thread
 indexes and pre-log `<id>.json` conversations. It appends transcript updates
-as they happen, skips unreadable log lines, and compacts logs on load when they
-grow far beyond the transcript. It rebuilds a missing or unreadable thread
+as they happen (a reply being written, once a second), skips unreadable log lines,
+and compacts logs on load when they grow far beyond the transcript, moving the
+lines it couldn't read to `<id>.jsonl.unreadable` first. It rebuilds a missing or unreadable thread
 index from the logs and loads threads that were running as interrupted.
 
 The [task store](../crates/ar-tasks/src/store.rs) takes a `.lock` in the

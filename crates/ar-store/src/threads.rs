@@ -352,7 +352,7 @@ impl ThreadStore {
         entries
             .flatten()
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
-            .filter_map(|entry| read_log(&entry.path()).0)
+            .filter_map(|entry| read_log(&entry.path()).meta)
             .collect()
     }
 
@@ -362,10 +362,18 @@ impl ThreadStore {
         if !log.exists() {
             self.migrate_v0(project, id);
         }
-        let (meta, items, lines) = read_log(&log);
-        // Compact a log that has grown well past its conversation.
+        let Log { meta, items, lines, unreadable } = read_log(&log);
+        // Compact a log that has grown well past its conversation, keeping the lines it
+        // couldn't read (cut off by a crash, or from another version) beside it.
         if lines > 2 * items.len() + 20 {
-            let _ = write_log(&log, meta.as_ref(), &items);
+            let kept =
+                if unreadable.is_empty() { Ok(()) } else { durable::append_lines(&unreadable_file(&log), &unreadable) };
+            match kept {
+                Ok(()) => {
+                    let _ = write_log(&log, meta.as_ref(), &items);
+                }
+                Err(err) => tracing::warn!("Didn't compact {}: {err}", log.display()),
+            }
         }
         items
     }
@@ -484,12 +492,39 @@ fn to_line(line: &Line) -> std::io::Result<String> {
 
 /// A log's latest record, its conversation, and how many lines it has. Lines
 /// that can't be read, such as one cut off by a crash, are skipped.
-fn read_log(path: &Path) -> (Option<ThreadMeta>, Vec<Item>, usize) {
-    let Ok(text) = std::fs::read_to_string(path) else { return (None, Vec::new(), 0) };
-    let (mut meta, mut items, mut lines) = (None, Vec::<Item>::new(), 0);
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+/// What a thread's log holds.
+#[derive(Debug, Default)]
+struct Log {
+    meta: Option<ThreadMeta>,
+    items: Vec<Item>,
+    /// How many lines it has.
+    lines: usize,
+    /// The lines that couldn't be read, as they are.
+    unreadable: Vec<String>,
+}
+
+/// Where the lines a thread's log couldn't read are kept when it's compacted.
+fn unreadable_file(log: &Path) -> PathBuf {
+    let mut name = log.as_os_str().to_owned();
+    name.push(".unreadable");
+    PathBuf::from(name)
+}
+
+/// Reads a thread's log; one from a newer version of the app is kept read-only.
+fn read_log(path: &Path) -> Log {
+    let Ok(text) = std::fs::read_to_string(path) else { return Log::default() };
+    let (mut meta, mut items, mut lines, mut unreadable) = (None, Vec::<Item>::new(), 0, Vec::new());
+    for (number, text) in text.lines().filter(|line| !line.trim().is_empty()).enumerate() {
         lines += 1;
-        let Ok(line) = serde_json::from_str::<Line>(line) else { continue };
+        let Ok(line) = serde_json::from_str::<Line>(text) else {
+            unreadable.push(text.to_owned());
+            continue;
+        };
+        if number == 0
+            && let Some(version) = line.version
+        {
+            durable::keep_if_newer(path, version, LOG_VERSION);
+        }
         if let Some(record) = line.meta {
             meta = Some(record);
         }
@@ -501,7 +536,7 @@ fn read_log(path: &Path) -> (Option<ThreadMeta>, Vec<Item>, usize) {
             }
         }
     }
-    (meta, items, lines)
+    Log { meta, items, lines, unreadable }
 }
 
 /// Writes a whole log at once, replacing what's there.
@@ -530,6 +565,44 @@ mod tests {
         assert_eq!(worktree_name(id, "日本 ✨"), "thread-2a9b1c");
         let long = worktree_name(id, "Refactor the whole settings storage layer into versioned files");
         assert_eq!(long, "refactor-the-whole-settings-2a9b1c");
+    }
+
+    #[test]
+    fn compacting_a_log_keeps_the_lines_it_cant_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path().to_path_buf());
+        let project = Path::new("/p");
+        let thread = meta("t1", 1);
+        let item = Item::Agent { text: "hello".into() };
+        for _ in 0..30 {
+            store.append(project, &thread, &[(0, item.clone())]).unwrap();
+        }
+        let log = store.log_file(project, "t1");
+        let unknown = r#"{"item":1,"value":{"type":"from_the_future","x":1}}"#;
+        durable::append_lines(&log, &[unknown.to_owned()]).unwrap();
+        assert_eq!(store.items(project, "t1"), vec![item]);
+        let kept = std::fs::read_to_string(unreadable_file(&log)).unwrap();
+        assert_eq!(kept.trim(), unknown);
+        assert!(std::fs::read_to_string(&log).unwrap().lines().count() < 5, "the log was compacted");
+    }
+
+    #[test]
+    fn a_log_from_a_newer_version_is_never_compacted_or_added_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path().to_path_buf());
+        let project = Path::new("/p");
+        let thread = meta("t2", 1);
+        store.append(project, &thread, &[(0, Item::Agent { text: "hi".into() })]).unwrap();
+        let log = store.log_file(project, "t2");
+        let mut text = std::fs::read_to_string(&log).unwrap().replacen(r#"{"version":1}"#, r#"{"version":9}"#, 1);
+        for _ in 0..30 {
+            text.push_str(r#"{"item":0,"value":{"type":"agent","text":"hi"}}"#);
+            text.push('\n');
+        }
+        std::fs::write(&log, &text).unwrap();
+        assert_eq!(store.items(project, "t2").len(), 1);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), text, "untouched");
+        assert!(store.append(project, &thread, &[]).is_err());
     }
 
     #[test]
