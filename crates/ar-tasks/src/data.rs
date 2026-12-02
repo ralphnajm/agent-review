@@ -205,6 +205,8 @@ pub(crate) fn run(tx: &mut Tx<'_>, role: &Role, op: Op) -> Result<(Applied, Task
     if !acts_as(tx.actor(), role) {
         return Err(DataRefused::NotAllowed(format!("{:?} can't act on the tasks as {role:?}", tx.actor())));
     }
+    // Nothing changes while the tasks from before aren't in.
+    ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
     let mut tasks = load(&tx.read()).map_err(invalid)?;
     let before = tasks.clone();
     let applied = tasks.apply(role, op, tx.now()).map_err(refused)?;

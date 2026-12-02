@@ -11,6 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use ar_data::import::{ImportFailed, ImportProblem};
 use ar_data::usage::Imported;
 use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, Tx};
 use ar_store::reviewed::{Mark, Marks, ReviewedStore, project_key};
@@ -110,6 +111,7 @@ impl Action for ReviewAction {
         if !matches!(tx.actor(), Actor::Operator | Actor::App) {
             return Err(Refused::NotAllowed("Only the operator reviews".into()));
         }
+        ar_data::import::refuse_while_unimported(tx, DOMAIN)?;
         match self {
             Self::Mark { project, mark } => {
                 let key = project_key(project);
@@ -163,6 +165,7 @@ impl Action for Import {
         if tx.read().get::<Imported>(DOMAIN).map_err(invalid)?.is_some() {
             return Ok(());
         }
+        tx.delete::<ImportProblem>(DOMAIN);
         for (key, marks) in &self.marks {
             for (n, mark) in (1..).zip(marks) {
                 tx.put(&ReviewedMark { project_key: key.clone(), n, mark: mark.clone() });
@@ -184,12 +187,27 @@ pub fn import(hub: &Hub, store: &ReviewedStore, data_dir: &Path) -> io::Result<(
     if hub.read(|read| read.get::<Imported>(DOMAIN)).map_err(io::Error::other)?.is_some() {
         return Ok(());
     }
-    let (marks, drafts) = (store.legacy_marks()?, store.legacy_drafts()?);
-    if !marks.is_empty() || !drafts.is_empty() {
-        backup(store.dir(), data_dir)?;
+    let read = || -> io::Result<Import> {
+        let (marks, drafts) = (store.legacy_marks()?, store.legacy_drafts()?);
+        if !marks.is_empty() || !drafts.is_empty() {
+            backup(store.dir(), data_dir)?;
+        }
+        Ok(Import { marks, drafts })
+    };
+    match read() {
+        Ok(import) => {
+            hub.apply(&Actor::App, &import).map_err(io::Error::other)?;
+            Ok(())
+        }
+        Err(err) => {
+            // Until it works, no marks are added (they'd take the numbers of those not in).
+            let failed = ImportFailed { domain: DOMAIN.into(), reason: err.to_string() };
+            if let Err(noted) = hub.apply(&Actor::App, &failed) {
+                tracing::error!("Could not note that the reviewed marks weren't imported: {noted}");
+            }
+            Err(err)
+        }
     }
-    hub.apply(&Actor::App, &Import { marks, drafts }).map_err(io::Error::other)?;
-    Ok(())
 }
 
 /// Copies the marks' and drafts' files (not the versions' contents) to the backup.

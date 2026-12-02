@@ -926,6 +926,8 @@ impl WorkspaceView {
         let chips = if deleted || page.is_some() { None } else { self.render_filter_chips(cx) };
         let selected_is_shown = page.is_none() && tasks.iter().any(|task| self.board.selected == Some(task.id));
         let body = match (page, self.board.layout) {
+            // The tasks from before aren't in: say why rather than show none.
+            _ if self.tasks.import_problem().is_some() => self.render_tasks_unimported(cx),
             (Some(page), _) => page,
             _ if deleted => self.render_deleted(cx),
             (None, Layout::Board) => self.render_board(&tasks, cx),
@@ -979,6 +981,55 @@ impl WorkspaceView {
                     })
                     .children(chips.map(|chips| div().px_4().pt_3().child(chips)))
                     .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// Why the tasks from before the data layer aren't shown, and what to do.
+    fn render_tasks_unimported(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let reason = self.tasks.import_problem().unwrap_or_default().to_owned();
+        let newer = reason.contains("newer");
+        let message = if newer {
+            format!(
+                "Your tasks were written by a newer Agent Hub build ({reason}). Open the newer build, or roll \
+                 back with ~/Applications/AgentHub.previous.AppImage only if you know it's older. Tasks can't \
+                 change here until then, so nothing collides with them."
+            )
+        } else {
+            format!(
+                "Agent Hub couldn't bring in your tasks ({reason}). They're left as they were; tasks can't \
+                 change until they're in. Agent Hub tries again when it starts."
+            )
+        };
+        let path = ar_store::settings::tasks_dir().display().to_string();
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                v_flex()
+                    .max_w(px(560.))
+                    .gap_3()
+                    .p_6()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(icon(IconName::TriangleAlert, IconSize::Lg).text_color(theme.warning))
+                            .child(div().text(Text::Lg, cx).text_color(theme.foreground).child(if newer {
+                                "Your tasks are from a newer Agent Hub"
+                            } else {
+                                "Your tasks aren't in"
+                            })),
+                    )
+                    .child(div().text(Text::Sm, cx).text_color(theme.foreground).child(SharedString::from(message)))
+                    .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(path))),
             )
             .into_any_element()
     }

@@ -154,6 +154,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- When the tasks from before can't be brought into the new database (such as tasks a newer build wrote), the Tasks view says so and why, and tasks can't change until they're in, instead of showing an empty board.
 - When Agent Hub's data was written by a newer build, it says so, with the version and how to go back, and offers Quit, instead of opening as if for the first time.
 - Running an older build of Agent Hub no longer damages what a newer one saved: files from a newer version are read but never written over, and a notification names them. Compacting a thread's history keeps the lines it can't read in a file beside it instead of dropping them.
 - Launching Agent Hub while it's already running brings the running app to the front (opening the project you named) instead of starting a second app that wrote over the first one's thread list and records.

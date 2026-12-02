@@ -61,6 +61,9 @@ pub struct TaskBook {
     /// The tasks, as of the commit `seq`.
     snapshot: Snapshot,
     live: Entity<Live<Snapshot>>,
+    /// Why the tasks from before the data layer weren't brought in, if they
+    /// weren't: then no task changes (the actions refuse) and the view says why.
+    import_problem: Option<String>,
 }
 
 impl TaskBook {
@@ -70,7 +73,17 @@ impl TaskBook {
         let hub = data::hub(cx);
         let live = Live::new(stored::KINDS, snapshot, cx);
         let snapshot = live.read(cx).get().clone();
-        Self { hub, snapshot, live }
+        let import_problem =
+            hub.read(|read| ar_data::import::problem(read, ar_tasks::legacy::DOMAIN)).unwrap_or_else(|err| {
+                tracing::error!("Could not read whether the tasks were imported: {err}");
+                None
+            });
+        Self { hub, snapshot, live, import_problem }
+    }
+
+    /// Why the tasks from before weren't brought in, while they aren't.
+    pub fn import_problem(&self) -> Option<&str> {
+        self.import_problem.as_deref()
     }
 
     /// The query the tasks come from, to observe.

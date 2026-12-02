@@ -313,11 +313,22 @@ fn a_folder_from_a_newer_version_is_refused_and_left_alone() {
     assert!(load(&hub).is_empty());
     assert!(hub.read(|read| read.get::<Imported>(legacy::DOMAIN)).unwrap().is_none());
     assert_eq!(snapshot(&dir), before);
+    // Nothing changes the tasks meanwhile, the app's or an agent's, and the problem says why.
+    let problem = hub.read(|read| ar_data::import::problem(read, legacy::DOMAIN)).unwrap();
+    assert!(problem.is_some_and(|why| why.contains("newer")));
+    assert!(apply(&hub, &Role::Operator, Op::Create(work("Meanwhile"))).is_err());
+    assert!(load(&hub).is_empty());
 
     let index = r#"{"version":3,"next":1,"tasks":[]}"#;
     let newer = fixture("tasks-v1", &data.path().join("newer"));
     std::fs::write(newer.join("index.json"), index).unwrap();
     assert!(legacy::import(&hub, &newer, data.path()).is_err());
+
+    // Once the folder reads (the newer build's files gone), the import clears the problem.
+    let fixed = fixture("tasks-v2", &data.path().join("fixed"));
+    legacy::import(&hub, &fixed, data.path()).unwrap();
+    assert_eq!(hub.read(|read| ar_data::import::problem(read, legacy::DOMAIN)).unwrap(), None);
+    assert!(apply(&hub, &Role::Operator, Op::Create(work("After"))).is_ok());
 }
 
 #[test]

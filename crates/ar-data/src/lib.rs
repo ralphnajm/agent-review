@@ -23,6 +23,7 @@ mod action;
 pub mod catalog;
 mod entity;
 mod hub;
+pub mod import;
 mod legacy;
 pub mod migrate;
 mod sections;

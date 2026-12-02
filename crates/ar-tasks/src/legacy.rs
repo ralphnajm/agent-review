@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use ar_data::import::{ImportFailed, ImportProblem};
 use ar_data::usage::Imported;
 use ar_data::{Action, Actor, Hub, Refused, Tx};
 use ar_store::durable::{self, Migration};
@@ -182,6 +183,7 @@ impl Action for Import {
         if tx.read().get::<Imported>(DOMAIN).map_err(crate::data::invalid)?.is_some() {
             return Ok(());
         }
+        tx.delete::<ImportProblem>(DOMAIN);
         if let Some(folder) = &self.0 {
             for task in &folder.tasks {
                 // A task made since (there are none before the import) keeps its place.
@@ -209,15 +211,28 @@ pub fn import(hub: &Hub, dir: &Path, data_dir: &Path) -> io::Result<()> {
     if hub.read(|read| read.get::<Imported>(DOMAIN)).map_err(io::Error::other)?.is_some() {
         return Ok(());
     }
-    let folder = if dir.is_dir() {
+    let read_folder = || -> io::Result<Option<Folder>> {
+        if !dir.is_dir() {
+            return Ok(None);
+        }
         let folder = read(dir)?;
         if let Some(backup) = ar_data::backup_folder(dir, data_dir)? {
             tracing::info!("Backed up the tasks as {}", backup.display());
         }
-        Some(folder)
-    } else {
-        None
+        Ok(Some(folder))
     };
-    hub.apply(&Actor::App, &Import(folder)).map_err(io::Error::other)?;
-    Ok(())
+    match read_folder() {
+        Ok(folder) => {
+            hub.apply(&Actor::App, &Import(folder)).map_err(io::Error::other)?;
+            Ok(())
+        }
+        Err(err) => {
+            // Until it works, the tasks don't change and the app says why.
+            let failed = ImportFailed { domain: DOMAIN.into(), reason: err.to_string() };
+            if let Err(noted) = hub.apply(&Actor::App, &failed) {
+                tracing::error!("Could not note that the tasks weren't imported: {noted}");
+            }
+            Err(err)
+        }
+    }
 }
