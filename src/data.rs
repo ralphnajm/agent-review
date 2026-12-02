@@ -1,10 +1,11 @@
 //! The data layer in the app: the one [`Hub`] everything reads and writes
 //! through, and [`Live`] queries that views observe.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 
+use ar_data::sync::{Connector, Engine};
 use ar_data::{Action, Actor, Error, Hub, Reader};
 use ar_store::settings;
 
@@ -36,6 +37,45 @@ pub fn apply<A: Action + Send + 'static>(actor: Actor, action: A, cx: &mut App) 
     cx.background_spawn(async move {
         if let Err(err) = hub.apply(&actor, &action) {
             tracing::error!("Could not apply {}: {err}", action.name());
+        }
+    })
+    .detach();
+}
+
+/// The sync engine, while it runs: one at a time, so a new set of
+/// connectors waits for the old engine's workers to stop.
+#[derive(Default)]
+struct GlobalEngine(Arc<Mutex<Option<Engine>>>);
+
+impl Global for GlobalEngine {}
+
+/// Runs the sync engine with `connectors` (made off the UI thread), in place
+/// of the one running; stopped when the app quits.
+pub fn run_connectors(connectors: impl FnOnce() -> Vec<Box<dyn Connector>> + Send + 'static, cx: &mut App) {
+    let hub = hub(cx);
+    if !cx.has_global::<GlobalEngine>() {
+        cx.set_global(GlobalEngine::default());
+        let engine = cx.global::<GlobalEngine>().0.clone();
+        cx.on_app_quit(move |_| {
+            // Tells the workers to stop without holding up the quit for a read
+            // in flight: a pull cut short is pulled again next time.
+            // (A restart in progress holds it; its engine ends with the process.)
+            let engine = engine.try_lock().ok().and_then(|mut engine| engine.take());
+            if let Some(engine) = engine {
+                std::thread::spawn(move || drop(engine));
+            }
+            async {}
+        })
+        .detach();
+    }
+    let engine = cx.global::<GlobalEngine>().0.clone();
+    cx.background_spawn(async move {
+        let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
+        // Its workers stop before the next takes the database's sync lock.
+        drop(engine.take());
+        match Engine::start(&hub, connectors()) {
+            Ok(started) => *engine = Some(started),
+            Err(err) => tracing::error!("Could not start syncing: {err}"),
         }
     })
     .detach();

@@ -1,43 +1,33 @@
 //! The agents' plan usage in the app: kept in the data layer
 //! (`ar_data::usage`), which everything reads (the status bar, Settings, the
 //! threads paused by a limit), and kept up to date by each turn's updates and
-//! by reading every agent's usage in the background.
+//! by the agents' connectors on the sync engine ([`crate::connectors`]).
 
 use std::path::Path;
-use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global};
 
-use crate::agents;
 use crate::clock::now;
+use crate::connectors::AgentConnector;
 use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
 use ar_agents::{AgentKind, DetectedAgent};
+use ar_data::sync::{ConnectorState, ConnectorStatus};
 use ar_data::usage::{self as stored, AgentUsage, UsageAction};
 use ar_data::{Actor, Hub};
 use ar_store::settings;
 use ar_store::usage::UsageStore;
 
-/// How often every agent's usage is read again while the app is open.
-const REFRESH: Duration = Duration::from_mins(5);
-/// How often an agent with no plan data is read on schedule.
-const QUIET: Duration = Duration::from_hours(1);
-/// How long after a window resets its agent is asked again, so the agent has reset it too.
-const AFTER_RESET: i64 = 15;
-
 /// Every agent's usage, as last known; observe it to follow changes.
 pub struct UsageBook {
-    /// The usage as the data layer has it, copied from the data layer's live query as it changes.
+    /// The usage as the data layer has it, copied from its live query as it changes.
     usage: Vec<AgentUsage>,
-    _live: Entity<Live<Vec<AgentUsage>>>,
+    /// The agents' connectors' states, for which are reading now.
+    connectors: Vec<ConnectorState>,
     agents: Vec<DetectedAgent>,
-    /// The agents being read now.
-    reading: Vec<AgentKind>,
-    /// The agents with no plan data (such as signed in with an API key), and
-    /// when their usage is read again on schedule: hourly, not every few minutes.
-    quiet_until: Vec<(AgentKind, i64)>,
-    /// Reads every agent again at the next refresh, or reset.
-    timer: Option<Task<()>>,
+    /// The live queries the copies come from, kept running.
+    _usage: Entity<Live<Vec<AgentUsage>>>,
+    _connectors: Entity<Live<Vec<ConnectorState>>>,
     /// Made-up usage for screenshots, which reads don't change.
     frozen: bool,
 }
@@ -47,32 +37,36 @@ struct GlobalBook(Entity<UsageBook>);
 impl Global for GlobalBook {}
 
 impl UsageBook {
-    /// Starts keeping the usage of `agents`, from the data layer, and reads it again now.
+    /// Starts keeping the usage of `agents`, from the data layer, and has
+    /// their connectors read it again now.
     pub fn init(agents: Vec<DetectedAgent>, cx: &mut App) -> Entity<Self> {
         import(&data::hub(cx), &settings::usage_file(), &settings::data_dir());
-        let live = Live::new(&[<AgentUsage as ar_data::Entity>::KIND], stored::all, cx);
+        let usage = Live::new(&[<AgentUsage as ar_data::Entity>::KIND], stored::all, cx);
+        #[allow(clippy::redundant_closure_for_method_calls)] // The method is not general over the lifetime.
+        let connectors = Live::new(&[ConnectorState::KIND], |read| read.connector_states(), cx);
         let book = cx.new(|cx| {
-            cx.observe(&live, |this: &mut Self, live, cx| {
-                if this.frozen {
-                    return;
+            cx.observe(&usage, |this: &mut Self, usage, cx| {
+                if !this.frozen {
+                    this.usage.clone_from(usage.read(cx).get());
+                    cx.notify();
                 }
-                this.usage = live.read(cx).get().clone();
-                this.schedule(cx);
+            })
+            .detach();
+            cx.observe(&connectors, |this: &mut Self, connectors, cx| {
+                this.connectors.clone_from(connectors.read(cx).get());
                 cx.notify();
             })
             .detach();
-            let mut book = Self {
-                usage: live.read(cx).get().clone(),
-                _live: live.clone(),
-                agents,
-                reading: Vec::new(),
-                quiet_until: Vec::new(),
-                timer: None,
+            Self {
+                usage: usage.read(cx).get().clone(),
+                connectors: connectors.read(cx).get().clone(),
+                agents: Vec::new(),
+                _usage: usage.clone(),
+                _connectors: connectors.clone(),
                 frozen: false,
-            };
-            book.refresh(cx);
-            book
+            }
         });
+        book.update(cx, |book, cx| book.set_agents(agents, cx));
         cx.set_global(GlobalBook(book.clone()));
         book
     }
@@ -96,8 +90,12 @@ impl UsageBook {
         self.agents.iter().map(|agent| agent.kind)
     }
 
+    /// Whether an agent's connector is reading now.
     pub fn is_reading(&self) -> bool {
-        !self.reading.is_empty()
+        self.agents().any(|agent| {
+            let name = stored::key(agent);
+            self.connectors.iter().any(|state| state.name == name && state.status == ConnectorStatus::Syncing)
+        })
     }
 
     /// Whether the agent's CLI doesn't answer usage reads.
@@ -112,92 +110,29 @@ impl UsageBook {
 
     /// Takes in what `agent` said about its usage, such as during a turn.
     pub fn record(&mut self, agent: AgentKind, update: UsageUpdate, cx: &mut Context<Self>) {
-        self.write(agent, UsageAction::Record { agent, update }, cx);
-    }
-
-    /// Writes `action` to the data layer, for `agent`'s connector; the book
-    /// hears it back through its live query.
-    fn write(&self, agent: AgentKind, action: UsageAction, cx: &mut Context<Self>) {
-        if self.frozen {
-            return;
+        if !self.frozen {
+            data::apply(Actor::Connector { name: stored::key(agent) }, UsageAction::Record { agent, update }, cx);
         }
-        data::apply(Actor::Connector { name: stored::key(agent) }, action, cx);
     }
 
-    /// Keeps the usage of `agents` only: the ones the user has on.
+    /// Keeps the usage of `agents` only, the ones the user has on: the sync
+    /// engine runs their connectors, which read their usage at once.
     pub fn set_agents(&mut self, agents: Vec<DetectedAgent>, cx: &mut Context<Self>) {
-        let added = agents.iter().any(|agent| !self.agents.iter().any(|known| known.kind == agent.kind));
-        self.agents = agents;
-        if added {
-            self.refresh(cx);
+        let kinds = |agents: &[DetectedAgent]| agents.iter().map(|agent| agent.kind).collect::<Vec<_>>();
+        if kinds(&agents) != kinds(&self.agents) {
+            let connectors = agents.clone();
+            data::run_connectors(move || AgentConnector::all(connectors), cx);
         }
+        self.agents = agents;
         cx.notify();
     }
 
     /// Reads every agent's usage again, in the background (the user asked).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.read(true, cx);
-    }
-
-    /// Reads the agents' usage that's due: those with no plan data only hourly.
-    fn refresh_due(&mut self, cx: &mut Context<Self>) {
-        self.read(false, cx);
-    }
-
-    fn read(&mut self, all: bool, cx: &mut Context<Self>) {
-        let now = now();
-        for agent in self.agents.clone() {
-            if self.reading.contains(&agent.kind) {
-                continue;
-            }
-            let quiet = self.quiet_until.iter().any(|(kind, until)| *kind == agent.kind && *until > now);
-            if quiet && !all {
-                continue;
-            }
-            let Some(adapter) = agents::adapter(agent.kind) else { continue };
-            self.reading.push(agent.kind);
-            cx.spawn(async move |this, cx| {
-                let kind = agent.kind;
-                let read = cx.background_spawn(async move { adapter.usage(&agent) }).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.reading.retain(|reading| *reading != kind);
-                    // No plan data, or no answer at all: read again on schedule only hourly.
-                    let no_data =
-                        matches!(&read, Ok(None)) || matches!(&read, Ok(Some(update)) if update.windows.is_empty());
-                    this.quiet_until.retain(|(agent, _)| *agent != kind);
-                    if no_data {
-                        this.quiet_until.push((kind, now + QUIET.as_secs().cast_signed()));
-                    }
-                    let action = match read {
-                        Ok(Some(update)) => UsageAction::Record { agent: kind, update },
-                        // The CLI didn't answer the read: it doesn't support it.
-                        Ok(None) => UsageAction::Unsupported { agent: kind },
-                        Err(err) => {
-                            tracing::warn!("Couldn't read {}'s usage: {err:#}", kind.name());
-                            UsageAction::ReadFailed { agent: kind, error: format!("{err:#}") }
-                        }
-                    };
-                    this.write(kind, action, cx);
-                    cx.notify();
-                });
-            })
-            .detach();
+        if self.frozen {
+            return;
         }
-        self.schedule(cx);
-        cx.notify();
-    }
-
-    /// Reads again at the next refresh, or just after a window resets if that's sooner.
-    fn schedule(&mut self, cx: &mut Context<Self>) {
-        let now = now();
-        let reset = self.usage.iter().filter_map(|usage| usage.status.next_reset(now)).min();
-        let refresh = i64::try_from(REFRESH.as_secs()).unwrap_or(i64::MAX);
-        let wait = reset.map_or(refresh, |reset| (reset - now + AFTER_RESET).clamp(1, refresh));
-        let wait = Duration::from_secs(u64::try_from(wait).unwrap_or(1));
-        self.timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            let _ = this.update(cx, Self::refresh_due);
-        }));
+        data::apply(Actor::App, UsageAction::Refresh, cx);
     }
 
     /// Shows `update` as `agent`'s usage, without saving it, for screenshots.
@@ -212,7 +147,6 @@ impl UsageBook {
         self.usage.retain(|known| known.status.agent != agent);
         self.usage.push(usage);
         self.usage.sort_by_key(|usage| usage.status.agent);
-        self.timer = None;
         cx.notify();
     }
 }

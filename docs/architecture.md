@@ -31,7 +31,10 @@ read-only for a release.
 ### Sync engine
 
 [`ar_data::sync`](../crates/ar-data/src/sync) runs one worker per connector against the shared
-Hub. A worker pulls at its configured interval or after a matching action or entity change.
+Hub. A worker pulls at its configured interval, or when the connector's `next_pull` says (asked
+at the start, after each pull and after each batch of commits, for pulls that follow the data,
+such as a usage limit's reset), or after a matching action or entity change. Commits wake the
+worker at once; otherwise it checks the connector's availability once a second.
 It applies pulled actions as `Actor::Connector` and saves the cursor after the batch succeeds.
 Pull actions must be replayable if the app stops partway through a batch. Connectors report
 availability to pause work offline or while sign-in is required.
@@ -175,11 +178,13 @@ agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
 | Claude Code | `get_usage` control request with `skip_behaviors`: 5-hour, weekly and per-model weekly windows (percent, ISO reset), usage credits, the plan | `rate_limit_event` each turn: the 5-hour and weekly windows (fractions, Unix resets) and whether requests are refused | Assistant message with `api_error: usage_limit_reached` and its `rate_limit_info` (which window, when it resets), then an error result |
 | Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
 
-The app's [`UsageBook`](../src/usage.rs) writes them to the data layer as usage actions
-([`ar_data::usage`](../crates/ar-data/src/usage.rs): one `AgentUsage` entity per agent, its
-`UsageStatus` with the last read's error and whether the CLI answers reads), for the agent's
-connector, and reads every agent again every 5 minutes and just after a window resets. It
-follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)), which reads
+Usage lives in the data layer ([`ar_data::usage`](../crates/ar-data/src/usage.rs): one
+`AgentUsage` entity per agent, its `UsageStatus` with the last read's error and whether the CLI
+answers reads), written by usage actions as the agent's connector. Each enabled agent is a
+connector on the sync engine ([`src/connectors.rs`](../src/connectors.rs)) whose pull reads its
+usage: at start, every 5 minutes (hourly when it has no plan data), 15 seconds after a window
+resets, and on the `usage.refresh` action (the status bar's refresh). Each turn's updates are
+recorded as they come. The app's [`UsageBook`](../src/usage.rs) follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)), which reads
 again after every commit that changes them; the status bar and Settings > Agents read that
 local copy, and the `usage_status` tool reads `hub.db` read-only. The first start with the data layer imports `usage.json` once (after copying it to
 `backup-<date>/`) and leaves the file as it was. A turn the limit refuses pauses its thread (`ThreadState::Paused`, with the reset time

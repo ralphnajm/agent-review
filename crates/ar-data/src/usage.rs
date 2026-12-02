@@ -65,7 +65,13 @@ pub enum UsageAction {
     Unsupported { agent: AgentKind },
     /// Usage as `usage.json` kept it, once: none is replaced.
     Import(Vec<UsageStatus>),
+    /// Read every agent's usage again now: it writes nothing, and the agents'
+    /// connectors pull on it ([`REFRESH`]).
+    Refresh,
 }
+
+/// The action the agents' connectors pull on, as [`UsageAction::Refresh`] names it.
+pub const REFRESH: &str = "usage.refresh";
 
 impl Action for UsageAction {
     fn name(&self) -> &'static str {
@@ -74,6 +80,7 @@ impl Action for UsageAction {
             Self::ReadFailed { .. } => "usage.read_failed",
             Self::Unsupported { .. } => "usage.unsupported",
             Self::Import(_) => "usage.import",
+            Self::Refresh => REFRESH,
         }
     }
 
@@ -111,6 +118,7 @@ impl Action for UsageAction {
                 }
                 tx.put(&Imported { domain: "usage".into(), at: tx.now() });
             }
+            Self::Refresh => {}
         }
         Ok(())
     }

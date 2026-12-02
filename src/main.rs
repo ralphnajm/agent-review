@@ -4,6 +4,7 @@
 mod agents;
 mod clock;
 mod config;
+mod connectors;
 mod data;
 mod logging;
 mod projects;
