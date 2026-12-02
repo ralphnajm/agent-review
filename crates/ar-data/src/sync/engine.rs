@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,9 @@ use crate::{Actor, Changes, Error, Hub};
 use super::store::{OutboxAction, Queued, SaveState};
 use super::{Connector, ConnectorState, ConnectorStatus, Context, Outcome, Schedule, SyncError};
 
-const POLL: Duration = Duration::from_millis(100);
+/// How often a worker with nothing due asks its connector whether it's
+/// available; commits wake it at once.
+const POLL: Duration = Duration::from_secs(1);
 const OFFLINE_RECHECK: Duration = Duration::from_secs(1);
 
 /// Owns the background workers for a Hub. Dropping it signals shutdown and
@@ -42,18 +44,34 @@ impl Engine {
         }
         let mut engine =
             Self { stopping: Arc::new(AtomicBool::new(false)), workers: Vec::new(), _lease: SyncLock::acquire(hub)? };
-        // Subscribe them all before any worker can publish its first pull.
-        let subscriptions: Vec<_> = connectors.into_iter().map(|connector| (connector, hub.subscribe())).collect();
-        for (connector, changes) in subscriptions {
+        // Subscribe them all before any worker can publish its first pull;
+        // each commit wakes its worker's thread, once it's there.
+        let subscriptions: Vec<_> = connectors
+            .into_iter()
+            .map(|connector| {
+                let thread = Arc::new(OnceLock::<thread::Thread>::new());
+                let wake = Arc::clone(&thread);
+                let changes = hub.subscribe_waking(Some(Box::new(move || {
+                    if let Some(thread) = wake.get() {
+                        thread.unpark();
+                    }
+                })));
+                (connector, changes, thread)
+            })
+            .collect();
+        for (connector, changes, thread) in subscriptions {
             let name = connector.name().to_owned();
             let hub = Arc::clone(hub);
             let stopping = Arc::clone(&engine.stopping);
-            engine.workers.push(thread::Builder::new().name(format!("sync-{name}")).spawn(move || {
+            let worker = thread::Builder::new().name(format!("sync-{name}")).spawn(move || {
                 let actor = Actor::Connector { name: name.clone() };
                 if let Err(error) = Worker::run(&hub, &*connector, &stopping, &changes, &actor, &name) {
                     tracing::error!(connector = name, %error, "Sync worker stopped");
                 }
-            })?);
+            })?;
+            // Commits sent before this are in its channel, which it reads before it waits.
+            let _ = thread.set(worker.thread().clone());
+            engine.workers.push(worker);
         }
         Ok(engine)
     }
@@ -210,8 +228,8 @@ impl Worker<'_> {
                 return Ok(());
             }
         }
-        // Poll the local availability check and the Hub subscription, and wake
-        // earlier for a due operation. Shutdown unparks this wait immediately.
+        // Wait for a commit (which unparks this thread), the next availability
+        // check, or a due operation. Shutdown unparks this wait immediately.
         let mut wait = POLL;
         if let Some(until) = self.network_recheck {
             wait = wait.min(until.saturating_duration_since(Instant::now()));

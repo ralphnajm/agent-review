@@ -50,13 +50,21 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
+/// Called after a commit is sent to its subscriber.
+pub(crate) type Waker = Box<dyn Fn() + Send + Sync>;
+
+struct Subscriber {
+    sender: Sender<Changes>,
+    wake: Option<Waker>,
+}
+
 /// The data layer: open once, shared by the app.
 pub struct Hub {
     path: Option<PathBuf>,
     writer: Mutex<Connection>,
     /// The database in memory, for tests: reads go through the writer.
     in_memory: bool,
-    subscribers: Mutex<Vec<Sender<Changes>>>,
+    subscribers: Mutex<Vec<Subscriber>>,
     pub(crate) sync_active: AtomicBool,
 }
 
@@ -188,16 +196,25 @@ impl Hub {
 
     /// Hears every commit from now on, including actions with no entity changes.
     pub fn subscribe(&self) -> Receiver<Changes> {
+        self.subscribe_waking(None)
+    }
+
+    /// [`Self::subscribe`], calling `wake` after each commit is sent, such as
+    /// to unpark a thread that waits for commits without polling.
+    pub(crate) fn subscribe_waking(&self, wake: Option<Waker>) -> Receiver<Changes> {
         let (sender, receiver) = async_channel::unbounded();
-        self.subscribers.lock().unwrap_or_else(PoisonError::into_inner).push(sender);
+        self.subscribers.lock().unwrap_or_else(PoisonError::into_inner).push(Subscriber { sender, wake });
         receiver
     }
 
     fn publish(&self, changes: &Changes) {
-        self.subscribers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|subscriber| subscriber.try_send(changes.clone()).is_ok());
+        self.subscribers.lock().unwrap_or_else(PoisonError::into_inner).retain(|subscriber| {
+            let sent = subscriber.sender.try_send(changes.clone()).is_ok();
+            if let Some(wake) = subscriber.wake.as_ref().filter(|_| sent) {
+                wake();
+            }
+            sent
+        });
     }
 
     /// The changes after `seq`, oldest first: what a subscriber missed, or a

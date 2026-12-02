@@ -26,6 +26,7 @@ struct Remote {
     replies: Mutex<VecDeque<Result<Outcome, SyncError>>>,
     waiting_for_shutdown: AtomicBool,
     dropped: AtomicBool,
+    status_checks: std::sync::atomic::AtomicUsize,
 }
 
 struct FakeConnector {
@@ -57,6 +58,7 @@ impl Connector for FakeConnector {
     }
 
     fn status(&self) -> ConnectorStatus {
+        self.remote.status_checks.fetch_add(1, Ordering::AcqRel);
         if self.remote.online.load(Ordering::Acquire) {
             ConnectorStatus::Synced { at: 0 }
         } else {
@@ -393,4 +395,21 @@ fn migration_preserves_version_one_queued_effects() {
     assert_eq!(effect_row(&hub, "1.1").2, 100_000);
     let _engine = FakeConnector::new().start(&hub);
     eventually(|| effect_row(&hub, "1.1").0 == "done");
+}
+
+#[test]
+fn an_idle_worker_waits_and_a_commit_wakes_it() {
+    let hub = hub();
+    let fake = FakeConnector::new();
+    let remote = Arc::clone(&fake.remote);
+    let _engine = fake.start(&hub);
+    eventually(|| state(&hub).is_some());
+    let checks = remote.status_checks.load(Ordering::Acquire);
+    thread::sleep(Duration::from_millis(500));
+    // Nothing due: at most one availability check, not one per few milliseconds.
+    assert!(remote.status_checks.load(Ordering::Acquire) <= checks + 1);
+    let queued = Instant::now();
+    hub.apply(&Actor::Operator, &Queue(1)).unwrap();
+    eventually(|| remote.pushes.lock().unwrap().len() == 1);
+    assert!(queued.elapsed() < Duration::from_millis(500));
 }
