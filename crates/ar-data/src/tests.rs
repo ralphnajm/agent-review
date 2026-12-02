@@ -188,3 +188,36 @@ fn another_process_commits_reach_the_subscribers_once() {
     assert_eq!(changes.try_recv().unwrap().changes[0].id, "b");
     assert_eq!(hub.catch_up().unwrap(), 0);
 }
+
+#[test]
+fn the_task_queries_use_their_indexes() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate::migrate(&mut conn, None).unwrap();
+    for n in 0..200 {
+        let body = format!(r#"{{"status":"s{}","task":"t{n}","project_key":"k{}"}}"#, n % 7, n % 3);
+        conn.execute("INSERT INTO entities VALUES ('task', ?1, ?2, 0)", rusqlite::params![n.to_string(), body])
+            .unwrap();
+    }
+    // As the hub does when it opens a file.
+    conn.execute_batch("PRAGMA optimize = 0x10002").unwrap();
+    for (field, index) in [
+        ("$.status", "tasks_by_status"),
+        ("$.assignee.type", "tasks_by_assignee"),
+        ("$.project", "tasks_by_project"),
+        ("$.parent", "tasks_by_parent"),
+        ("$.task", "entries_by_task"),
+        ("$.project_key", "marks_by_project"),
+    ] {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT id, body FROM entities WHERE kind = ?1 AND (json_extract(body, '{field}') = ?2)"
+        );
+        let plan: Vec<String> = conn
+            .prepare(&sql)
+            .unwrap()
+            .query_map(rusqlite::params!["task", "x"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(plan.iter().any(|step| step.contains(index)), "{field}: {plan:?}");
+    }
+}

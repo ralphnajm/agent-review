@@ -131,6 +131,11 @@ impl Tx<'_> {
         Reader { conn: &self.tx }
     }
 
+    /// Who the action is for.
+    pub fn actor(&self) -> &Actor {
+        self.actor
+    }
+
     /// When the action runs (Unix seconds).
     pub fn now(&self) -> i64 {
         self.now

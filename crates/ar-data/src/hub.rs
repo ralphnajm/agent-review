@@ -91,6 +91,11 @@ impl Hub {
         if let Some(backup) = migrate::migrate(&mut conn, Some(path))? {
             tracing::info!("Backed up the data layer as {}", backup.display());
         }
+        // Statistics for the query planner, so the domains' indexes are used
+        // (gathered when missing or stale; cheap otherwise).
+        if let Err(err) = conn.execute_batch("PRAGMA optimize = 0x10002") {
+            tracing::warn!("Could not gather the data layer's statistics: {err}");
+        }
         let published = last_seq(&conn)?;
         Ok(Self {
             path: Some(path.to_path_buf()),

@@ -62,6 +62,15 @@ impl Reader<'_> {
         Ok(entities)
     }
 
+    /// How many entities of kind `T` `condition` holds for (as in [`Self::filter`]).
+    pub fn count_where<T: Entity>(&self, condition: &str, values: &[&dyn ToSql]) -> Result<usize, Error> {
+        let sql = format!("SELECT count(*) FROM entities WHERE kind = ?1 AND ({condition})");
+        let kind: &dyn ToSql = &T::KIND;
+        let all = std::iter::once(kind).chain(values.iter().copied());
+        let count: i64 = self.conn.query_row(&sql, params_from_iter(all), |row| row.get(0))?;
+        Ok(usize::try_from(count).unwrap_or_default())
+    }
+
     /// How many entities of kind `T` there are.
     pub fn count<T: Entity>(&self) -> Result<usize, Error> {
         let count: i64 =

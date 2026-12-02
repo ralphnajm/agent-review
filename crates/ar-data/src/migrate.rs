@@ -62,6 +62,16 @@ pub const STEPS: &[&str] = &[
         value TEXT NOT NULL
     ) WITHOUT ROWID;
     CREATE INDEX outbox_fields_by_target ON outbox_fields (entity_kind, entity_id, field);",
+    // 3: tasks and reviews: the board's queries (status, assignee, project, parent, last
+    // change), a task's history, and a project's reviewed marks. Each starts with the kind,
+    // so a query names it as `kind = ?1` and SQLite picks the index.
+    "CREATE INDEX tasks_by_status ON entities (kind, json_extract(body, '$.status'));
+    CREATE INDEX tasks_by_assignee ON entities (kind, json_extract(body, '$.assignee.type'));
+    CREATE INDEX tasks_by_project ON entities (kind, json_extract(body, '$.project'));
+    CREATE INDEX tasks_by_parent ON entities (kind, json_extract(body, '$.parent'));
+    CREATE INDEX tasks_by_updated ON entities (kind, json_extract(body, '$.updated'));
+    CREATE INDEX entries_by_task ON entities (kind, json_extract(body, '$.task'));
+    CREATE INDEX marks_by_project ON entities (kind, json_extract(body, '$.project_key'));",
 ];
 
 /// The latest version.
