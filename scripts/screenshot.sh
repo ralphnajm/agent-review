@@ -26,6 +26,9 @@
 # AGENT_HUB_* and AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
 # reach the app, in a toolbox too.
 #
+# A steps file (INPUT=…, see scripts/interact.py) may have `restart` lines: the app
+# quits there as on SIGTERM and starts again on the same data, and the steps go on.
+#
 #   AR_TEST_MESSAGE=text   a new thread's message starts as text (debug builds)
 #   AR_TEST_CHIPS=1        ... with its @path words as chips
 #   AR_TEST_THREAD=id      the project's thread id opens (debug builds)
@@ -141,27 +144,59 @@ while IFS= read -r variable; do forwarded+=("$variable=${!variable}"); done \
 launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSION_BUS_ADDRESS="$bus_address"
     XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" XDG_CACHE_HOME="$xdg/cache" "${forwarded[@]}" "$bin" "$@")
 [ -n "${TOOLBOX:-}" ] && launch=(toolbox run -c "$TOOLBOX" "${launch[@]}")
-"${launch[@]}" > "$out/$name.log" 2>&1 &
-app=$!
+: > "$out/$name.log"
 
-window=""
-if [ -n "$auth" ]; then
+# Starts the app and waits for its window.
+start_app() {
+    "${launch[@]}" >> "$out/$name.log" 2>&1 &
+    app=$!
+    window=""
+    if [ -n "$auth" ]; then
+        for _ in $(seq 100); do
+            window=$(x xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -oE '0x[0-9a-f]+' | head -1 || true)
+            [ -n "$window" ] && break
+            sleep 0.2
+        done
+    else
+        # No window manager on Xvfb to list the windows: look for it.
+        window=$(x python3 "$root/scripts/interact.py" window 2> /dev/null || true)
+    fi
+    [ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
+    # AppImage and toolbox launchers may wrap the process. Use the PID of the
+    # window on this run's private display to stop only this app.
+    window_pid=$(x xprop -id "$window" _NET_WM_PID | sed -n 's/^_NET_WM_PID(CARDINAL) = \([1-9][0-9]*\)$/\1/p')
+    sleep "${WAIT:-8}"
+}
+
+# Quits the app as SIGTERM does (like a normal quit), waiting for it to go.
+quit_app() {
+    kill -TERM "${window_pid:-$app}" 2> /dev/null || true
     for _ in $(seq 100); do
-        window=$(x xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -oE '0x[0-9a-f]+' | head -1 || true)
-        [ -n "$window" ] && break
-        sleep 0.2
+        kill -0 "${window_pid:-$app}" 2> /dev/null || break
+        sleep 0.1
     done
-else
-    # No window manager on Xvfb to list the windows: look for it.
-    window=$(x python3 "$root/scripts/interact.py" window 2> /dev/null || true)
-fi
-[ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
-# AppImage and toolbox launchers may wrap the process. Use the PID of the
-# window on this run's private display to stop only this app.
-window_pid=$(x xprop -id "$window" _NET_WM_PID | sed -n 's/^_NET_WM_PID(CARDINAL) = \([1-9][0-9]*\)$/\1/p')
-sleep "${WAIT:-8}"
+    wait "$app" 2> /dev/null || true
+    window_pid=""
+}
+
+start_app
 if [ -n "${INPUT:-}" ]; then
-    AR_UI_XDG="$xdg" AR_UI_LOG="$out/$name.log" x python3 "$root/scripts/interact.py" run "$INPUT" "$window" "$out" "$name"
+    # A `restart` line quits the app and starts it again on the same data; the
+    # steps go on in the new window.
+    awk -v dir="$run" 'BEGIN { part = 0; file = dir "/steps-0.txt"; printf "" > file }
+        /^restart[[:space:]]*$/ { part++; file = dir "/steps-" part ".txt"; printf "" > file; next }
+        { print > file }' "$INPUT"
+    part=0
+    while [ -f "$run/steps-$part.txt" ]; do
+        if [ "$part" -gt 0 ]; then
+            quit_app
+            start_app
+        fi
+        AR_UI_XDG="$xdg" AR_UI_LOG="$out/$name.log" \
+            x python3 "$root/scripts/interact.py" run "$run/steps-$part.txt" "$window" "$out" "$name" \
+            || { echo "In part $((part + 1)) of $INPUT (parts are split at its restart lines)" >&2; exit 1; }
+        part=$((part + 1))
+    done
     sleep 0.5
 fi
 # A window that stopped answering mustn't hang the run.
