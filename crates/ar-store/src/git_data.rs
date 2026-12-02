@@ -93,8 +93,13 @@ impl Action for GitAction {
                 if !matches!(tx.actor(), Actor::Connector { name } if name == CONNECTOR) {
                     return Err(Refused::NotAllowed("Only the git connector says what git read".into()));
                 }
-                tx.put(state.as_ref());
                 let id = folder_id(&state.folder);
+                // A read that found what's kept already writes nothing: no row, no change for the
+                // views to read again, as with every file saved that git doesn't see differently.
+                let kept = tx.read().get::<GitState>(&id).map_err(|err| Refused::Invalid(err.to_string()))?;
+                if !kept.is_some_and(|kept| same(&kept, state)) {
+                    tx.put(state.as_ref());
+                }
                 let request = tx.read().get::<GitRequest>(&id).map_err(|err| Refused::Invalid(err.to_string()))?;
                 // Asked again while it read: it reads again.
                 if request.is_some_and(|request| request.at <= *asked_at) {
@@ -104,6 +109,18 @@ impl Action for GitAction {
         }
         Ok(())
     }
+}
+
+/// Whether `a` and `b` say the same of their folder, whenever they were read.
+fn same(a: &GitState, b: &GitState) -> bool {
+    let without_time = |state: &GitState| {
+        let mut value = serde_json::to_value(state).unwrap_or_default();
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("at");
+        }
+        value
+    };
+    without_time(a) == without_time(b)
 }
 
 /// Reads `folder` with git, as the connector does: its branch, its changes
@@ -145,5 +162,18 @@ mod tests {
         let earlier = GitAction::Read { state: Box::new(read), asked_at: asked[0].at - 10 };
         hub.apply(&connector, &earlier).unwrap();
         assert_eq!(hub.read(requests).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_read_that_found_nothing_new_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_path_buf();
+        let hub = Hub::in_memory().unwrap();
+        let connector = Actor::Connector { name: CONNECTOR.into() };
+        let read = |at| GitAction::Read { state: Box::new(read_folder(&folder, at)), asked_at: at };
+        assert_eq!(hub.apply(&connector, &read(5)).unwrap().changes.changes.len(), 1);
+        // The same again, read later: no change for the views.
+        assert_eq!(hub.apply(&connector, &read(9)).unwrap().changes.changes.len(), 0);
+        assert_eq!(hub.read(|read| state(read, &folder)).unwrap().unwrap().at, 5);
     }
 }
