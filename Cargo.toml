@@ -112,6 +112,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha1_smol = "1.0.1"
 tempfile = "3.27.0"
+# The data layer's database; bundled, so no system SQLite is needed (the AppImage too).
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 toml_edit = "0.25.17"
 url = "2.5.9"
 tracing = "0.1.44"

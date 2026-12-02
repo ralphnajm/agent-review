@@ -1,0 +1,109 @@
+//! The database's schema versions. Opening a file brings it to the latest
+//! version, one step at a time, in a transaction each, after backing the
+//! file up when it's older than this build. A file newer than this build
+//! isn't opened for writing: an older app can't know what a newer one wrote.
+//!
+//! Adding a version is appending a step to [`STEPS`]; never change a step
+//! that shipped.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use crate::hub::Error;
+
+/// Each version's step from the one before, the one at index `n` making
+/// version `n + 1`.
+pub const STEPS: &[&str] = &[
+    // 1: entities, the action log with its changes, the outbox, and connectors' state.
+    "CREATE TABLE entities (
+        kind TEXT NOT NULL,
+        id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (kind, id)
+    ) WITHOUT ROWID;
+    CREATE TABLE actions (
+        seq INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        name TEXT NOT NULL
+    );
+    CREATE TABLE changes (
+        seq INTEGER NOT NULL REFERENCES actions (seq),
+        kind TEXT NOT NULL,
+        id TEXT NOT NULL,
+        op TEXT NOT NULL
+    );
+    CREATE INDEX changes_by_seq ON changes (seq);
+    CREATE TABLE outbox (
+        id TEXT PRIMARY KEY,
+        connector TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER NOT NULL,
+        error TEXT
+    );
+    CREATE INDEX outbox_due ON outbox (state, next_at);
+    CREATE TABLE connectors (
+        name TEXT PRIMARY KEY,
+        state TEXT NOT NULL
+    );",
+];
+
+/// The latest version.
+pub fn latest() -> i64 {
+    i64::try_from(STEPS.len()).unwrap_or(i64::MAX)
+}
+
+/// The file's version (0 for a new one).
+pub fn version(conn: &Connection) -> Result<i64, Error> {
+    Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+}
+
+/// Brings the database at `path` (open as `conn`) to the latest version,
+/// backing it up first if it has data of an older one. The backup's path,
+/// when there was one.
+pub fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<Option<PathBuf>, Error> {
+    migrate_with(conn, path, STEPS)
+}
+
+/// [`migrate`] with `steps`, for tests of what a later version does.
+pub(crate) fn migrate_with(
+    conn: &mut Connection,
+    path: Option<&Path>,
+    steps: &[&str],
+) -> Result<Option<PathBuf>, Error> {
+    let latest = i64::try_from(steps.len()).unwrap_or(i64::MAX);
+    let found = version(conn)?;
+    if found > latest {
+        return Err(Error::Newer { found, supported: latest });
+    }
+    if found == latest {
+        return Ok(None);
+    }
+    let backup = match path {
+        Some(path) if found > 0 => Some(backup(conn, path, found)?),
+        _ => None,
+    };
+    for (index, step) in steps.iter().enumerate().skip(usize::try_from(found).unwrap_or(0)) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(step)?;
+        tx.pragma_update(None, "user_version", i64::try_from(index + 1).unwrap_or(i64::MAX))?;
+        tx.commit()?;
+        tracing::info!(version = index + 1, "Migrated the data layer");
+    }
+    Ok(backup)
+}
+
+/// Copies the database beside itself, as `hub.db.v<version>-<time>.bak`.
+fn backup(conn: &Connection, path: &Path, version: i64) -> Result<PathBuf, Error> {
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".v{version}-{seconds}.bak"));
+    let target = path.with_file_name(name);
+    conn.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
+    Ok(target)
+}

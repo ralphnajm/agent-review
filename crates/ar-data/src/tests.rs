@@ -1,0 +1,158 @@
+// Reads in tests read best as closures, and empty checks as checks.
+#![allow(clippy::redundant_closure_for_method_calls, clippy::assert_is_empty)]
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Action, Actor, Entity, Error, Hub, Op, Refused, Tx, migrate};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Note {
+    id: String,
+    text: String,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+impl Entity for Note {
+    const KIND: &'static str = "note";
+    fn id(&self) -> String {
+        self.id.clone()
+    }
+}
+
+struct Write(Vec<Note>);
+
+impl Action for Write {
+    fn name(&self) -> &'static str {
+        "note.write"
+    }
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        for note in &self.0 {
+            if note.text.is_empty() {
+                return Err(Refused::Invalid("A note needs text".into()));
+            }
+            tx.put(note);
+        }
+        Ok(())
+    }
+}
+
+struct Remove(&'static str);
+
+impl Action for Remove {
+    fn name(&self) -> &'static str {
+        "note.remove"
+    }
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        tx.delete::<Note>(self.0);
+        tx.effect("sync", "note.removed", serde_json::json!({ "id": self.0 }));
+        Ok(())
+    }
+}
+
+fn note(id: &str, text: &str) -> Note {
+    Note { id: id.into(), text: text.into(), project: None }
+}
+
+#[test]
+fn an_action_writes_logs_its_changes_and_tells_subscribers() {
+    let hub = Hub::in_memory().unwrap();
+    let heard = hub.subscribe();
+    let applied = hub.apply(&Actor::Operator, &Write(vec![note("a", "one"), note("b", "two")])).unwrap();
+    assert_eq!(applied.changes.changes.len(), 2);
+    assert!(applied.changes.touches("note"));
+    let got = hub.read(|read| read.get::<Note>("a")).unwrap();
+    assert_eq!(got, Some(note("a", "one")));
+    assert_eq!(hub.read(|read| read.all::<Note>()).unwrap(), [note("a", "one"), note("b", "two")]);
+    let changes = heard.try_recv().unwrap();
+    assert_eq!(changes.seq, applied.changes.seq);
+    assert_eq!(changes.changes.iter().map(|change| change.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    // The change log keeps them, for whoever missed them.
+    let since = hub.changes_since(0).unwrap();
+    assert_eq!(since.len(), 2);
+    assert!(since.iter().all(|(_, change)| change.kind == "note" && change.op == Op::Put));
+}
+
+#[test]
+fn a_refused_action_writes_nothing() {
+    let hub = Hub::in_memory().unwrap();
+    let heard = hub.subscribe();
+    let refused = hub.apply(&Actor::Operator, &Write(vec![note("a", "one"), note("b", "")]));
+    assert!(matches!(refused, Err(Error::Refused(Refused::Invalid(_)))));
+    assert_eq!(hub.read(|read| read.count::<Note>()).unwrap(), 0);
+    assert!(heard.try_recv().is_err());
+    assert!(hub.changes_since(0).unwrap().is_empty());
+}
+
+#[test]
+fn effects_go_to_the_outbox_with_their_actions_number() {
+    let hub = Hub::in_memory().unwrap();
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "one")])).unwrap();
+    let applied = hub.apply(&Actor::Connector { name: "sync".into() }, &Remove("a")).unwrap();
+    assert_eq!(applied.changes.changes[0].op, Op::Delete);
+    let pending = hub.pending_effects("sync").unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, format!("{}.1", applied.changes.seq));
+    assert_eq!(pending[0].payload["id"], "a");
+    assert!(hub.pending_effects("other").unwrap().is_empty());
+}
+
+#[test]
+fn filters_read_the_entities_json() {
+    let hub = Hub::in_memory().unwrap();
+    let mut a = note("a", "one");
+    a.project = Some("/work/demo".into());
+    hub.apply(&Actor::App, &Write(vec![a.clone(), note("b", "two")])).unwrap();
+    let found = hub.read(|read| read.filter::<Note>("json_extract(body, '$.project') = ?2", &[&"/work/demo"])).unwrap();
+    assert_eq!(found, [a]);
+}
+
+#[test]
+fn a_file_is_kept_across_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    {
+        let hub = Hub::open(&path).unwrap();
+        hub.apply(&Actor::Operator, &Write(vec![note("a", "one")])).unwrap();
+        // Reads see the commit through their own connection.
+        assert_eq!(hub.read(|read| read.count::<Note>()).unwrap(), 1);
+    }
+    let hub = Hub::open(&path).unwrap();
+    assert_eq!(hub.read(|read| read.get::<Note>("a")).unwrap(), Some(note("a", "one")));
+}
+
+#[test]
+fn an_older_file_is_backed_up_with_its_data_before_it_moves_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    drop(Hub::open(&path).unwrap());
+    let hub = Hub::open(&path).unwrap();
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "one")])).unwrap();
+    drop(hub);
+    // A later build adds a version.
+    let mut steps = migrate::STEPS.to_vec();
+    steps.push("CREATE TABLE later (x INTEGER);");
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    let backup = migrate::migrate_with(&mut conn, Some(&path), &steps).unwrap().expect("a backup");
+    assert_eq!(migrate::version(&conn).unwrap(), 2);
+    // The backup is the file as it was, data and version.
+    let old = rusqlite::Connection::open(&backup).unwrap();
+    assert_eq!(migrate::version(&old).unwrap(), 1);
+    let count: i64 = old.query_row("SELECT count(*) FROM entities", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 1);
+    // A new file has nothing to back up.
+    let fresh = dir.path().join("new.db");
+    let mut conn = rusqlite::Connection::open(&fresh).unwrap();
+    assert_eq!(migrate::migrate(&mut conn, Some(&fresh)).unwrap(), None);
+}
+
+#[test]
+fn a_newer_file_isnt_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    drop(Hub::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", migrate::latest() + 1).unwrap();
+    drop(conn);
+    assert!(matches!(Hub::open(&path), Err(Error::Newer { .. })));
+}

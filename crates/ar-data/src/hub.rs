@@ -1,0 +1,227 @@
+//! The database: one writer connection, read connections, and the
+//! subscribers that hear each commit.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use async_channel::{Receiver, Sender};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+
+use crate::action::{Action, Actor, Applied, Change, Changes, Refused, Tx};
+use crate::entity::Reader;
+use crate::migrate;
+
+/// What went wrong with the data layer.
+#[derive(Debug)]
+pub enum Error {
+    Sql(rusqlite::Error),
+    /// The action refused, and nothing was written.
+    Refused(Refused),
+    /// A row that doesn't read as its kind.
+    Corrupt(String),
+    /// The file is from a newer version of the app.
+    Newer {
+        found: i64,
+        supported: i64,
+    },
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sql(err) => write!(f, "database error: {err}"),
+            Self::Refused(why) => write!(f, "{why}"),
+            Self::Corrupt(what) => write!(f, "unreadable data: {what}"),
+            Self::Newer { found, supported } => write!(
+                f,
+                "the data is from a newer Agent Hub (version {found}; this one reads up to {supported}): update the app"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Sql(err)
+    }
+}
+
+/// The data layer: open once, shared by the app.
+pub struct Hub {
+    path: Option<PathBuf>,
+    writer: Mutex<Connection>,
+    /// The database in memory, for tests: reads go through the writer.
+    in_memory: bool,
+    subscribers: Mutex<Vec<Sender<Changes>>>,
+}
+
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub").field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+impl Hub {
+    /// Opens (or makes) the database at `path`, bringing it to this build's
+    /// schema; an older file is backed up beside it first.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let mut conn = Connection::open(path)?;
+        configure(&conn)?;
+        if let Some(backup) = migrate::migrate(&mut conn, Some(path))? {
+            tracing::info!("Backed up the data layer as {}", backup.display());
+        }
+        Ok(Self {
+            path: Some(path.to_path_buf()),
+            writer: Mutex::new(conn),
+            in_memory: false,
+            subscribers: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A database in memory, for tests.
+    pub fn in_memory() -> Result<Self, Error> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrate::migrate(&mut conn, None)?;
+        Ok(Self { path: None, writer: Mutex::new(conn), in_memory: true, subscribers: Mutex::new(Vec::new()) })
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    fn writer(&self) -> MutexGuard<'_, Connection> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `action` for `actor`: in one transaction, with its changes in the
+    /// change log and its effects in the outbox; then tells the subscribers.
+    pub fn apply(&self, actor: &Actor, action: &dyn Action) -> Result<Applied, Error> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = i64::try_from(now).unwrap_or_default();
+        let applied = {
+            let mut conn = self.writer();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut tx = Tx { tx, changes: Vec::new(), effects: Vec::new(), now, error: None };
+            action.apply(&mut tx).map_err(Error::Refused)?;
+            if let Some(err) = tx.error.take() {
+                return Err(err);
+            }
+            let Tx { tx, changes, mut effects, .. } = tx;
+            let actor_json = serde_json::to_string(actor).map_err(|err| Error::Corrupt(err.to_string()))?;
+            tx.execute(
+                "INSERT INTO actions (at, actor, name) VALUES (?1, ?2, ?3)",
+                params![now, actor_json, action.name()],
+            )?;
+            let seq = tx.last_insert_rowid();
+            for change in &changes {
+                let op = serde_json::to_value(change.op).ok().and_then(|op| op.as_str().map(str::to_owned));
+                tx.execute(
+                    "INSERT INTO changes (seq, kind, id, op) VALUES (?1, ?2, ?3, ?4)",
+                    params![seq, change.kind, change.id, op],
+                )?;
+            }
+            for (index, effect) in effects.iter_mut().enumerate() {
+                effect.id = format!("{seq}.{}", index + 1);
+                tx.execute(
+                    "INSERT INTO outbox (id, connector, kind, payload, next_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![effect.id, effect.connector, effect.kind, effect.payload.to_string(), now],
+                )?;
+            }
+            tx.commit()?;
+            Applied { changes: Changes { seq, changes }, effects }
+        };
+        if !applied.changes.changes.is_empty() {
+            self.publish(&applied.changes);
+        }
+        Ok(applied)
+    }
+
+    /// Reads with `read`, over a read connection: never waiting on a write.
+    pub fn read<R>(&self, read: impl FnOnce(&Reader<'_>) -> Result<R, Error>) -> Result<R, Error> {
+        if self.in_memory {
+            let conn = self.writer();
+            return read(&Reader { conn: &conn });
+        }
+        let path = self.path.as_deref().unwrap_or(Path::new(":memory:"));
+        let conn =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        read(&Reader { conn: &conn })
+    }
+
+    /// Hears every commit's changes from now on, until the receiver is dropped.
+    pub fn subscribe(&self) -> Receiver<Changes> {
+        let (sender, receiver) = async_channel::unbounded();
+        self.subscribers.lock().unwrap_or_else(PoisonError::into_inner).push(sender);
+        receiver
+    }
+
+    fn publish(&self, changes: &Changes) {
+        self.subscribers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|subscriber| subscriber.try_send(changes.clone()).is_ok());
+    }
+
+    /// The changes after `seq`, oldest first: what a subscriber missed, or a
+    /// connector hasn't seen.
+    pub fn changes_since(&self, seq: i64) -> Result<Vec<(i64, Change)>, Error> {
+        let conn = self.writer();
+        let mut statement = conn.prepare("SELECT seq, kind, id, op FROM changes WHERE seq > ?1 ORDER BY rowid")?;
+        let rows = statement.query_map([seq], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+        })?;
+        let mut changes = Vec::new();
+        for row in rows {
+            let (seq, kind, id, op) = row?;
+            let op = serde_json::from_value(serde_json::Value::String(op)).unwrap_or(crate::Op::Put);
+            // Kinds come back as owned text; they're leaked once per distinct kind.
+            changes.push((seq, Change { kind: intern(&kind), id, op }));
+        }
+        Ok(changes)
+    }
+
+    /// The effects queued for `connector` and not done yet, oldest first.
+    pub fn pending_effects(&self, connector: &str) -> Result<Vec<crate::Effect>, Error> {
+        let conn = self.writer();
+        let mut statement = conn.prepare(
+            "SELECT id, connector, kind, payload FROM outbox WHERE connector = ?1 AND state = 'pending' ORDER BY rowid",
+        )?;
+        let rows = statement.query_map([connector], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+        })?;
+        let mut effects = Vec::new();
+        for row in rows {
+            let (id, connector, kind, payload) = row?;
+            let payload = serde_json::from_str(&payload).unwrap_or_default();
+            effects.push(crate::Effect { id, connector, kind, payload });
+        }
+        Ok(effects)
+    }
+}
+
+fn configure(conn: &Connection) -> Result<(), Error> {
+    conn.pragma_update(None, "journal_mode", "wal")?;
+    conn.pragma_update(None, "synchronous", "normal")?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(())
+}
+
+/// A kind read back from the change log, as the `&'static str` changes carry.
+fn intern(kind: &str) -> &'static str {
+    static KINDS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut kinds = KINDS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = kinds.iter().find(|known| **known == kind) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(kind.to_owned().into_boxed_str());
+    kinds.push(leaked);
+    leaked
+}

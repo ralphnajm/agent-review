@@ -1,0 +1,21 @@
+[package]
+name = "ar-data"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Agent Hub's data layer: one local SQLite database, written only through actions"
+license = "MIT"
+publish = false
+
+[dependencies]
+async-channel.workspace = true
+rusqlite = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

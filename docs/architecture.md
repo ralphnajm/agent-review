@@ -21,6 +21,13 @@ The app is stateful and local first (the owner's standing principle, 2026-12-01)
   offline, error or needs sign-in.
 - Profiles and avatars follow the same pattern.
 
+The data layer ([`ar-data`](../crates/ar-data)) is where this lands. The UI and the app's tools write only through
+actions, which validate, apply in one transaction, log their changes and queue effects; views subscribe to the
+changes and re-read. A sync engine runs one connector per external service (the agent CLIs, git and GitHub, later
+Linear, Sentry and multiplayer): each pulls into the data layer in the background and carries out queued effects.
+Today's JSON and JSONL files move in one domain at a time (usage first), each imported once after a backup and kept
+read-only for a release.
+
 ## Workspace crates
 
 The dependencies column lists direct dependencies within this workspace.
@@ -32,6 +39,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, Claude configuration and MCP settings, typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions and argument parsing, and local IPC for requests the app handles. | `ar-agents`, `ar-repo`, `ar-tasks` |
+| [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes and versioned migrations that back the file up first. Domains move into it one at a time. | None |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries, history and persistence. Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
