@@ -8,7 +8,7 @@ wait 500
 shot card
 click 681 218
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"status":"denied"%' => 1
-nofile data/agent-hub/policies/*.json
+sql SELECT count(*) FROM entities WHERE kind = 'policy' => 0
 shot answered
 # The agent hears the refusal and doesn't carry on with the command.
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%I won''t run it.%' => 1

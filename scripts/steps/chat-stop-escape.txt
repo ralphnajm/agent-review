@@ -6,13 +6,13 @@ key Return
 wait 2500
 shot running
 key Escape
-item {"type":"notice","text":"Stopped"}
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%{"type":"notice","text":"Stopped"}%' => 1
 shot stopped
 click 835 795
 type after the stop
 key Return
-item OK: after the stop
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: after the stop%' => 1
 # The slow turn streams 39 steps; stopped, it never got to the last.
-item slowly: step 1.
-noitem step 39.
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%slowly: step 1.%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%step 39.%' => 0
 shot next
