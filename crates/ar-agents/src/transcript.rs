@@ -174,7 +174,12 @@ pub enum Activity {
 
 #[derive(Debug, Default)]
 pub struct Transcript {
+    /// The items at hand: the conversation's newest, from [`Self::offset`] on.
+    /// Indices into it are the items' places less the offset.
     pub items: Vec<Item>,
+    /// How many of the conversation's first items aren't at hand (a long
+    /// thread opens with only its newest; earlier ones come as they're needed).
+    pub offset: usize,
     /// Whether the agent is working on a turn.
     pub busy: bool,
     pub session_id: Option<String>,
@@ -201,9 +206,30 @@ impl Transcript {
     /// A transcript continuing `items` from an earlier run, whose agent is no
     /// longer running: what was still going on then was interrupted.
     pub fn restore(items: Vec<Item>) -> Self {
-        let mut transcript = Self { items, ..Self::default() };
+        Self::restore_from(0, items)
+    }
+
+    /// [`Self::restore`] with only the conversation's items from place `offset` on.
+    pub fn restore_from(offset: usize, items: Vec<Item>) -> Self {
+        let mut transcript = Self { items, offset, ..Self::default() };
         transcript.interrupt();
         transcript
+    }
+
+    /// Puts `earlier`, the items just before those at hand, in front of them.
+    pub fn prepend(&mut self, earlier: Vec<Item>) {
+        self.offset = self.offset.saturating_sub(earlier.len());
+        self.items.splice(0..0, earlier);
+    }
+
+    /// The conversation's whole length.
+    pub fn len(&self) -> usize {
+        self.offset + self.items.len()
+    }
+
+    /// Whether the conversation has no items.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Marks the tool calls still running or waiting as interrupted, a
@@ -249,7 +275,7 @@ impl Transcript {
         images: Vec<PathBuf>,
         origin: crate::delivery::Origin,
     ) {
-        let replied = self.items.iter().any(|item| !matches!(item, Item::User { .. }));
+        let replied = self.offset > 0 || self.items.iter().any(|item| !matches!(item, Item::User { .. }));
         let rewind = match &self.checkpoint {
             Some(id) => Some(Rewind::After(id.clone())),
             // Nothing from the agent yet: taking the message back starts over.
@@ -770,6 +796,18 @@ mod tests {
         assert_eq!(chat.activity(), Some(Activity::Writing));
         chat.apply(Event::TurnFinished { error: None });
         assert_eq!(chat.activity(), None);
+    }
+
+    #[test]
+    fn a_window_of_the_newest_items_grows_earlier_ones_in_front() {
+        let agent = |text: &str| Item::Agent { text: text.into() };
+        let mut transcript = Transcript::restore_from(3, vec![agent("d"), agent("e")]);
+        assert_eq!((transcript.len(), transcript.offset), (5, 3));
+        transcript.prepend(vec![agent("b"), agent("c")]);
+        assert_eq!((transcript.offset, transcript.items[0].clone()), (1, agent("b")));
+        // Earlier items mean the agent has replied: a new message can't start over.
+        transcript.push_user("more".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        assert!(matches!(transcript.items.last(), Some(Item::User { rewind: None, .. })));
     }
 
     #[test]

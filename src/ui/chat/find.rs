@@ -18,6 +18,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::transcript::Item;
 
 use super::{COLUMN, ChatView, fold, links};
+use crate::runner::ThreadRunner;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {
@@ -69,6 +70,8 @@ impl ChatView {
             find.input.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
+        // The whole thread is searched: what's earlier comes to hand first.
+        self.runner.update(cx, ThreadRunner::load_all);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in thread"));
         let input_events = cx.subscribe_in(&input, window, |this, input, event, _, cx| match event {
             InputEvent::Change => {

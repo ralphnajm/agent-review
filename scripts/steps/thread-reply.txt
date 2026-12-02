@@ -1,0 +1,14 @@
+# A message sent to the (fake) agent gets its reply, saved in the data as the
+# agent's connector writes it; after a restart the thread opens with the reply.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+click 835 444
+type hello there
+key Return
+sql SELECT json_extract(body, '$.text') FROM sequences WHERE kind = 'transcript_item' AND idx = 1 => OK: hello there
+nofile data/agent-hub/threads/*/*.jsonl
+wait 500
+mark
+restart
+shot restored
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' => 2
+file state/agent-hub/logs/* Opened the thread

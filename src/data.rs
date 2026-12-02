@@ -1,6 +1,7 @@
 //! The data layer in the app: the one [`Hub`] everything reads and writes
 //! through, and [`Live`] queries that views observe.
 
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use ar_data::sync::{Connector, Engine};
 use ar_data::{Action, Actor, Error, Hub, Reader};
 use ar_store::settings;
+use ar_store::thread_data::ImportError;
 
 struct GlobalHub(Arc<Hub>);
 
@@ -61,12 +63,15 @@ pub fn open() -> Result<(), Error> {
     // The threads are the app's own: a file a newer build wrote stops it with
     // that notice, rather than an empty sidebar.
     let dir = settings::threads_dir();
-    match ar_store::thread_data::import(&hub, &dir, &data_dir) {
-        Ok(()) => {}
-        Err(ar_store::thread_data::ImportError::Newer { path, found, supported }) => {
-            return Err(Error::NewerFile { path, found, supported });
+    let imports: [Import; 2] = [ar_store::thread_data::import, ar_store::thread_data::import_transcripts];
+    for import in imports {
+        match import(&hub, &dir, &data_dir) {
+            Ok(()) => {}
+            Err(ImportError::Newer { path, found, supported }) => {
+                return Err(Error::NewerFile { path, found, supported });
+            }
+            Err(err) => tracing::error!("Could not import the threads in {}: {err}", dir.display()),
         }
-        Err(err) => tracing::error!("Could not import the threads in {}: {err}", dir.display()),
     }
     // Threads that were running when the app stopped didn't finish.
     if let Err(err) = hub.apply(&Actor::App, &ar_store::thread_data::ThreadAction::InterruptRunning) {
@@ -75,6 +80,9 @@ pub fn open() -> Result<(), Error> {
     let _ = DATABASE.set(hub);
     Ok(())
 }
+
+/// A one-time import of files from before the data layer.
+type Import = fn(&Hub, &Path, &Path) -> Result<(), ImportError>;
 
 /// The app's data, as [`open`] opened it. Only tests get here without it,
 /// and get a database in memory.

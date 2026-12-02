@@ -27,9 +27,8 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{Capabilities, SlashCommand, Source, Subagent};
 use ar_repo::files::Entry;
 use ar_repo::fuzzy;
-use ar_store::settings;
 use ar_store::thread_data;
-use ar_store::threads::{ThreadMeta, ThreadStore};
+use ar_store::threads::ThreadMeta;
 
 /// The most of each kind the picker shows.
 const MAX_FILES: usize = 8;
@@ -433,8 +432,9 @@ impl ChatView {
         let token = match &suggestion.thread {
             // The other thread goes to the agent as a file it can read.
             Some(thread) => {
-                let store = ThreadStore::new(settings::threads_dir());
-                let items = store.items(&self.cwd, &thread.id);
+                let items = crate::data::database()
+                    .read(|read| thread_data::transcript(read, &thread.id, 0..usize::MAX))
+                    .unwrap_or_default();
                 match export_thread(&self.scratch, thread, &items) {
                     Ok(path) => InlineToken::new(format!("thread:{}", thread.id), format!("@{}", path.display()))
                         .with_label(thread.title.clone()),

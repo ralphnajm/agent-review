@@ -8,7 +8,7 @@
 #   scripts/check-ui.sh [steps file...]
 #
 # Lines `# setup: command` in a steps file run before the app starts, with
-# $PROJECT and $XDG set (to seed tasks or files). `# args: …` replaces the
+# $PROJECT, $XDG and $ROOT (this checkout) set (to seed tasks or files). `# args: …` replaces the
 # app's arguments (the project). `# env: NAME=value` sets a variable for the app,
 # such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). TOOLBOX, BIN and SIZE pass to screenshot.sh.
 # Results land in target/headless/ui/<name>/ (shots, the log, the fixture).
@@ -48,7 +48,7 @@ JSON
     env=()
     while IFS= read -r line; do
         case "$line" in
-            "# setup: "*) PROJECT="$project" XDG="$dir/xdg" bash -c "${line#\# setup: }" ;;
+            "# setup: "*) ROOT="$root" PROJECT="$project" XDG="$dir/xdg" bash -c "${line#\# setup: }" ;;
             "# args: "*) read -ra args <<< "${line#\# args: }" ;;
             "# env: "*) env+=("$(PROJECT="$project" envsubst <<< "${line#\# env: }")") ;;
         esac

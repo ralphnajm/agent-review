@@ -11,7 +11,7 @@ use ar_agents::transcript::Item;
 use ar_agents::{AgentKind, PlanStep};
 use ar_repo::hash;
 
-use crate::durable::{self, Loaded};
+use crate::durable;
 use crate::thread_data::project_key;
 
 /// A thread as the project's list shows it, without its conversation.
@@ -242,15 +242,15 @@ pub fn relative_time(now: i64, then: i64) -> String {
     }
 }
 
-/// Where threads are kept, per project: an index of the threads, and for
-/// each thread an append-only log (`<id>.jsonl`) of its record and its
-/// conversation, plus its scratch pad folder.
+/// Where each project's threads keep their scratch pad folders, and where
+/// the files from before the data layer are, which [`crate::thread_data`]
+/// imports once and nothing writes again: per project, an index of the
+/// threads, and for each thread a log (`<id>.jsonl`) of its record and its
+/// conversation, or before logs `<id>.json`.
 ///
-/// The log's first line is its version; every other line is the thread's
+/// A log's first line is its version; every other line is the thread's
 /// record or one item of the conversation at its position, the latest line
-/// winning. Appending never rewrites what's there, so a crash loses at most
-/// the line being written; a log that has grown well past its conversation
-/// is compacted when read. The index is rebuilt from the logs if it's lost.
+/// winning.
 #[derive(Debug, Clone)]
 pub struct ThreadStore {
     dir: PathBuf,
@@ -298,76 +298,13 @@ impl ThreadStore {
         Self { dir }
     }
 
-    /// The conversation of thread `id`.
-    pub fn items(&self, project: &Path, id: &str) -> Vec<Item> {
-        let log = self.log_file(project, id);
-        if !log.exists() {
-            self.migrate_v0(project, id);
-        }
-        let Log { meta, items, lines, unreadable } = read_log(&log);
-        // Compact a log that has grown well past its conversation, keeping the lines it
-        // couldn't read (cut off by a crash, or from another version) beside it.
-        if lines > 2 * items.len() + 20 {
-            let kept =
-                if unreadable.is_empty() { Ok(()) } else { durable::append_lines(&unreadable_file(&log), &unreadable) };
-            match kept {
-                Ok(()) => {
-                    let _ = write_log(&log, meta.as_ref(), &items);
-                }
-                Err(err) => tracing::warn!("Didn't compact {}: {err}", log.display()),
-            }
-        }
-        items
-    }
-
-    /// Appends the `changed` items of thread `id`'s conversation. (Its record
-    /// lives in the data layer, [`crate::thread_data`].)
-    pub fn append(&self, project: &Path, id: &str, changed: &[(usize, Item)]) -> std::io::Result<()> {
-        if changed.is_empty() {
-            return Ok(());
-        }
-        let log = self.log_file(project, id);
-        let mut lines = Vec::new();
-        if !log.exists() {
-            lines.push(to_line(&Line { version: Some(LOG_VERSION), ..Line::default() })?);
-        }
-        for (index, item) in changed {
-            lines.push(to_line(&Line { item: Some(*index), value: Some(item.clone()), ..Line::default() })?);
-        }
-        durable::append_lines(&log, &lines)
-    }
-
-    /// Writes the thread's whole conversation again, such as after its end
-    /// was taken back.
-    pub fn rewrite(&self, project: &Path, id: &str, meta: Option<&ThreadMeta>, items: &[Item]) -> std::io::Result<()> {
-        write_log(&self.log_file(project, id), meta, items)
-    }
-
     /// The thread's private folder for notes, drafts and intermediate files.
     pub fn scratch_dir(&self, project: &Path, id: &str) -> PathBuf {
         self.project_dir(project).join(format!("{}.scratch", safe_id(id)))
     }
 
-    /// Converts a thread saved before logs (`<id>.json`, all its items at once).
-    fn migrate_v0(&self, project: &Path, id: &str) {
-        #[derive(Deserialize)]
-        struct V0 {
-            items: Vec<Item>,
-        }
-        let old = self.project_dir(project).join(format!("{}.json", safe_id(id)));
-        if let Loaded::Read(V0 { items }) = durable::read_versioned::<V0>(&old, &[])
-            && write_log(&self.log_file(project, id), None, &items).is_ok()
-        {
-            let _ = std::fs::remove_file(&old);
-        }
-    }
-
     fn project_dir(&self, project: &Path) -> PathBuf {
         self.dir.join(hash::hex(project.as_os_str().as_encoded_bytes()))
-    }
-
-    fn log_file(&self, project: &Path, id: &str) -> PathBuf {
-        self.project_dir(project).join(format!("{}.jsonl", safe_id(id)))
     }
 }
 
@@ -376,57 +313,40 @@ fn safe_id(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
 }
 
-fn to_line(line: &Line) -> std::io::Result<String> {
-    serde_json::to_string(line).map_err(std::io::Error::other)
-}
-
 /// What a thread's log holds.
 #[derive(Debug, Default)]
-struct Log {
-    meta: Option<ThreadMeta>,
-    items: Vec<Item>,
-    /// How many lines it has.
-    lines: usize,
+pub(crate) struct Log {
+    pub meta: Option<ThreadMeta>,
+    pub items: Vec<Item>,
     /// The lines that couldn't be read, as they are.
-    unreadable: Vec<String>,
-}
-
-/// Where the lines a thread's log couldn't read are kept when it's compacted.
-fn unreadable_file(log: &Path) -> PathBuf {
-    let mut name = log.as_os_str().to_owned();
-    name.push(".unreadable");
-    PathBuf::from(name)
+    pub unreadable: Vec<String>,
+    /// Its version, when it's newer than this build reads.
+    pub newer: Option<u64>,
 }
 
 /// The latest thread record in the log at `path` (logs kept one before the
 /// data layer), and the log's version when it's newer than this build reads.
 pub(crate) fn log_meta(path: &Path) -> (Option<ThreadMeta>, Option<u64>) {
-    let first = std::fs::read_to_string(path).ok().and_then(|text| {
-        let line = text.lines().find(|line| !line.trim().is_empty())?.to_owned();
-        serde_json::from_str::<Line>(&line).ok()?.version
-    });
-    match first {
-        Some(version) if version > LOG_VERSION => (None, Some(version)),
-        _ => (read_log(path).meta, None),
-    }
+    let log = read_log(path);
+    (log.meta, log.newer)
 }
 
-/// Reads a thread's log: its latest record, its conversation, and how many
-/// lines it has. Lines that can't be read, such as one cut off by a crash, are
-/// skipped and kept aside. One from a newer version of the app is kept read-only.
-fn read_log(path: &Path) -> Log {
+/// Reads a thread's log: its latest record and its conversation. Lines that
+/// can't be read, such as one cut off by a crash, are skipped and kept
+/// aside; a log from a newer version of the app is only noted as that.
+pub(crate) fn read_log(path: &Path) -> Log {
     let Ok(text) = std::fs::read_to_string(path) else { return Log::default() };
-    let (mut meta, mut items, mut lines, mut unreadable) = (None, Vec::<Item>::new(), 0, Vec::new());
+    let (mut meta, mut items, mut unreadable) = (None, Vec::<Item>::new(), Vec::new());
     for (number, text) in text.lines().filter(|line| !line.trim().is_empty()).enumerate() {
-        lines += 1;
         let Ok(line) = serde_json::from_str::<Line>(text) else {
             unreadable.push(text.to_owned());
             continue;
         };
         if number == 0
             && let Some(version) = line.version
+            && durable::keep_if_newer(path, version, LOG_VERSION)
         {
-            durable::keep_if_newer(path, version, LOG_VERSION);
+            return Log { newer: Some(version), ..Log::default() };
         }
         if let Some(record) = line.meta {
             meta = Some(record);
@@ -439,27 +359,21 @@ fn read_log(path: &Path) -> Log {
             }
         }
     }
-    Log { meta, items, lines, unreadable }
+    Log { meta, items, unreadable, newer: None }
 }
 
-/// Writes a whole log at once, replacing what's there.
-fn write_log(path: &Path, meta: Option<&ThreadMeta>, items: &[Item]) -> std::io::Result<()> {
-    let mut lines = vec![to_line(&Line { version: Some(LOG_VERSION), ..Line::default() })?];
-    for (index, item) in items.iter().enumerate() {
-        lines.push(to_line(&Line { item: Some(index), value: Some(item.clone()), ..Line::default() })?);
+/// The conversation of a thread kept before logs (`<id>.json`, all its items at once).
+pub(crate) fn read_v0(path: &Path) -> Option<Vec<Item>> {
+    #[derive(Deserialize)]
+    struct V0 {
+        items: Vec<Item>,
     }
-    if let Some(meta) = meta {
-        lines.push(to_line(&Line { meta: Some(meta.clone()), ..Line::default() })?);
-    }
-    let mut text = lines.join("\n");
-    text.push('\n');
-    durable::write_atomic(path, text.as_bytes())
+    serde_json::from_slice::<V0>(&std::fs::read(path).ok()?).ok().map(|v0| v0.items)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ar_agents::transcript::{Tool, ToolStatus};
 
     #[test]
     fn worktree_names_are_short_safe_and_distinct() {
@@ -468,44 +382,6 @@ mod tests {
         assert_eq!(worktree_name(id, "日本 ✨"), "thread-2a9b1c");
         let long = worktree_name(id, "Refactor the whole settings storage layer into versioned files");
         assert_eq!(long, "refactor-the-whole-settings-2a9b1c");
-    }
-
-    #[test]
-    fn compacting_a_log_keeps_the_lines_it_cant_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ThreadStore::new(dir.path().to_path_buf());
-        let project = Path::new("/p");
-        let thread = meta("t1", 1);
-        let item = Item::Agent { text: "hello".into() };
-        for _ in 0..30 {
-            store.append(project, &thread.id, &[(0, item.clone())]).unwrap();
-        }
-        let log = store.log_file(project, "t1");
-        let unknown = r#"{"item":1,"value":{"type":"from_the_future","x":1}}"#;
-        durable::append_lines(&log, &[unknown.to_owned()]).unwrap();
-        assert_eq!(store.items(project, "t1"), vec![item]);
-        let kept = std::fs::read_to_string(unreadable_file(&log)).unwrap();
-        assert_eq!(kept.trim(), unknown);
-        assert!(std::fs::read_to_string(&log).unwrap().lines().count() < 5, "the log was compacted");
-    }
-
-    #[test]
-    fn a_log_from_a_newer_version_is_never_compacted_or_added_to() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ThreadStore::new(dir.path().to_path_buf());
-        let project = Path::new("/p");
-        let thread = meta("t2", 1);
-        store.append(project, &thread.id, &[(0, Item::Agent { text: "hi".into() })]).unwrap();
-        let log = store.log_file(project, "t2");
-        let mut text = std::fs::read_to_string(&log).unwrap().replacen(r#"{"version":1}"#, r#"{"version":9}"#, 1);
-        for _ in 0..30 {
-            text.push_str(r#"{"item":0,"value":{"type":"agent","text":"hi"}}"#);
-            text.push('\n');
-        }
-        std::fs::write(&log, &text).unwrap();
-        assert_eq!(store.items(project, "t2").len(), 1);
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), text, "untouched");
-        assert!(store.append(project, &thread.id, &[(1, Item::Agent { text: "more".into() })]).is_err());
     }
 
     fn meta(id: &str, updated: i64) -> ThreadMeta {
@@ -583,91 +459,5 @@ mod tests {
         assert_eq!(relative_time(21 * 86_400, 0), "3w");
         assert_eq!(relative_time(800 * 86_400, 0), "2y");
         assert_ne!(new_thread_id(1), new_thread_id(1));
-    }
-
-    fn items() -> Vec<Item> {
-        vec![
-            Item::User {
-                text: "hi".into(),
-                attachments: vec!["a.png".into()],
-                images: vec![],
-                rewind: None,
-                origin: ar_agents::delivery::Origin::User,
-            },
-            Item::Agent { text: "Hello".into() },
-            Item::Tool(Box::new(Tool {
-                id: "x".into(),
-                name: "Bash".into(),
-                kind: ar_agents::ToolKind::Run,
-                summary: "ls".into(),
-                status: ToolStatus::Running,
-                output: None,
-                label: String::new(),
-                server: None,
-                input: r#"{"command":"ls"}"#.into(),
-                subagent: None,
-            })),
-        ]
-    }
-
-    #[test]
-    fn keeps_threads_and_their_conversations_in_logs() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ThreadStore::new(dir.path().to_path_buf());
-        let project = Path::new("/projects/app");
-        let mut items = items();
-        let changed: Vec<_> = items.iter().cloned().enumerate().collect();
-        store.append(project, "t1", &changed).unwrap();
-        // The tool finishes: only it is appended again.
-        if let Item::Tool(tool) = &mut items[2] {
-            tool.status = ToolStatus::Done;
-        }
-        store.append(project, "t1", &[(2, items[2].clone())]).unwrap();
-
-        assert_eq!(store.items(project, "t1"), items);
-        assert_eq!(store.items(project, "missing"), []);
-        assert_eq!(store.log_file(project, "../../x"), store.log_file(project, "x"));
-        assert_eq!(store.scratch_dir(project, "t1").file_name().unwrap(), "t1.scratch");
-    }
-
-    #[test]
-    fn survives_a_cut_off_line_and_compacts() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ThreadStore::new(dir.path().to_path_buf());
-        let project = Path::new("/p");
-        for _ in 0..30 {
-            store.append(project, "t1", &[(0, Item::Agent { text: "same".into() })]).unwrap();
-        }
-        let log = store.log_file(project, "t1");
-        // A crash cut the last line short.
-        let mut text = std::fs::read_to_string(&log).unwrap();
-        text.push_str(r#"{"item":1,"value":{"type":"ag"#);
-        std::fs::write(&log, text).unwrap();
-        assert_eq!(store.items(project, "t1"), [Item::Agent { text: "same".into() }]);
-        let compacted = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(compacted.lines().count(), 2, "{compacted}");
-        assert_eq!(store.items(project, "t1"), [Item::Agent { text: "same".into() }]);
-    }
-
-    #[test]
-    fn converts_a_conversation_kept_before_logs() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ThreadStore::new(dir.path().to_path_buf());
-        let project = Path::new("/p");
-        let folder = store.project_dir(project);
-        std::fs::create_dir_all(&folder).unwrap();
-        let old_items = serde_json::json!({"items": [{"type": "user", "text": "hi", "attachments": []}]});
-        std::fs::write(folder.join("t0.json"), old_items.to_string()).unwrap();
-        assert_eq!(
-            store.items(project, "t0"),
-            [Item::User {
-                text: "hi".into(),
-                attachments: vec![],
-                images: vec![],
-                rewind: None,
-                origin: ar_agents::delivery::Origin::User
-            }]
-        );
-        assert!(!folder.join("t0.json").exists() && folder.join("t0.jsonl").exists());
     }
 }

@@ -1,6 +1,6 @@
-# Send a message from a new thread; the agent's reply is saved with the thread.
+# Send a message from a new thread; the agent's reply is saved with the thread, in the data.
 click 835 444
 type hello there
 key Return
-file data/agent-hub/threads/**/*.jsonl OK: hello there
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: hello there%' => 1
 shot replied

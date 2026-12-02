@@ -1,0 +1,12 @@
+{"version":1}
+{"item":0,"value":{"type":"user","text":"Write the docs","attachments":["README.md"],"rewind":"start"}}
+{"item":1,"value":{"type":"thinking","text":"Where to start"}}
+{"item":1,"value":{"type":"thinking","text":"Where to start","seconds":3}}
+{"item":2,"value":{"type":"agent","text":"I'll"}}
+{"item":2,"value":{"type":"agent","text":"I'll outline them first."}}
+{"item":3,"value":{"type":"tool","id":"call-1","name":"Task","kind":"delegate","summary":"Explore the docs","status":"done","output":"Found 3 files","input":"{\"description\":\"Explore the docs\"}","subagent":{"kind":"Explore","description":"Explore the docs","calls":[{"id":"sub-1","name":"Read","kind":"read","summary":"docs/a.md","status":"done","output":"..."}],"finished":true}}}
+{"meta":{"id":"19b000000aa-1-0","agent":"codex","title":"Write the docs","created":1796000000,"updated":1796000400,"state":"running"}}
+{"item":4,"value":{"type":"compacted","manual":false,"tokens_before":180000,"tokens_after":20000}}
+{"item":5,"value":{"type":"from_the_future","x":1}}
+{"item":5,"value":{"type":"error","text":"The turn failed","hint":"Try again"}}
+{"item":6,"value":{"type":"agent","text":"cut o

@@ -36,7 +36,7 @@ use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use crate::runner::{ItemsChanged, ThreadRunner};
+use crate::runner::{ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner};
 use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -118,6 +118,9 @@ pub struct ChatView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// How close to the top of the items at hand the chat brings the earlier ones.
+const EARLIER_MARGIN: usize = 30;
+
 impl ChatView {
     pub fn new(runner: Entity<ThreadRunner>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (id, scratch) = (runner.read(cx).id().to_owned(), runner.read(cx).scratch());
@@ -142,9 +145,16 @@ impl ChatView {
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).submit_on_enter(true).placeholder(placeholder));
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Where the conversation is scrolled to is kept; at its end, nothing is.
-        let keep_scroll = cx.observe(&scroller, |this: &mut Self, _, cx| {
+        let keep_scroll = cx.observe(&scroller, |this: &mut Self, scroller, cx| {
             let anchor = this.scroll_anchor(cx).unwrap_or_default();
             crate::ui::places::store().scrolled(ar_store::ui_state::chat_view(&this.id), anchor);
+            // Near the top of what's at hand, the earlier items come.
+            if scroller.read(cx).logical_scroll_top().item_ix < EARLIER_MARGIN && this.runner.read(cx).has_earlier() {
+                let runner = this.runner.clone();
+                cx.defer(move |cx| {
+                    runner.update(cx, |runner, cx| runner.load_earlier(TRANSCRIPT_PAGE, cx));
+                });
+            }
         });
         let mut subscriptions = vec![cx.subscribe_in(&input, window, |this, _, event, window, cx| {
             match event {
@@ -161,6 +171,9 @@ impl ChatView {
         subscriptions.push(keep_scroll);
         subscriptions.push(cx.subscribe(&runner, |this, _, ItemsChanged(first): &ItemsChanged, cx| {
             this.changed(*first, cx);
+        }));
+        subscriptions.push(cx.subscribe(&runner, |this, _, ItemsPrepended(count): &ItemsPrepended, cx| {
+            this.prepended(*count, cx);
         }));
         // The message box names the thread's agent, also when it's switched before the first message.
         subscriptions.push(cx.observe_in(&runner, window, |this, runner, window, cx| {
@@ -263,22 +276,47 @@ impl ChatView {
         }
     }
 
-    /// Where the conversation is scrolled to, while it's scrolled up from its end.
+    /// Where the conversation is scrolled to, while it's scrolled up from its
+    /// end: the item's place in the whole conversation.
     pub fn scroll_anchor(&self, cx: &App) -> Option<ar_store::ui_state::Anchor> {
         let scroller = self.scroller.read(cx);
+        let offset = self.transcript(cx).offset;
         // Not following the end is known at once; being scrolled up only once laid out.
         (!scroller.is_following_tail()).then(|| {
             let top = scroller.logical_scroll_top();
-            ar_store::ui_state::Anchor { item: top.item_ix, offset: f32::from(top.offset_in_item) }
+            ar_store::ui_state::Anchor { item: offset + top.item_ix, offset: f32::from(top.offset_in_item) }
         })
     }
 
-    /// Scrolls the conversation back to where it was when the thread was last open.
+    /// Earlier items came in front of those at hand: the list keeps its place,
+    /// and what was noted by item follows them.
+    fn prepended(&mut self, count: usize, cx: &mut Context<Self>) {
+        let shift = |set: &mut std::collections::HashSet<usize>| {
+            *set = set.drain().map(|index| index + count).collect();
+        };
+        shift(&mut self.toggled);
+        shift(&mut self.unfolded);
+        shift(&mut self.full_output);
+        self.picks = self.picks.drain().map(|(index, picks)| (index + count, picks)).collect();
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.prepend(count, cx);
+        });
+        cx.notify();
+    }
+
+    /// Scrolls the conversation back to where it was when the thread was last
+    /// open, bringing the items before it to hand if they aren't.
     fn restore_scroll(&mut self, cx: &mut Context<Self>) {
         let Some(anchor) = crate::ui::places::store().anchor(&ar_store::ui_state::chat_view(&self.id)) else { return };
-        let offset = gpui::ListOffset { item_ix: anchor.item, offset_in_item: px(anchor.offset) };
+        let at_hand = self.transcript(cx).offset;
+        if anchor.item < at_hand {
+            let wanted = at_hand - anchor.item + EARLIER_MARGIN;
+            self.runner.update(cx, |runner, cx| runner.load_earlier(wanted, cx));
+        }
+        let item = anchor.item.saturating_sub(self.transcript(cx).offset);
+        let offset = gpui::ListOffset { item_ix: item, offset_in_item: px(anchor.offset) };
         self.scroller.update(cx, |scroller, cx| {
-            if anchor.item < scroller.item_count() {
+            if item < scroller.item_count() {
                 scroller.scroll_to_offset(offset, cx);
             }
         });

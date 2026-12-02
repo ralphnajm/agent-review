@@ -108,8 +108,7 @@ impl WorkspaceView {
         }
         let home = self.bot_store.home(&bot.id);
         let runner = self.load_runner(&home, &bot.thread, cx).unwrap_or_else(|| {
-            let runner =
-                self.add_runner(&home, ThreadInit { id: bot.thread.clone(), meta: None, items: Vec::new() }, cx);
+            let runner = self.add_runner(&home, ThreadInit::new(bot.thread.clone()), cx);
             runner.update(cx, |runner, _| {
                 runner.choose(bot.agent, bot.model.clone(), bot.effort.clone());
             });

@@ -196,11 +196,7 @@ impl WorkspaceView {
             runner.update(cx, ThreadRunner::cancel_pause);
         }
         let runner = if is_new {
-            let runner = self.add_runner(
-                &thread.project,
-                ThreadInit { id: thread.id.clone(), meta: None, items: Vec::new() },
-                cx,
-            );
+            let runner = self.add_runner(&thread.project, ThreadInit::new(thread.id.clone()), cx);
             let worktree = start.worktree.unwrap_or_else(|| supports_worktrees(kind));
             runner.update(cx, |runner, _| {
                 runner.choose(kind, model, effort);

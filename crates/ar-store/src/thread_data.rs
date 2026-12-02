@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ar_agents::delivery::Queued;
+use ar_agents::transcript::Item;
 use ar_data::usage::Imported;
-use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, Tx};
+use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, SeqItem, Tx};
 use ar_repo::hash;
 
 use crate::durable;
@@ -309,6 +310,212 @@ fn change(tx: &mut Tx<'_>, id: &str, change: impl FnOnce(&mut ThreadMeta)) -> Re
 #[allow(clippy::needless_pass_by_value)]
 fn invalid(err: Error) -> Refused {
     Refused::Invalid(err.to_string())
+}
+
+/// The kinds a thread's conversation is filed under: what its views follow.
+pub const TRANSCRIPT: &str = <Item as SeqItem>::KIND;
+
+/// How many items thread `thread`'s conversation has.
+pub fn transcript_len(read: &Reader<'_>, thread: &str) -> Result<usize, Error> {
+    read.seq_len::<Item>(thread)
+}
+
+/// The items of thread `thread`'s conversation in `range`, in order.
+pub fn transcript(read: &Reader<'_>, thread: &str, range: std::ops::Range<usize>) -> Result<Vec<Item>, Error> {
+    Ok(read.seq_range::<Item>(thread, range)?.into_iter().map(|(_, item)| item).collect())
+}
+
+/// The newest `window` items of thread `thread`'s conversation, and where they start.
+pub fn transcript_tail(read: &Reader<'_>, thread: &str, window: usize) -> Result<(usize, Vec<Item>), Error> {
+    let len = transcript_len(read, thread)?;
+    let from = len.saturating_sub(window);
+    Ok((from, transcript(read, thread, from..len)?))
+}
+
+/// The changes to a thread's conversation: what its agent's connector
+/// writes as a turn streams in, and the user taking messages back.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TranscriptAction {
+    /// Items at their places, new or changed since the last write.
+    Write { thread: String, items: Vec<(usize, Item)> },
+    /// The conversation from `from` on taken back, such as to edit and resend a message.
+    Truncate { thread: String, from: usize },
+}
+
+impl Action for TranscriptAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Write { .. } => "transcript.write",
+            Self::Truncate { .. } => "transcript.truncate",
+        }
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if !matches!(tx.actor(), Actor::Connector { .. } | Actor::Operator | Actor::App) {
+            return Err(Refused::NotAllowed("Only the agent's connector and the app write conversations".into()));
+        }
+        match self {
+            Self::Write { thread, items } => {
+                for (index, item) in items {
+                    tx.put_at(thread, *index, item);
+                }
+            }
+            Self::Truncate { thread, from } => tx.truncate::<Item>(thread, *from),
+        }
+        Ok(())
+    }
+}
+
+/// What marks the conversations imported.
+pub const TRANSCRIPTS: &str = "transcripts";
+
+/// One thread's conversation from its log, put in the data unless it's there.
+#[derive(Debug)]
+struct ImportTranscript {
+    thread: String,
+    items: Vec<Item>,
+}
+
+impl Action for ImportTranscript {
+    fn name(&self) -> &'static str {
+        "transcript.import"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if *tx.actor() != Actor::App {
+            return Err(Refused::NotAllowed("only the app can import legacy data".into()));
+        }
+        if tx.read().seq_len::<Item>(&self.thread).map_err(invalid)? == 0 {
+            for (index, item) in self.items.iter().enumerate() {
+                tx.put_at(&self.thread, index, item);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Marks a domain imported.
+#[derive(Debug)]
+struct MarkImported(&'static str);
+
+impl Action for MarkImported {
+    fn name(&self) -> &'static str {
+        "import.done"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if *tx.actor() != Actor::App {
+            return Err(Refused::NotAllowed("only the app can import legacy data".into()));
+        }
+        tx.put(&Imported { domain: self.0.into(), at: tx.now() });
+        Ok(())
+    }
+}
+
+/// A thread's conversation as its file kept it before the data layer.
+#[derive(Debug, Default)]
+pub struct LegacyTranscript {
+    pub thread: String,
+    pub items: Vec<Item>,
+    /// The lines of its log that couldn't be read, as they were.
+    pub unreadable: Vec<String>,
+}
+
+/// Every thread's conversation in the threads folder `dir`, from its log or
+/// (before logs) its `<id>.json`, without changing them; refused when a log
+/// is from a newer version. By project key.
+pub fn read_transcripts(dir: &Path) -> Result<Vec<(String, LegacyTranscript)>, ImportError> {
+    let mut found = Vec::new();
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    folders.sort();
+    for folder in folders {
+        let Some(key) = folder.file_name().and_then(|name| name.to_str()).map(str::to_owned) else { continue };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&folder)?.flatten().map(|entry| entry.path()).collect();
+        files.sort();
+        for file in &files {
+            let name = file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            if let Some(id) = name.strip_suffix(".jsonl") {
+                let log = threads::read_log(file);
+                if let Some(found) = log.newer {
+                    return Err(ImportError::Newer { path: file.clone(), found, supported: threads::LOG_VERSION });
+                }
+                let transcript =
+                    LegacyTranscript { thread: id.to_owned(), items: log.items, unreadable: log.unreadable };
+                found.push((key.clone(), transcript));
+            } else if let Some(id) = name.strip_suffix(".json")
+                && !name.contains(".draft.")
+                && !name.contains(".queue.")
+                && name != "index.json"
+                // A log made from it (once it was read again) is the newer one.
+                && !folder.join(format!("{id}.jsonl")).exists()
+                && let Some(items) = threads::read_v0(file)
+            {
+                found.push((key.clone(), LegacyTranscript { thread: id.to_owned(), items, unreadable: Vec::new() }));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Imports every thread's conversation from the threads folder `dir` into
+/// `hub` once, a thread at a time, after copying the logs to
+/// `backup-<date>/threads` in `data_dir` (with the lines they couldn't read
+/// beside them, as `<id>.jsonl.unreadable`). The logs are left as they were.
+/// A log from a newer version stops the import.
+pub fn import_transcripts(hub: &Hub, dir: &Path, data_dir: &Path) -> Result<(), ImportError> {
+    if hub.read(|read| read.get::<Imported>(TRANSCRIPTS)).map_err(ImportError::Data)?.is_some() {
+        return Ok(());
+    }
+    let transcripts = read_transcripts(dir)?;
+    if !transcripts.is_empty() {
+        backup_logs(dir, data_dir, &transcripts)?;
+    }
+    for (_, transcript) in transcripts {
+        let action = ImportTranscript { thread: transcript.thread, items: transcript.items };
+        hub.apply(&Actor::App, &action).map_err(ImportError::Data)?;
+    }
+    hub.apply(&Actor::App, &MarkImported(TRANSCRIPTS)).map_err(ImportError::Data)?;
+    Ok(())
+}
+
+/// Copies the logs (and conversations from before logs) to the backup, with
+/// the lines each couldn't read beside it.
+fn backup_logs(dir: &Path, data_dir: &Path, transcripts: &[(String, LegacyTranscript)]) -> io::Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    let scratch = tempfile::tempdir_in(data_dir)?;
+    let copy = scratch.path().join(dir.file_name().unwrap_or_default());
+    for folder in std::fs::read_dir(dir)?.flatten().filter(|entry| entry.path().is_dir()) {
+        let target = copy.join(folder.file_name());
+        std::fs::create_dir_all(&target)?;
+        for file in std::fs::read_dir(folder.path())?.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            // The app named these files itself, in lower case.
+            let extension = file.path().extension().map(|ext| ext.to_string_lossy().into_owned());
+            let conversation = match extension.as_deref() {
+                Some("jsonl") => true,
+                Some("json") => name != "index.json" && !name.contains(".draft.") && !name.contains(".queue."),
+                _ => false,
+            };
+            if conversation && file.path().is_file() {
+                std::fs::copy(file.path(), target.join(&name))?;
+            }
+        }
+    }
+    for (key, transcript) in transcripts.iter().filter(|(_, transcript)| !transcript.unreadable.is_empty()) {
+        let mut text = transcript.unreadable.join("\n");
+        text.push('\n');
+        std::fs::write(copy.join(key).join(format!("{}.jsonl.unreadable", transcript.thread)), text)?;
+    }
+    if let Some(backup) = ar_data::backup_folder(&copy, data_dir)? {
+        tracing::info!("Backed up the threads' conversations as {}", backup.display());
+    }
+    Ok(())
 }
 
 /// What a project's folder held before the data layer.
@@ -752,5 +959,146 @@ mod tests {
             assert!(hub.read(|read| read.get::<Imported>(DOMAIN)).unwrap().is_none());
             assert_eq!(snapshot(&dir), before);
         }
+    }
+
+    fn agent(text: &str) -> Item {
+        Item::Agent { text: text.into() }
+    }
+
+    fn write(hub: &Hub, thread: &str, items: Vec<(usize, Item)>) {
+        let connector = Actor::Connector { name: "claude".into() };
+        hub.apply(&connector, &TranscriptAction::Write { thread: thread.into(), items }).unwrap();
+    }
+
+    fn whole(hub: &Hub, thread: &str) -> Vec<Item> {
+        hub.read(|read| transcript(read, thread, 0..usize::MAX)).unwrap()
+    }
+
+    #[test]
+    fn a_turn_streams_in_as_its_connector_writes_it_and_a_rewind_takes_it_back() {
+        let hub = Hub::in_memory().unwrap();
+        let heard = hub.subscribe();
+        let user = Item::User {
+            text: "hi".into(),
+            attachments: vec![],
+            images: vec![],
+            rewind: Some(ar_agents::transcript::Rewind::Start),
+            origin: Origin::User,
+        };
+        write(&hub, "t", vec![(0, user.clone()), (1, agent("Hel"))]);
+        // The reply as it grows, saved once a second: the same place again.
+        write(&hub, "t", vec![(1, agent("Hello"))]);
+        write(&hub, "t", vec![(1, agent("Hello there")), (2, agent("Done"))]);
+        assert_eq!(whole(&hub, "t"), [user.clone(), agent("Hello there"), agent("Done")]);
+        // Each save is one change of the thread's conversation, whatever it wrote.
+        let changes: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+        assert_eq!(changes.len(), 3);
+        assert!(changes.iter().all(|commit| commit.changes.len() == 1 && commit.touches(TRANSCRIPT)));
+        // Edit and resend: the message and what followed go.
+        hub.apply(&Actor::Operator, &TranscriptAction::Truncate { thread: "t".into(), from: 0 }).unwrap();
+        assert_eq!(whole(&hub, "t"), []);
+        // Agents don't write conversations.
+        let by_agent = hub.apply(
+            &Actor::Agent { thread: "t".into() },
+            &TranscriptAction::Write { thread: "t".into(), items: vec![(0, agent("x"))] },
+        );
+        assert!(matches!(by_agent, Err(Error::Refused(Refused::NotAllowed(_)))));
+    }
+
+    #[test]
+    fn a_5000_item_thread_opens_with_its_newest_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::open(&dir.path().join("hub.db")).unwrap();
+        let tool = |n: usize| {
+            Item::Tool(Box::new(ar_agents::transcript::Tool {
+                id: format!("call-{n}"),
+                name: "Bash".into(),
+                kind: ar_agents::ToolKind::Run,
+                summary: "cargo test".into(),
+                status: ar_agents::transcript::ToolStatus::Done,
+                output: Some("test result: ok. 61 passed; 0 failed\n".repeat(20)),
+                label: String::new(),
+                server: None,
+                input: r#"{"command":"cargo test"}"#.into(),
+                subagent: None,
+            }))
+        };
+        let items: Vec<(usize, Item)> = (0..5000)
+            .map(|n| (n, if n % 2 == 0 { tool(n) } else { agent(&format!("{n}: {}", "A reply. ".repeat(40))) }))
+            .collect();
+        let started = std::time::Instant::now();
+        write(&hub, "long", items);
+        let written = started.elapsed();
+        let started = std::time::Instant::now();
+        let (offset, page) = hub.read(|read| transcript_tail(read, "long", 200)).unwrap();
+        let opened = started.elapsed();
+        let started = std::time::Instant::now();
+        let earlier = hub.read(|read| transcript(read, "long", 4600..4800)).unwrap();
+        let next_page = started.elapsed();
+        let started = std::time::Instant::now();
+        let all = whole(&hub, "long");
+        let everything = started.elapsed();
+        eprintln!(
+            "A 5,000-item thread: written in {written:?}; opened (newest 200) in {opened:?}; \
+             the page before in {next_page:?}; all of it in {everything:?}"
+        );
+        assert_eq!((offset, page.len(), earlier.len(), all.len()), (4800, 200, 200, 5000));
+        assert!(opened < std::time::Duration::from_millis(250), "{opened:?}");
+    }
+
+    #[test]
+    fn every_log_version_is_imported_once_with_what_it_couldnt_read_set_aside() {
+        let data = tempfile::tempdir().unwrap();
+        let hub = Hub::in_memory().unwrap();
+        // Before logs: a conversation in one file.
+        let v0 = fixture("threads-v0", data.path());
+        import_transcripts(&hub, &v0, data.path()).unwrap();
+        assert_eq!(whole(&hub, "19a0aaaaaaa-1-0")[1], agent("A reply from before logs"));
+        assert_eq!(whole(&hub, "19a0c1f2e3d-4b5a6c-0").len(), 1);
+
+        let data = tempfile::tempdir().unwrap();
+        let hub = Hub::in_memory().unwrap();
+        let v1 = fixture("threads-v1", data.path());
+        let before = snapshot(&v1);
+        import_transcripts(&hub, &v1, data.path()).unwrap();
+        let items = whole(&hub, "19b000000aa-1-0");
+        // The latest line for each place; the unknown and cut-off lines skipped.
+        assert_eq!(items.len(), 6, "{items:?}");
+        assert_eq!(items[1], Item::Thinking { text: "Where to start".into(), seconds: Some(3) });
+        assert_eq!(items[2], agent("I'll outline them first."));
+        let Item::Tool(task) = &items[3] else { panic!("{:?}", items[3]) };
+        assert_eq!(task.subagent.as_ref().unwrap().calls.len(), 1);
+        assert!(matches!(items[4], Item::Compacted { tokens_after: Some(20000), .. }));
+        assert!(matches!(&items[5], Item::Error { hint: Some(_), .. }));
+        // A log with only its record has no conversation.
+        assert_eq!(whole(&hub, "19b000000cc-1-2"), []);
+        assert_eq!(snapshot(&v1), before);
+        let backup = std::fs::read_dir(data.path())
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("backup-"))
+            .unwrap()
+            .path()
+            .join("threads-v1/67a7917e3d9674ca");
+        assert!(backup.join("19b000000aa-1-0.jsonl").exists());
+        let aside = std::fs::read_to_string(backup.join("19b000000aa-1-0.jsonl.unreadable")).unwrap();
+        assert_eq!(aside.lines().count(), 2, "{aside}");
+        assert!(aside.contains("from_the_future") && aside.contains("cut o"));
+        // Once: what's written since stays.
+        write(&hub, "19b000000aa-1-0", vec![(6, agent("Later"))]);
+        import_transcripts(&hub, &v1, data.path()).unwrap();
+        assert_eq!(whole(&hub, "19b000000aa-1-0").len(), 7);
+
+        // A log from a newer version stops it.
+        let data = tempfile::tempdir().unwrap();
+        let hub = Hub::in_memory().unwrap();
+        let newer = fixture("threads-v1", data.path());
+        let log = newer.join("67a7917e3d9674ca/19b000000zz-9-9.jsonl");
+        std::fs::write(&log, "{\"version\":2}\n{\"item\":0,\"value\":{\"type\":\"agent\",\"text\":\"x\"}}\n").unwrap();
+        match import_transcripts(&hub, &newer, data.path()) {
+            Err(ImportError::Newer { path, found: 2, .. }) => assert_eq!(path, log),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(whole(&hub, "19b000000aa-1-0"), []);
     }
 }

@@ -19,7 +19,9 @@ use crate::agents;
 use crate::clock::now_millis;
 use crate::data::{self, Live};
 use crate::reviews::{ReviewEvent, Reviews};
-use crate::runner::{ItemsChanged, MoveWorkspace, SaveThread, SharedContext, ThreadInit, ThreadRunner};
+use crate::runner::{
+    ItemsChanged, MoveWorkspace, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit, ThreadRunner,
+};
 use crate::tasks::TaskBook;
 use crate::ui::automations::SeenChanges;
 use crate::ui::board::{Board, Rail};
@@ -49,7 +51,7 @@ use ar_profiles::{Profile, Profiles};
 use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
-use ar_store::thread_data::{self, StoredThread, ThreadAction};
+use ar_store::thread_data::{self, StoredThread, ThreadAction, TranscriptAction};
 use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_store::ui_state::{SidebarGroup, SidebarState};
 use ar_tasks::sync::ThreadEvent;
@@ -481,7 +483,7 @@ impl WorkspaceView {
             return;
         }
         let id = new_thread_id(now_millis());
-        self.add_runner(project, ThreadInit { id: id.clone(), meta: None, items: Vec::new() }, cx);
+        self.add_runner(project, ThreadInit::new(id.clone()), cx);
         self.add_chat(&id, window, cx);
         self.open.insert(project.to_path_buf(), id);
         self.save_settings();
@@ -581,8 +583,22 @@ impl WorkspaceView {
             return Some(runner.clone());
         }
         let meta = self.workspace.thread(project, id).cloned()?;
-        let items = self.store.items(project, id);
-        Some(self.add_runner(project, ThreadInit { id: id.to_owned(), meta: Some(meta), items }, cx))
+        // Its newest items; earlier ones come as the chat scrolls up to them.
+        let started = std::time::Instant::now();
+        let (offset, items) = data::database()
+            .read(|read| thread_data::transcript_tail(read, id, TRANSCRIPT_PAGE))
+            .unwrap_or_else(|err| {
+                tracing::error!("Could not read the thread {id}: {err}");
+                (0, Vec::new())
+            });
+        tracing::info!(
+            thread = %id,
+            items = items.len(),
+            of = offset + items.len(),
+            ms = started.elapsed().as_secs_f64() * 1000.,
+            "Opened the thread"
+        );
+        Some(self.add_runner(project, ThreadInit { id: id.to_owned(), meta: Some(meta), items, offset }, cx))
     }
 
     /// Starts following a thread: its session, saving it, and its folder.
@@ -702,8 +718,13 @@ impl WorkspaceView {
             ThreadAction::Create { project: project.clone(), meta: meta.clone() }
         });
         self.workspace.save_thread(&project, meta.clone());
-        if let Err(err) = self.store.append(&project, &meta.id, &changed) {
-            tracing::error!("Could not save the thread: {err}");
+        // The conversation as its agent's connector writes it.
+        if !changed.is_empty() {
+            let connector = Actor::Connector { name: ar_data::usage::key(meta.agent) };
+            let write = TranscriptAction::Write { thread: meta.id.clone(), items: changed };
+            if let Err(err) = data::database().apply(&connector, &write) {
+                tracing::error!("Could not save the thread: {err}");
+            }
         }
         cx.notify();
     }

@@ -27,7 +27,7 @@ use ar_repo::worktree::{self, Landed, Removal};
 use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::AgentDefaults;
-use ar_store::thread_data::{self, ThreadAction};
+use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
 use ar_store::threads::{Draft, Pause, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
@@ -52,8 +52,21 @@ pub struct SharedContext {
 pub struct ThreadInit {
     pub id: String,
     pub meta: Option<ThreadMeta>,
+    /// The newest items of its conversation, from place `offset` on.
     pub items: Vec<Item>,
+    pub offset: usize,
 }
+
+impl ThreadInit {
+    /// A thread that hasn't started.
+    pub fn new(id: String) -> Self {
+        Self { id, meta: None, items: Vec::new(), offset: 0 }
+    }
+}
+
+/// How many of a thread's newest items it opens with, and how many more each
+/// scroll to the top brings: a window comfortably past what the chat shows.
+pub const TRANSCRIPT_PAGE: usize = 200;
 
 /// The thread changed in a way worth saving: a message was sent, the agent
 /// gave its session id, or a turn ended.
@@ -64,6 +77,11 @@ pub struct SaveThread;
 #[derive(Debug, Clone)]
 pub struct MoveWorkspace(pub Option<PathBuf>);
 
+/// Earlier items came in front of the conversation's, this many: the chat
+/// keeps its place.
+#[derive(Debug, Clone, Copy)]
+pub struct ItemsPrepended(pub usize);
+
 /// The conversation changed from this item on (an item past the end means
 /// only what the agent is doing changed).
 #[derive(Debug, Clone, Copy)]
@@ -72,6 +90,7 @@ pub struct ItemsChanged(pub usize);
 impl EventEmitter<SaveThread> for ThreadRunner {}
 impl EventEmitter<MoveWorkspace> for ThreadRunner {}
 impl EventEmitter<ItemsChanged> for ThreadRunner {}
+impl EventEmitter<ItemsPrepended> for ThreadRunner {}
 impl EventEmitter<ThreadEvent> for ThreadRunner {}
 
 /// One thread: a conversation with one agent, in one project.
@@ -138,6 +157,8 @@ pub struct ThreadRunner {
     /// Whether its last turn was cut short by the agent or the app ending, such as
     /// the app quitting mid-turn, until something is sent again.
     interrupted: bool,
+    /// Its name as saved, for when its first message isn't at hand.
+    title: Option<String>,
     /// The waiting messages (by id) and whether they were held, as last saved.
     saved_queue: (Vec<String>, bool),
 }
@@ -204,7 +225,7 @@ impl ThreadRunner {
         let kind = meta.as_ref().map(|meta| meta.agent).or(project.agent);
         let active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
         let in_worktree = meta.is_none() && project.worktree;
-        let mut transcript = Transcript::restore(thread.items);
+        let mut transcript = Transcript::restore_from(thread.offset, thread.items);
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
         transcript.checkpoint = meta.as_ref().and_then(|meta| meta.checkpoint.clone());
         transcript.plan = meta.as_ref().map_or_default(|meta| meta.plan.clone());
@@ -259,6 +280,7 @@ impl ThreadRunner {
             stream_save: None,
             interrupted: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Interrupted),
             saved_queue,
+            title: meta.as_ref().map(|meta| meta.title.clone()),
         };
         if held {
             this.delivery.stopped();
@@ -368,16 +390,22 @@ impl ThreadRunner {
 
     /// The thread as its project's list shows it; `None` before its first message.
     pub fn meta(&self, cx: &App) -> Option<ThreadMeta> {
-        let first = self.transcript.items.iter().find_map(|item| match item {
-            Item::User { text, attachments, .. } => {
-                Some(if text.is_empty() { attachments.join(", ") } else { text.clone() })
-            }
-            _ => None,
-        })?;
+        // Its first message names it; when that isn't at hand, the name it has.
+        let title = if self.transcript.offset == 0 {
+            let first = self.transcript.items.iter().find_map(|item| match item {
+                Item::User { text, attachments, .. } => {
+                    Some(if text.is_empty() { attachments.join(", ") } else { text.clone() })
+                }
+                _ => None,
+            })?;
+            title_from(&first)
+        } else {
+            self.title.clone()?
+        };
         Some(ThreadMeta {
             id: self.id.clone(),
             agent: self.agent_kind()?,
-            title: title_from(&first),
+            title,
             created: self.created,
             updated: now(),
             finished_at: self.finished_at,
@@ -500,9 +528,57 @@ impl ThreadRunner {
     }
 
     /// The items changed since the thread was last saved, to save now.
+    /// The items changed since the thread was last saved, at their places, to save now.
     pub fn take_unsaved(&mut self) -> Vec<(usize, Item)> {
         let Some(first) = self.unsaved_from.take() else { return Vec::new() };
-        self.transcript.items.iter().cloned().enumerate().skip(first).collect()
+        let offset = self.transcript.offset;
+        self.transcript
+            .items
+            .iter()
+            .cloned()
+            .enumerate()
+            .skip(first)
+            .map(|(index, item)| (offset + index, item))
+            .collect()
+    }
+
+    /// Whether earlier items of the conversation aren't at hand yet.
+    pub fn has_earlier(&self) -> bool {
+        self.transcript.offset > 0
+    }
+
+    /// Brings up to `count` earlier items of the conversation to hand, in
+    /// front of the others; how many came. The chat keeps its place
+    /// ([`ItemsPrepended`]).
+    pub fn load_earlier(&mut self, count: usize, cx: &mut Context<Self>) -> usize {
+        let to = self.transcript.offset;
+        if to == 0 {
+            return 0;
+        }
+        let from = to.saturating_sub(count);
+        let read = crate::data::database().read(|read| thread_data::transcript(read, &self.id, from..to));
+        match read {
+            Ok(earlier) => {
+                let came = earlier.len();
+                self.transcript.prepend(earlier);
+                if let Some(unsaved) = &mut self.unsaved_from {
+                    *unsaved += came;
+                }
+                cx.emit(ItemsPrepended(came));
+                cx.notify();
+                came
+            }
+            Err(err) => {
+                tracing::error!("Could not read the thread's earlier messages: {err}");
+                0
+            }
+        }
+    }
+
+    /// Brings the whole conversation to hand, such as to search or export it.
+    pub fn load_all(&mut self, cx: &mut Context<Self>) {
+        let offset = self.transcript.offset;
+        self.load_earlier(offset, cx);
     }
 
     /// Sets the agent's plan, as it gave it through the app's tool.
@@ -876,7 +952,8 @@ impl ThreadRunner {
             Rewind::Start => None,
         };
         self.unsaved_from = None;
-        if let Err(err) = self.store.rewrite(&self.cwd, &self.id, None, &self.transcript.items) {
+        let truncate = TranscriptAction::Truncate { thread: self.id.clone(), from: self.transcript.offset + index };
+        if let Err(err) = crate::data::database().apply(&ar_data::Actor::Operator, &truncate) {
             tracing::error!("Could not save the thread: {err}");
         }
         cx.emit(ItemsChanged(index));
