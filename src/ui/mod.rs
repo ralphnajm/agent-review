@@ -140,8 +140,11 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     bindings
 }
 
-/// Binds the app's keys again after the user changed a shortcut, keeping
-/// the bindings of gpui-component's widgets.
+/// Binds the app's keys (again, after the user changed a shortcut), keeping
+/// the bindings of gpui-component's widgets. The app's go first: bindings
+/// without a context count as the deepest, and of equal ones the later wins,
+/// so a widget's own keys (Escape closing a menu, keys in a text box) win
+/// where it has focus, and the app's work everywhere else.
 pub fn apply_key_bindings(cx: &mut App) {
     let others: Vec<KeyBinding> = cx
         .key_bindings()
@@ -152,8 +155,8 @@ pub fn apply_key_bindings(cx: &mut App) {
         .collect();
     let ours = key_bindings(cx);
     cx.clear_key_bindings();
-    cx.bind_keys(others);
     cx.bind_keys(ours);
+    cx.bind_keys(others);
 }
 
 pub use data_error::run_data_error;
@@ -185,8 +188,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         .detach();
         // Logging out, shutting down or `kill` quits the same way, ending the agents with the app.
         crate::signals::quit_on_signals(cx);
-        let bindings = key_bindings(cx);
-        cx.bind_keys(bindings);
+        apply_key_bindings(cx);
         // The window opens maximized, unless the user last left it smaller.
         let geometry = settings::store().settings().main_window;
         let restore = geometry.map_or_else(
