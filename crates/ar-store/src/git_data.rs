@@ -126,7 +126,10 @@ pub enum GitAction {
     RemoveWorktree { thread: String, folder: PathBuf },
     /// What the connector did with a removal: done, with the project's folder
     /// as git reads it now, or failed.
-    Removed { thread: String, folder: PathBuf, result: Result<Box<GitState>, String> },
+    /// What came of removing `folder`: its main checkout as git reads it after, or
+    /// `None` when it was gone already (a removal carried out again after the app
+    /// stopped before recording it); or why it couldn't be.
+    Removed { thread: String, folder: PathBuf, result: Result<Option<Box<GitState>>, String> },
 }
 
 impl Action for GitAction {
@@ -180,9 +183,11 @@ impl Action for GitAction {
                 }
                 let at = tx.now();
                 let status = match result {
-                    Ok(state) => {
+                    Ok(main) => {
                         tx.delete::<GitState>(&folder_id(folder));
-                        tx.put(state.as_ref());
+                        if let Some(main) = main {
+                            tx.put(main.as_ref());
+                        }
                         RemovalStatus::Done
                     }
                     Err(message) => RemovalStatus::Failed { message: message.clone() },
@@ -221,8 +226,14 @@ pub fn read_folder(folder: &Path, now: i64) -> GitState {
 /// Removes the worktree `folder`, as the connector does for the effect:
 /// checked again first ([`ar_repo::worktree::remove`]); what git reads of the
 /// project's folder after, or why it couldn't.
-pub fn remove_worktree(folder: &Path, now: i64) -> Result<GitState, String> {
-    ar_repo::worktree::remove(folder).map(|main| read_folder(&main, now)).map_err(|err| format!("{err:#}"))
+/// Removes the worktree `folder` if git still says it's safe to: its main
+/// checkout as read after. One already gone counts as removed (`None`), so a
+/// removal carried out again, after the app stopped midway, isn't a failure.
+pub fn remove_worktree(folder: &Path, now: i64) -> Result<Option<GitState>, String> {
+    if !folder.exists() {
+        return Ok(None);
+    }
+    ar_repo::worktree::remove(folder).map(|main| Some(read_folder(&main, now))).map_err(|err| format!("{err:#}"))
 }
 
 #[cfg(test)]
@@ -306,17 +317,22 @@ mod tests {
         assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Pending);
         // What the connector does for the effect.
         let connector = Actor::Connector { name: CONNECTOR.into() };
-        let result = remove_worktree(&effect.folder, 2).map(Box::new);
+        let result = remove_worktree(&effect.folder, 2).map(|main| main.map(Box::new));
         hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: worktree.clone(), result }).unwrap();
         assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Done);
         assert!(!worktree.exists());
         assert_eq!(hub.read(|read| state(read, &main)).unwrap().unwrap().info.branch.as_deref(), Some("main"));
+        // Carried out again (the app stopped before it recorded the removal): already gone is done.
+        assert!(matches!(remove_worktree(&worktree, 4), Ok(None)));
+        hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: worktree.clone(), result: Ok(None) })
+            .unwrap();
+        assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Done);
 
         // Work not committed: the connector refuses, and says why.
         let other = dir.path().join("other");
         git(&main, &["worktree", "add", "-q", other.to_str().unwrap(), "-b", "other"]);
         std::fs::write(other.join("b.txt"), "b").unwrap();
-        let result = remove_worktree(&other, 3).map(Box::new);
+        let result = remove_worktree(&other, 3).map(|main| main.map(Box::new));
         assert!(result.is_err() && other.exists());
         hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: other, result }).unwrap();
         assert!(matches!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Failed { .. }));
