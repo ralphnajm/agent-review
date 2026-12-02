@@ -180,8 +180,12 @@ impl WorkspaceView {
                         .accessibility_label(label)
                         .tooltip(label)
                         .selected(self.rail() == section)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.show_rail(section, cx);
+                            // The board's keys (N, F, Delete…) work at once, nothing else having focus.
+                            if section == Rail::Tasks {
+                                this.focus_board(window, cx);
+                            }
                         })),
                 )
                 .when(count > 0, |row| row.child(count_badge(count, cx)))
