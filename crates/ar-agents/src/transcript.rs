@@ -286,6 +286,21 @@ impl Transcript {
         self.busy = true;
     }
 
+    /// Adds a message the agent took into its turn ([`crate::Event::Steered`]).
+    /// The conversation can't go back to just before it: that would cut
+    /// the turn in the middle.
+    pub fn push_steered(
+        &mut self,
+        text: String,
+        attachments: Vec<String>,
+        images: Vec<PathBuf>,
+        origin: crate::delivery::Origin,
+    ) {
+        self.end_thinking();
+        self.items.push(Item::User { text, attachments, images, rewind: None, origin });
+        self.busy = true;
+    }
+
     /// Records `event`; returns the index of the first item it changed, if any.
     pub fn apply(&mut self, event: Event) -> Option<usize> {
         // What the agent does after thinking ends the thinking.
@@ -422,8 +437,9 @@ impl Transcript {
                 self.capabilities = Some(capabilities);
                 None
             }
-            // The app keeps the usage and the thread its mode; the conversation doesn't change.
-            Event::WorkspaceChanged { .. } | Event::Usage(_) | Event::PermissionMode(_) => None,
+            // The app keeps the usage and the thread its mode, and the delivery follows a message sent
+            // into the turn (which joins the conversation as it's taken in): the conversation doesn't change.
+            Event::WorkspaceChanged { .. } | Event::Usage(_) | Event::PermissionMode(_) | Event::Steered { .. } => None,
             Event::ThinkingStarted => {
                 self.thinking_since = Some(std::time::Instant::now());
                 Some(self.push(Item::Thinking { text: String::new(), seconds: None }))

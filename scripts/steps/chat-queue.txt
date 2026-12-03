@@ -1,5 +1,6 @@
-# A message sent while a turn runs waits in the queue (shown above the message
-# box) and goes out once the turn ends.
+# A message sent during a turn with no tool call to end (the slow reply)
+# waits (shown above the message box) until the turn ends; then Claude Code
+# takes it in, in a turn of its own.
 click 835 444
 type go slow please
 key Return
@@ -7,7 +8,7 @@ wait 2000
 click 835 795
 type held for later
 key Return
-# Held: saved in the thread's queue, not yet sent to the agent.
+# Waiting: saved in the thread's queue, not yet taken in by the agent.
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%held for later%' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"held for later"%' => 0
 shot queued

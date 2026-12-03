@@ -42,9 +42,9 @@ Claude Code history. The first message in a thread starts its session.
   Answer questions, approve a plan or decide tool permissions in the thread. When a tool
   offers a permission rule, **Always allow** saves it for that project.
 - **Messages.** Attach files and images with **+**, paste or drag and drop. Use **@** to pick
-  paths, threads or subagents, and **/** for agent commands and skills. Queue messages
-  during a turn, resume held messages after a stop or failure, or edit and resend your
-  last message.
+  paths, threads or subagents, and **/** for agent commands and skills. Send messages
+  during a turn, which the agent takes in at its next step, resume held messages after a
+  stop or failure, or edit and resend your last message.
 - **Threads and worktrees.** Switch threads while the agent keeps working. Reopen saved
   conversations across restarts. Start a thread in its own Git worktree and inspect
   changed files, diffs and file contents in the thread's file viewer.

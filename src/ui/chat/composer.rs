@@ -369,7 +369,11 @@ impl ChatView {
                                     .icon(icon(IconName::ArrowUp, IconSize::Lg))
                                     .primary()
                                     .rounded_full()
-                                    .tooltip(if busy { "Send after this turn" } else { "Send" })
+                                    .tooltip(if busy && !self.thread(cx).steers() {
+                                        "Send after this turn"
+                                    } else {
+                                        "Send"
+                                    })
                                     .disabled(!can_send)
                                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                             });

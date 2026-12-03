@@ -22,9 +22,16 @@ impl ChatView {
             .collect()
     }
 
-    /// Up in an empty box, or on a message it recalled, recalls the one before.
+    /// Up in an empty box takes back the user's message waiting for the
+    /// agent, to edit; without one, or on a message it recalled, it recalls
+    /// the one before.
     pub(super) fn history_up(&mut self, _: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
         if self.mention.is_some() {
+            return;
+        }
+        if self.edit_waiting(window, cx) {
+            self.history_at = None;
+            cx.stop_propagation();
             return;
         }
         let sent = self.sent(cx);

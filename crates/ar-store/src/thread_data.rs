@@ -844,7 +844,9 @@ mod tests {
         assert_eq!((queue.items.clone(), queue.held), (vec![message("b"), message("c")], true));
         let mut delivery = Delivery::restore(queue.items);
         delivery.stopped();
-        assert_eq!(delivery.release(), [Step::Start, Step::Send(message("b"))]);
+        // The user's waiting messages go as one.
+        let joined = Queued { text: "b\nc".into(), ..message("b") };
+        assert_eq!(delivery.release(), [Step::Start, Step::Send(joined)]);
         apply(&hub, ThreadAction::Release { thread: "t".into() }).unwrap();
         apply(&hub, ThreadAction::Dequeue { thread: "t".into(), message: "b".into() }).unwrap();
         apply(&hub, ThreadAction::Dequeue { thread: "t".into(), message: "c".into() }).unwrap();

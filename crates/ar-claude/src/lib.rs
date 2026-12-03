@@ -18,6 +18,7 @@ pub mod wire;
 
 use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
 
+use ar_agents::delivery::Steering;
 use ar_agents::policy::AllowRule;
 use ar_agents::{Adapter, AgentKind, DetectedAgent, PermissionMode, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
@@ -195,6 +196,11 @@ pub struct Claude {
     worktree_calls: HashMap<String, bool>,
     /// What the session offers, as far as Claude Code has said.
     offers: Offers,
+    /// The messages sent into the running turn that Claude Code hasn't taken
+    /// in yet: the app's id, by the uuid each was sent with.
+    steered: HashMap<String, String>,
+    /// How many messages were sent into turns, to give each a uuid of its own.
+    steers: u64,
 }
 
 /// Claude Code's name for `mode`.
@@ -285,6 +291,28 @@ impl Protocol for Claude {
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String> {
         let content = if attachments.is_empty() { json!(text) } else { content_blocks(text, attachments) };
         vec![json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()]
+    }
+
+    fn steering(&self) -> Steering {
+        // Claude Code queues a message sent during a turn and takes it in at
+        // its next point, such as once the running tool calls end; until
+        // then it can give it back.
+        Steering::NextPoint
+    }
+
+    fn steer(&mut self, id: &str, text: &str, attachments: &[Attachment]) -> Option<Vec<String>> {
+        self.steers += 1;
+        let uuid = message_uuid(id, self.steers);
+        self.steered.insert(uuid.clone(), id.to_owned());
+        let content = if attachments.is_empty() { json!(text) } else { content_blocks(text, attachments) };
+        // Claude Code reports where the message is by its uuid (`command_lifecycle`).
+        Some(vec![json!({"type": "user", "message": {"role": "user", "content": content}, "uuid": uuid}).to_string()])
+    }
+
+    fn recall(&mut self, id: &str) -> Option<Vec<String>> {
+        let uuid = self.steered.iter().find(|(_, steered)| *steered == id)?.0.clone();
+        let request = json!({"subtype": "cancel_async_message", "message_uuid": uuid});
+        Some(vec![control_request(&format!("{RECALL}{uuid}"), &request)])
     }
 
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String> {
@@ -426,7 +454,27 @@ impl Protocol for Claude {
                 });
                 decoded.events.push(Event::TurnFinished { error });
             }
+            Message::CommandLifecycle(lifecycle) => {
+                let taken = match lifecycle.state.as_str() {
+                    "started" => true,
+                    "cancelled" => false,
+                    _ => return decoded,
+                };
+                if let Some(id) = self.steered.remove(&lifecycle.command_uuid) {
+                    decoded.events.push(Event::Steered { id, taken });
+                }
+            }
             Message::ControlResponse(answer) => {
+                // Given back, as asked, when Claude Code didn't say so before.
+                if let Some(uuid) = answer.response.request_id.strip_prefix(RECALL) {
+                    let cancelled: wire::Cancelled = read(answer.response.response.clone());
+                    if cancelled.cancelled
+                        && let Some(id) = self.steered.remove(uuid)
+                    {
+                        decoded.events.push(Event::Steered { id, taken: false });
+                    }
+                    return decoded;
+                }
                 // The answer to initialize also describes the commands and subagents.
                 let initialized = (answer.response.request_id == INITIALIZE && answer.response.subtype == "success")
                     .then(|| read::<wire::Initialized>(answer.response.response.clone()));
@@ -877,6 +925,27 @@ const SET_EFFORT: &str = "set-effort";
 const SET_PERMISSION_MODE: &str = "set-permission-mode";
 const CONTEXT: &str = "context";
 const INTERRUPT: &str = "interrupt";
+/// Asking back a message sent into the turn, followed by its uuid.
+const RECALL: &str = "recall-";
+
+/// A uuid for the app's message `id`, sent into a turn for the `count`th
+/// time: one of its own each time, as Claude Code keeps it with the message.
+fn message_uuid(id: &str, count: u64) -> String {
+    let hash = |seed: u64| {
+        id.bytes()
+            .chain(count.to_le_bytes())
+            .fold(seed, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    };
+    let (high, low) = (hash(0xcbf2_9ce4_8422_2325), hash(0x8422_2325_cbf2_9ce4));
+    format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        high >> 32,
+        (high >> 16) & 0xffff,
+        high & 0xfff,
+        0x8000 | ((low >> 48) & 0x3fff),
+        low & 0xffff_ffff_ffff
+    )
+}
 
 fn control_request(id: &str, request: &Value) -> String {
     json!({"type": "control_request", "request_id": id, "request": request}).to_string()
@@ -1148,6 +1217,57 @@ mod tests {
             ClaudeAdapter.hint("There's an issue with the selected model").is_some_and(|h| h.contains("model menu"))
         );
         assert_eq!(ClaudeAdapter.hint("Something else went wrong"), None);
+    }
+
+    /// The lines Claude Code 2.1.335 writes about a message sent with a uuid.
+    fn lifecycle(uuid: &str, state: &str) -> String {
+        json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state, "uuid": "u", "session_id": "s"})
+            .to_string()
+    }
+
+    #[test]
+    fn a_message_sent_into_the_turn_is_followed_by_its_uuid() {
+        let mut claude = Claude::default();
+        assert_eq!(claude.steering(), Steering::NextPoint);
+        let sent: Value = serde_json::from_str(&claude.steer("m1", "Also this", &[]).unwrap()[0]).unwrap();
+        assert_eq!(sent["message"]["content"], "Also this");
+        let uuid = sent["uuid"].as_str().unwrap().to_owned();
+        assert_eq!(uuid.len(), 36);
+        assert_eq!(&uuid[14..15], "4");
+        assert_eq!(claude.decode(&lifecycle(&uuid, "queued")).events, []);
+        assert_eq!(
+            claude.decode(&lifecycle(&uuid, "started")).events,
+            [Event::Steered { id: "m1".into(), taken: true }]
+        );
+        // Reported once; then it's Claude Code's own.
+        assert_eq!(claude.decode(&lifecycle(&uuid, "completed")).events, []);
+        assert_eq!(claude.recall("m1"), None);
+        // Sent again, such as joined with a later message: a uuid of its own.
+        let again: Value = serde_json::from_str(&claude.steer("m1", "Also this", &[]).unwrap()[0]).unwrap();
+        assert_ne!(again["uuid"], uuid.as_str());
+    }
+
+    #[test]
+    fn a_message_sent_into_the_turn_can_be_asked_back() {
+        let mut claude = Claude::default();
+        let sent: Value = serde_json::from_str(&claude.steer("m1", "Also this", &[]).unwrap()[0]).unwrap();
+        let uuid = sent["uuid"].as_str().unwrap().to_owned();
+        let asked: Value = serde_json::from_str(&claude.recall("m1").unwrap()[0]).unwrap();
+        assert_eq!(asked["request"], json!({"subtype": "cancel_async_message", "message_uuid": uuid}));
+        let request_id = asked["request_id"].as_str().unwrap();
+        assert_eq!(
+            claude.decode(&lifecycle(&uuid, "cancelled")).events,
+            [Event::Steered { id: "m1".into(), taken: false }]
+        );
+        let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id,
+            "response": {"cancelled": true, "message_uuid": uuid}}});
+        assert_eq!(claude.decode(&answer.to_string()).events, []);
+        // Without the lifecycle line, the answer says it.
+        let sent: Value = serde_json::from_str(&claude.steer("m2", "And that", &[]).unwrap()[0]).unwrap();
+        let asked: Value = serde_json::from_str(&claude.recall("m2").unwrap()[0]).unwrap();
+        let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": asked["request_id"],
+            "response": {"cancelled": true, "message_uuid": sent["uuid"]}}});
+        assert_eq!(claude.decode(&answer.to_string()).events, [Event::Steered { id: "m2".into(), taken: false }]);
     }
 
     #[test]
