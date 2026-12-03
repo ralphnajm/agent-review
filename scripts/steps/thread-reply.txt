@@ -6,8 +6,6 @@ type hello there
 key Return
 sql SELECT json_extract(body, '$.text') FROM sequences WHERE kind = 'transcript_item' AND idx = 1 => OK: hello there
 nofile data/agent-hub/threads/*/*.jsonl
-wait 500
-mark
 restart
 shot restored
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' => 2

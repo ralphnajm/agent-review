@@ -156,6 +156,7 @@ make check
 | `make hot ARGS=path/to/project` | Hot-patch changes with the Dioxus CLI (`dx`) |
 | `make screenshot NAME=thread ARGS=path/to/project` | Capture the built app on a private headless display |
 | `make check` | Check third-party notices, formatting, lint, tests, desktop files and release metadata |
+| `make check-ui` | Run the headless UI flows in parallel against recorded agent sessions |
 | `make licenses` | Regenerate the bundled third-party notices |
 | `make fmt`, `make fmt-check` | Format Rust code or verify its formatting |
 | `make lint`, `make test` | Run workspace Clippy with warnings as errors or run workspace tests |
@@ -187,6 +188,33 @@ ImageMagick's `import`. It saves `target/headless/thread.png` and
 `target/headless/thread.log`, keeps app data under `target/headless/xdg`, and
 stops the app and display when it finishes. See [the script](scripts/screenshot.sh)
 for options including `WAIT`, `SIZE` and `HEADLESS_XDG`.
+
+### Headless UI checks
+
+`make check-ui` clicks through the built app headless, running each steps file
+under `scripts/steps/` against a fresh demo project and a stand-in for Claude Code
+that replays recorded sessions. Build first with `make build`. While working on a
+flow, run the steps files for that area. Run the full suite before merging.
+
+```sh
+make check-ui STEPS="scripts/steps/tasks-*.txt"
+make check-ui
+make check-ui JOBS=1
+```
+
+By default, the runner uses half the available CPUs, rounded down, with one to six
+workers. Set `JOBS` to choose another limit. Each steps file gets a fresh project
+and its own Xvfb display, D-Bus session, and XDG directories. Results print in
+completion order. Screenshots, logs and fixtures are under
+`target/headless/ui/<name>/`.
+
+Steps start as soon as the app window has painted. Use `text` and `notext` for
+accessible labels, `sql`, `entity` and `item` for persisted data, and `log` for
+app output. The default timeout is five seconds. Prefix a condition with
+`within SECONDS` for a longer wait. Text checks use Linux AT-SPI and Python's
+`pyatspi` module. A plain `wait MS` is only for the moments nothing can be
+observed, such as before checking that something doesn't happen. See
+[the step reference](scripts/interact.py).
 
 [CI](.github/workflows/ci.yml) runs `make check` on Ubuntu 24.04 and builds the
 `.deb` and `.rpm` on pushes to `main` and on pull requests.

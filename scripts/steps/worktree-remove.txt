@@ -5,7 +5,8 @@
 # setup: git -C "$PROJECT" worktree add -q "$(dirname "$PROJECT")/wt" -b wt-branch && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$PROJECT")/wt" done
 # env: AR_TEST_THREAD=19e0000000a-1-0
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-wait 2000
+# The thread opens in its worktree, the message box at the bottom.
+text Show files: wt
 sql SELECT json_extract(body, '$.removal.Safe.Merged') FROM entities WHERE kind = 'git_state' AND id LIKE '%/wt' => main
 shot before
 click 696 834
@@ -13,5 +14,4 @@ sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'worktree_r
 sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' AND state = 'done' => 1
 sh test ! -d "$(dirname "$PROJECT")/wt" && git -C "$PROJECT" rev-parse --verify -q wt-branch
 sql SELECT json_extract(body, '$.workspace') IS NULL FROM entities WHERE kind = 'thread' => 1
-wait 800
 shot removed

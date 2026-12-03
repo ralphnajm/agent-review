@@ -2,7 +2,6 @@
 # nothing else: no defaults for the project's new threads.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 click 25 845
-wait 800
+text Search settings
 click 115 184
-wait 1500
 shot projects

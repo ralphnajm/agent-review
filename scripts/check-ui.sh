@@ -3,9 +3,12 @@
 # (or the ones named) with scripts/screenshot.sh INPUT=…, on a private Xvfb,
 # each against a fresh fixture: a demo git project, and settings with only
 # Claude Code on, whose CLI is scripts/fake-claude.py (recorded sessions, no
-# model). Prints each file's result; fails if any step fails or the app panics.
+# model). Runs JOBS files at a time (default: half the CPUs, from 1 to 6), each
+# on its own display, session bus and runtime folder. Prints each file's result
+# as it finishes, then a summary; fails if any step fails or the app panics.
 #
 #   scripts/check-ui.sh [steps file...]
+#   JOBS=1 scripts/check-ui.sh      one at a time
 #
 # Lines `# setup: command` in a steps file run before the app starts, with
 # $PROJECT, $XDG and $ROOT (this checkout) set (to seed tasks or files). `# args: …` replaces the
@@ -16,24 +19,28 @@ set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 base=${OUT:-${CARGO_TARGET_DIR:-$root/target}/headless}/ui
-files=("$@")
-[ ${#files[@]} -gt 0 ] || files=("$root"/scripts/steps/*.txt)
-mkdir -p "$base"
-failed=()
-for steps in "${files[@]}"; do
+[[ "$base" = /* ]] || base="$PWD/$base"
+# xargs starts an independent worker for every file and keeps going after a failure.
+if [ "${1:-}" = --run-case ]; then
+    steps=$2
     name=$(basename "$steps" .txt)
     dir="$base/$name"
-    rm -rf "$dir"
-    mkdir -p "$dir/xdg/config/agent-hub" "$dir/xdg/data" "$dir/xdg/state" "$dir/xdg/cache"
-    project="$dir/demo"
-    mkdir -p "$project/src"
-    printf '# Demo\n\nA project for the UI checks.\n' > "$project/README.md"
-    printf 'fn main() {\n    println!("demo");\n}\n' > "$project/src/main.rs"
-    git -C "$project" init -q -b main
-    git -C "$project" -c user.name=Demo -c user.email=demo@example.com add -A
-    git -C "$project" -c user.name=Demo -c user.email=demo@example.com commit -qm "Start the demo"
-    SIZE=${SIZE:-1300x900}
-    cat > "$dir/xdg/config/agent-hub/settings.json" << JSON
+    # Fail on setup errors too. Run the fixture and app in a separate shell so
+    # errexit stays enabled even though we collect its status below.
+    started=$SECONDS
+    rm -rf -- "$dir" && mkdir -p "$dir" || { printf 'FAIL  %s: could not create fixture directory\n' "$name"; exit 1; }
+    (
+        set -e
+        mkdir -p "$dir/xdg/config/agent-hub" "$dir/xdg/data" "$dir/xdg/state" "$dir/xdg/cache"
+        project="$dir/demo"
+        mkdir -p "$project/src"
+        printf '# Demo\n\nA project for the UI checks.\n' > "$project/README.md"
+        printf 'fn main() {\n    println!("demo");\n}\n' > "$project/src/main.rs"
+        git -C "$project" init -q -b main
+        git -C "$project" -c user.name=Demo -c user.email=demo@example.com add -A
+        git -C "$project" -c user.name=Demo -c user.email=demo@example.com commit -qm "Start the demo"
+        SIZE=${SIZE:-1300x900}
+        cat > "$dir/xdg/config/agent-hub/settings.json" << JSON
 {
   "version": 4,
   "setup_done": true,
@@ -44,23 +51,67 @@ for steps in "${files[@]}"; do
   "agent_defaults": {"claude": {"path": "$root/scripts/fake-claude.py"}}
 }
 JSON
-    args=("$project")
-    env=()
-    while IFS= read -r line; do
-        case "$line" in
-            "# setup: "*) ROOT="$root" PROJECT="$project" XDG="$dir/xdg" bash -c "${line#\# setup: }" ;;
-            "# args: "*) read -ra args <<< "${line#\# args: }" ;;
-            "# env: "*) env+=("$(PROJECT="$project" envsubst <<< "${line#\# env: }")") ;;
-        esac
-    done < "$steps"
-    if env "${env[@]}" OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" WAIT="${WAIT:-4}" \
-        "$root/scripts/screenshot.sh" "$name" "${args[@]}" > "$dir/run.txt" 2>&1 \
-        && ! grep -q "panicked" "$dir/$name.log"; then
-        echo "pass  $name"
-    else
-        echo "FAIL  $name: $(grep -v '\.png$' "$dir/run.txt" | tail -1)"
-        grep -q "panicked" "$dir/$name.log" && grep -m1 -A2 "panicked" "$dir/$name.log"
-        failed+=("$name")
+        args=("$project")
+        env=()
+        while IFS= read -r line; do
+            case "$line" in
+                "# setup: "*) ROOT="$root" PROJECT="$project" XDG="$dir/xdg" bash -c "${line#\# setup: }" ;;
+                "# args: "*) read -ra args <<< "${line#\# args: }" ;;
+                "# env: "*) env+=("$(PROJECT="$project" envsubst <<< "${line#\# env: }")") ;;
+            esac
+        done < "$steps"
+        # Software rendering and screenshot encoding can otherwise each use
+        # every CPU in every worker.
+        export LP_NUM_THREADS=${LP_NUM_THREADS:-2} MAGICK_THREAD_LIMIT=${MAGICK_THREAD_LIMIT:-1}
+        env HEADLESS_PORTALS=0 "${env[@]}" OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" \
+            WAIT="${WAIT:-0}" "$root/scripts/screenshot.sh" "$name" "${args[@]}"
+    ) > "$dir/run.txt" 2>&1
+    status=$?
+    log="$dir/$name.log"
+    if ((status == 0)) && ! grep -qs 'panicked' "$log"; then
+        printf 'pass  %s (%ss)\n' "$name" "$((SECONDS - started))"
+        exit 0
     fi
+    # One write, so lines from runs finishing together don't interleave.
+    report=$(printf 'FAIL  %s: %s\n' "$name" "$(grep -v -e '\.png$' "$dir/run.txt" | tail -1)"
+        grep -s -m1 -A2 'panicked' "$log" | sed 's/^/      /')
+    printf '%s\n' "$report"
+    exit 1
+fi
+
+files=("$@")
+[ ${#files[@]} -gt 0 ] || files=("$root"/scripts/steps/*.txt)
+declare -A names=()
+for steps in "${files[@]}"; do
+    name=$(basename "$steps" .txt)
+    if [[ ! -f "$steps" || "$name" = . || "$name" = .. || -z "$name" || ${names[$name]+set} ]]; then
+        printf 'Expected unique, existing steps files: %s\n' "$steps" >&2
+        exit 1
+    fi
+    names[$name]=1
 done
-[ ${#failed[@]} -eq 0 ] || { echo "${#failed[@]} failed: ${failed[*]}"; exit 1; }
+
+cpus=$(nproc)
+jobs=$((cpus / 2)); ((jobs >= 1)) || jobs=1; ((jobs <= 6)) || jobs=6
+jobs=${JOBS:-$jobs}
+if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
+    echo "JOBS must be a positive integer" >&2
+    exit 1
+fi
+mkdir -p "$base" || exit 1
+# Two suites using the same output directory must not reset each other's fixtures.
+exec 9>"$base/.lock"
+flock 9 || exit 1
+"$root/scripts/xvfb-setup.sh" 9>&- || exit 1
+printf 'Running %s UI checks with JOBS=%s\n' "${#files[@]}" "$jobs"
+started=$SECONDS
+status=0
+printf '%s\0' "${files[@]}" | xargs -0 -P "$jobs" -n 1 "$root/scripts/check-ui.sh" --run-case 9>&- \
+    | tee "$base/results.txt" 9>&- || status=1
+passed=$(grep -c '^pass  ' "$base/results.txt")
+mapfile -t failed < <(sed -n 's/^FAIL  \([^:]*\): .*/\1/p' "$base/results.txt")
+printf '%s/%s passed in %ss\n' "$passed" "${#files[@]}" "$((SECONDS - started))"
+if ((${#failed[@]})); then
+    echo "${#failed[@]} failed: ${failed[*]}"
+fi
+exit "$status"

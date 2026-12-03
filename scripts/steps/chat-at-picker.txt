@@ -1,4 +1,6 @@
 # Typing @ in the message box opens the file picker; pick README.md and send.
+# The picker's matches are computed in the background and its rows aren't in the
+# accessibility tree, so nothing shows when they are ready: plain waits.
 click 835 444
 type look at @
 wait 600
@@ -7,7 +9,6 @@ type READ
 wait 600
 shot filtered
 key Return
-wait 300
 shot picked
 key Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"look at @README.md"%' => 1

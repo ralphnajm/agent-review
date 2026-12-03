@@ -2,10 +2,8 @@
 # window manager to act on the request, so the window keeps its size here and
 # only this is checked: the clicks leave the app working.
 click 1243 19
-wait 1000
 shot maximized
 click 1243 19
-wait 1000
 click 835 444
 type still here
 key Return

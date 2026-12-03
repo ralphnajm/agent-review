@@ -2,9 +2,9 @@
 # notices arriving together share one app message. A failure is also delivered.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
-wait 800
+text Search bots
 click 140 135
-wait 800
+text Message Claude Code
 click 835 444
 type hello watcher
 key Return

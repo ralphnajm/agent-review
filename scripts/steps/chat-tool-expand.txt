@@ -3,22 +3,18 @@ click 835 444
 type run it with permission
 key Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' => 1
-wait 500
 click 511 218
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%{"type":"agent","text":"DONE"}%' => 1
 move 835 600
-wait 500
 shot collapsed
 mark
 click 835 189
 move 835 700
-wait 600
-shot expanded
 # The details show below the card's header, pushing the reply down.
 changed 472 215 728 200
+shot expanded
 click 835 189
 move 835 600
-wait 600
 # Closed again, the card and what follows look as before.
-unchanged 472 160 728 300
+restored 472 160 728 300
 shot closed

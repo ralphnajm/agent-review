@@ -6,9 +6,9 @@ type run it with permission
 key Return
 item 6f6e2c70-12ab-452e-a7ef-967586b38e3b
 click 25 65
-wait 800
+text Search bots
 click 140 135
-wait 800
+text Message Claude Code
 click 835 444
 type hello watcher
 key Return
@@ -25,7 +25,7 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extra
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'AskUserQuestion' AND json_extract(body, '$.status.asking.id') != '1bd08049-be87-4284-b584-b8c32526d752' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE 'A thread working for you waits on you.%' => 2
 click 25 105
-wait 700
+text Search threads
 shot prompts
 click 511 444
 item {"type":"agent","text":"DONE"}

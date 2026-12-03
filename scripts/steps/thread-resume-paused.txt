@@ -5,7 +5,6 @@ type busy before limit
 key Return
 item sleep 20
 click 324 123
-wait 600
 click 835 444
 type hit the limit
 key Return

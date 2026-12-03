@@ -3,14 +3,17 @@
 for scripts/screenshot.sh with INPUT=steps. Never point it at the desktop's
 display: screenshot.sh runs it with DISPLAY set to its own Xvfb.
 
-    interact.py window              prints the app's window id once it shows
+    interact.py window              prints the app's window id once its first frame shows
     interact.py shown               succeeds if a window shows now
     interact.py run STEPS WINDOW OUT NAME
 
 STEPS is a text file, one step a line; `#` starts a comment. Coordinates are
 in the window, from its top left, in pixels:
 
-    wait 500                  milliseconds
+    wait 500                  milliseconds, for cases with no observable condition
+    window                    wait for this window to be mapped and painted
+    text some text            wait for a visible accessibility name matching the text
+    notext some text          wait for it to be absent from the accessibility tree
     move 120 40
     click 120 40              left button; `rclick` right, `dclick` double
     drag 100 200 300 200      press, move, release
@@ -20,11 +23,16 @@ in the window, from its top left, in pixels:
     shot after-click          a screenshot now, as OUT/NAME-after-click.png
     clipboard some text       fails unless the clipboard holds the text
 
-Checks, each retried for up to 3 seconds (the app saves in the background):
+Condition checks poll for up to 5 seconds by default.
+Prefix a step with `within SECONDS` for a longer wait, e.g. `within 30 item Done.`.
+`unchanged`, `nofile` and `nolog` are checked once.
+
+Other checks (the app saves in the background):
 
     mark                      remembers the window as it is now
     changed X Y W H           fails unless that region changed since `mark`
     unchanged X Y W H         fails if it did
+    restored X Y W H          waits for the region to match the mark again
     sql SELECT ... => value   the first column of the first row in the app's hub.db
     entity KIND a.b=value ... an entity of KIND in hub.db has every field (a dotted path
                               into its JSON; strings as they are, others as JSON) equal to
@@ -55,6 +63,9 @@ import sqlite3
 import subprocess
 import sys
 import time
+
+POLL_TIMEOUT = 5.0
+POLL_INTERVAL = 0.1
 
 x11 = c.CDLL("libX11.so.6")
 xtst = c.CDLL("libXtst.so.6")
@@ -95,6 +106,9 @@ class WindowAttributes(c.Structure):
                 ("override_redirect", I), ("screen", P)]
 
 
+get_image = api(x11, "XGetImage", P, P, L, I, I, U, U, L, I)
+get_pixel = api(x11, "XGetPixel", L, P, I, I)
+destroy_image = api(x11, "XDestroyImage", I, P)
 attributes_of = api(x11, "XGetWindowAttributes", I, P, L, P)
 display = open_display(None)
 if not display:
@@ -143,16 +157,30 @@ def viewable(window):
         and attributes.width > 100 and attributes.height > 100
 
 
-def find_window(timeout=20.0):
-    """The app's top-level window: a viewable one named Agent Hub, or else the first viewable one."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        shown = [window for window in children(root) if viewable(window)]
-        named = [window for window in shown if name_of(window) == "Agent Hub"]
-        if named or shown:
-            return (named or shown)[0]
-        time.sleep(0.2)
-    return None
+def painted(window):
+    """X11 maps the window before drawing. Sample its center scanline for the first frame."""
+    attr = WindowAttributes()
+    if not attributes_of(display, window, c.byref(attr)) or attr.map_state != 2:
+        return False
+    image = get_image(display, window, 0, attr.height // 2, attr.width, 1, L(-1), 2)
+    if not image:
+        return False
+    try:
+        return any(get_pixel(image, x, 0) for x in range(0, attr.width, 20))
+    finally:
+        destroy_image(image)
+
+
+def find_window(timeout=POLL_TIMEOUT):
+    """Wait for Agent Hub to be mapped and painted on this run's private display."""
+    deadline = time.monotonic() + timeout
+    while True:
+        for window in children(root):
+            if viewable(window) and name_of(window) == "Agent Hub" and painted(window):
+                return window
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(POLL_INTERVAL)
 
 
 def origin(window):
@@ -232,19 +260,45 @@ def cut(grabbed, x, y, width, height):
     return b"".join(pixels[((y + row) * full + x) * 3:((y + row) * full + x + width) * 3] for row in range(height))
 
 
-def eventually(check, seconds=3.0):
+def eventually(check, seconds=POLL_TIMEOUT):
     """Retries `check` (which returns an error or None) until it passes or the time is up."""
-    deadline = time.time() + seconds
+    deadline = time.monotonic() + seconds
     while True:
         error = check()
-        if error is None or time.time() >= deadline:
+        remaining = deadline - time.monotonic()
+        if error is None or remaining <= 0:
             return error
-        time.sleep(0.2)
+        time.sleep(min(POLL_INTERVAL, remaining))
+
+
+def accessible_names():
+    """Names of showing nodes in the app on this run's private accessibility bus."""
+    import pyatspi
+
+    pid = int(os.environ["AR_UI_PID"])
+    desktop = pyatspi.Registry.getDesktop(0)
+    apps = [app for index in range(desktop.childCount)
+            if (app := desktop.getChildAtIndex(index)) and app.get_process_id() == pid]
+    if not apps:
+        return None
+
+    names = []
+    pending = list(apps)
+    while pending:
+        node = pending.pop()
+        if node is None:
+            continue
+        if node.getState().contains(pyatspi.STATE_SHOWING) and node.name:
+            names.append(node.name)
+        # A node can go away while we walk the tree. pyatspi reports -1
+        # children for stale nodes, which range() treats as empty.
+        pending.extend(node.getChildAtIndex(index) for index in range(node.childCount))
+    return names
 
 
 def query(sql):
     try:
-        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True) as db:
+        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True, timeout=0) as db:
             row = db.execute(sql).fetchone()
         return "" if row is None or row[0] is None else str(row[0])
     except sqlite3.Error as err:
@@ -260,7 +314,7 @@ def field(body, path):
 def entities_matching(kind, wanted):
     """The entities of `kind` with every (path, value) of `wanted`."""
     try:
-        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True) as db:
+        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True, timeout=0) as db:
             bodies = [json.loads(body) for (body,) in db.execute("SELECT body FROM entities WHERE kind = ?", (kind,))]
     except sqlite3.Error:
         return []
@@ -307,9 +361,21 @@ def run(steps, window, out, name):
             settle(0.05)
 
     marked = {}
-    for number, line in enumerate(open(steps, encoding="utf-8"), 1):
+    source = os.environ.get("AR_UI_INPUT", steps)
+    first_line = int(os.environ.get("AR_UI_FIRST_LINE", "1"))
+    for number, line in enumerate(open(steps, encoding="utf-8"), first_line):
+        original = line.strip()
+        timeout = POLL_TIMEOUT
+        if original.startswith("within "):
+            try:
+                _, limit, line = line.split(maxsplit=2)
+                timeout = float(limit)
+                if not 0 < timeout < float("inf"):
+                    raise ValueError("expected a positive, finite timeout")
+            except ValueError as err:
+                sys.exit(f"{source}:{number}: {original}: {err}")
         verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh ", "entity ",
-                                             "noentity ", "item ", "noitem "))
+                                             "noentity ", "item ", "noitem ", "text ", "notext "))
         line = line.rstrip("\n") if verbatim else line.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
@@ -318,6 +384,28 @@ def run(steps, window, out, name):
         try:
             if verb == "wait":
                 settle(int(args[0]) / 1000)
+            elif verb == "window":
+                if error := eventually(
+                    lambda: None if viewable(window) and painted(window) else "the window isn't ready", timeout
+                ):
+                    raise AssertionError(error)
+            elif verb in ("text", "notext"):
+                from gi.repository import GLib
+
+                def check():
+                    try:
+                        names = accessible_names()
+                    except GLib.Error as err:
+                        # Views can be replaced while traversing the accessibility tree.
+                        return str(err)
+                    if not names:
+                        return "the app's accessibility tree isn't available"
+                    found = rest in names
+                    if found == (verb == "text"):
+                        return None
+                    return f"{rest!r} is {'still visible' if found else 'not visible'}"
+                if error := eventually(check, timeout):
+                    raise AssertionError(error)
             elif verb == "move":
                 move(*args[:2])
             elif verb in ("click", "rclick", "dclick"):
@@ -357,7 +445,7 @@ def run(steps, window, out, name):
             elif verb == "mark":
                 settle(0.3)
                 marked["window"] = grab(window)
-            elif verb in ("changed", "unchanged"):
+            elif verb in ("changed", "unchanged", "restored"):
                 x, y, width, height = map(int, args[:4])
                 if "window" not in marked:
                     raise ValueError("no `mark` before")
@@ -367,13 +455,16 @@ def run(steps, window, out, name):
                     if differs == (verb == "changed"):
                         return None
                     return "the region didn't change" if verb == "changed" else "the region changed"
-                error = eventually(check, 3.0 if verb == "changed" else 0.0)
+                error = eventually(check, 0 if verb == "unchanged" else timeout)
                 if error:
                     raise AssertionError(error)
             elif verb == "sql":
                 sql, _, expected = rest.partition("=>")
                 sql, expected = sql.strip(), expected.strip()
-                error = eventually(lambda: None if query(sql) == expected else f"got {query(sql)!r}")
+                def check():
+                    actual = query(sql)
+                    return None if actual == expected else f"got {actual!r}"
+                error = eventually(check, timeout)
                 if error:
                     raise AssertionError(error)
             elif verb in ("entity", "noentity"):
@@ -381,29 +472,29 @@ def run(steps, window, out, name):
                 kind, wanted = words[0], [tuple(word.split("=", 1)) for word in words[1:]]
                 if verb == "entity":
                     error = eventually(lambda: None if entities_matching(kind, wanted) else
-                                       f"no {kind} has {dict(wanted)}")
+                                       f"no {kind} has {dict(wanted)}", timeout)
                 else:
                     error = eventually(lambda: f"a {kind} has {dict(wanted)}" if entities_matching(kind, wanted)
-                                       else None, 1.0)
+                                       else None, timeout)
                 if error:
                     raise AssertionError(error)
             elif verb in ("item", "noitem"):
                 sql = "SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND instr(body, ?) > 0"
                 def found():
                     try:
-                        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True) as db:
+                        with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True, timeout=0) as db:
                             return db.execute(sql, (rest,)).fetchone()[0] > 0
                     except sqlite3.Error:
                         return False
                 if verb == "item":
-                    error = eventually(lambda: None if found() else f"no item holds {rest!r}")
+                    error = eventually(lambda: None if found() else f"no item holds {rest!r}", timeout)
                 else:
-                    error = eventually(lambda: f"an item holds {rest!r}" if found() else None, 1.0)
+                    error = eventually(lambda: f"an item holds {rest!r}" if found() else None, timeout)
                 if error:
                     raise AssertionError(error)
             elif verb == "file":
                 pattern, _, text = rest.partition(" ")
-                error = eventually(lambda: holds(pattern, text))
+                error = eventually(lambda: holds(pattern, text), timeout)
                 if error:
                     raise AssertionError(error)
             elif verb == "nofile":
@@ -411,7 +502,7 @@ def run(steps, window, out, name):
                 if found:
                     raise AssertionError(f"found {found}")
             elif verb == "log":
-                error = eventually(lambda: logged(rest))
+                error = eventually(lambda: logged(rest), timeout)
                 if error:
                     raise AssertionError(error)
             elif verb == "nolog":
@@ -425,7 +516,7 @@ def run(steps, window, out, name):
                 raise ValueError(f"unknown step {verb!r}")
             settle()
         except Exception as err:  # noqa: BLE001 - every failure stops the run the same way
-            sys.exit(f"{steps}:{number}: {line.strip()}: {err}")
+            sys.exit(f"{source}:{number}: {original}: {err}")
 
 
 if __name__ == "__main__":
@@ -433,7 +524,7 @@ if __name__ == "__main__":
         # Whether a window shows on the display now (no waiting).
         sys.exit(0 if any(viewable(window) for window in children(root)) else 1)
     if sys.argv[1:2] == ["window"]:
-        found = find_window()
+        found = find_window(float(sys.argv[2]) if len(sys.argv) > 2 else POLL_TIMEOUT)
         if not found:
             sys.exit("interact.py: no window showed")
         print(hex(found))

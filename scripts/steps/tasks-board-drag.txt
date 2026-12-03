@@ -2,32 +2,29 @@
 # In development only takes a task with someone to start.
 # Three tasks made through the dialog with "Create more" first.
 click 25 146
-wait 800
+text Search tasks
 click 1103 19                 # + in the title bar
-wait 600
+text Task title
 click 785 374                 # Create more
 click 600 199                 # back in the title
 type Draft the plan
 key ctrl+Return
-wait 400
+entity task "title=Draft the plan" status=to_do
 type Ship the build
 key ctrl+Return
-wait 400
+entity task "title=Ship the build" status=to_do
 type Tell the team
 key ctrl+Return
-wait 400
-click 981 151                 # the dialog's close button
-wait 400
-entity task "title=Draft the plan" status=to_do
-entity task "title=Ship the build" status=to_do
 entity task "title=Tell the team" status=to_do
+click 981 151                 # the dialog's close button
+notext Task title
 shot board
+mark
 drag 780 210 1060 250         # Ship the build: To do -> In development, refused: nobody to start
-wait 500
 entity task "title=Ship the build" status=to_do
+changed 680 110 260 65
 shot refused
 drag 780 245 500 235          # Ship the build (still second in To do, under the refusal) -> Backlog
-wait 500
 entity task "title=Ship the build" status=backlog
 entity task "title=Draft the plan" status=to_do
 entity task "title=Tell the team" status=to_do

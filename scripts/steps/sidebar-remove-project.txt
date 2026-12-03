@@ -2,7 +2,6 @@
 # the settings no longer list it and its folder is left alone.
 sql select count(*) from entities where kind='settings' and id='projects' and body like '%/demo"%' => 1
 click 351 123
-wait 600
 sql select json_extract(body, '$.value') from entities where kind='settings' and id='projects' => []
 sh test -f "$PROJECT/README.md" && test -d "$PROJECT/.git"
 shot removed

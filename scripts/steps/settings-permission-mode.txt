@@ -1,14 +1,11 @@
 # One permission mode for every agent, in Settings › Agents: Auto by default,
 # Full access when picked, kept in the settings.
 click 25 845
-wait 800
+text Search settings
 click 210 60
 type Permission mode
-wait 600
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'permission_mode' => auto
 click 1078 142                # the result: Agents, at the setting
-wait 500
 click 1080 453                # Full access
-wait 400
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'permission_mode' => full_access
 shot picked

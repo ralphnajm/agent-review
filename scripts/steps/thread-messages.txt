@@ -7,7 +7,6 @@ type first thread
 key Return
 item OK: first thread
 click 324 123
-wait 600
 click 835 444
 type second thread
 key Return
