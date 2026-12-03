@@ -89,8 +89,8 @@ the GPUI rewrite from this branch.
 
 ### AppImage on x86-64 Linux
 
-From the host, run `make appimage`. It builds the release in the `claude-review`
-toolbox and writes `target/AgentHub-<version>-x86_64.AppImage`. The build bundles
+With the [build dependencies](#building) installed, run `make appimage`. It builds the
+release on the host and writes `target/AgentHub-<version>-x86_64.AppImage`. The build bundles
 the app libraries missing from the host and uses the host's glibc and graphics
 stack. It caches the pinned AppImage packager and runtime under `target/`.
 
@@ -138,12 +138,12 @@ sudo dnf install git make gcc rustup libxkbcommon-devel libxkbcommon-x11-devel w
 sudo apt install git make build-essential libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev desktop-file-utils appstream
 ```
 
-On Fedora, the build environment can live in the `claude-review` toolbox. Install the
-Fedora dependencies inside that toolbox, then run these from the checkout.
+Then build and check from the checkout, directly on the host. rustup installs the toolchain
+and components `rust-toolchain.toml` asks for on first use.
 
 ```sh
-toolbox run -c claude-review make build
-toolbox run -c claude-review make check
+make build
+make check
 ```
 
 | Command | What it does |
@@ -161,17 +161,17 @@ toolbox run -c claude-review make check
 | `make validate`, `make check-version` | Validate desktop and AppStream files or verify the changelog and AppStream version entries |
 | `make install`, `make uninstall` | Install or remove the app under `PREFIX` (default `/usr/local`) |
 | `make deb`, `make rpm` | Build Linux packages |
-| `make appimage` | Build the x86-64 AppImage using the toolbox |
+| `make appimage` | Build the x86-64 AppImage on the host |
 | `make install-appimage`, `make uninstall-appimage` | Install or remove the AppImage for the current user |
 | `make clean` | Remove Cargo build output |
 
 `make run`, `make dev` and `make hot` open the app on the desktop and refuse
 to run in agent shells. For a screenshot, build first and run the screenshot
-target on the host. Pass `TOOLBOX=claude-review` to run the binary in the toolbox.
+target.
 
 ```sh
-toolbox run -c claude-review make build
-make screenshot TOOLBOX=claude-review NAME=thread ARGS=path/to/project
+make build
+make screenshot NAME=thread ARGS=path/to/project
 ```
 
 To capture the AppImage on the host's private display, use

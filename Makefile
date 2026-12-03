@@ -11,7 +11,7 @@
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
 #   sudo make install                  install system-wide into /usr/local
 #   make rpm / make deb                build a Fedora / Ubuntu package
-#   make appimage                      build a Linux x86-64 AppImage using the claude-review toolbox
+#   make appimage                      build a Linux x86-64 AppImage on the host
 #   make install-appimage / uninstall-appimage   install or remove the AppImage for the current user
 
 APP_ID   := io.github.ralphnajm.AgentHub
@@ -27,10 +27,9 @@ CARGO_ABOUT_VERSION := 0.9.3
 BINDIR   := $(DESTDIR)$(PREFIX)/bin
 DATADIR  := $(DESTDIR)$(PREFIX)/share
 
-# Checks and tests never reach the desktop's display, even when a toolbox passes it in.
+# Checks and tests never reach the desktop's display.
 NO_DISPLAY := env -u DISPLAY -u WAYLAND_DISPLAY
 APPIMAGE := target/AgentHub-$(shell scripts/version.sh)-x86_64.AppImage
-APPIMAGE_TOOLBOX ?= claude-review
 
 # make run, dev and hot show the app on the desktop: they're for the user, never a coding
 # agent (whose shells set CLAUDECODE or ORCA_AGENT_SESSION_ID). Agents use make screenshot.
@@ -68,14 +67,14 @@ hot:
 	dx serve --hot-patch --features hot-reload --args "$(ARGS)"
 
 # Run the built app on a private headless display, never the desktop's, screenshot it into
-# target/headless/$(NAME).png and stop it. Build it first; TOOLBOX=name runs it in a toolbox.
+# target/headless/$(NAME).png and stop it. Build it first.
 NAME ?= app
 screenshot:
 	scripts/screenshot.sh $(NAME) $(ARGS)
 
 # Click through the app headless (scripts/check-ui.sh): every steps file under scripts/steps/,
 # on a private Xvfb, against a fresh fixture and a recorded stand-in for Claude Code. Build it
-# first; TOOLBOX=name runs the app in a toolbox, STEPS=file… runs only those.
+# first; STEPS=file… runs only those.
 check-ui:
 	scripts/check-ui.sh $(STEPS)
 
@@ -164,7 +163,7 @@ deb: release
 	$(CARGO) deb --no-build
 
 appimage:
-	$(NO_DISPLAY) scripts/build-appimage.sh "$(APPIMAGE_TOOLBOX)" "$(CARGO)" "$(APPIMAGE)"
+	$(NO_DISPLAY) scripts/build-appimage.sh "$(CARGO)" "$(APPIMAGE)"
 
 install-appimage:
 	scripts/install-appimage.sh install "$(APPIMAGE)"

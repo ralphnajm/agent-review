@@ -10,7 +10,7 @@
 # Lines `# setup: command` in a steps file run before the app starts, with
 # $PROJECT, $XDG and $ROOT (this checkout) set (to seed tasks or files). `# args: …` replaces the
 # app's arguments (the project). `# env: NAME=value` sets a variable for the app,
-# such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). TOOLBOX, BIN and SIZE pass to screenshot.sh.
+# such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). BIN and SIZE pass to screenshot.sh.
 # Results land in target/headless/ui/<name>/ (shots, the log, the fixture).
 set -uo pipefail
 
