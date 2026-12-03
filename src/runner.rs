@@ -9,6 +9,7 @@
 //! runner reports where its thread stands as [`ThreadEvent`]s, which keep its
 //! task in step.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
@@ -18,6 +19,7 @@ use crate::clock::{now, now_millis};
 use crate::reviews::Reviews;
 use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
+use ar_agents::decision::{Decision, Reply};
 use ar_agents::delivery::{Delivery, Origin, Queued, Steering, Step};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Item, Rewind, ToolStatus, Transcript};
@@ -176,6 +178,10 @@ pub struct ThreadRunner {
     saved_queue: (Vec<Queued>, bool),
     /// Who its agent works with: who started it, and the operator once they write in it or answer it.
     participants: Participants,
+    /// The requests its agent waits on that went to its bot rather than the
+    /// operator, by request id, with the bot's name. The operator may still
+    /// answer them; any other waits on the operator.
+    routed: HashMap<String, String>,
 }
 
 /// The usage limit that refused a turn, as the agent said: when it resets, if it did.
@@ -297,6 +303,7 @@ impl ThreadRunner {
             saved_queue,
             title: meta.as_ref().map(|meta| meta.title.clone()),
             participants: meta.as_ref().map_or_default(|meta| meta.participants.clone()),
+            routed: HashMap::new(),
         };
         if held {
             let _ = this.delivery.stopped();
@@ -1433,32 +1440,79 @@ impl ThreadRunner {
         self.transcript.items.len() - 1
     }
 
-    /// Answers the permission request of the tool call at `index`.
+    /// Answers the permission request of the tool call at `index`: the
+    /// operator does, and joins the thread.
     pub fn answer(&mut self, index: usize, allow: bool, cx: &mut Context<Self>) {
-        let Some(request) = self.transcript.answer(index, allow) else { return };
         self.join(Participant::Operator, cx);
-        if let Some(session) = &self.session
-            && let Err(err) = session.answer(&request, allow)
-        {
+        self.reply(index, &Reply::Permission(allow), cx);
+    }
+
+    /// Answers what the agent asks through the tool call at `index`: its
+    /// questions, or its plan. The operator does, and joins the thread.
+    pub fn answer_prompt(&mut self, index: usize, answer: &PromptAnswer, cx: &mut Context<Self>) {
+        self.join(Participant::Operator, cx);
+        self.reply(index, &Reply::Prompt(answer.clone()), cx);
+    }
+
+    /// Passes `reply` on to the agent for the request of the tool call at `index`.
+    fn reply(&mut self, index: usize, reply: &Reply, cx: &mut Context<Self>) {
+        let Some(request) = self.transcript.answer(index, reply.allows()) else { return };
+        self.routed.remove(&request.id);
+        let sent = self.session.as_ref().map(|session| match reply {
+            Reply::Permission(allow) => session.answer(&request, *allow),
+            Reply::Prompt(answer) => session.answer_prompt(&request, answer),
+        });
+        if let Some(Err(err)) = sent {
             let changed = self.push_error(format!("{err:#}"));
             self.changed(changed, cx);
         }
         self.changed(index, cx);
     }
 
-    /// Answers what the agent asks through the tool call at `index`: its
-    /// questions, or its plan.
-    pub fn answer_prompt(&mut self, index: usize, answer: &PromptAnswer, cx: &mut Context<Self>) {
-        let allow = *answer != PromptAnswer::KeepPlanning;
-        let Some(request) = self.transcript.answer(index, allow) else { return };
-        self.join(Participant::Operator, cx);
-        if let Some(session) = &self.session
-            && let Err(err) = session.answer_prompt(&request, answer)
-        {
-            let changed = self.push_error(format!("{err:#}"));
-            self.changed(changed, cx);
+    /// Decides request `id` its agent waits on, from another thread (its
+    /// bot's, or the agent's that started it): the operator stays out of it.
+    /// Refused when nothing waits on that request any more, or the decision
+    /// doesn't fit it.
+    pub fn decide(&mut self, id: &str, decision: &Decision, cx: &mut Context<Self>) -> Result<(), String> {
+        let gone = || format!("Request {id} doesn't wait any more: it was answered, or its turn ended");
+        let (index, request) = self.transcript.asking(id).ok_or_else(gone)?;
+        if self.session.is_none() {
+            return Err(gone());
         }
-        self.changed(index, cx);
+        let reply = decision.reply_to(request).map_err(|why| {
+            let asks = ar_agents::decision::Asks::of(request);
+            format!("{why}: decide it with {}", ar_tools::threads::tool_for(asks))
+        })?;
+        self.reply(index, &reply, cx);
+        Ok(())
+    }
+
+    /// Notes that request `id` went to the bot named `bot`, which it waits on.
+    pub fn route(&mut self, id: String, bot: String, cx: &mut Context<Self>) {
+        let index = self.transcript.asking(&id).map(|(index, _)| index);
+        self.routed.insert(id, bot);
+        // Its card says so.
+        match index {
+            Some(index) => self.changed(index, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// The name of the bot request `id` waits on, if it went to one.
+    pub fn waiting_on(&self, id: &str) -> Option<&str> {
+        self.routed.get(id).map(String::as_str)
+    }
+
+    /// Whether its agent waits on the operator: a request that didn't go to its bot.
+    pub fn asks_operator(&self) -> bool {
+        self.transcript.requests().any(|request| !self.routed.contains_key(&request.id))
+    }
+
+    /// The bot its agent waits on, by name, when everything it asks went to that bot.
+    pub fn waiting_on_bot(&self) -> Option<&str> {
+        let mut bots = self.transcript.requests().map(|request| self.waiting_on(&request.id));
+        let first = bots.next()??;
+        bots.all(|bot| bot == Some(first)).then_some(first)
     }
 
     /// The rule "Always allow" would add for the tool call at `index`, if it asks.

@@ -3,14 +3,25 @@
 //! read the threads they may see, message one (its reply comes back by
 //! itself) and watch one for what it does. The calls are read here into
 //! [`Call`]s; the app carries them out and checks who may reach which thread.
+//!
+//! A thread working for a bot asks the bot, not the user: the app sends the
+//! bot what it asks ([`forwarded`]), and the bot decides it with
+//! `thread_answer`, `thread_permit` or `thread_plan`, or asks the user in its
+//! own thread first. The agent that started a thread's task may decide too.
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 
+use ar_agents::PermissionRequest;
+use ar_agents::decision::{self, Asks, Decision};
 use ar_store::links::WatchEvent;
 
 /// The thread tools, which every role has.
-pub const TOOLS: [&str; 4] = ["thread_list", "thread_read", "thread_send", "thread_watch"];
+pub const TOOLS: [&str; 7] =
+    ["thread_list", "thread_read", "thread_send", "thread_watch", "thread_answer", "thread_permit", "thread_plan"];
+
+/// How the message forwarding a worker's request to its bot begins.
+pub const FORWARDED: &str = "A thread working for you waits on you.";
 
 /// How many of a thread's last messages `thread_read` shows by default, and at most.
 pub const READ_DEFAULT: usize = 10;
@@ -27,6 +38,18 @@ pub enum Call {
     Send { thread: String, message: String, reply: bool },
     /// Tell the caller when `thread` does one of `events`, or stop telling it.
     Watch { thread: String, events: Vec<WatchEvent>, stop: bool },
+    /// Decides `request`, which `thread`'s agent waits on, with a word for
+    /// its agent (`note`: why, or what to change), if any.
+    Decide { thread: String, request: String, decision: Decision, note: Option<String> },
+}
+
+/// The tool that decides what a request asks for.
+pub fn tool_for(asks: Asks) -> &'static str {
+    match asks {
+        Asks::Answers => "thread_answer",
+        Asks::Plan => "thread_plan",
+        Asks::Permission => "thread_permit",
+    }
 }
 
 /// Reads the call of thread tool `tool` with `arguments`.
@@ -65,14 +88,90 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             };
             Call::Watch { thread: thread()?, events, stop }
         }
+        "thread_answer" | "thread_permit" | "thread_plan" => {
+            let request = text("request").context("request is missing: give the request's id, from its message")?;
+            let decision = match tool {
+                "thread_answer" => Decision::Answers(answers(arguments.get("answers"))?),
+                "thread_permit" => match text("decision") {
+                    Some("allow") => Decision::Permit { allow: true },
+                    Some("deny") => Decision::Permit { allow: false },
+                    _ => bail!("decision is allow or deny"),
+                },
+                _ => match text("decision") {
+                    Some("approve") => Decision::Plan { approve: true },
+                    Some("keep_planning") => Decision::Plan { approve: false },
+                    _ => bail!("decision is approve or keep_planning"),
+                },
+            };
+            let note = text("reason").or_else(|| text("note")).map(str::to_owned);
+            Call::Decide { thread: thread()?, request: request.to_owned(), decision, note }
+        }
         other => bail!("Unknown tool {other}"),
     })
 }
+
+/// The answers of a `thread_answer` call: for each question in order, the
+/// labels picked (a list, or one label).
+fn answers(answers: Option<&Value>) -> Result<Vec<Vec<String>>> {
+    let Some(Value::Array(answers)) = answers else {
+        bail!("answers is missing: a list with an answer for each question, in order, such as [[\"Blue\"]]")
+    };
+    answers
+        .iter()
+        .map(|answer| match answer {
+            Value::String(label) => Ok(vec![label.clone()]),
+            Value::Array(labels) => labels
+                .iter()
+                .map(|label| label.as_str().map(str::to_owned).context("an answer's labels are text"))
+                .collect(),
+            _ => bail!("each answer is the labels picked, such as [\"Blue\"]"),
+        })
+        .collect()
+}
+
+/// What the bot of thread `worker` (its id and `title`) gets to decide its
+/// `request`: what the thread works on (`task`, if a task), what it asks,
+/// and how to decide it or bring it to the user.
+pub fn forwarded(worker: &str, title: &str, task: Option<&str>, request: &PermissionRequest) -> String {
+    let asks = Asks::of(request);
+    let title = title.trim();
+    let named = if title.is_empty() { format!("Thread {worker}") } else { format!("Thread {worker} ({title})") };
+    let on = task.map_or_default(|task| format!(", working on task {task},"));
+    let (what, how) = match asks {
+        Asks::Answers => ("asks you", "answers: the labels you pick for each, in order"),
+        Asks::Plan => {
+            ("asks you to approve its plan", "decision approve or keep_planning (a note says what to change)")
+        }
+        Asks::Permission => ("asks you to let it run a tool", "decision allow or deny (a reason tells it why)"),
+    };
+    let (id, tool) = (&request.id, tool_for(asks));
+    format!(
+        "{FORWARDED} {named}{on} {what} (request {id}):\n\n{described}\n\nDecide it with {tool}, giving thread \
+         \"{worker}\", request \"{id}\" and {how}. It waits until you do. Decide what you can yourself. If it's a \
+         real decision for the user, ask them here with your own question tool, giving them the context they need, \
+         then pass on their answer with {tool}.",
+        described = decision::describe(request),
+    )
+}
+
+/// How to decide what another thread asks, in each deciding tool's description.
+const DECIDING: &str = "Decide what you can yourself, from the task and what you know. Bring the user only real \
+                        decisions (theirs to make, or ones you can't make well): ask them in your own conversation, \
+                        with your own question tool and the context they need, then pass on their answer with this \
+                        tool.";
 
 /// The definitions of the thread tools, for `tools/list`.
 pub fn definitions() -> Vec<Value> {
     let text = |what: &str| json!({ "type": "string", "description": what });
     let thread = text("The thread's id, from thread_list.");
+    let request = text("The request's id, from the message that brought it to you.");
+    let deciding = |what: &str, brings: &str| {
+        format!(
+            "{what}, for a thread working for you (you're its bot) or one whose task you started. Agent Hub sends you \
+             each such request as a message, with the thread, the request's id and {brings}. {DECIDING} Use it only \
+             for a request sent to you that still waits; the user may also answer it in that thread."
+        )
+    };
     vec![
         json!({
             "name": "thread_list",
@@ -119,6 +218,51 @@ pub fn definitions() -> Vec<Value> {
                 "required": ["thread"],
             },
         }),
+        json!({
+            "name": "thread_answer",
+            "description": deciding("Answers the questions another thread's agent waits on", "the options"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread": thread,
+                    "request": request,
+                    "answers": {
+                        "type": "array",
+                        "items": { "type": "array", "items": { "type": "string" } },
+                        "description": "For each question, in order, the labels of the options you pick: one, or several where it takes any.",
+                    },
+                },
+                "required": ["thread", "request", "answers"],
+            },
+        }),
+        json!({
+            "name": "thread_permit",
+            "description": deciding("Allows or denies a tool another thread's agent asks to run", "the tool and its input"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread": thread,
+                    "request": request,
+                    "decision": { "type": "string", "enum": ["allow", "deny"] },
+                    "reason": text("Why, for its agent, which gets it as a message: what to do instead, say."),
+                },
+                "required": ["thread", "request", "decision"],
+            },
+        }),
+        json!({
+            "name": "thread_plan",
+            "description": deciding("Approves the plan another thread's agent waits on, or has it keep planning", "the plan"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread": thread,
+                    "request": request,
+                    "decision": { "type": "string", "enum": ["approve", "keep_planning"] },
+                    "note": text("For its agent, which gets it as a message: what to change, or to keep in mind."),
+                },
+                "required": ["thread", "request", "decision"],
+            },
+        }),
     ]
 }
 
@@ -148,6 +292,82 @@ mod tests {
             Call::Watch { thread: "b".into(), events: vec![WatchEvent::Paused], stop: false }
         );
         assert!(parse("thread_watch", &json!({"thread": "b", "events": ["soon"]})).is_err());
+    }
+
+    #[test]
+    fn reads_decisions() {
+        assert_eq!(
+            parse("thread_answer", &json!({"thread": "w", "request": "r1", "answers": [["Blue"], "Linux"]})).unwrap(),
+            Call::Decide {
+                thread: "w".into(),
+                request: "r1".into(),
+                decision: Decision::Answers(vec![vec!["Blue".into()], vec!["Linux".into()]]),
+                note: None,
+            }
+        );
+        assert_eq!(
+            parse(
+                "thread_permit",
+                &json!({"thread": "w", "request": "r2", "decision": "deny", "reason": "Not on main"})
+            )
+            .unwrap(),
+            Call::Decide {
+                thread: "w".into(),
+                request: "r2".into(),
+                decision: Decision::Permit { allow: false },
+                note: Some("Not on main".into()),
+            }
+        );
+        let Call::Decide { decision, note, .. } = parse(
+            "thread_plan",
+            &json!({"thread": "w", "request": "r3", "decision": "keep_planning", "note": "Smaller"}),
+        )
+        .unwrap() else {
+            panic!("a decision")
+        };
+        assert_eq!((decision, note.as_deref()), (Decision::Plan { approve: false }, Some("Smaller")));
+        let refused = |tool: &str, arguments: Value| parse(tool, &arguments).unwrap_err().to_string();
+        assert!(refused("thread_answer", json!({"thread": "w", "answers": []})).starts_with("request is missing"));
+        assert!(refused("thread_answer", json!({"thread": "w", "request": "r"})).starts_with("answers is missing"));
+        assert_eq!(
+            refused("thread_permit", json!({"thread": "w", "request": "r", "decision": "yes"})),
+            "decision is allow or deny"
+        );
+        assert_eq!(
+            refused("thread_plan", json!({"thread": "w", "request": "r", "decision": "allow"})),
+            "decision is approve or keep_planning"
+        );
+    }
+
+    #[test]
+    fn a_forwarded_request_says_what_it_asks_and_how_to_decide_it() {
+        let request = PermissionRequest {
+            id: "r9".into(),
+            tool_call_id: None,
+            tool: "Bash".into(),
+            kind: ar_agents::ToolKind::Run,
+            summary: "git push".into(),
+            input: r#"{"command":"git push"}"#.into(),
+            always: None,
+            prompt: None,
+        };
+        let text = forwarded("w1", "Task t4: Ship it", Some("t4 (Ship it)"), &request);
+        assert!(text.starts_with(FORWARDED), "{text}");
+        assert!(text.contains("Thread w1 (Task t4: Ship it), working on task t4 (Ship it), asks you to let it run a tool (request r9):\n\nRun Bash: git push\nInput: {\"command\":\"git push\"}"), "{text}");
+        assert!(
+            text.contains(
+                "Decide it with thread_permit, giving thread \"w1\", request \"r9\" and decision allow or deny"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("ask them here with your own question tool"), "{text}");
+        let plan = PermissionRequest { prompt: Some(ar_agents::Prompt::Plan { plan: "1. Push".into() }), ..request };
+        let text = forwarded("w1", "", None, &plan);
+        assert!(
+            text.contains("Thread w1 asks you to approve its plan (request r9):\n\nIts plan:\n\n1. Push"),
+            "{text}"
+        );
+        assert!(text.contains("thread_plan"), "{text}");
     }
 
     #[test]

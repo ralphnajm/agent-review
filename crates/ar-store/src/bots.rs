@@ -657,6 +657,12 @@ pub fn bot_prompt(
         },
     );
     text.push_str(
+        "\n\nThe threads working on your tasks wait on you, not on the user: what they need decided (their \
+         questions, plans to approve, tools they ask to run) comes to you as a message. Decide what you can \
+         yourself. Bring the user only real decisions, ones that are theirs to make: ask them here, with the \
+         context they need to decide, then pass on their answer to the thread.",
+    );
+    text.push_str(
         "\n\nYour memory is the folder memory/ in your home. MEMORY.md is its index, one short line per memory \
          linking to a file beside it; keep it short. Write down what you'll need in a later session, since your \
          sessions start fresh from time to time.",
@@ -753,6 +759,7 @@ mod tests {
         assert!(
             prompt.contains("You are Big") && prompt.contains("Check the README weekly.") && prompt.contains("was cut")
         );
+        assert!(prompt.contains("wait on you, not on the user") && prompt.contains("only real decisions"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
     }

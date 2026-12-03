@@ -21,7 +21,6 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::transcript::Activity;
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::bots::{Access, Bot, NewBot};
 use ar_store::threads::{Participant, new_thread_id, relative_time};
@@ -191,18 +190,21 @@ impl WorkspaceView {
             || self.workspace.thread(&home, &bot.thread).is_some_and(|thread| thread.state.needs_user()),
             |runner| {
                 let runner = runner.read(cx);
-                runner.state().needs_user() || runner.activity() == Some(Activity::Waiting)
+                runner.state().needs_user() || runner.asks_operator()
             },
         )
     }
 
+    /// Whether the bot needs the operator: its own thread waits on them, or
+    /// one of its tasks does. What its workers ask goes to the bot, unless
+    /// the bot couldn't take it.
     fn bot_needs_operator(&self, bot: &Bot, waiting: &[TaskId], cx: &App) -> bool {
         self.home_needs_operator(bot, cx)
             || self.bot_tasks(bot).iter().any(|task| {
                 waiting.contains(&task.id)
                     || task.threads.executing.as_ref().is_some_and(|thread| {
                         let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
-                        runner.is_some_and(|runner| runner.activity() == Some(Activity::Waiting))
+                        runner.is_some_and(ThreadRunner::asks_operator)
                     })
             })
     }

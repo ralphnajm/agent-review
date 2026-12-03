@@ -1,8 +1,10 @@
 mod common;
 
+use ar_agents::decision::{Asks, Decision, Reply};
 use ar_agents::delivery::{Delivery, Origin, Queued, Step};
 use ar_agents::policy::{AllowRule, ToolPolicy};
-use ar_agents::{Event, Session, ToolKind};
+use ar_agents::transcript::Transcript;
+use ar_agents::{Event, PermissionRequest, Session, ToolKind};
 use serde_json::{Value, json};
 
 use common::{FakeAgent, emit, finished, next, prompt, text, wait};
@@ -130,6 +132,77 @@ fn forwards_a_permission_request_and_sends_the_users_answer() {
     assert_eq!(request.summary, "echo hi");
     session.answer(&request, true).unwrap();
     assert_eq!(next(&session), FINISHED);
+}
+
+/// The fake agent asks `tool` with `input` as request `id`, and waits for `decision`.
+fn asks(id: &str, tool: &str, input: &Value, decision: &Value) -> [Value; 2] {
+    [
+        emit(&json!({"type": "control_request", "request_id": id,
+            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}})),
+        wait(&json!({"type": "control_response",
+            "response": {"subtype": "success", "request_id": id, "response": decision}})),
+    ]
+}
+
+/// The request the session raised, as the thread's transcript holds it: its index and itself.
+#[track_caller]
+fn raised(session: &Session, transcript: &mut Transcript, id: &str) -> (usize, PermissionRequest) {
+    let event = next(session);
+    assert!(matches!(event, Event::PermissionRequest(_)), "expected a request, got {event:?}");
+    transcript.apply(event);
+    let (index, request) = transcript.asking(id).expect("it waits");
+    (index, request.clone())
+}
+
+#[test]
+fn a_decision_from_another_thread_answers_what_the_agent_asks_once() {
+    let questions = json!({"questions": [{"question": "Which color?", "header": "Color", "multiSelect": false,
+        "options": [{"label": "Red", "description": "Pick red"}, {"label": "Blue", "description": "Pick blue"}]}]});
+    let answered = json!({"behavior": "allow", "updatedInput": {"answers": {"Which color?": "Blue"}}});
+    let denied = json!({"behavior": "deny"});
+    let plan = json!({"plan": "1. Push"});
+    let [ask_question, answer] = asks("q1", "AskUserQuestion", &questions, &answered);
+    let [ask_tool, deny] = asks("p1", "Bash", &json!({"command": "git push"}), &denied);
+    let [ask_plan, approve] = asks("plan1", "ExitPlanMode", &plan, &json!({"behavior": "allow"}));
+    let agent =
+        FakeAgent::new(&[prompt("work"), ask_question, answer, ask_tool, deny, ask_plan, approve, finished(None)]);
+    let session = agent.start(None);
+    session.send("work", &[]).unwrap();
+    let mut transcript = Transcript::default();
+
+    // Its questions: only answers that fit them go to the agent, with the options as they're spelled.
+    let (index, request) = raised(&session, &mut transcript, "q1");
+    assert_eq!(Asks::of(&request), Asks::Answers);
+    let wrong = Decision::Permit { allow: true }.reply_to(&request).unwrap_err();
+    assert_eq!(wrong, "It asks for answers, not permission");
+    let unknown = Decision::Answers(vec![vec!["Green".into()]]).reply_to(&request).unwrap_err();
+    assert!(unknown.contains("pick from Red, Blue"), "{unknown}");
+    let reply = Decision::Answers(vec![vec!["blue".into()]]).reply_to(&request).unwrap();
+    decide(&session, &mut transcript, index, &request, &reply);
+    // Answered once: nothing waits on it any more.
+    assert!(transcript.asking("q1").is_none());
+
+    // A tool it asks to run, denied.
+    let (index, request) = raised(&session, &mut transcript, "p1");
+    let reply = Decision::Permit { allow: false }.reply_to(&request).unwrap();
+    decide(&session, &mut transcript, index, &request, &reply);
+
+    // Its plan, approved.
+    let (index, request) = raised(&session, &mut transcript, "plan1");
+    assert!(Decision::Answers(vec![vec!["Red".into()]]).reply_to(&request).is_err());
+    let reply = Decision::Plan { approve: true }.reply_to(&request).unwrap();
+    decide(&session, &mut transcript, index, &request, &reply);
+    assert_eq!(transcript.requests().count(), 0);
+    assert_eq!(next(&session), FINISHED);
+}
+
+/// Passes `reply` on to the agent, as the thread does.
+fn decide(session: &Session, transcript: &mut Transcript, index: usize, request: &PermissionRequest, reply: &Reply) {
+    transcript.answer(index, reply.allows()).unwrap();
+    match reply {
+        Reply::Permission(allow) => session.answer(request, *allow).unwrap(),
+        Reply::Prompt(answer) => session.answer_prompt(request, answer).unwrap(),
+    }
 }
 
 #[test]

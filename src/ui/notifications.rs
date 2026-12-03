@@ -135,6 +135,7 @@ impl WorkspaceView {
         requests: &mut HashMap<usize, String>,
         cx: &mut Context<Self>,
     ) {
+        let entity = runner;
         let runner = runner.read(cx);
         let Some(Item::Tool(tool)) = runner.transcript.items.get(index) else {
             requests.retain(|at, _| *at < runner.transcript.items.len());
@@ -148,15 +149,18 @@ impl WorkspaceView {
             return;
         }
         requests.insert(index, request.id.clone());
+        let request = request.clone();
         let reason = prompt_reason(request.prompt.as_ref());
-        // Asked of the operator only where they're a participant; a bot's worker asks its bot.
-        let for_operator = runner.participants().has_operator();
         let thread = ThreadRef { project: runner.cwd().into(), id: runner.id().into() };
-        if self.mark_unread(&thread, cx) && for_operator {
+        // A bot's worker asks its bot, which it wakes; the operator only where
+        // they're a participant, or when the bot can't take it.
+        let bot_thread = self.route_request(entity, &thread, &request, cx);
+        if self.mark_unread(&thread, cx) && bot_thread.is_none() {
             let title = self.thread_title(&thread);
             self.desktop_notify(title, reason, Opens::Thread(thread.clone()), cx);
         }
-        self.thread_asking(&thread, cx);
+        // The bot has it already; other threads watching it hear of it.
+        self.thread_asking(&thread, bot_thread.as_deref(), cx);
     }
 
     /// Marks `thread` unread when its turn ended, failed or stopped

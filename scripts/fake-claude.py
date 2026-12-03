@@ -19,6 +19,9 @@ each user message plays a recorded turn picked by a word in it:
                        "Noted: <…>" with the messages it took in meanwhile
     anything else      the reply "OK: <the message>"
 
+A worker's request forwarded to its bot gets the reply "Noted.", whatever it
+holds, unless it holds "escalate": then the bot asks the user (question.jsonl).
+
 A permission or a question waits for the app's answer before the turn goes
 on; a denied one ends with the tool's error and "Understood, I won't run it."
 An interrupt (Stop) ends the turn at once. Keep these words out of messages
@@ -40,6 +43,8 @@ import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERSION = os.environ.get("AR_FAKE_CLAUDE_VERSION", "2.1.332")
 FIXTURES = os.environ.get("AR_FAKE_CLAUDE_FIXTURES", os.path.join(ROOT, "crates/ar-claude/tests/fixtures", VERSION))
+# How Agent Hub's message forwarding a worker's request to its bot begins (ar_tools::threads::FORWARDED).
+FORWARDED = "A thread working for you waits on you."
 TURNS = {"permission": "tool", "tool": "tool", "question": "question", "thinking": "thinking",
          "subagent": "subagent", "error": "error", "limit": "limit", "edit": "mcp-edit"}
 
@@ -248,6 +253,9 @@ class Session:
     def turn(self, message):
         text = text_of(message)
         lowered = text.lower()
+        # What a bot's worker asks it: noted, unless the bot is to bring it to the user.
+        if text.startswith(FORWARDED):
+            return self.replay("question") if "escalate" in lowered else self.reply(["Noted."], 0.01)
         if "busy" in lowered:
             return self.reply(["Done."], 0.01, work=(20, 4))
         if "slow" in lowered:

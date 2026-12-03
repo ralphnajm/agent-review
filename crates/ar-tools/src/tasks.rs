@@ -57,7 +57,7 @@ impl ToolRole {
     }
 }
 
-const AGENT_TOOLS: [&str; 15] = [
+const AGENT_TOOLS: [&str; 18] = [
     "task_get",
     "task_list",
     "task_create",
@@ -72,9 +72,12 @@ const AGENT_TOOLS: [&str; 15] = [
     "thread_read",
     "thread_send",
     "thread_watch",
+    "thread_answer",
+    "thread_permit",
+    "thread_plan",
     "task_assign",
 ];
-const BOT_TOOLS: [&str; 20] = [
+const BOT_TOOLS: [&str; 23] = [
     "task_get",
     "task_list",
     "task_create",
@@ -95,6 +98,9 @@ const BOT_TOOLS: [&str; 20] = [
     "thread_read",
     "thread_send",
     "thread_watch",
+    "thread_answer",
+    "thread_permit",
+    "thread_plan",
 ];
 
 /// A task tool's call, read; `None` ids mean the caller's own task.

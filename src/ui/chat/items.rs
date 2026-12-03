@@ -401,9 +401,14 @@ pub(super) fn render_carry_on(view: &Entity<ChatView>, cx: &App) -> gpui::AnyEle
 }
 
 /// What the agent is doing, where its reply's text will appear.
-pub(super) fn render_activity(activity: Option<Activity>, cx: &App) -> gpui::AnyElement {
+/// `bot`: the bot it waits on, by name, when what it asks went to its bot.
+pub(super) fn render_activity(activity: Option<Activity>, bot: Option<&str>, cx: &App) -> gpui::AnyElement {
     let Some(activity) = activity else { return div().into_any_element() };
     let (state, label) = activity_orb(activity);
+    let label: SharedString = match bot {
+        Some(bot) if activity == Activity::Waiting => format!("Waiting on {bot}").into(),
+        _ => label.into(),
+    };
     h_flex()
         .w_full()
         .max_w(px(COLUMN))

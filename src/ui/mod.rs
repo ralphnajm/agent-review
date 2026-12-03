@@ -20,6 +20,7 @@ mod notifications;
 mod orb;
 mod places;
 mod project_settings;
+mod requests;
 mod resize_handle;
 mod review;
 pub(crate) mod settings;

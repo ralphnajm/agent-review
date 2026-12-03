@@ -531,7 +531,29 @@ impl Transcript {
         self.push(Item::Notice { text: "Stopped".into() })
     }
 
-    /// Records the user's answer to the permission request of the tool at `index`,
+    /// Where the tool call waiting on request `id` is, and the request, if one still waits on it.
+    pub fn asking(&self, id: &str) -> Option<(usize, &PermissionRequest)> {
+        self.items.iter().enumerate().rev().find_map(|(index, item)| match item {
+            Item::Tool(tool) => match &tool.status {
+                ToolStatus::Asking(request) if request.id == id => Some((index, request)),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The requests the agent waits on, oldest first.
+    pub fn requests(&self) -> impl Iterator<Item = &PermissionRequest> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Tool(tool) => match &tool.status {
+                ToolStatus::Asking(request) => Some(request),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Records the answer to the permission request of the tool at `index`,
     /// returning the request to pass on to the agent.
     pub fn answer(&mut self, index: usize, allow: bool) -> Option<PermissionRequest> {
         let Some(Item::Tool(tool)) = self.items.get_mut(index) else { return None };

@@ -54,14 +54,26 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     {
         return review_card::render(id, index, cx, view);
     }
-    let (glyph, status, color) = match &tool.status {
-        ToolStatus::Asking(_) if prompt.is_some() => (IconName::MessageCircleQuestionMark, "Asks you", theme.warning),
-        ToolStatus::Asking(_) => (IconName::TriangleAlert, "Asks to run", theme.warning),
-        ToolStatus::Running => (IconName::Check, "Running", theme.muted_foreground),
-        ToolStatus::Done => (IconName::Check, "Ran", theme.muted_foreground),
-        ToolStatus::Failed => (IconName::CircleX, "Failed", theme.danger),
-        ToolStatus::Denied => (IconName::Ban, "Denied", theme.muted_foreground),
-        ToolStatus::Interrupted => (IconName::CircleX, "Stopped", theme.muted_foreground),
+    // What went to the thread's bot waits on it; the user may still answer.
+    let bot = match &tool.status {
+        ToolStatus::Asking(request) => view
+            .read(cx)
+            .runner()
+            .read(cx)
+            .waiting_on(&request.id)
+            .map(|bot| SharedString::from(format!("Waiting on {bot}"))),
+        _ => None,
+    };
+    let (glyph, status, color): (_, SharedString, _) = match &tool.status {
+        ToolStatus::Asking(_) if prompt.is_some() => {
+            (IconName::MessageCircleQuestionMark, bot.unwrap_or("Asks you".into()), theme.warning)
+        }
+        ToolStatus::Asking(_) => (IconName::TriangleAlert, bot.unwrap_or("Asks to run".into()), theme.warning),
+        ToolStatus::Running => (IconName::Check, "Running".into(), theme.muted_foreground),
+        ToolStatus::Done => (IconName::Check, "Ran".into(), theme.muted_foreground),
+        ToolStatus::Failed => (IconName::CircleX, "Failed".into(), theme.danger),
+        ToolStatus::Denied => (IconName::Ban, "Denied".into(), theme.muted_foreground),
+        ToolStatus::Interrupted => (IconName::CircleX, "Stopped".into(), theme.muted_foreground),
     };
     let mark = if tool.status == ToolStatus::Running {
         orb(("tool-orb", index), activity_orb(Activity::Tool(tool.kind)).0, OrbSize::Small)

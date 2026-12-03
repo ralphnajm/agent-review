@@ -7,6 +7,7 @@
 //! adapter crate. Nothing here knows a particular agent's protocol.
 
 pub mod config;
+pub mod decision;
 pub mod delivery;
 pub mod policy;
 pub mod supervisor;

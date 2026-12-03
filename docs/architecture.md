@@ -206,6 +206,28 @@ not a change the operator made). Those waiting as the app starts count as told, 
 doesn't repeat them. Everything else a thread does (a turn ending, failing, stopping) only
 marks it unread.
 
+### Requests a thread waits on
+
+What a thread's agent waits on (a question, plan approval or permission request: a tool call
+whose status is `Asking`) goes to its participants ([`ui::requests`](../src/ui/requests.rs),
+`participants::asked_of`). A thread working for a bot without the operator asks the bot: the
+app delivers the request into the bot's thread as a message (`Origin::Worker`, waking it,
+`ar_tools::threads::forwarded`: the thread, its task, the questions with their options, the
+plan or the tool and its input, and the request id) and notes it on the worker's runner
+(`ThreadRunner::route`). Such a request shows "Waiting on <bot>" in the worker, doesn't count
+toward the bot's "Needs you" (`ThreadRunner::asks_operator`) and sends no desktop notification;
+threads watching the worker hear of it as usual, but for the bot. When the bot can't take it
+(deleted, or its agent isn't enabled), and in any thread with the operator, the request asks
+the operator and notifies them.
+
+The bot decides with `thread_answer`, `thread_permit` or `thread_plan`, or asks the operator in
+its own thread first and passes their answer on. Only the thread's bot participant, or the
+agent that last moved the thread's task into In development, may decide
+(`participants::may_decide`); the decision is checked against the request
+(`ar_agents::decision`: its kind, an answer per question, labels among its options) and refused
+once nothing waits on that request. Deciding doesn't make the decider a participant; the
+operator answering in the worker's thread does, as any answer of theirs.
+
 ## App MCP tools and IPC
 
 The runner registers the `agent-hub` MCP server in each supported session. The agent
@@ -228,6 +250,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `thread_list`, `thread_read` | List the other threads the caller may reach (its project's; a bot's, those of its projects) with their state, task and participants, and read a thread's last messages. |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
+| `thread_answer`, `thread_permit`, `thread_plan` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each), allow or deny a tool (with a reason it gets as a message), approve its plan or have it keep planning (with a note). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
 | `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the

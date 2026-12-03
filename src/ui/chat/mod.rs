@@ -649,7 +649,10 @@ impl Render for ChatView {
                     match transcript.items.get(index).cloned() {
                         Some(item) => render_item(&item, index, &cwd, cx, &view),
                         None if view.read(cx).runner.read(cx).is_interrupted() => render_carry_on(&view, cx),
-                        None => render_activity(transcript.activity(), cx),
+                        None => {
+                            let bot = view.read(cx).runner.read(cx).waiting_on_bot();
+                            render_activity(transcript.activity(), bot, cx)
+                        }
                     }
                 })
                 // Items keep the space after them themselves, so a folded one takes none.

@@ -38,6 +38,9 @@ impl WorkspaceView {
                 Ok(self.thread_messages(&target, last, cx))
             }
             Call::Send { thread, message, reply } => self.send_to_thread(caller, &thread, &message, reply, cx),
+            Call::Decide { thread, request, decision, note } => {
+                self.decide_request(caller, &thread, &request, &decision, note.as_deref(), cx)
+            }
             Call::Watch { thread, events, stop } => {
                 let target = self.reachable_thread(caller, &thread)?;
                 if stop {
@@ -81,7 +84,7 @@ impl WorkspaceView {
     }
 
     /// Thread `id`, if the agent of `caller` may reach it.
-    fn reachable_thread(&self, caller: &ThreadRef, id: &str) -> Result<ThreadRef, String> {
+    pub(super) fn reachable_thread(&self, caller: &ThreadRef, id: &str) -> Result<ThreadRef, String> {
         if id == caller.id {
             return Err("That's this conversation; give another thread's id".into());
         }
@@ -248,14 +251,27 @@ impl WorkspaceView {
         self.tell_watchers(thread, event, said.as_deref(), cx);
     }
 
-    /// Tells the threads watching `thread` it asks the user something.
-    pub(crate) fn thread_asking(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
-        self.tell_watchers(thread, WatchEvent::Question, None, cx);
+    /// Tells the threads watching `thread` it asks something, but for
+    /// `asked`, the bot's thread it asked, which knows.
+    pub(crate) fn thread_asking(&mut self, thread: &ThreadRef, asked: Option<&str>, cx: &mut Context<Self>) {
+        self.tell_watchers_but(thread, WatchEvent::Question, None, asked, cx);
     }
 
     fn tell_watchers(&mut self, thread: &ThreadRef, event: WatchEvent, said: Option<&str>, cx: &mut Context<Self>) {
+        self.tell_watchers_but(thread, event, said, None, cx);
+    }
+
+    fn tell_watchers_but(
+        &mut self,
+        thread: &ThreadRef,
+        event: WatchEvent,
+        said: Option<&str>,
+        except: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let watches = self.links.all();
-        let (fire, mut ended) = links::fired(&watches, &thread.id, event);
+        let (mut fire, mut ended) = links::fired(&watches, &thread.id, event);
+        fire.retain(|watch| Some(watch.watcher.id.as_str()) != except);
         if fire.is_empty() && ended.is_empty() {
             return;
         }
@@ -282,7 +298,7 @@ impl WorkspaceView {
     }
 
     /// How a thread is named to another: its id and title.
-    fn thread_name(&self, thread: &ThreadRef) -> String {
+    pub(super) fn thread_name(&self, thread: &ThreadRef) -> String {
         match self.workspace.thread(&thread.project, &thread.id) {
             Some(meta) if !meta.title.trim().is_empty() => format!("thread {} ({})", thread.id, meta.title.trim()),
             _ => format!("thread {}", thread.id),

@@ -5,6 +5,11 @@
 //! started the task: the bot that moved it into development, else the
 //! operator. The operator joins any thread they write in or answer. Threads
 //! kept from before participants get them by the same rules ([`migrate`]).
+//!
+//! What a thread's agent asks (questions, a plan, a tool to run) goes to its
+//! participants: the operator if they're one, else its bot ([`asked_of`]).
+//! Who may decide it from another thread: that bot, or the agent that
+//! started the thread's task ([`may_decide`]).
 
 use ar_data::{Actor as DataActor, Error, Hub};
 use ar_store::bots::Bot;
@@ -13,6 +18,7 @@ use ar_store::threads::{Participant, Participants};
 
 use crate::history::{Change, Entry};
 use crate::model::{Actor, Status, ThreadRef};
+use crate::permissions::Role;
 use crate::tasks::Tasks;
 
 /// Who started the work `actor` moved into development: the bot, if it was
@@ -27,11 +33,49 @@ pub fn starter(actor: &Actor) -> Participant {
 /// Who started a task, from its history: whoever last moved it into
 /// development; the operator when nobody did.
 pub fn started_by(history: &[Entry]) -> Participant {
+    mover(history).map_or(Participant::Operator, starter)
+}
+
+/// Who last moved a task into development, from its history, if anyone did.
+pub fn mover(history: &[Entry]) -> Option<&Actor> {
     history
         .iter()
         .rev()
         .find(|entry| matches!(entry.change, Change::Status { to: Status::InDevelopment, .. }))
-        .map_or(Participant::Operator, |entry| starter(&entry.actor))
+        .map(|entry| &entry.actor)
+}
+
+/// Whom a thread's agent asks what it needs decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskedOf {
+    /// Its bot, by id: a thread working for a bot, without the operator.
+    Bot(String),
+    /// The operator: they're a participant, or no bot can take it.
+    Operator,
+}
+
+/// Whom a thread with `participants` asks: the operator when they're one;
+/// else its bot, if that bot can take it now (`can_take`: it's there and
+/// its agent is available); else, falling back, the operator.
+pub fn asked_of(participants: &Participants, can_take: impl Fn(&str) -> bool) -> AskedOf {
+    if participants.has_operator() {
+        return AskedOf::Operator;
+    }
+    match participants.bot() {
+        Some(bot) if can_take(bot) => AskedOf::Bot(bot.to_owned()),
+        _ => AskedOf::Operator,
+    }
+}
+
+/// Whether `role` may decide, from its own thread, what a thread with
+/// `participants` asks: its bot may, and so may the agent that started its
+/// task (`history`, the task's history, if it works on one).
+pub fn may_decide(role: &Role, participants: &Participants, history: &[Entry]) -> bool {
+    match role {
+        Role::Bot { id, .. } => participants.iter().any(|who| *who == Participant::Bot(id.clone())),
+        Role::Agent { thread } => matches!(mover(history), Some(Actor::Agent { thread: by }) if by == thread),
+        Role::Operator | Role::App => false,
+    }
 }
 
 /// The participants of `thread`, kept from before participants were: the
@@ -145,6 +189,40 @@ mod tests {
         assert_eq!(started_by(&[]), Participant::Operator);
         let agent = Actor::Agent { thread: thread("x") };
         assert_eq!((starter(&agent), starter(&Actor::App)), (Participant::Operator, Participant::Operator));
+    }
+
+    #[test]
+    fn a_bots_worker_asks_its_bot_unless_the_operator_is_in_it_or_the_bot_cant_take_it() {
+        let mut worker = Participants::started_by(Participant::Bot("hubie".into()));
+        assert_eq!(asked_of(&worker, |_| true), AskedOf::Bot("hubie".into()));
+        // The bot is gone, or its agent isn't available: the operator, after all.
+        assert_eq!(asked_of(&worker, |_| false), AskedOf::Operator);
+        assert_eq!(asked_of(&Participants::default(), |_| true), AskedOf::Operator);
+        assert_eq!(asked_of(&Participants::started_by(Participant::Operator), |_| true), AskedOf::Operator);
+        // Once the operator steps in, the thread asks them.
+        worker.join(Participant::Operator);
+        assert_eq!(asked_of(&worker, |_| true), AskedOf::Operator);
+    }
+
+    #[test]
+    fn only_its_bot_or_the_agent_that_started_it_decides_for_a_thread() {
+        let hub = Hub::in_memory().unwrap();
+        let hubie = Role::Bot { id: "hubie".into(), projects: vec![project()] };
+        let other = Role::Bot { id: "other".into(), projects: vec![project()] };
+        let for_hubie = Participants::started_by(Participant::Bot("hubie".into()));
+        let history = task_in(&hub, &hubie, "Bot's", "worker");
+        assert!(may_decide(&hubie, &for_hubie, &history));
+        assert!(!may_decide(&other, &for_hubie, &history));
+        assert!(!may_decide(&Role::Operator, &for_hubie, &history));
+
+        // An agent that started a task orchestrates its thread; another agent doesn't.
+        let lead = Role::Agent { thread: thread("lead") };
+        let history = task_in(&hub, &lead, "Agent's", "helper");
+        let for_operator = Participants::started_by(Participant::Operator);
+        assert!(may_decide(&lead, &for_operator, &history));
+        assert!(!may_decide(&Role::Agent { thread: thread("stranger") }, &for_operator, &history));
+        assert!(!may_decide(&hubie, &for_operator, &history));
+        assert!(!may_decide(&lead, &for_operator, &[]));
     }
 
     #[test]
