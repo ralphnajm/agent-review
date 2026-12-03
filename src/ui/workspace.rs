@@ -193,6 +193,8 @@ pub struct WorkspaceView {
     pub(super) bot_store: BotStore,
     /// Every bot, by name.
     pub(super) bots: Vec<Bot>,
+    /// Task notices collected for each bot before delivery to its home thread.
+    pub(super) bot_notices: HashMap<String, Vec<String>>,
     /// The deleted bots in the trash, for the threads they started.
     pub(super) deleted_bots: Vec<Bot>,
     /// The Bots side's main area, which takes Delete for the bot it shows.
@@ -318,6 +320,7 @@ impl WorkspaceView {
             board: Board::default(),
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
             bots: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()).list(),
+            bot_notices: HashMap::new(),
             deleted_bots: Vec::new(),
             bot_focus: cx.focus_handle(),
             open_bot_id: None,
