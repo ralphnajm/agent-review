@@ -576,15 +576,7 @@ impl WorkspaceView {
             .tint(theme.primary)
             .into_any_element()
         } else {
-            let (glyph, color, label) = match state {
-                ThreadState::Interrupted => (IconName::CircleAlert, theme.warning, "Interrupted"),
-                ThreadState::Failed => (IconName::CircleX, theme.danger, "Failed"),
-                ThreadState::Paused => (IconName::CirclePause, theme.warning, "Paused: usage limit"),
-                ThreadState::NeedsReview => (IconName::Eye, theme.warning, "Needs review"),
-                ThreadState::Done => (IconName::CircleCheck, theme.success, "Done"),
-                ThreadState::Idle => (IconName::Circle, theme.muted_foreground, "Idle"),
-                ThreadState::Running => unreachable!(),
-            };
+            let (glyph, color, label) = state_mark(state, cx);
             div()
                 .id("thread-state")
                 .flex_none()
@@ -670,6 +662,21 @@ impl WorkspaceView {
                 menu
             })
             .into_any_element()
+    }
+}
+
+/// How a thread shows where it stands: an icon, its color and the word for
+/// it. A running one shows an orb in the icon's place where there's room.
+pub(super) fn state_mark(state: ThreadState, cx: &App) -> (IconName, gpui::Hsla, &'static str) {
+    let theme = cx.theme();
+    match state {
+        ThreadState::Running => (IconName::CircleDot, theme.primary, "Working"),
+        ThreadState::Interrupted => (IconName::CircleAlert, theme.warning, "Interrupted"),
+        ThreadState::Failed => (IconName::CircleX, theme.danger, "Failed"),
+        ThreadState::Paused => (IconName::CirclePause, theme.warning, "Paused: usage limit"),
+        ThreadState::NeedsReview => (IconName::Eye, theme.warning, "Needs review"),
+        ThreadState::Done => (IconName::CircleCheck, theme.success, "Done"),
+        ThreadState::Idle => (IconName::Circle, theme.muted_foreground, "Idle"),
     }
 }
 

@@ -386,13 +386,17 @@ impl ChatView {
                     ),
             );
 
+        // A bot's tasks running, floating over the conversation's end.
+        let running = if answering { None } else { self.render_running_tasks(cx) };
         v_flex()
+            .relative()
             .w_full()
             .max_w(px(COLUMN))
             .mx_auto()
             .px_4()
             .pb_3()
             .gap_1p5()
+            .children(running.map(|pill| div().absolute().bottom_full().left_4().pb_2().child(pill)))
             .children(self.render_readiness(cx))
             .children(self.render_plan(cx))
             .children(self.render_paused(cx))
@@ -455,6 +459,13 @@ impl ChatView {
 }
 
 impl ChatView {
+    /// In a bot's own thread, the pill of the tasks it has running, while it has any.
+    fn render_running_tasks(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let bot = self.thread(cx).bot.as_ref()?.id.clone();
+        let workspace = self.workspace.as_ref()?.upgrade()?;
+        workspace.update(cx, |workspace, cx| workspace.render_running_tasks(&bot, cx))
+    }
+
     pub(super) fn attach_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
         for path in paths {
             if self.attachments.iter().any(|pending| pending.attachment == Attachment::Path(path.clone())) {
