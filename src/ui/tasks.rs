@@ -5,6 +5,7 @@
 //! workspace's thread runners.
 
 use std::path::Path;
+use std::time::Duration;
 
 use gpui::{Context, Entity};
 
@@ -43,7 +44,7 @@ impl WorkspaceView {
 
     /// What follows a change to the tasks made here: the views, automations, and the threads.
     pub(crate) fn applied_task(&mut self, applied: &Applied, cx: &mut Context<Self>) {
-        let effects = sync::effects(self.tasks.tasks(), applied);
+        let effects = sync::effects(self.tasks.tasks(), applied, |thread| self.task_thread_bot(thread, cx));
         self.automation_events_from(applied, cx);
         self.tasks_followed(cx);
         self.run_effects(effects, cx);
@@ -73,11 +74,12 @@ impl WorkspaceView {
 
     /// Moves the task of `thread` as `event` says.
     pub(crate) fn follow_thread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
-        let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event);
+        let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, self.task_thread_bot(thread, cx));
         for op in sync::on_thread(self.tasks.tasks(), thread, event) {
             match self.tasks.apply(&Role::App, op) {
                 Ok(applied) => {
-                    effects.extend(sync::effects(self.tasks.tasks(), &applied));
+                    effects
+                        .extend(sync::effects(self.tasks.tasks(), &applied, |thread| self.task_thread_bot(thread, cx)));
                     self.automation_events_from(&applied, cx);
                 }
                 Err(err) => tracing::warn!("Couldn't follow thread {} in its task: {err}", thread.id),
@@ -90,6 +92,15 @@ impl WorkspaceView {
         self.tasks_changed(cx);
         self.run_effects(effects, cx);
         cx.notify();
+    }
+
+    fn task_thread_bot<'a>(&'a self, thread: &ThreadRef, cx: &'a gpui::App) -> Option<&'a str> {
+        let participants = if let Some(runner) = self.runners.get(&thread.id) {
+            runner.read(cx).participants()
+        } else {
+            &self.workspace.thread(&thread.project, &thread.id)?.participants
+        };
+        participants.bot()
     }
 
     fn run_effects(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
@@ -116,7 +127,7 @@ impl WorkspaceView {
                 Effect::Deliver { thread, text } | Effect::Notify { to: Actor::Agent { thread }, text } => {
                     self.deliver(&thread, text, cx);
                 }
-                // Bots come later; until then what they'd hear is logged.
+                Effect::Notify { to: Actor::Bot { id }, text } => self.queue_bot_notice(&id, text, cx),
                 Effect::Notify { to, text } => tracing::info!("For {to:?}: {text}"),
                 Effect::Stalled { thread, to, text } => self.tell_stalled(&thread, &to, text, cx),
                 // The move into development was checked: its agent starts on it.
@@ -133,11 +144,37 @@ impl WorkspaceView {
     /// task: a bot in its own thread, the operator as a notification.
     fn tell_stalled(&mut self, thread: &ThreadRef, to: &Actor, text: String, cx: &mut Context<Self>) {
         let Actor::Bot { id } = to else { return self.notify_stalled(thread, cx) };
-        if let Some(bot) = self.bots.iter().find(|bot| bot.id == *id).cloned() {
+        self.queue_bot_notice(id, text, cx);
+    }
+
+    /// The first notice opens a two-second window for this bot. Send what
+    /// accumulated in that window together, even if more notices keep coming.
+    fn queue_bot_notice(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
+        if !self.bots.iter().any(|bot| bot.id == id) {
+            tracing::info!("For the missing bot {id}: {text}");
+            return;
+        }
+        let notices = self.bot_notices.entry(id.to_owned()).or_default();
+        let first = notices.is_empty();
+        notices.push(text);
+        if first {
+            let id = id.to_owned();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let _ = this.update(cx, |this, cx| this.deliver_bot_notices(&id, cx));
+            })
+            .detach();
+        }
+    }
+
+    fn deliver_bot_notices(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(notices) = self.bot_notices.remove(id) else { return };
+        let text = notices.join("\n\n");
+        if let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() {
             let runner = self.bot_runner(&bot, cx);
             runner.update(cx, |runner, cx| runner.deliver(text, Origin::Task, cx));
         } else {
-            tracing::info!("For the deleted bot {id}: {text}");
+            tracing::info!("For the missing bot {id}: {text}");
         }
     }
 

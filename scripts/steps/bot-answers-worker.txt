@@ -45,6 +45,9 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (S
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Pick a colour' => [{"bot":"watcher"}]
 # Answered once: again is refused.
 sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task t1: Pick a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 2>&1 | grep -q "doesn't wait any more"
+# Wait for the worker's stop notice before bringing the bot another question.
+item The agent on t1 (Pick a colour) stopped without completing it
+entity thread "title=hello watcher" state=idle
 # A question the bot can't decide: it asks the user in its own thread, which notifies.
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Escalate a colour\", \"purpose\": \"Ask a question.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
@@ -54,10 +57,7 @@ wait 800
 click 140 135
 wait 800
 shot escalated
-# t1's agent ended its turn without completing t1: its bot heard, once.
-item The agent on t1 (Pick a colour) stopped without completing it
 # The user answers the bot; the bot passes it on.
-wait 1500                     # the bot takes in the messages waiting for it
 click 558 625
 click 518 661
 wait 800
@@ -73,8 +73,8 @@ wait 500
 click 185 213
 wait 800
 shot override
-click 507 354
-click 518 390
+click 507 406
+click 518 442
 wait 800
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t3: Another colour' => [{"bot":"watcher"},"operator"]
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t3: Another colour') AND body LIKE '%"asking":%' => 0

@@ -1,0 +1,37 @@
+# A worker completes a task and the notice wakes its idle bot. Done and blocked
+# notices arriving together share one app message. A failure is also delivered.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+wait 800
+click 140 135
+wait 800
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Review the index\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task t1: Review the index" state=running
+sh python3 scripts/mcp-call.py "Task t1: Review the index" task_complete '{"outcome": "Added the index"}'
+entity task "title=Review the index" status=in_review
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') = 't1 (Review the index) is in review: Added the index' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') = 'OK: t1 (Review the index) is in review: Added the index' => 1
+shot worker-completed
+# Each task is both made and started by Watcher, so the creator and participant
+# must result in only one notice. Finish one task and block the other in a burst.
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Finish the schema\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\", \"review\": \"none\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
+entity thread "title=Task t2: Finish the schema" state=running
+entity thread "title=Task t3: Check access" state=running
+sh python3 scripts/mcp-call.py "Task t2: Finish the schema" task_complete '{"outcome": "Added the schema"}' && python3 scripts/mcp-call.py "Task t3: Check access" task_update '{"status": "blocked", "comment": "Needs access"}'
+entity task "title=Finish the schema" status=done
+entity task "title=Check access" status=blocked
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') = 't2 (Finish the schema) is done: Added the schema' || char(10,10) || 't3 (Check access) is blocked: Needs access' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') = 'OK: t2 (Finish the schema) is done: Added the schema t3 (Check access) is blocked: Needs access' => 1
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Read the config\", \"purpose\": \"Replay an error.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t4", "status": "in_development"}'
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 't4 (Read the config) failed:%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' => 3

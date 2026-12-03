@@ -74,7 +74,9 @@ fn deleted_tasks_leave_queries_keep_their_links_and_can_be_restored() {
     assert!(deletion.entries.iter().all(|(_, entry)| !matches!(entry.change, Change::Unlinked { .. })));
     assert_eq!(deletion.start, Vec::<TaskId>::new());
     assert!(
-        !crate::sync::effects(&tasks, &deletion).iter().any(|effect| matches!(effect, crate::sync::Effect::Start(_)))
+        !crate::sync::effects(&tasks, &deletion, |_| None)
+            .iter()
+            .any(|effect| matches!(effect, crate::sync::Effect::Start(_)))
     );
     // What waited for it no longer does, in its history; its status stays.
     assert_eq!(tasks.get(dependent).unwrap().blocked_by, Vec::<TaskId>::new());

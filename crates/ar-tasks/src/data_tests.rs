@@ -175,7 +175,7 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     let (applied, tasks) = action.take().unwrap();
     assert_eq!(tasks.get(review).unwrap().status, Status::Done);
     assert!(hub.read(reviews::drafts).unwrap().is_empty());
-    let delivered = sync::effects(&tasks, &applied).into_iter().any(|effect| {
+    let delivered = sync::effects(&tasks, &applied, |_| None).into_iter().any(|effect| {
         matches!(effect, Effect::Deliver { thread, text } if thread == asker && text == sync::answer_message(review, &answer))
     });
     assert!(delivered);
