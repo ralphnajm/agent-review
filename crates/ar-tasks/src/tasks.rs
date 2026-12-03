@@ -311,6 +311,11 @@ impl Tasks {
         self.all().find(|task| task.is_open() && task.threads.executing.as_ref() == Some(thread))
     }
 
+    /// Threads that execute tasks, including completed tasks and tasks in the trash.
+    pub fn executing_threads(&self) -> impl Iterator<Item = &ThreadRef> {
+        self.records().filter_map(|task| task.threads.executing.as_ref())
+    }
+
     /// The review that follows up on review `id`, if one does.
     pub fn follow_up_of(&self, id: TaskId) -> Option<&Task> {
         self.get(id)?;

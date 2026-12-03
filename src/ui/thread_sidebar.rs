@@ -2,6 +2,7 @@
 
 use std::{
     cmp::Reverse,
+    collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -27,8 +28,28 @@ use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::worktree::Removal;
-use ar_store::threads::{ThreadMeta, ThreadState, relative_time};
+use ar_store::threads::{Participant, Participants, ThreadMeta, ThreadState, relative_time};
 use ar_store::ui_state::SidebarGroup;
+use ar_tasks::Tasks;
+
+/// Which threads the Threads list and its rail badge show: chats the
+/// operator started, not the threads tasks run in (done or trashed ones too)
+/// nor bots' homes. Holds the threads left out; thread IDs are unique across
+/// projects.
+pub(super) struct UserChats<'a>(HashSet<&'a str>);
+
+impl<'a> UserChats<'a> {
+    fn new(tasks: &'a Tasks, bot_homes: impl Iterator<Item = &'a str>) -> Self {
+        Self(bot_homes.chain(tasks.executing_threads().map(|thread| thread.id.as_str())).collect())
+    }
+
+    /// Whether thread `id` is one. A thread without participants yet (kept
+    /// from before them and not migrated) counts as the operator's, as it
+    /// does for whom its agent asks.
+    pub(super) fn contains(&self, id: &str, participants: &Participants) -> bool {
+        !matches!(participants.starter(), Some(Participant::Bot(_))) && !self.0.contains(id)
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct Checkout {
@@ -134,15 +155,22 @@ impl Checkout {
 }
 
 impl WorkspaceView {
+    pub(super) fn user_chats(&self) -> UserChats<'_> {
+        let homes = self.bots.iter().chain(&self.deleted_bots).map(|bot| bot.thread.as_str());
+        UserChats::new(self.tasks.tasks(), homes)
+    }
+
     pub(super) fn thread_state(&self, thread: &ThreadMeta, cx: &App) -> ThreadState {
         self.runners.get(&thread.id).map_or(thread.state, |runner| runner.read(cx).state())
     }
 
     pub(super) fn project_thread_order(&self, project: &Path, cx: &App) -> Vec<String> {
+        let user_chats = self.user_chats();
         let (mut done, active): (Vec<_>, Vec<_>) = self
             .workspace
             .threads(project)
             .iter()
+            .filter(|thread| user_chats.contains(&thread.id, &thread.participants))
             .partition(|thread| self.thread_state(thread, cx) == ThreadState::Done);
         let active = active.into_iter().map(|thread| (self.thread_checkout(project, thread, cx), thread)).collect();
         let mut order: Vec<_> = group_checkouts(active)
@@ -193,12 +221,16 @@ impl WorkspaceView {
     /// The project tree and a single archive, ordered by when the threads finished.
     pub(super) fn render_projects(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.sidebar_query();
+        let user_chats = self.user_chats();
         let mut rows = Vec::new();
         let mut archived = Vec::new();
         for project in self.workspace.projects() {
             let name = path_name(project);
             let mut active = Vec::new();
             for (index, thread) in self.workspace.threads(project).iter().enumerate() {
+                if query.is_empty() && !user_chats.contains(&thread.id, &thread.participants) {
+                    continue;
+                }
                 let checkout = self.thread_checkout(project, thread, cx);
                 if !query.is_empty() && !Self::thread_matches(&name, thread, &checkout, &query) {
                     continue;
@@ -638,5 +670,43 @@ impl WorkspaceView {
                 menu
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ar_tasks::{NewTask, Op, Role, ThreadRef};
+
+    use super::*;
+
+    #[test]
+    fn only_operator_started_chats_belong_in_threads() {
+        let project = PathBuf::from("/work/demo");
+        let mut tasks = Tasks::default();
+        let task = tasks
+            .apply(&Role::Operator, Op::Create(NewTask { title: "Work".into(), ..NewTask::default() }), 1)
+            .unwrap()
+            .created
+            .unwrap();
+        for (id, executing) in [("context", false), ("worker", true)] {
+            let thread = ThreadRef { project: project.clone(), id: id.into() };
+            tasks.apply(&Role::App, Op::Attach { id: task, thread, executing }, 2).unwrap();
+        }
+
+        let chats = UserChats::new(&tasks, ["bot-home"].into_iter());
+        let operator = Participants::started_by(Participant::Operator);
+        let mut bot = Participants::started_by(Participant::Bot("watcher".into()));
+        bot.join(Participant::Operator);
+        assert!(chats.contains("chat", &operator));
+        assert!(chats.contains("context", &operator));
+        assert!(!chats.contains("worker", &operator));
+        assert!(!chats.contains("bot-started", &bot));
+        assert!(!chats.contains("bot-home", &operator));
+        assert!(chats.contains("unmigrated", &Participants::default()));
+
+        tasks.apply(&Role::Operator, Op::Delete { id: task, with_subtasks: false }, 3).unwrap();
+        let chats = UserChats::new(&tasks, std::iter::empty());
+        assert!(!chats.contains("worker", &operator));
+        assert!(chats.contains("context", &operator));
     }
 }

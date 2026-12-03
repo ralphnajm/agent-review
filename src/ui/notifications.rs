@@ -69,12 +69,21 @@ fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
 
 impl WorkspaceView {
     pub(super) fn unread_project_count(&self) -> usize {
+        let user_chats = self.user_chats();
         super::places::store().read(|state| {
             self.workspace
                 .projects()
                 .iter()
-                .filter_map(|project| state.unread_threads.get(project))
-                .map(BTreeSet::len)
+                .filter_map(|project| state.unread_threads.get(project).map(|ids| (project, ids)))
+                .map(|(project, ids)| {
+                    self.workspace
+                        .threads(project)
+                        .iter()
+                        .filter(|thread| {
+                            ids.contains(&thread.id) && user_chats.contains(&thread.id, &thread.participants)
+                        })
+                        .count()
+                })
                 .sum()
         })
     }

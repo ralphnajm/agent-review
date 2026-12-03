@@ -573,11 +573,12 @@ impl WorkspaceView {
         }
         if self.open.get(project).map(String::as_str) == Some(id) {
             self.open.remove(project);
+            let user_chats = self.user_chats();
             let next = self
                 .workspace
                 .threads(project)
                 .iter()
-                .find(|t| t.state != ThreadState::Done && t.id != id)
+                .find(|t| t.state != ThreadState::Done && t.id != id && user_chats.contains(&t.id, &t.participants))
                 .map(|t| t.id.clone());
             match next {
                 Some(next) => self.open_thread(project, &next, window, cx),
