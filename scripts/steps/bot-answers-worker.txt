@@ -73,8 +73,8 @@ wait 500
 click 185 213
 wait 800
 shot override
-click 507 354
-click 518 390
+click 507 406                 # Red
+click 518 442                 # Answer
 wait 800
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t3: Another colour' => [{"bot":"watcher"},"operator"]
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t3: Another colour') AND body LIKE '%"asking":%' => 0
