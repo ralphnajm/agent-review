@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 const COLUMNS: [Status; 7] = [
     Status::Backlog,
     Status::ToDo,
-    Status::InProgress,
+    Status::InDevelopment,
     Status::InReview,
     Status::Blocked,
     Status::Done,
@@ -172,7 +172,7 @@ pub fn status_icon(status: Status, cx: &App) -> (IconName, gpui::Hsla) {
     match status {
         Status::Backlog => (IconName::CircleDashed, theme.muted_foreground),
         Status::ToDo => (IconName::Circle, theme.muted_foreground),
-        Status::InProgress => (IconName::CircleDot, theme.primary),
+        Status::InDevelopment => (IconName::CircleDot, theme.primary),
         Status::InReview => (IconName::Eye, theme.warning),
         Status::Blocked => (IconName::OctagonPause, theme.danger),
         Status::Done => (IconName::CircleCheck, theme.success),
@@ -518,9 +518,9 @@ impl WorkspaceView {
         let codex = Assignee::Agent { kind: ar_agents::AgentKind::Codex, model: None, effort: None };
         let bot = Assignee::Bot { id: "nightly".into() };
         let fixtures = [
-            ("Write the export guide", Assignee::Operator, Priority::High, Status::InProgress),
+            ("Write the export guide", Assignee::Operator, Priority::High, Status::InDevelopment),
             ("Review the sync rewrite", Assignee::Operator, Priority::Urgent, Status::ToDo),
-            ("Fix the flaky watcher test", claude.clone(), Priority::Urgent, Status::InProgress),
+            ("Fix the flaky watcher test", claude.clone(), Priority::Urgent, Status::InDevelopment),
             ("Port the theme loader", claude, Priority::Normal, Status::InReview),
             ("Speed up the diff view", codex, Priority::High, Status::ToDo),
             ("Nightly dependency report", bot.clone(), Priority::Low, Status::Done),
@@ -561,7 +561,7 @@ impl WorkspaceView {
             if !pinned {
                 quick::pin(&mut self.board.quick, &default_quick_filters(), "Urgent".into(), urgent);
             }
-            quick::edit(&mut self.board.quick, &default_quick_filters(), &QuickEdit::Apply("in_progress".into()));
+            quick::edit(&mut self.board.quick, &default_quick_filters(), &QuickEdit::Apply("in_development".into()));
             return;
         }
         let Some(menu) = self.board.filter_menu.clone() else { return };
@@ -1041,7 +1041,7 @@ impl WorkspaceView {
         let column_shown = |status: Status| match status {
             Status::Backlog => shown.backlog,
             Status::ToDo => shown.to_do,
-            Status::InProgress => shown.in_progress,
+            Status::InDevelopment => shown.in_progress,
             Status::InReview => shown.in_review,
             Status::Blocked => shown.blocked,
             Status::Done => shown.done,

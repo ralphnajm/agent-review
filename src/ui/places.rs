@@ -170,6 +170,7 @@ fn apply_board(board: &mut Board, state: &UiState) {
     board.scope = if state.board.deleted { Scope::Deleted } else { Scope::Tasks };
     board.filters = state.filters.get(TASKS_BOARD).cloned().unwrap_or_default();
     board.quick = state.quick_filters.get(TASKS).cloned().unwrap_or_default();
+    crate::ui::task_filters::renamed_in_progress(&mut board.quick, &mut board.filters);
 }
 
 #[cfg(test)]

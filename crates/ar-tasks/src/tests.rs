@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use ar_agents::AgentKind;
 
-use crate::history::{Cause, Change};
+use crate::history::Change;
 use crate::model::{
     Actor, Assignee, Review, ReviewAnswer, ReviewRequest, Status, TaskId, TaskKind, ThreadRef, Verdict,
 };
@@ -50,8 +50,7 @@ fn deleted_tasks_leave_queries_keep_their_links_and_can_be_restored() {
     let role = Role::Operator;
     let id = create(&mut tasks, &role, NewTask { assignee: Assignee::Operator, ..new("Running") });
     let child = create(&mut tasks, &role, NewTask { parent: Some(id), ..new("Follow-up") });
-    let dependent =
-        create(&mut tasks, &role, NewTask { blocked_by: vec![id], start_when_unblocked: true, ..new("Next") });
+    let dependent = create(&mut tasks, &role, NewTask { blocked_by: vec![id], ..new("Next") });
     let running = thread("running");
     let attached = thread("context");
     tasks.apply(&role, Op::Start { id, thread: running.clone() }, 101).unwrap();
@@ -73,25 +72,21 @@ fn deleted_tasks_leave_queries_keep_their_links_and_can_be_restored() {
     // The links stay on the hidden task, and nothing starts by itself.
     assert_eq!(tasks.get_including_deleted(id).unwrap().threads, threads);
     assert!(deletion.entries.iter().all(|(_, entry)| !matches!(entry.change, Change::Unlinked { .. })));
-    assert_eq!(deletion.ready, Vec::<TaskId>::new());
+    assert_eq!(deletion.start, Vec::<TaskId>::new());
     assert!(
         !crate::sync::effects(&tasks, &deletion).iter().any(|effect| matches!(effect, crate::sync::Effect::Start(_)))
     );
-    // The operator's delete frees what waited for it, in its history.
+    // What waited for it no longer does, in its history; its status stays.
     assert_eq!(tasks.get(dependent).unwrap().blocked_by, Vec::<TaskId>::new());
     assert_eq!(status(&tasks, dependent), Status::ToDo);
     let freed: Vec<_> =
         deletion.entries.iter().filter(|(task, _)| *task == dependent).map(|(_, entry)| &entry.change).collect();
-    assert!(matches!(freed[0], Change::Set { field: crate::history::Field::BlockedBy, .. }));
-    assert_eq!(
-        freed[1],
-        &Change::Status { from: Status::Blocked, to: Status::ToDo, cause: Some(Cause::Unblocked { by: id }) }
-    );
+    assert!(matches!(freed[..], [Change::Set { field: crate::history::Field::BlockedBy, .. }]));
 
     let restoration = tasks.apply(&role, Op::Restore { id, with_subtasks: false }, 201).unwrap();
     let restored = tasks.get(id).unwrap();
     assert_eq!(restored.title, "Running");
-    assert_eq!(restored.status, Status::InProgress);
+    assert_eq!(restored.status, Status::InDevelopment);
     assert_eq!(restored.threads, threads);
     assert_eq!(tasks.executed_by(&running).map(|task| task.id), Some(id));
     assert_eq!(tasks.attached_to(&attached).map(|task| task.id).collect::<Vec<_>>(), [id]);
@@ -166,9 +161,10 @@ fn deleting_one_blocker_keeps_other_dependencies_and_manual_reasons() {
     tasks.apply(&role, Op::Delete { id: gone, with_subtasks: false }, 201).unwrap();
 
     assert_eq!(tasks.open_blockers(waits_for_both), [other]);
-    assert_eq!(status(&tasks, waits_for_both), Status::Blocked);
+    assert_eq!(status(&tasks, waits_for_both), Status::ToDo);
     set(&mut tasks, &role, other, Status::Done).unwrap();
     assert_eq!(status(&tasks, waits_for_both), Status::ToDo);
+    assert_eq!(tasks.open_blockers(waits_for_both), Vec::<TaskId>::new());
     assert_eq!(status(&tasks, manual), Status::Blocked);
     assert_eq!(tasks.get(manual).unwrap().blocked_reason.as_deref(), Some("Budget approval"));
 }
@@ -209,13 +205,10 @@ fn agents_and_bots_cannot_delete_what_others_tasks_depend_on() {
     let operator = Role::Operator;
     let agent = Role::Agent { thread: thread("worker") };
     for role in [&agent, &bot()] {
-        // A blocker someone else's task (one that would start by itself) waits for.
+        // A blocker someone else's task waits for.
         let blocker = create(&mut tasks, role, new("My blocker"));
-        let dependent = create(
-            &mut tasks,
-            &operator,
-            NewTask { blocked_by: vec![blocker], start_when_unblocked: true, ..new("Operator's next step") },
-        );
+        let dependent =
+            create(&mut tasks, &operator, NewTask { blocked_by: vec![blocker], ..new("Operator's next step") });
         // A parent with someone else's subtask.
         let parent = create(&mut tasks, role, new("My parent"));
         let foreign_child =
@@ -239,34 +232,33 @@ fn agents_and_bots_cannot_delete_what_others_tasks_depend_on() {
             assert!(why.contains(&named.to_string()), "{why}");
         }
         assert_eq!(tasks, before);
-        assert_eq!(status(&tasks, dependent), Status::Blocked);
+        assert_eq!(tasks.open_blockers(dependent), [blocker]);
 
         // Its own dependents don't stop it, and lose their blocker.
         let own_dependent = create(&mut tasks, role, NewTask { blocked_by: vec![root], ..new("Mine, waiting") });
         set(&mut tasks, &operator, waits_on_child, Status::Cancelled).unwrap();
         tasks.apply(&operator, Op::Delete { id: waits_on_child, with_subtasks: false }, 102).unwrap();
         let applied = tasks.apply(role, Op::Delete { id: root, with_subtasks: true }, 103).unwrap();
-        assert_eq!(applied.ready, Vec::<TaskId>::new());
+        assert_eq!(applied.start, Vec::<TaskId>::new());
         assert_eq!(tasks.get(own_dependent).unwrap().blocked_by, Vec::<TaskId>::new());
-        assert_eq!(status(&tasks, own_dependent), Status::ToDo);
+        // Its status stays as it was made: to do, or the backlog for an agent with no task of its own.
+        let made = if matches!(role, Role::Agent { .. }) { Status::Backlog } else { Status::ToDo };
+        assert_eq!(status(&tasks, own_dependent), made);
     }
 }
 
 #[test]
-fn the_operator_deleting_a_blocker_unblocks_but_never_starts_dependents() {
+fn deleting_a_blocker_never_moves_or_starts_dependents() {
     let mut tasks = Tasks::default();
     let operator = Role::Operator;
     let bot = bot();
     let blocker = create(&mut tasks, &bot, new("Blocker"));
-    let dependent = create(
-        &mut tasks,
-        &bot,
-        NewTask { blocked_by: vec![blocker], start_when_unblocked: true, assignee: agent(), ..new("Pipeline step") },
-    );
+    let dependent =
+        create(&mut tasks, &bot, NewTask { blocked_by: vec![blocker], assignee: agent(), ..new("Pipeline step") });
     let applied = tasks.apply(&operator, Op::Delete { id: blocker, with_subtasks: false }, 101).unwrap();
-    assert_eq!(applied.ready, Vec::<TaskId>::new());
+    assert_eq!(applied.start, Vec::<TaskId>::new());
     assert_eq!(status(&tasks, dependent), Status::ToDo);
-    assert!(tasks.get(dependent).unwrap().start_when_unblocked);
+    assert_eq!(tasks.get(dependent).unwrap().blocked_by, Vec::<TaskId>::new());
 }
 
 #[test]
@@ -289,39 +281,25 @@ fn new_tasks_are_numbered_and_reviewed_by_who_asked_for_them() {
 }
 
 #[test]
-fn blockers_block_and_their_completion_unblocks_and_starts_a_pipeline() {
+fn blockers_never_move_a_task() {
     let mut tasks = Tasks::default();
     let first = create(&mut tasks, &Role::Operator, new("Schema"));
-    let second = create(
-        &mut tasks,
-        &Role::Operator,
-        NewTask { blocked_by: vec![first], start_when_unblocked: true, ..new("Migration") },
-    );
-    assert_eq!(status(&tasks, second), Status::Blocked);
+    let second = create(&mut tasks, &Role::Operator, NewTask { blocked_by: vec![first], ..new("Migration") });
+    let third = create(&mut tasks, &Role::Operator, NewTask { blocked_by: vec![first], ..new("Cleanup") });
+    assert_eq!(status(&tasks, second), Status::ToDo);
     assert_eq!(tasks.open_blockers(second), [first]);
 
     let applied = tasks.apply(&Role::Operator, Op::Complete { id: first, outcome: "Added".into() }, 300).unwrap();
     assert_eq!(status(&tasks, first), Status::Done);
     assert_eq!(status(&tasks, second), Status::ToDo);
-    assert_eq!(applied.ready, [second]);
-    let unblocked = applied.entries.iter().find(|(id, _)| *id == second).unwrap();
-    assert_eq!(
-        unblocked.1.change,
-        Change::Status { from: Status::Blocked, to: Status::ToDo, cause: Some(Cause::Unblocked { by: first }) }
-    );
-}
-
-#[test]
-fn a_cancelled_blocker_leaves_the_task_blocked_with_a_reason() {
-    let mut tasks = Tasks::default();
-    let first = create(&mut tasks, &Role::Operator, new("A"));
-    let second = create(&mut tasks, &Role::Operator, NewTask { blocked_by: vec![first], ..new("B") });
-    set(&mut tasks, &Role::Operator, first, Status::Cancelled).unwrap();
-    assert_eq!(status(&tasks, second), Status::Blocked);
-    assert_eq!(tasks.get(second).unwrap().blocked_reason.as_deref(), Some("t1 was cancelled"));
-    // Moving it on clears the reason.
-    set(&mut tasks, &Role::Operator, second, Status::ToDo).unwrap();
-    assert_eq!(tasks.get(second).unwrap().blocked_reason, None);
+    assert_eq!(applied.start, Vec::<TaskId>::new());
+    assert_eq!(applied.changed(), [first]);
+    assert_eq!(tasks.open_blockers(second), Vec::<TaskId>::new());
+    // Nor does one cancelled.
+    let fourth = create(&mut tasks, &Role::Operator, new("D"));
+    tasks.apply(&Role::Operator, Op::Block { id: third, by: fourth }, 301).unwrap();
+    set(&mut tasks, &Role::Operator, fourth, Status::Cancelled).unwrap();
+    assert_eq!((status(&tasks, third), tasks.get(third).unwrap().blocked_reason.clone()), (Status::ToDo, None));
 }
 
 #[test]
@@ -334,11 +312,14 @@ fn blocking_by_hand_needs_a_reason_and_waiting_cycles_are_refused() {
     assert_eq!(tasks.get(a).unwrap().blocked_reason.as_deref(), Some("Needs an API key"));
 
     tasks.apply(&Role::Operator, Op::Block { id: b, by: a }, 1).unwrap();
-    assert_eq!(status(&tasks, b), Status::Blocked);
+    assert_eq!(status(&tasks, b), Status::ToDo);
     assert!(matches!(tasks.apply(&Role::Operator, Op::Block { id: a, by: b }, 1), Err(Refused::Invalid(_))));
     assert!(matches!(tasks.apply(&Role::Operator, Op::Block { id: a, by: a }, 1), Err(Refused::Invalid(_))));
+    // Blocked by hand while it waits, what it waits for is the reason.
+    set(&mut tasks, &Role::Operator, b, Status::Blocked).unwrap();
+    assert_eq!(tasks.get(b).unwrap().blocked_reason.as_deref(), Some("Waits for t1"));
     tasks.apply(&Role::Operator, Op::Unblock { id: b, by: a }, 1).unwrap();
-    assert_eq!(status(&tasks, b), Status::ToDo);
+    assert_eq!(status(&tasks, b), Status::Blocked);
 }
 
 #[test]
@@ -381,7 +362,7 @@ fn a_parent_worked_on_in_a_thread_doesnt_finish_by_itself() {
     tasks.apply(&Role::Operator, Op::Start { id: parent, thread: thread("a") }, 1).unwrap();
     let child = create(&mut tasks, &Role::Agent { thread: thread("a") }, new("Part"));
     tasks.apply(&Role::Operator, Op::Complete { id: child, outcome: String::new() }, 1).unwrap();
-    assert_eq!(status(&tasks, parent), Status::InProgress);
+    assert_eq!(status(&tasks, parent), Status::InDevelopment);
 }
 
 #[test]
@@ -391,7 +372,7 @@ fn starting_links_the_thread_and_one_thread_works_on_one_task() {
     let second = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("B") });
     let applied = tasks.apply(&Role::Operator, Op::Start { id: first, thread: thread("a") }, 1).unwrap();
     assert!(applied.entries.iter().any(|(_, e)| e.change == Change::Started { thread: thread("a") }));
-    assert_eq!(status(&tasks, first), Status::InProgress);
+    assert_eq!(status(&tasks, first), Status::InDevelopment);
     assert_eq!(tasks.executed_by(&thread("a")).unwrap().id, first);
     let busy = tasks.apply(&Role::Operator, Op::Start { id: second, thread: thread("a") }, 1);
     assert!(matches!(busy, Err(Refused::Invalid(_))));
@@ -406,14 +387,14 @@ fn starting_links_the_thread_and_one_thread_works_on_one_task() {
 }
 
 #[test]
-fn only_the_operator_starts_a_task_that_still_waits() {
+fn whoever_plans_the_work_starts_a_task_that_still_waits() {
     let mut tasks = Tasks::default();
     let first = create(&mut tasks, &bot(), new("A"));
     let second = create(&mut tasks, &bot(), NewTask { assignee: agent(), blocked_by: vec![first], ..new("B") });
-    let by_bot = tasks.apply(&bot(), Op::Start { id: second, thread: thread("a") }, 1);
-    assert!(matches!(by_bot, Err(Refused::Invalid(_))));
-    tasks.apply(&Role::Operator, Op::Start { id: second, thread: thread("a") }, 1).unwrap();
-    assert_eq!(status(&tasks, second), Status::InProgress);
+    let develop = Op::SetStatus { id: second, status: Status::InDevelopment, comment: None };
+    assert_eq!(tasks.apply(&bot(), develop, 1).unwrap().start, [second]);
+    tasks.apply(&bot(), Op::Start { id: second, thread: thread("a") }, 1).unwrap();
+    assert_eq!(status(&tasks, second), Status::InDevelopment);
 }
 
 #[test]
@@ -456,7 +437,7 @@ fn answering_a_review_of_finished_work_moves_the_work() {
         ReviewAnswer { verdict: Verdict::ChangesRequested, comment: Some("Test it".into()), line_comments: vec![] };
     tasks.apply(&Role::Operator, Op::Answer { id: review, answer: changes }, 3).unwrap();
     assert_eq!(status(&tasks, review), Status::Done);
-    assert_eq!(status(&tasks, work), Status::InProgress);
+    assert_eq!(status(&tasks, work), Status::InDevelopment);
 
     tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Tested".into() }, 4).unwrap();
     let request = ReviewRequest { completes_parent: true, ..ReviewRequest::default() };
@@ -505,8 +486,6 @@ fn agents_make_subtasks_of_their_own_task_and_file_the_rest_for_triage() {
 
     let elsewhere = NewTask { project: Some("/other".into()), ..new("X") };
     assert!(matches!(tasks.apply(&agent_role, Op::Create(elsewhere), 1), Err(Refused::NotAllowed(_))));
-    let pipeline = NewTask { start_when_unblocked: true, ..new("X") };
-    assert!(matches!(tasks.apply(&agent_role, Op::Create(pipeline), 1), Err(Refused::NotAllowed(_))));
     let for_bot = NewTask { assignee: Assignee::Bot { id: "planner".into() }, ..new("X") };
     assert!(matches!(tasks.apply(&agent_role, Op::Create(for_bot), 1), Err(Refused::NotAllowed(_))));
 }
@@ -535,6 +514,11 @@ fn agents_dont_assign_start_answer_or_touch_others_work() {
     tasks.apply(&agent_role, Op::Attach { id: other, thread: thread("a"), executing: false }, 1).unwrap();
     let title = Edit { title: Some("Mine, renamed".into()), ..Edit::default() };
     tasks.apply(&agent_role, Op::Edit { id: own, edit: title }, 1).unwrap();
+    // It starts a task it made by moving it into development.
+    let helper = create(&mut tasks, &agent_role, NewTask { assignee: agent(), ..new("Helper") });
+    let develop = |id| Op::SetStatus { id, status: Status::InDevelopment, comment: None };
+    assert!(refused(&mut tasks, develop(other)));
+    assert_eq!(tasks.apply(&agent_role, develop(helper), 1).unwrap().start, [helper]);
 }
 
 #[test]
@@ -557,13 +541,8 @@ fn roles_only_see_their_projects() {
 }
 
 #[test]
-fn only_the_operator_reopens_and_unblocks_by_hand() {
+fn only_the_operator_reopens() {
     let mut tasks = Tasks::default();
-    let first = create(&mut tasks, &bot(), new("A"));
-    let second = create(&mut tasks, &bot(), NewTask { blocked_by: vec![first], ..new("B") });
-    assert!(matches!(set(&mut tasks, &bot(), second, Status::ToDo), Err(Refused::Invalid(_))));
-    set(&mut tasks, &Role::Operator, second, Status::ToDo).unwrap();
-
     let own =
         create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), review: Some(Review::None), ..new("C") });
     tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();

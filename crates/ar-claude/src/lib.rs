@@ -177,6 +177,9 @@ impl Adapter for ClaudeAdapter {
             "Your plan's limit is reached. The thread goes on by itself when it resets."
         } else if error.contains("overloaded") {
             "Claude is busy right now; send your message again in a moment."
+        } else if error.contains("permission-mode") || error.contains("permission mode") {
+            // An older Claude Code without the mode, such as Auto.
+            "Pick another permission mode, or update Claude Code, then send your message again."
         } else {
             return None;
         };
@@ -197,11 +200,15 @@ pub struct Claude {
 /// Claude Code's name for `mode`.
 fn permission_mode(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::Ask => "default",
-        PermissionMode::AcceptEdits => "acceptEdits",
-        PermissionMode::Plan => "plan",
+        PermissionMode::Auto => "auto",
         PermissionMode::FullAccess => "bypassPermissions",
     }
+}
+
+/// The mode Claude Code reports by its name; `None` for one the app doesn't
+/// use (`default`, `plan`, `acceptEdits`, `dontAsk`).
+fn mode_named(name: &str) -> Option<PermissionMode> {
+    PermissionMode::ALL.into_iter().find(|mode| permission_mode(*mode) == name)
 }
 
 impl Protocol for Claude {
@@ -334,6 +341,13 @@ impl Protocol for Claude {
         ]
     }
 
+    fn set_permission_mode(&mut self, mode: PermissionMode) -> Option<Vec<String>> {
+        Some(vec![control_request(
+            SET_PERMISSION_MODE,
+            &json!({"subtype": "set_permission_mode", "mode": permission_mode(mode)}),
+        )])
+    }
+
     fn request_context_usage(&mut self) -> Vec<String> {
         // `summary` answers from the last response and local estimates, without counting tokens again.
         vec![control_request(CONTEXT, &json!({"subtype": "get_context_usage", "detail": "summary"}))]
@@ -463,14 +477,21 @@ impl Claude {
         match system.subtype.as_str() {
             "init" => {
                 self.offers.init(&system);
-                vec![
+                let mode = system.permission_mode.as_deref().and_then(mode_named);
+                let mut events = vec![
                     Event::Started {
                         id: system.session_id,
                         model: system.model,
                         folder: system.cwd.map(PathBuf::from),
                     },
                     Event::Capabilities(self.offers.capabilities()),
-                ]
+                ];
+                events.extend(mode.map(Event::PermissionMode));
+                events
+            }
+            // The mode changed, as asked or by the agent itself (leaving plan mode).
+            "status" => {
+                system.permission_mode.as_deref().and_then(mode_named).map(Event::PermissionMode).into_iter().collect()
             }
             "commands_changed" => {
                 self.offers.describe_commands(system.commands);
@@ -852,6 +873,8 @@ const INITIALIZE: &str = "initialize";
 const SETTINGS: &str = "settings";
 const SET_MODEL: &str = "set-model";
 const SET_EFFORT: &str = "set-effort";
+/// Answered with the mode, then a `status` message that reports it.
+const SET_PERMISSION_MODE: &str = "set-permission-mode";
 const CONTEXT: &str = "context";
 const INTERRUPT: &str = "interrupt";
 
@@ -1170,10 +1193,10 @@ mod tests {
             extra_dirs: vec![PathBuf::from("/scratch/t1")],
             worktree: None,
             resume_at: Some("m1".into()),
-            permission_mode: Some(PermissionMode::AcceptEdits),
+            permission_mode: Some(PermissionMode::FullAccess),
         });
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
-        assert!(args.windows(2).any(|pair| pair == ["--permission-mode", "acceptEdits"]));
+        assert!(args.windows(2).any(|pair| pair == ["--permission-mode", "bypassPermissions"]));
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
         assert!(args.windows(2).any(|pair| pair == ["--resume-session-at", "m1"]));
         assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]));
@@ -1188,6 +1211,38 @@ mod tests {
             ]));
         assert!(args.windows(2).any(|pair| pair == ["--append-system-prompt", "You're in Agent Hub."]));
         assert!(args.windows(2).any(|pair| pair == ["--add-dir", "/scratch/t1"]));
+    }
+
+    #[test]
+    fn permission_modes_start_switch_and_come_back_by_claude_codes_names() {
+        let named = |mode| {
+            let args = Claude::default().args(&StartOptions { permission_mode: Some(mode), ..StartOptions::default() });
+            let at = args.iter().position(|arg| arg == "--permission-mode").unwrap();
+            args[at + 1].to_str().unwrap().to_owned()
+        };
+        let all = PermissionMode::ALL.map(named);
+        assert_eq!(all, ["auto", "bypassPermissions"]);
+        assert!(!Claude::default().args(&StartOptions::default()).iter().any(|arg| arg == "--permission-mode"));
+
+        // Switched while the session runs, by a control request.
+        let lines = Claude::default().set_permission_mode(PermissionMode::Auto).unwrap();
+        let [line] = lines.as_slice() else { panic!("{lines:?}") };
+        let line: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(line["type"], "control_request");
+        assert_eq!(line["request"], json!({"subtype": "set_permission_mode", "mode": "auto"}));
+
+        // Claude Code says the mode it works in when it starts, and each time it changes.
+        let init = decode(&json!({"type": "system", "subtype": "init", "session_id": "s", "permissionMode": "auto"}));
+        assert_eq!(init.events.last(), Some(&Event::PermissionMode(PermissionMode::Auto)));
+        let status = |mode: &str| {
+            decode(&json!({"type": "system", "subtype": "status", "status": null, "permissionMode": mode})).events
+        };
+        assert_eq!(status("bypassPermissions"), [Event::PermissionMode(PermissionMode::FullAccess)]);
+        // Modes the app doesn't use, such as plan mode the agent enters itself, show nothing.
+        assert_eq!(status("plan"), []);
+        assert_eq!(status("default"), []);
+        let requesting = decode(&json!({"type": "system", "subtype": "status", "status": "requesting"}));
+        assert_eq!(requesting.events, []);
     }
 
     #[test]

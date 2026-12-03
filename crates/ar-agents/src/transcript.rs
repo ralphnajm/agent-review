@@ -422,8 +422,8 @@ impl Transcript {
                 self.capabilities = Some(capabilities);
                 None
             }
-            // The app keeps the usage; the conversation doesn't change.
-            Event::WorkspaceChanged { .. } | Event::Usage(_) => None,
+            // The app keeps the usage and the thread its mode; the conversation doesn't change.
+            Event::WorkspaceChanged { .. } | Event::Usage(_) | Event::PermissionMode(_) => None,
             Event::ThinkingStarted => {
                 self.thinking_since = Some(std::time::Instant::now());
                 Some(self.push(Item::Thinking { text: String::new(), seconds: None }))

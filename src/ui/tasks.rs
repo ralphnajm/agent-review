@@ -30,7 +30,12 @@ pub struct StartTask {
 
 impl WorkspaceView {
     /// Applies `op` to the tasks for `role`, then what follows on threads.
+    /// Moving an agent's task into development is refused here, before it
+    /// changes anything, when its agent couldn't start on it.
     pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, TaskError> {
+        if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
+            self.check_start(role, *id).map_err(TaskError::Refused)?;
+        }
         let applied = self.tasks.apply(role, op)?;
         self.applied_task(&applied, cx);
         Ok(applied)
@@ -80,6 +85,7 @@ impl WorkspaceView {
         if matches!(event, ThreadEvent::TurnEnded { .. }) {
             self.worker_finished(thread, cx);
         }
+        self.fire_watches(thread, event, cx);
         self.tasks_changed(cx);
         self.run_effects(effects, cx);
         cx.notify();
@@ -104,6 +110,7 @@ impl WorkspaceView {
                 }
                 // Bots come later; until then what they'd hear is logged.
                 Effect::Notify { to, text } => tracing::info!("For {to:?}: {text}"),
+                // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
                     if let Err(err) = self.start_task(&Role::App, id, &StartTask::default(), cx) {
                         tracing::warn!("Couldn't start {id}: {err}");
@@ -122,17 +129,26 @@ impl WorkspaceView {
         }
     }
 
-    /// Starts task `id` for `role`: its agent works on it in a new thread, or
-    /// in the one given, with the task as its message; the operator's own
-    /// task is just in progress. Returns the thread.
-    pub(crate) fn start_task(
-        &mut self,
-        role: &Role,
-        id: TaskId,
-        start: &StartTask,
-        cx: &mut Context<Self>,
-    ) -> Result<Option<ThreadRef>, String> {
-        let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
+    /// Why task `id`'s agent couldn't start on it if `role` moved it into
+    /// development now, if it couldn't: its agent isn't installed, its
+    /// project isn't open, or the bot behind it has its most tasks running.
+    fn check_start(&self, role: &Role, id: TaskId) -> Result<(), String> {
+        let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
+        let Assignee::Agent { kind, .. } = &task.assignee else { return Ok(()) };
+        if task.status == Status::InDevelopment || task.kind != ar_tasks::TaskKind::Work {
+            return Ok(());
+        }
+        if !self.agents.iter().any(|agent| agent.kind == *kind) {
+            return Err(format!("{} isn't one of your agents", kind.name()));
+        }
+        let executing = task.threads.executing.is_some();
+        match &task.project {
+            Some(project) if !executing && !self.workspace.projects().contains(project) => {
+                return Err(format!("Add {} as a project first", project.display()));
+            }
+            None if !executing => return Err(format!("{id} has no project to work in")),
+            _ => {}
+        }
         // A bot has at most its number of tasks running: those it starts, and those it made.
         let bot = match role {
             Role::Bot { id, .. } => Some(id.clone()),
@@ -141,23 +157,32 @@ impl WorkspaceView {
                 _ => None,
             },
         };
-        if let Some(bot) = bot.and_then(|bot| self.bots.iter().find(|known| known.id == bot).cloned()) {
-            let running = self.bot_workers(&bot);
-            if running >= bot.max_workers && task.status != Status::InProgress {
+        if let Some(bot) = bot.and_then(|bot| self.bots.iter().find(|known| known.id == bot)) {
+            let running = self.bot_workers(bot);
+            if running >= bot.max_workers {
                 return Err(format!(
                     "{} already has {running} tasks running, its most; start {id} when one is done",
                     bot.name
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Starts task `id`'s agent on it: in a new thread, or in the one given or
+    /// already working on it, with the task as its message, as `role`.
+    /// Returns the thread.
+    pub(crate) fn start_task(
+        &mut self,
+        role: &Role,
+        id: TaskId,
+        start: &StartTask,
+        cx: &mut Context<Self>,
+    ) -> Result<ThreadRef, String> {
+        let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
         let (kind, model, effort) = match &task.assignee {
             Assignee::Agent { kind, model, effort } => (*kind, model.clone(), effort.clone()),
-            Assignee::Operator => {
-                let op = Op::SetStatus { id, status: Status::InProgress, comment: None };
-                self.apply_task(role, op, cx).map_err(|err| err.to_string())?;
-                return Ok(None);
-            }
-            Assignee::Bot { .. } => return Err(format!("{id} is a bot's; bots start their own work")),
+            Assignee::Operator | Assignee::Bot { .. } => return Err(format!("{id} isn't an agent's")),
             Assignee::Unassigned => return Err(format!("Assign {id} to an agent first")),
         };
         if !self.agents.iter().any(|agent| agent.kind == kind) {
@@ -208,7 +233,7 @@ impl WorkspaceView {
                 .ok_or_else(|| format!("Thread {} isn't there", thread.id))?
         };
         runner.update(cx, |runner, cx| runner.deliver(message, Origin::Task, cx));
-        Ok(Some(thread))
+        Ok(thread)
     }
 
     /// Carries out the task tool `tool` called with `arguments` by the agent
@@ -227,6 +252,10 @@ impl WorkspaceView {
             Some(bot) => Role::Bot { id: bot.id.clone(), projects: bot.access.projects(self.workspace.projects()) },
             None => Role::Agent { thread: caller.clone() },
         };
+        // Other threads, reached directly.
+        if tool.starts_with("thread_") {
+            return self.thread_tool(&caller, tool, arguments, cx);
+        }
         // A bot's automations have tools of their own.
         if tool.starts_with("automation_") {
             let bot = self.bot_of_thread(thread).cloned().ok_or("Only bots have automations")?;
@@ -239,15 +268,6 @@ impl WorkspaceView {
         };
         match call {
             Call::Review(new) => self.request_review(&role, &caller, new, cx),
-            Call::Start { id, thread, worktree } => {
-                let project = self.tasks.tasks().get(id).and_then(|task| task.project.clone());
-                let thread =
-                    thread.map(|id| ThreadRef { project: project.unwrap_or_else(|| caller.project.clone()), id });
-                match self.start_task(&role, id, &StartTask { thread, worktree }, cx)? {
-                    Some(thread) => Ok(format!("Started {id} in thread {}", thread.id)),
-                    None => Ok(format!("{id} is in progress")),
-                }
-            }
             _ => Err("The app couldn't carry out this call".into()),
         }
     }
@@ -288,11 +308,10 @@ impl WorkspaceView {
         let Some(id) = created else { return };
         let worktree = Some(std::env::var("AR_TEST_WORKTREE").is_ok_and(|value| value == "1"));
         match self.start_task(&Role::Operator, id, &StartTask { thread: None, worktree }, cx) {
-            Ok(Some(thread)) => {
+            Ok(thread) => {
                 self.add_chat(&thread.id, window, cx);
                 self.open.insert(project, thread.id);
             }
-            Ok(None) => {}
             Err(err) => tracing::warn!("The test task didn't start: {err}"),
         }
     }

@@ -21,7 +21,8 @@ use ar_agents::delivery::{Delivery, Origin, Queued, Step};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::{
-    AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PlanStep, PromptAnswer, Session, StartOptions,
+    AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep, PromptAnswer, Session,
+    StartOptions,
 };
 use ar_data::Entity as _;
 use ar_repo::worktree::{Landed, Removal};
@@ -105,6 +106,9 @@ pub struct ThreadRunner {
     /// The model and effort picked for the thread, passed on when its session starts.
     model_choice: Option<String>,
     effort_choice: Option<String>,
+    /// The permission mode the running session works in, as started, switched
+    /// or as the agent said: brought in line with the app's before each message.
+    session_mode: Option<PermissionMode>,
     pub catalog: Entity<Catalog>,
     /// The reviews agents asked for, the thread's among them.
     pub reviews: Entity<Reviews>,
@@ -256,6 +260,7 @@ impl ThreadRunner {
             active,
             model_choice: meta.as_ref().and_then(|meta| meta.model.clone()),
             effort_choice: meta.as_ref().and_then(|meta| meta.effort.clone()),
+            session_mode: None,
             catalog,
             reviews,
             app_socket,
@@ -1073,6 +1078,7 @@ impl ThreadRunner {
     }
 
     fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) {
+        self.follow_permission_mode();
         let Some(session) = &self.session else { return };
         self.finished_at = None;
         self.interrupted = false;
@@ -1161,7 +1167,7 @@ impl ThreadRunner {
             resume: self.transcript.session_id.clone(),
             model: self.model_choice.clone().or(defaults.model),
             effort: self.effort_choice.clone().or(defaults.effort),
-            permission_mode: defaults.permission_mode,
+            permission_mode: Some(permission_mode()),
             mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
             allowed_tools: mcp::tool_names(role)
                 .iter()
@@ -1191,6 +1197,7 @@ impl ThreadRunner {
                 session.follow_policy(self.policy.clone());
                 let events = session.events();
                 self.session = Some(session);
+                self.session_mode = options.permission_mode;
                 self.events_task = Some(cx.spawn(async move |this, cx| {
                     while let Ok(event) = events.recv().await {
                         if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
@@ -1217,6 +1224,9 @@ impl ThreadRunner {
         // A session started in a worktree, or resumed in one, works there.
         if let Event::Started { folder: Some(folder), .. } = &event {
             self.follow_folder(folder, cx);
+        }
+        if let Event::PermissionMode(mode) = event {
+            self.session_mode = Some(mode);
         }
         // What the agent says about its usage goes to the app's book; a limit that refuses the turn pauses it.
         if let Event::Usage(update) = &event {
@@ -1501,6 +1511,19 @@ impl ThreadRunner {
         cx.notify();
     }
 
+    /// Switches the running session to the app's permission mode when it
+    /// changed in the settings since, before the next message goes.
+    fn follow_permission_mode(&mut self) {
+        let mode = permission_mode();
+        let Some(session) = self.session.as_ref().filter(|_| self.session_mode != Some(mode)) else { return };
+        match session.set_permission_mode(mode) {
+            Ok(true) => self.session_mode = Some(mode),
+            // The agent can't switch while it runs: its next session starts with it.
+            Ok(false) => {}
+            Err(err) => tracing::warn!("Couldn't switch the permission mode: {err:#}"),
+        }
+    }
+
     /// Switches the thread to the agent `kind` with `model` and `effort`,
     /// before its first message, as a task asks.
     pub fn choose(&mut self, kind: AgentKind, model: Option<String>, effort: Option<String>) -> bool {
@@ -1584,6 +1607,11 @@ fn image(path: &Path) -> Attachment {
             Attachment::Path(path.to_path_buf())
         }
     }
+}
+
+/// What every agent may do without asking, as the settings say.
+fn permission_mode() -> PermissionMode {
+    crate::data::settings().read(|settings| settings.permission_mode)
 }
 
 #[cfg(test)]

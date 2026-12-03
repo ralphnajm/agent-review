@@ -189,7 +189,12 @@ pub(super) fn render_item(
                                 cx,
                             ))
                         } else {
-                            header.child("Agent Hub").child(crate::ui::avatar::actor_mark(
+                            let from = if *origin == ar_agents::delivery::Origin::Thread {
+                                "Another thread"
+                            } else {
+                                "Agent Hub"
+                            };
+                            header.child(from).child(crate::ui::avatar::actor_mark(
                                 &ar_tasks::Actor::App,
                                 Some(cwd),
                                 IconSize::Lg,

@@ -262,6 +262,11 @@ fn a_v1_folder_is_imported_once_after_a_backup_and_left_as_it_was() {
     assert_eq!((one.status, one.outcome.as_deref(), one.deleted), (Status::Done, Some("Planned"), false));
     assert_eq!(two.threads.executing.as_ref().map(|t| t.id.as_str()), Some("19a0c1f2e3d-4b5a6c-0"));
     assert_eq!(two.parent, Some(TaskId(1)));
+    // Written `in_progress` then, it's in development now.
+    assert_eq!(two.status, Status::InDevelopment);
+    let developing = Filter { statuses: vec![Status::InDevelopment], ..Filter::default() };
+    let found = hub.read(|read| data::select(read, &Role::Operator, &developing)).unwrap();
+    assert_eq!(found.iter().map(|task| task.id).collect::<Vec<_>>(), [TaskId(2)]);
     assert_eq!(hub.read(|read| data::history(read, TaskId(2))).unwrap().len(), 3);
     assert_eq!(tasks.next_number(), 3);
     assert!(hub.read(|read| read.get::<Imported>(legacy::DOMAIN)).unwrap().is_some());

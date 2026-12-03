@@ -47,7 +47,7 @@ impl WorkspaceView {
             .tasks()
             .all()
             .filter(|task| task.created_by == Actor::Bot { id: bot.id.clone() })
-            .filter(|task| task.status == Status::InProgress && task.threads.executing.is_some())
+            .filter(|task| task.status == Status::InDevelopment && task.threads.executing.is_some())
             .count()
     }
 
@@ -70,7 +70,7 @@ impl WorkspaceView {
             .filter(|bot| {
                 self.tasks.tasks().all().any(|task| {
                     task.created_by == Actor::Bot { id: bot.id.clone() }
-                        && task.status == Status::InProgress
+                        && task.status == Status::InDevelopment
                         && task.threads.executing.as_ref().is_some_and(|thread| thread.project == project)
                 })
             })

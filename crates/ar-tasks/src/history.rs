@@ -67,6 +67,8 @@ pub enum Field {
     Parent,
     BlockedBy,
     Review,
+    /// Whether it started by itself once its blockers were done, which tasks
+    /// no longer do: only in older history.
     StartWhenUnblocked,
     Outcome,
     BlockedReason,
@@ -76,9 +78,10 @@ pub enum Field {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Cause {
-    /// A task it waited on is still open.
+    /// A task it waited on was still open. Blockers no longer move tasks:
+    /// only in older history, as is `Unblocked`.
     BlockedBy { task: TaskId },
-    /// The last task it waited on is done.
+    /// The last task it waited on was done.
     Unblocked { by: TaskId },
     /// All its subtasks are closed.
     SubtasksClosed,

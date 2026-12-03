@@ -107,7 +107,9 @@ impl WorkspaceView {
             Some(Prompt::Plan { .. }) => "The agent is waiting for plan approval",
             None => "The agent is waiting for permission",
         };
-        self.notify_unread(ThreadRef { project: runner.cwd().into(), id: runner.id().into() }, reason, cx);
+        let thread = ThreadRef { project: runner.cwd().into(), id: runner.id().into() };
+        self.notify_unread(thread.clone(), reason, cx);
+        self.thread_asking(&thread, cx);
     }
 
     pub(super) fn notify_thread_event(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {

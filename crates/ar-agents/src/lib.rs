@@ -350,6 +350,9 @@ pub enum Event {
     Models(Vec<ModelOption>),
     /// The model and effort in use, as far as the agent says.
     Settings { model: Option<String>, effort: Option<String> },
+    /// The mode the agent works in, as it says; it may change it by itself,
+    /// such as when a plan it made is approved.
+    PermissionMode(PermissionMode),
     /// How full the context window is; ask with [`Session::request_context_usage`].
     ContextUsage(ContextUsage),
     /// The agent moved to work in another folder, such as a git worktree it
@@ -576,6 +579,12 @@ pub trait Protocol: Send {
     }
     fn set_model(&mut self, id: &str) -> Vec<String>;
     fn set_effort(&mut self, effort: &str) -> Vec<String>;
+    /// Switches the running session to `mode`: the lines to write, or `None`
+    /// when the agent can't switch while it runs (the mode then waits for
+    /// the next session).
+    fn set_permission_mode(&mut self, _mode: PermissionMode) -> Option<Vec<String>> {
+        None
+    }
     fn request_context_usage(&mut self) -> Vec<String>;
     /// Stops the turn the agent is working on.
     fn interrupt(&mut self) -> Vec<String>;
@@ -611,28 +620,25 @@ pub struct StartOptions {
 }
 
 /// How much an agent may do without asking, in words every agent shares;
-/// each adapter maps it to its own modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// each adapter maps it to its own modes. One for the whole app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
-    /// Asks before changing files or running commands.
-    Ask,
-    /// Changes files in the workspace without asking; asks for the rest.
-    AcceptEdits,
-    /// Only reads and plans; changes nothing.
-    Plan,
-    /// Does anything without asking.
+    /// Judges by itself what's safe to do without asking, and asks (or
+    /// holds back) for what's risky. The modes there were before read as it.
+    #[default]
+    #[serde(alias = "ask", alias = "accept_edits", alias = "plan")]
+    Auto,
+    /// Does anything without asking, which spends no tokens on judging.
     FullAccess,
 }
 
 impl PermissionMode {
-    pub const ALL: [Self; 4] = [Self::Ask, Self::AcceptEdits, Self::Plan, Self::FullAccess];
+    pub const ALL: [Self; 2] = [Self::Auto, Self::FullAccess];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Ask => "Ask first",
-            Self::AcceptEdits => "Accept edits",
-            Self::Plan => "Plan only",
+            Self::Auto => "Auto",
             Self::FullAccess => "Full access",
         }
     }
@@ -872,6 +878,15 @@ impl Session {
         writer.write(&lines).context("Could not change the effort")
     }
 
+    /// Switches the session to `mode`; false when the agent can't while it
+    /// runs, so the mode waits for the next session.
+    pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<bool> {
+        let mut writer = self.writer.lock().unwrap();
+        let Some(lines) = writer.protocol.set_permission_mode(mode) else { return Ok(false) };
+        writer.write(&lines).context("Could not change the permission mode")?;
+        Ok(true)
+    }
+
     /// Stops the turn the agent is working on; it ends with [`Event::TurnFinished`].
     pub fn interrupt(&self) -> Result<()> {
         let mut writer = self.writer.lock().unwrap();
@@ -920,6 +935,15 @@ impl std::fmt::Debug for Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_permission_modes_from_before_read_as_auto() {
+        for old in ["\"ask\"", "\"accept_edits\"", "\"plan\"", "\"auto\""] {
+            assert_eq!(serde_json::from_str::<PermissionMode>(old).unwrap(), PermissionMode::Auto, "{old}");
+        }
+        assert_eq!(serde_json::from_str::<PermissionMode>("\"full_access\"").unwrap(), PermissionMode::FullAccess);
+        assert_eq!(PermissionMode::default(), PermissionMode::Auto);
+    }
+
     use super::*;
 
     #[test]

@@ -36,7 +36,7 @@ impl WorkspaceView {
         let mut threads: Vec<ThreadRef> = Vec::new();
         for task in self.tasks.tasks().all() {
             if (task.created_by == actor || task.assignee == assignee)
-                && task.status == Status::InProgress
+                && task.status == Status::InDevelopment
                 && let Some(thread) = &task.threads.executing
                 && !threads.contains(thread)
             {

@@ -24,7 +24,6 @@ use super::board::{Editing, Rail, status_icon};
 use super::places;
 use super::sidebar::path_name;
 use super::task_picker::{Field, Target, priority_label, priority_mark};
-use super::tasks::StartTask;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::{agent_icon, app_mark};
@@ -124,20 +123,6 @@ impl WorkspaceView {
                         )),
                 )
         });
-    }
-
-    /// Starts task `id` in a thread of its own, and shows it.
-    fn start_from_board(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        match self.start_task(&Role::Operator, id, &StartTask::default(), cx) {
-            Ok(Some(thread)) => {
-                self.board.error = None;
-                self.show_rail(Rail::Threads, cx);
-                self.open_thread(&thread.project, &thread.id, window, cx);
-            }
-            Ok(None) => self.board.error = None,
-            Err(err) => self.board.error = Some(err),
-        }
-        cx.notify();
     }
 
     /// Whether a task's page fills the main area.
@@ -464,14 +449,6 @@ impl WorkspaceView {
                     this.task_op(op, cx);
                 }),
             )),
-            (Assignee::Agent { .. }, Status::Backlog | Status::ToDo) => Some(
-                Button::new("start")
-                    .icon(icon(IconName::Play, IconSize::Sm))
-                    .label("Start")
-                    .primary()
-                    .small()
-                    .on_click(cx.listener(move |this, _, window, cx| this.start_from_board(id, window, cx))),
-            ),
             (Assignee::Operator, status) if status.is_open() && status != Status::Blocked => Some(
                 Button::new("done").icon(icon(IconName::Check, IconSize::Sm)).label("Done").primary().small().on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -1143,8 +1120,8 @@ mod tests {
     #[test]
     fn history_reads_as_words() {
         assert_eq!(
-            describe(&Change::Status { from: Status::ToDo, to: Status::InProgress, cause: None }),
-            "moved it to In progress"
+            describe(&Change::Status { from: Status::ToDo, to: Status::InDevelopment, cause: None }),
+            "moved it to In development"
         );
         let assigned = Change::Set {
             field: ar_tasks::history::Field::Assignee,

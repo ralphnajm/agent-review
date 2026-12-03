@@ -32,6 +32,7 @@ mod task_filters;
 mod task_picker;
 mod tasks;
 mod theme;
+mod thread_links;
 mod thread_sidebar;
 mod title_bar;
 pub(crate) mod workspace;

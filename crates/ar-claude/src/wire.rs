@@ -119,6 +119,9 @@ pub struct System {
     pub model: Option<String>,
     /// The folder the session works in.
     pub cwd: Option<String>,
+    /// `init`, `status`: the permission mode the session works in, by Claude Code's name.
+    #[serde(rename = "permissionMode")]
+    pub permission_mode: Option<String>,
     // `init`: what the session offers, by name.
     #[serde(default)]
     pub slash_commands: Vec<String>,

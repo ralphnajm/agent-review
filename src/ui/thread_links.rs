@@ -1,0 +1,325 @@
+//! Threads talking to each other: the thread tools (`ar_tools::threads`)
+//! carried out for the agent of a thread, and what threads watching others
+//! hear. Who watches what is kept in the data layer (`ar_store::links`);
+//! messages and notices go to their thread as messages from another thread.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use gpui::Context;
+
+use super::workspace::WorkspaceView;
+use crate::clock::now;
+use ar_agents::delivery::Origin;
+use ar_agents::transcript::Item;
+use ar_store::links::{self, Thread, Watch, WatchEvent};
+use ar_store::threads::{ThreadMeta, ThreadState};
+use ar_tasks::ThreadRef;
+use ar_tasks::sync::ThreadEvent;
+use ar_tools::threads::{self as thread_tools, Call};
+
+/// The most of one message `thread_read` and notices show.
+const MESSAGE_MOST: usize = 4000;
+
+impl WorkspaceView {
+    /// Carries out the thread tool `tool` called with `arguments` by the agent
+    /// of `caller`; what the tool answers.
+    pub(crate) fn thread_tool(
+        &mut self,
+        caller: &ThreadRef,
+        tool: &str,
+        arguments: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        match thread_tools::parse(tool, arguments).map_err(|err| format!("{err:#}"))? {
+            Call::List => Ok(self.thread_lines(caller, cx)),
+            Call::Read { thread, last } => {
+                let target = self.reachable_thread(caller, &thread)?;
+                Ok(self.thread_messages(&target, last, cx))
+            }
+            Call::Send { thread, message, reply } => self.send_to_thread(caller, &thread, &message, reply, cx),
+            Call::Watch { thread, events, stop } => {
+                let target = self.reachable_thread(caller, &thread)?;
+                if stop {
+                    let key = Watch::key(&caller.id, &target.id, false);
+                    self.links.remove(vec![key]).map_err(|err| err.to_string())?;
+                    return Ok(format!("Stopped watching thread {thread}."));
+                }
+                let names: Vec<&str> = events.iter().map(|event| event.name()).collect();
+                let watch = Watch { watcher: link(caller), watched: link(&target), events, reply: false, since: now() };
+                self.links.put(watch).map_err(|err| err.to_string())?;
+                Ok(format!(
+                    "Watching thread {thread} for {}: each comes to you as a message, until it's marked done.",
+                    names.join(", ")
+                ))
+            }
+        }
+    }
+
+    /// The threads the agent of `caller` may reach: its project's, or for a
+    /// bot, those of the projects it works in. Not its own.
+    fn reachable(&self, caller: &ThreadRef) -> Vec<(PathBuf, &ThreadMeta)> {
+        let projects = match self.bot_of_thread(&caller.id) {
+            Some(bot) => {
+                let mut projects = bot.access.projects(self.workspace.projects());
+                projects.push(caller.project.clone());
+                projects
+            }
+            None => vec![caller.project.clone()],
+        };
+        let mut threads = Vec::new();
+        for project in projects {
+            for meta in self.workspace.threads(&project) {
+                if meta.id != caller.id
+                    && !threads.iter().any(|(_, known): &(PathBuf, &ThreadMeta)| known.id == meta.id)
+                {
+                    threads.push((project.clone(), meta));
+                }
+            }
+        }
+        threads
+    }
+
+    /// Thread `id`, if the agent of `caller` may reach it.
+    fn reachable_thread(&self, caller: &ThreadRef, id: &str) -> Result<ThreadRef, String> {
+        if id == caller.id {
+            return Err("That's this conversation; give another thread's id".into());
+        }
+        self.reachable(caller)
+            .into_iter()
+            .find(|(_, meta)| meta.id == id)
+            .map(|(project, meta)| ThreadRef { project, id: meta.id.clone() })
+            .ok_or_else(|| format!("There's no thread {id} you can reach; thread_list lists them"))
+    }
+
+    /// The reachable threads, a line each, most recent first.
+    fn thread_lines(&self, caller: &ThreadRef, cx: &Context<Self>) -> String {
+        let mut threads = self.reachable(caller);
+        threads.sort_by_key(|(_, meta)| std::cmp::Reverse(meta.updated));
+        if threads.is_empty() {
+            return "No other threads.".into();
+        }
+        let lines: Vec<String> = threads
+            .iter()
+            .map(|(project, meta)| {
+                let thread = ThreadRef { project: project.clone(), id: meta.id.clone() };
+                let mut line = format!(
+                    "{} [{}] {} ({})",
+                    meta.id,
+                    self.reach_state(&thread, meta, cx),
+                    meta.title,
+                    meta.agent.name()
+                );
+                if let Some(task) = self.tasks.tasks().executed_by(&thread) {
+                    let _ = write!(line, ", works on {}", task.id);
+                }
+                if let Some(bot) = self.bot_of_thread(&meta.id) {
+                    let _ = write!(line, ", the bot {}", bot.name);
+                }
+                line
+            })
+            .collect();
+        lines.join("\n")
+    }
+
+    /// Where `thread` stands, in a word.
+    fn reach_state(&self, thread: &ThreadRef, meta: &ThreadMeta, cx: &Context<Self>) -> &'static str {
+        if let Some(runner) = self.runners.get(&thread.id) {
+            let runner = runner.read(cx);
+            if runner.transcript.items.iter().rev().take(5).any(|item| {
+                matches!(item, Item::Tool(tool) if matches!(tool.status, ar_agents::transcript::ToolStatus::Asking(_)))
+            }) {
+                return "asking";
+            }
+            if runner.is_busy() {
+                return "running";
+            }
+        }
+        match meta.state {
+            ThreadState::Running => "running",
+            ThreadState::Idle => "idle",
+            ThreadState::NeedsReview => "in review",
+            ThreadState::Interrupted => "interrupted",
+            ThreadState::Failed => "failed",
+            ThreadState::Paused => "paused",
+            ThreadState::Done => "done",
+        }
+    }
+
+    /// The last `last` messages of `thread`, as text.
+    fn thread_messages(&mut self, thread: &ThreadRef, last: usize, cx: &mut Context<Self>) -> String {
+        let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) else {
+            return format!("Thread {} isn't there", thread.id);
+        };
+        let runner = runner.read(cx);
+        let messages: Vec<String> = runner
+            .transcript
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::User { text, origin, .. } => {
+                    let who = match origin {
+                        Origin::User | Origin::Review => "user",
+                        Origin::Thread => "another thread",
+                        Origin::Task | Origin::Worker | Origin::App => "Agent Hub",
+                    };
+                    Some(format!("[{who}] {}", shortened(text)))
+                }
+                Item::Agent { text } if !text.trim().is_empty() => Some(format!("[agent] {}", shortened(text))),
+                Item::Error { text, .. } => Some(format!("[error] {}", shortened(text))),
+                _ => None,
+            })
+            .collect();
+        if messages.is_empty() {
+            return format!("Thread {} has no messages yet.", thread.id);
+        }
+        messages[messages.len().saturating_sub(last)..].join("\n\n")
+    }
+
+    /// Sends `message` from the agent of `caller` to thread `id`; its reply
+    /// comes back when `reply`.
+    fn send_to_thread(
+        &mut self,
+        caller: &ThreadRef,
+        id: &str,
+        message: &str,
+        reply: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let target = self.reachable_thread(caller, id)?;
+        if self.workspace.thread(&target.project, &target.id).is_some_and(|meta| meta.state == ThreadState::Done) {
+            return Err(format!("Thread {id} is done; ask the user to reopen it, or message another"));
+        }
+        self.link_guard.admit(&caller.id, &target.id, now())?;
+        let from = self.thread_name(caller);
+        let after = if reply {
+            "Your reply (what you say when this turn ends) goes back to it by itself."
+        } else {
+            "It doesn't wait for a reply; use thread_send if you need to reach it."
+        };
+        let text = format!("Message from {from}:\n\n{message}\n\n{after}");
+        let runner = self.load_runner(&target.project, &target.id, cx).ok_or(format!("Thread {id} isn't there"))?;
+        if reply {
+            let watch =
+                Watch { watcher: link(caller), watched: link(&target), events: Vec::new(), reply: true, since: now() };
+            self.links.put(watch).map_err(|err| err.to_string())?;
+        }
+        runner.update(cx, |runner, cx| runner.deliver(text, Origin::Thread, cx));
+        Ok(if reply {
+            format!(
+                "Sent to thread {id}. Its reply comes to you as a message when it finishes its turn: end your turn now."
+            )
+        } else {
+            format!("Sent to thread {id}.")
+        })
+    }
+
+    /// Tells the threads watching `thread` what `event` was, and ends the
+    /// watches it ends.
+    pub(crate) fn fire_watches(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
+        let (event, said) = match event {
+            ThreadEvent::TurnEnded { more_waiting: false, last_reply } => (WatchEvent::TurnEnd, last_reply.clone()),
+            ThreadEvent::Failed { error } => (WatchEvent::Error, Some(error.clone())),
+            ThreadEvent::Interrupted => (WatchEvent::Error, None),
+            ThreadEvent::Paused { .. } => (WatchEvent::Paused, None),
+            ThreadEvent::MarkedDone => (WatchEvent::Done, None),
+            ThreadEvent::Running | ThreadEvent::TurnEnded { .. } => return,
+        };
+        self.tell_watchers(thread, event, said.as_deref(), cx);
+    }
+
+    /// Tells the threads watching `thread` it asks the user something.
+    pub(crate) fn thread_asking(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
+        self.tell_watchers(thread, WatchEvent::Question, None, cx);
+    }
+
+    fn tell_watchers(&mut self, thread: &ThreadRef, event: WatchEvent, said: Option<&str>, cx: &mut Context<Self>) {
+        let watches = self.links.all();
+        let (fire, mut ended) = links::fired(&watches, &thread.id, event);
+        if fire.is_empty() && ended.is_empty() {
+            return;
+        }
+        let name = self.thread_name(thread);
+        let said = said.map(str::trim).filter(|said| !said.is_empty()).map(shortened);
+        for watch in fire {
+            // Two threads watching each other would wake each other without end.
+            if let Err(why) = self.link_guard.admit(&thread.id, &watch.watcher.id, now()) {
+                tracing::warn!("Stopped thread {} watching {}: {why}", watch.watcher.id, thread.id);
+                ended.push(ar_data::Entity::id(watch));
+                continue;
+            }
+            let text = notice(&name, event, watch.reply, said.as_deref());
+            let to = ThreadRef { project: watch.watcher.project.clone(), id: watch.watcher.id.clone() };
+            match self.load_runner(&to.project, &to.id, cx) {
+                Some(runner) => runner.update(cx, |runner, cx| runner.deliver(text, Origin::Thread, cx)),
+                None => ended.push(ar_data::Entity::id(watch)),
+            }
+        }
+        ended.dedup();
+        if let Err(err) = self.links.remove(ended) {
+            tracing::warn!("Couldn't end the watches on thread {}: {err}", thread.id);
+        }
+    }
+
+    /// How a thread is named to another: its id and title.
+    fn thread_name(&self, thread: &ThreadRef) -> String {
+        match self.workspace.thread(&thread.project, &thread.id) {
+            Some(meta) if !meta.title.trim().is_empty() => format!("thread {} ({})", thread.id, meta.title.trim()),
+            _ => format!("thread {}", thread.id),
+        }
+    }
+}
+
+/// What a watcher is told about `event` in the thread `name`: a reply to its
+/// message, or what the thread it watches did.
+fn notice(name: &str, event: WatchEvent, reply: bool, said: Option<&str>) -> String {
+    let said = said.map_or_default(|said| format!(":\n\n{said}"));
+    match (reply, event) {
+        (true, WatchEvent::TurnEnd) if said.is_empty() => format!("Reply from {name}: it ended its turn without one."),
+        (true, WatchEvent::TurnEnd) => format!("Reply from {name}{said}"),
+        (true, WatchEvent::Done) => format!("{name} was marked done before it replied."),
+        (true, _) => format!("{name} couldn't reply: its turn failed or stopped{said}"),
+        (false, WatchEvent::TurnEnd) => format!("{name} finished a turn{said}"),
+        (false, WatchEvent::Question) => format!("{name} asks the user something and waits."),
+        (false, WatchEvent::Error) => format!("{name}'s turn failed or stopped{said}"),
+        (false, WatchEvent::Paused) => format!("{name} is paused: its agent's usage limit is reached."),
+        (false, WatchEvent::Done) => format!("{name} was marked done; watching it ends."),
+    }
+}
+
+fn link(thread: &ThreadRef) -> Thread {
+    Thread { project: thread.project.clone(), id: thread.id.clone() }
+}
+
+/// `text`, cut to [`MESSAGE_MOST`] characters.
+fn shortened(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(MESSAGE_MOST) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_say_who_did_what() {
+        let name = "thread b (Fix login)";
+        assert_eq!(
+            notice(name, WatchEvent::TurnEnd, true, Some("Fixed it")),
+            "Reply from thread b (Fix login):\n\nFixed it"
+        );
+        assert_eq!(
+            notice(name, WatchEvent::TurnEnd, true, None),
+            "Reply from thread b (Fix login): it ended its turn without one."
+        );
+        assert_eq!(
+            notice(name, WatchEvent::Question, false, None),
+            "thread b (Fix login) asks the user something and waits."
+        );
+        assert!(notice(name, WatchEvent::Error, true, Some("Overloaded")).ends_with("stopped:\n\nOverloaded"));
+        assert_eq!(shortened(&"x".repeat(MESSAGE_MOST + 5)).chars().count(), MESSAGE_MOST + 1);
+    }
+}

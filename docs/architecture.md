@@ -197,15 +197,41 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_create`, `task_update`, `task_comment`, `task_complete`, `task_attach` | Create or change a task, comment, report an outcome for review, or link a thread, subject to task permissions. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Agents and bots act only on tasks they created, and can't delete a task that tasks they didn't create wait for or are subtasks of. |
 | `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
+| `thread_list`, `thread_read` | List the other threads the caller may reach (its project's; a bot's, those of its projects) with their state and task, and read a thread's last messages. |
+| `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
+| `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
 | `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
 
-[`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign`,
-`task_start` and the `automation_*` tools (create, list, update, pause, delete)
-for its bot role. A bot's thread (its runner has a `BotLink`) starts
-its sessions with `--role bot` and the bot's instructions and memory index in the
-system prompt; other threads use the agent role. The app derives the caller's role
-from the thread for each task request, and `task_start` keeps a bot within its
-number of running tasks.
+[`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign` and the
+`automation_*` tools (create, list, update, pause, delete) for its bot role. A bot's
+thread (its runner has a `BotLink`) starts its sessions with `--role bot` and the
+bot's instructions and memory index in the system prompt; other threads use the
+agent role. The app derives the caller's role from the thread for each task request.
+
+A task starts when it moves into In development (`in_development`, written
+`in_progress` before it was renamed), whoever moves it: the board, a status picker,
+or `task_update` from an agent or bot. For an agent's work the rules
+([`ar_tasks::tasks`](../crates/ar-tasks/src/tasks.rs)) list it in `Applied::start`,
+which becomes `Effect::Start`, and the app starts the agent in a new thread (or the
+one already working on it). The app checks the start before the move changes
+anything (`check_start` in `src/ui/tasks.rs`): the agent is installed, the project is
+open, and a bot stays within its number of running tasks. What a task waits for
+(`blocked_by`) never moves it: whoever plans the work hears when a task is done and
+moves the next one.
+
+Agents talk to each other through threads, never task comments: a comment reaches
+agents only when the operator wrote it (to the thread working on the task and the
+agents and bots waiting on it, `ar_tasks::sync::effects`). The thread tools
+(`ar_tools::threads`) are carried out by `src/ui/thread_links.rs`. Watches, and the
+replies a thread waits for, are `thread_watch` entities in `hub.db`
+([`ar_store::links`](../crates/ar-store/src/links.rs)), so they survive a restart;
+`links::fired` decides which a thread's event fires and which end (a reply once
+given, everything about a thread marked done). The app hears the events where it
+follows threads (`follow_thread`, and `thread_prompt` for a question), and delivers
+each notice as a message, which starts the watcher's turn if it's idle.
+`links::Guard` caps the messages and notices one thread sends another (8 per 10
+minutes, 40 per hour from one thread), so two agents can't wake each other without
+end; a watch past it ends.
 
 The server handles Git reads itself through `ar-repo`. It asks the app for the
 thread's current folder and falls back to the launch folder if it cannot get a

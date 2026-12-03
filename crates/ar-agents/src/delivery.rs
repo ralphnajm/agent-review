@@ -48,6 +48,9 @@ pub enum Origin {
     Task,
     /// A worker's report to the thread that started it.
     Worker,
+    /// Another thread's agent: a message it sent, or what a thread it
+    /// watches did.
+    Thread,
     /// Agent Hub itself, such as asking a bot to save its memory.
     App,
 }

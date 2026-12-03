@@ -39,7 +39,7 @@ pub fn status_key(status: Status) -> &'static str {
     match status {
         Status::Backlog => "backlog",
         Status::ToDo => "to_do",
-        Status::InProgress => "in_progress",
+        Status::InDevelopment => "in_development",
         Status::InReview => "in_review",
         Status::Blocked => "blocked",
         Status::Done => "done",
@@ -193,7 +193,7 @@ pub fn status_mark(status: Status) -> Mark {
     let (glyph, tone) = match status {
         Status::Backlog => (IconName::CircleDashed, Tone::Muted),
         Status::ToDo => (IconName::Circle, Tone::Muted),
-        Status::InProgress => (IconName::CircleDot, Tone::Accent),
+        Status::InDevelopment => (IconName::CircleDot, Tone::Accent),
         Status::InReview => (IconName::Eye, Tone::Warning),
         Status::Blocked => (IconName::OctagonPause, Tone::Danger),
         Status::Done => (IconName::CircleCheck, Tone::Success),
@@ -352,11 +352,38 @@ pub fn default_quick_filters() -> Vec<QuickFilter> {
     vec![
         quick("waiting", "Waiting on me", "waiting", ON),
         quick("mine", "Assigned to me", "assignee", "me"),
-        quick("in_progress", "In progress", "status", "in_progress"),
+        quick("in_development", "In development", "status", "in_development"),
         quick("bots", "Bots", "assignee", "bots"),
         quick("agents", "Agents", "assignee", "agents"),
         quick("blocked", "Blocked", "relations", "blocked"),
     ]
+}
+
+/// `quick` and `set` as they were saved before In progress was renamed In
+/// development: its quick filter and every status filter on it follow.
+pub fn renamed_in_progress(quick: &mut ar_store::ui_state::QuickFilters, set: &mut FilterSet) {
+    const OLD: &str = "in_progress";
+    let new = status_key(Status::InDevelopment);
+    let rename = |set: &mut FilterSet| {
+        for clause in set.clauses.iter_mut().filter(|clause| clause.field == "status") {
+            for value in clause.values.iter_mut().filter(|value| *value == OLD) {
+                new.clone_into(value);
+            }
+        }
+    };
+    rename(set);
+    for item in &mut quick.items {
+        rename(&mut item.filters);
+        if item.id == OLD {
+            new.clone_into(&mut item.id);
+            if item.name == "In progress" {
+                "In development".clone_into(&mut item.name);
+            }
+        }
+    }
+    if quick.active.as_deref() == Some(OLD) {
+        quick.active = Some(new.to_owned());
+    }
 }
 
 /// A quick filter's icon: a default's own, a pinned one's filter mark.
@@ -364,7 +391,7 @@ pub fn quick_icon(id: &str) -> IconName {
     match id {
         "waiting" => IconName::Inbox,
         "mine" => IconName::User,
-        "in_progress" => IconName::CircleDot,
+        "in_development" => IconName::CircleDot,
         "bots" => IconName::Bot,
         "agents" => IconName::Sparkles,
         "blocked" => IconName::OctagonPause,
@@ -402,6 +429,30 @@ mod tests {
     use super::*;
     use crate::ui::filter::{Clock, matches};
     use ar_tasks::{NewTask, Op, Role};
+
+    #[test]
+    fn filters_saved_before_the_rename_follow_it() {
+        use ar_store::ui_state::{QuickFilter as Saved, QuickFilters};
+        let mut old = FilterSet::default();
+        old.toggle("status", "in_progress");
+        old.toggle("status", "done");
+        let mut quick = QuickFilters {
+            items: vec![
+                Saved { id: "in_progress".into(), name: "In progress".into(), filters: old.clone(), hidden: false },
+                Saved { id: "pin-1".into(), name: "Mine".into(), filters: old.clone(), hidden: false },
+            ],
+            active: Some("in_progress".into()),
+        };
+        let mut main = old;
+        renamed_in_progress(&mut quick, &mut main);
+        let mut new = FilterSet::default();
+        new.toggle("status", "in_development");
+        new.toggle("status", "done");
+        assert_eq!(main, new);
+        assert_eq!((quick.items[0].id.as_str(), quick.items[0].name.as_str()), ("in_development", "In development"));
+        assert_eq!(quick.items[1].filters, new);
+        assert_eq!(quick.active.as_deref(), Some("in_development"));
+    }
 
     fn tasks() -> Tasks {
         let mut tasks = Tasks::new(Vec::new(), 1);

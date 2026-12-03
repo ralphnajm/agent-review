@@ -100,8 +100,12 @@ pub fn select(read: &Reader<'_>, role: &Role, filter: &Filter) -> Result<Vec<Tas
         None => {}
     }
     if !filter.statuses.is_empty() {
-        let names: Vec<String> =
-            filter.statuses.iter().map(|status| place(status_name(*status), &mut values)).collect();
+        // Tasks not written since the rename are still `in_progress`.
+        let written = filter.statuses.iter().flat_map(|status| match status {
+            Status::InDevelopment => vec![status_name(*status), "in_progress".to_owned()],
+            other => vec![status_name(*other)],
+        });
+        let names: Vec<String> = written.map(|name| place(name, &mut values)).collect();
         conditions.push(format!("json_extract(body, '$.status') IN ({})", names.join(", ")));
     }
     if let Some(parent) = filter.parent {
@@ -125,7 +129,7 @@ pub fn select(read: &Reader<'_>, role: &Role, filter: &Filter) -> Result<Vec<Tas
     Ok(tasks.into_iter().cloned().collect())
 }
 
-/// A status as the tasks are written: `in_progress`.
+/// A status as the tasks are written: `in_development`.
 fn status_name(status: Status) -> String {
     serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
 }

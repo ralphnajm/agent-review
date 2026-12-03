@@ -72,13 +72,10 @@ pub struct Task {
     /// Who looks at the result before it's done.
     #[serde(default)]
     pub review: Review,
-    /// Starts by itself once its blockers are done, for a bot's pipelines.
-    #[serde(default)]
-    pub start_when_unblocked: bool,
     /// What the work ended with.
     #[serde(default)]
     pub outcome: Option<String>,
-    /// Why it's blocked, when it was blocked by hand rather than by its blockers.
+    /// Why it's blocked.
     #[serde(default)]
     pub blocked_reason: Option<String>,
     /// When it was made and last changed, in Unix seconds.
@@ -160,10 +157,13 @@ pub enum Status {
     Backlog,
     /// Ready to start.
     ToDo,
-    InProgress,
+    /// Being worked on: moving an agent's task here starts its agent.
+    /// Written `in_progress` before it was renamed.
+    #[serde(alias = "in_progress")]
+    InDevelopment,
     /// The result waits for its reviewer.
     InReview,
-    /// Waits on its blockers, or on what its reason says.
+    /// Waits on what its reason says.
     Blocked,
     Done,
     Cancelled,
@@ -171,7 +171,7 @@ pub enum Status {
 
 impl Status {
     pub const ALL: [Self; 7] =
-        [Self::Backlog, Self::ToDo, Self::InProgress, Self::InReview, Self::Blocked, Self::Done, Self::Cancelled];
+        [Self::Backlog, Self::ToDo, Self::InDevelopment, Self::InReview, Self::Blocked, Self::Done, Self::Cancelled];
 
     pub fn is_open(self) -> bool {
         !matches!(self, Self::Done | Self::Cancelled)
@@ -181,7 +181,7 @@ impl Status {
         match self {
             Self::Backlog => "Backlog",
             Self::ToDo => "To do",
-            Self::InProgress => "In progress",
+            Self::InDevelopment => "In development",
             Self::InReview => "In review",
             Self::Blocked => "Blocked",
             Self::Done => "Done",
@@ -391,6 +391,18 @@ mod tests {
         assert_eq!(task.assignee, Assignee::Unassigned);
         assert_eq!(task.kind, TaskKind::Work);
         assert_eq!(task.review, Review::None);
+    }
+
+    #[test]
+    fn in_progress_reads_as_in_development() {
+        assert_eq!(serde_json::from_str::<Status>("\"in_progress\"").unwrap(), Status::InDevelopment);
+        assert_eq!(serde_json::to_string(&Status::InDevelopment).unwrap(), "\"in_development\"");
+        // A task written with the field pipelines started by still reads.
+        let task: Task = serde_json::from_str(
+            r#"{"id":"t1","title":"Fix it","status":"in_progress","start_when_unblocked":true,"created_by":{"type":"operator"},"created":1,"updated":2}"#,
+        )
+        .unwrap();
+        assert_eq!(task.status, Status::InDevelopment);
     }
 
     #[test]

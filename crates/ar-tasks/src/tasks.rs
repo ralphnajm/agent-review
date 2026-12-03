@@ -1,8 +1,9 @@
 //! All the tasks, and every change to them as an [`Op`] that keeps the
-//! status rules: blockers block and unblock, closing a parent's last
-//! subtask finishes it, cancelling a parent cancels its subtasks, completing
-//! asks for review when there's a reviewer, and answering a review moves the
-//! work it reviewed.
+//! status rules: moving an agent's task into development starts its agent,
+//! closing a parent's last subtask finishes it, cancelling a parent cancels
+//! its subtasks, completing asks for review when there's a reviewer, and
+//! answering a review moves the work it reviewed. What a task waits for is
+//! for whoever plans the work to read: it never moves a task by itself.
 //!
 //! An op is checked whole before anything changes ([`crate::permissions`],
 //! then its own checks), so a refused op changes nothing. What changed comes
@@ -36,7 +37,6 @@ pub struct NewTask {
     pub review: Option<Review>,
     /// To do rather than backlog.
     pub ready: bool,
-    pub start_when_unblocked: bool,
 }
 
 /// Changes to a task's own fields; `None` leaves a field as it is.
@@ -47,7 +47,6 @@ pub struct Edit {
     pub project: Option<Option<PathBuf>>,
     pub priority: Option<Priority>,
     pub review: Option<Review>,
-    pub start_when_unblocked: Option<bool>,
     pub outcome: Option<Option<String>>,
 }
 
@@ -174,8 +173,8 @@ pub struct Applied {
     pub created: Option<TaskId>,
     /// The history it added, in order, by task.
     pub entries: Vec<(TaskId, Entry)>,
-    /// Tasks that were waiting to start by themselves and now can.
-    pub ready: Vec<TaskId>,
+    /// Agents' tasks moved into development, whose agents should start on them.
+    pub start: Vec<TaskId>,
 }
 
 impl Applied {
@@ -423,8 +422,7 @@ impl Run<'_> {
     }
 
     /// Hides `id` (and its subtasks) with its links kept, so a restore brings
-    /// it back whole. Tasks that waited for it lose it as a blocker and move
-    /// to to do once free, but nothing starts by itself.
+    /// it back whole. Tasks that waited for it no longer do; their status stays.
     fn delete(&mut self, id: TaskId, with_subtasks: bool) {
         let mut deleted = BTreeSet::from([id]);
         if with_subtasks {
@@ -454,19 +452,12 @@ impl Run<'_> {
                 self.set(affected, Field::Parent, &from, &None::<TaskId>);
             }
             let from = self.task_mut(affected).blocked_by.clone();
-            let Some(by) = from.iter().copied().find(|by| deleted.contains(by)) else { continue };
-            let to: Vec<_> = from.iter().copied().filter(|by| !deleted.contains(by)).collect();
-            let task = self.task_mut(affected);
-            task.blocked_by.clone_from(&to);
-            // Cancellation can leave a reason naming the former blocker.
-            let reason = task.blocked_reason.take_if(|reason| {
-                from.iter().any(|by| deleted.contains(by) && *reason == format!("{by} was cancelled"))
-            });
-            self.set(affected, Field::BlockedBy, &from, &to);
-            if reason.is_some() {
-                self.set(affected, Field::BlockedReason, &reason, &None::<String>);
+            if !from.iter().any(|by| deleted.contains(by)) {
+                continue;
             }
-            self.unblock_status_if_free(affected, by);
+            let to: Vec<_> = from.iter().copied().filter(|by| !deleted.contains(by)).collect();
+            self.task_mut(affected).blocked_by.clone_from(&to);
+            self.set(affected, Field::BlockedBy, &from, &to);
         }
     }
 
@@ -501,15 +492,6 @@ impl Run<'_> {
             self.set(id, Field::Parent, &parent, &None::<TaskId>);
         }
         self.record(id, Change::Restored);
-        // A blocker may have been deleted while this task was hidden.
-        if self.tasks.open_blockers(id).is_empty() {
-            let task = self.task_mut(id);
-            if task.status == Status::Blocked && task.blocked_reason.is_none() {
-                self.move_to(id, Status::ToDo, None);
-            }
-        } else {
-            self.block_if_waiting(id);
-        }
     }
 
     fn create(&mut self, mut new: NewTask) -> Result<(), Refused> {
@@ -540,7 +522,6 @@ impl Run<'_> {
             blocked_by,
             threads: TaskThreads::default(),
             review,
-            start_when_unblocked: new.start_when_unblocked,
             outcome: None,
             blocked_reason: None,
             created: self.now,
@@ -551,7 +532,6 @@ impl Run<'_> {
         self.tasks.tasks.insert(id, task);
         self.applied.created = Some(id);
         self.record(id, Change::Created);
-        self.block_if_waiting(id);
         if !matches!(self.tasks.tasks[&id].kind, TaskKind::Review(_)) {
             return Ok(());
         }
@@ -561,7 +541,7 @@ impl Run<'_> {
         }
         // The work it reviews waits for the answer.
         if let Some(parent) = new.parent
-            && self.tasks.get(parent).is_some_and(|task| task.status == Status::InProgress)
+            && self.tasks.get(parent).is_some_and(|task| task.status == Status::InDevelopment)
         {
             self.move_to(parent, Status::InReview, Some(Cause::ReviewRequested { review: id }));
         }
@@ -621,10 +601,6 @@ impl Run<'_> {
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
             self.set_if_changed(id, Field::Outcome, &from, &outcome);
         }
-        if let Some(start) = edit.start_when_unblocked {
-            let from = std::mem::replace(&mut self.task_mut(id).start_when_unblocked, start);
-            self.set_if_changed(id, Field::StartWhenUnblocked, &from, &start);
-        }
         Ok(())
     }
 
@@ -635,22 +611,34 @@ impl Run<'_> {
         if status == Status::Blocked && open_blockers.is_empty() && comment.is_none() {
             return Err(Refused::Invalid(format!("Say why {id} is blocked")));
         }
-        if task.status == Status::Blocked
-            && status != Status::Blocked
-            && !open_blockers.is_empty()
-            && !matches!(self.actor, Actor::Operator | Actor::App)
-        {
-            return Err(Refused::Invalid(format!("{id} still waits for {}", list(&open_blockers))));
+        let starts = status == Status::InDevelopment && task.status != Status::InDevelopment && self.starts_agent(task);
+        if status == Status::InDevelopment && task.assignee == Assignee::Unassigned && task.kind == TaskKind::Work {
+            return Err(Refused::Invalid(format!("Assign {id} to an agent first")));
         }
-        if status == Status::Blocked && open_blockers.is_empty() {
-            let reason = comment.clone();
+        if status == Status::Blocked {
+            let reason = comment.clone().or_else(|| Some(format!("Waits for {}", list(&open_blockers))));
             let from = std::mem::replace(&mut self.task_mut(id).blocked_reason, reason.clone());
             self.set_if_changed(id, Field::BlockedReason, &from, &reason);
         } else if let Some(text) = comment {
             self.record(id, Change::Comment { text });
         }
         self.move_to(id, status, None);
+        if starts {
+            self.applied.start.push(id);
+        }
         Ok(())
+    }
+
+    /// Whether moving `task` into development should start its agent: it's
+    /// work for an agent, moved by someone other than the agent already on
+    /// it or the app following that agent's thread.
+    fn starts_agent(&self, task: &Task) -> bool {
+        let by_executor =
+            task.threads.executing.as_ref().is_some_and(|thread| self.actor == Actor::Agent { thread: thread.clone() });
+        task.kind == TaskKind::Work
+            && matches!(task.assignee, Assignee::Agent { .. })
+            && self.actor != Actor::App
+            && !by_executor
     }
 
     fn set_parent(&mut self, id: TaskId, parent: Option<TaskId>) -> Result<(), Refused> {
@@ -685,7 +673,6 @@ impl Run<'_> {
         self.task_mut(id).blocked_by.push(by);
         let to = self.task_mut(id).blocked_by.clone();
         self.set(id, Field::BlockedBy, &from, &to);
-        self.block_if_waiting(id);
         Ok(())
     }
 
@@ -697,7 +684,6 @@ impl Run<'_> {
         self.task_mut(id).blocked_by.retain(|b| *b != by);
         let to = self.task_mut(id).blocked_by.clone();
         self.set(id, Field::BlockedBy, &from, &to);
-        self.unblock_if_free(id, by);
         Ok(())
     }
 
@@ -709,14 +695,10 @@ impl Run<'_> {
         if matches!(task.kind, TaskKind::Review(_)) {
             return Err(Refused::Invalid(format!("{id} is a review; answer it instead")));
         }
-        let blockers = self.tasks.open_blockers(id);
-        if !blockers.is_empty() && self.actor != Actor::Operator {
-            return Err(Refused::Invalid(format!("{id} waits for {}", list(&blockers))));
-        }
         self.check_free(id, &thread)?;
         self.link(id, thread.clone(), true);
         self.record(id, Change::Started { thread });
-        self.move_to(id, Status::InProgress, None);
+        self.move_to(id, Status::InDevelopment, None);
         Ok(())
     }
 
@@ -765,7 +747,7 @@ impl Run<'_> {
         let cause = Some(Cause::Reviewed { review: id });
         match verdict {
             Verdict::Approved if status == Status::InReview => self.move_to(parent, Status::Done, cause),
-            Verdict::ChangesRequested if status.is_open() => self.move_to(parent, Status::InProgress, cause),
+            Verdict::ChangesRequested if status.is_open() => self.move_to(parent, Status::InDevelopment, cause),
             _ => {}
         }
         Ok(())
@@ -827,17 +809,6 @@ impl Run<'_> {
                 self.move_to(child, Status::Cancelled, Some(Cause::ParentCancelled { parent: id }));
             }
         }
-        let waiting: Vec<TaskId> =
-            self.tasks.all().filter(|t| t.is_open() && t.blocked_by.contains(&id)).map(|t| t.id).collect();
-        for task in waiting {
-            if to == Status::Done {
-                self.unblock_if_free(task, id);
-            } else if self.task_mut(task).status == Status::Blocked && self.task_mut(task).blocked_reason.is_none() {
-                let reason = Some(format!("{id} was cancelled"));
-                self.task_mut(task).blocked_reason.clone_from(&reason);
-                self.set(task, Field::BlockedReason, &None::<String>, &reason);
-            }
-        }
         self.finish_parent_of(id);
     }
 
@@ -857,34 +828,6 @@ impl Run<'_> {
         if task.status != to {
             self.move_to(parent, to, Some(Cause::SubtasksClosed));
         }
-    }
-
-    /// Blocks `id` if it hasn't started and waits for an open task.
-    fn block_if_waiting(&mut self, id: TaskId) {
-        let status = self.task_mut(id).status;
-        if let Some(first) = self.tasks.open_blockers(id).first().copied()
-            && matches!(status, Status::Backlog | Status::ToDo)
-        {
-            self.move_to(id, Status::Blocked, Some(Cause::BlockedBy { task: first }));
-        }
-    }
-
-    /// Unblocks `id`, blocked only by its blockers, once none is open; it
-    /// starts by itself when it should.
-    fn unblock_if_free(&mut self, id: TaskId, by: TaskId) {
-        if self.unblock_status_if_free(id, by) && self.task_mut(id).start_when_unblocked {
-            self.applied.ready.push(id);
-        }
-    }
-
-    /// Moves `id` from blocked to to do once nothing holds it; whether it did.
-    fn unblock_status_if_free(&mut self, id: TaskId, by: TaskId) -> bool {
-        let task = self.task_mut(id);
-        if task.status != Status::Blocked || task.blocked_reason.is_some() || !self.tasks.open_blockers(id).is_empty() {
-            return false;
-        }
-        self.move_to(id, Status::ToDo, Some(Cause::Unblocked { by }));
-        true
     }
 
     /// Whether `from` waits for `to`, directly or through other tasks.

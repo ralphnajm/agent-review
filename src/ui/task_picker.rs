@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn a_draft_keeps_its_properties() {
         let props = Props {
-            status: Status::InProgress,
+            status: Status::InDevelopment,
             priority: Priority::High,
             assignee: Assignee::Agent { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) },
             project: Some("/work/demo".into()),

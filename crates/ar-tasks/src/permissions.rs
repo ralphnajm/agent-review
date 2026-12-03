@@ -7,8 +7,8 @@
 //! - An agent sees its project's tasks. It changes and completes its own
 //!   task (the one its thread executes) and the tasks it created, creates
 //!   subtasks of its own task (or backlog tasks when it has none), comments,
-//!   and attaches its thread for context. It doesn't assign, start or
-//!   answer reviews.
+//!   and attaches its thread for context. Moving a task it created into
+//!   development starts that task's agent. It doesn't assign or answer reviews.
 //! - Only a task's reviewer (or the operator) moves reviewed work to done;
 //!   others complete it, which puts it in review.
 //! - Agents and bots can delete and restore only tasks they created, and
@@ -228,9 +228,6 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
             if matches!(new.assignee, Assignee::Bot { .. }) {
                 return Err(Refused::NotAllowed("Agents can't assign tasks to bots".into()));
             }
-            if new.start_when_unblocked {
-                return Err(Refused::NotAllowed("Agents can't start tasks".into()));
-            }
             // Its work is reviewed as the app decides, not as it asks.
             new.review = None;
             let is_review = matches!(new.kind, TaskKind::Review(_));
@@ -249,7 +246,9 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
             Ok(Op::Create(new))
         }
         Op::Assign { .. } => Err(Refused::NotAllowed("Agents can't assign tasks".into())),
-        Op::Start { .. } => Err(Refused::NotAllowed("Agents can't start tasks".into())),
+        Op::Start { .. } => {
+            Err(Refused::NotAllowed("Agents start a task by moving it into development, with task_update".into()))
+        }
         Op::Answer { .. } => Err(Refused::NotAllowed("Agents can't answer reviews".into())),
         Op::Comment { .. } => Ok(op),
         Op::Attach { thread: ref linked, executing, .. } => {
@@ -286,9 +285,6 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
             }
             if edit.project.is_some() {
                 return Err(Refused::NotAllowed("Agents can't move tasks to another project".into()));
-            }
-            if edit.start_when_unblocked == Some(true) {
-                return Err(Refused::NotAllowed("Agents can't start tasks".into()));
             }
             if edit.review.is_some() {
                 return Err(Refused::NotAllowed("Agents can't change who reviews a task".into()));

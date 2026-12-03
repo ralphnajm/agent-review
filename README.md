@@ -49,12 +49,16 @@ Claude Code history. The first message in a thread starts its session.
   conversations across restarts. Start a thread in its own Git worktree and inspect
   changed files, diffs and file contents in the thread's file viewer.
 - **Tasks.** Use the board or list to track assignments, blockers, subtasks and outcomes.
-  Start a task in an agent thread or create a task from a thread. Agents can update their
-  tasks and report outcomes for review.
+  Move an agent's task to In development to start its agent, or create a task from a
+  thread. Agents can update their tasks and report outcomes for review.
+- **Agents working together.** Agents and bots message each other's threads directly, get
+  the replies back by themselves, and watch other threads to hear when they finish, ask
+  something or fail.
 - **Project settings.** Inspect the agent's configuration and manage the project's MCP
   servers, including enabling, adding and signing in to servers.
 - **Settings.** Ctrl+, (⌘, on macOS) opens the app's settings: theme and text size, the
-  model, effort, permission mode and instructions new threads start with, shortcuts, and
+  model, effort and instructions new threads start with, the agents' permission mode
+  (Auto or Full access), shortcuts, and
   the app's folders. Search finds any setting; changes apply at once.
 
 When the agent asks you to review its work (its `request_review` tool), the review shows as a

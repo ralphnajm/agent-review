@@ -160,6 +160,10 @@ pub struct WorkspaceView {
     /// The chats of the threads opened so far, by thread id.
     pub(super) chats: HashMap<String, Entity<ChatView>>,
     policies: PolicyStore,
+    /// Which threads watch which, and the replies threads wait for.
+    pub(super) links: ar_store::links::LinkStore,
+    /// The messages threads sent each other lately, against endless back and forth.
+    pub(super) link_guard: ar_store::links::Guard,
     /// Each project's "Always allow" rules, shared by its sessions.
     policy: HashMap<PathBuf, ToolPolicy>,
     /// The thread open in each project.
@@ -293,6 +297,8 @@ impl WorkspaceView {
             runners: HashMap::new(),
             chats: HashMap::new(),
             policies: PolicyStore::new(data::hub(cx)),
+            links: ar_store::links::LinkStore::new(data::hub(cx)),
+            link_guard: ar_store::links::Guard::default(),
             policy: HashMap::new(),
             open: HashMap::new(),
             folders: HashMap::new(),

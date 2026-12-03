@@ -127,7 +127,6 @@ pub struct AgentDefaults {
     pub path: Option<PathBuf>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub permission_mode: Option<PermissionMode>,
     /// Added to what the app tells every session.
     pub instructions: String,
 }
@@ -159,6 +158,8 @@ pub struct Settings {
     pub channel: Option<Channel>,
     pub general: General,
     pub appearance: Appearance,
+    /// What every agent may do without asking, in every thread and bot.
+    pub permission_mode: PermissionMode,
     /// What new threads start with, by agent.
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
     /// The keys of the shortcuts the user changed, by shortcut id.
@@ -255,6 +256,7 @@ impl Default for Settings {
             channel: None,
             general: General::default(),
             appearance: Appearance::default(),
+            permission_mode: PermissionMode::default(),
             agent_defaults: AgentKind::ALL.into_iter().map(|kind| (kind, AgentDefaults::default())).collect(),
             shortcuts: BTreeMap::new(),
             project_defaults: BTreeMap::new(),

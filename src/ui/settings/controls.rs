@@ -118,7 +118,7 @@ impl SettingsPage {
                     .into_any_element(),
             );
         }
-        let full_access = def.id.ends_with(".permission_mode") && store().get(&def.id) == "full_access";
+        let full_access = def.id == "permission_mode" && store().get(&def.id) == "full_access";
         full_access.then(|| {
             h_flex()
                 .pt_2()

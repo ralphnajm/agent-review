@@ -3,9 +3,9 @@
 //! Only a task's executing thread drives it. What happens in the thread
 //! ([`ThreadEvent`]) becomes ops the app applies as [`Role::App`](crate::Role::App)
 //! ([`on_thread`]); what changed in the tasks becomes [`Effect`]s on threads
-//! ([`effects`]): stopping a turn, marking a thread done, delivering a
-//! comment, telling whoever waits on a task, starting tasks that were
-//! waiting to start by themselves.
+//! ([`effects`]): stopping a turn, marking a thread done, delivering the
+//! operator's comments, telling whoever waits on a task, starting the agents of tasks
+//! moved into development.
 
 use std::fmt::Write as _;
 
@@ -43,7 +43,7 @@ pub enum Effect {
     Deliver { thread: ThreadRef, text: String },
     /// Tell `to` (the agent of a thread, or a bot) about a task.
     Notify { to: Actor, text: String },
-    /// Start the task, which was waiting to start by itself.
+    /// Start the task's agent on it: the task was moved into development.
     Start(TaskId),
 }
 
@@ -53,11 +53,11 @@ pub fn on_thread(tasks: &Tasks, thread: &ThreadRef, event: &ThreadEvent) -> Vec<
     let Some(task) = tasks.executed_by(thread) else { return Vec::new() };
     let id = task.id;
     match event {
-        ThreadEvent::Running if task.status != Status::InProgress => {
-            vec![Op::SetStatus { id, status: Status::InProgress, comment: None }]
+        ThreadEvent::Running if task.status != Status::InDevelopment => {
+            vec![Op::SetStatus { id, status: Status::InDevelopment, comment: None }]
         }
         // The agent stopped without completing its task: someone should look.
-        ThreadEvent::TurnEnded { last_reply, more_waiting: false } if task.status == Status::InProgress => {
+        ThreadEvent::TurnEnded { last_reply, more_waiting: false } if task.status == Status::InDevelopment => {
             let mut ops = Vec::new();
             if let Some(reply) = last_reply.as_deref().map(str::trim).filter(|reply| !reply.is_empty()) {
                 ops.push(Op::Edit { id, edit: Edit { outcome: Some(Some(reply.to_owned())), ..Edit::default() } });
@@ -103,7 +103,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
         match &entry.change {
             Change::Status { from, to, .. } => {
                 if let Some(thread) = executing.clone().filter(|_| !by_executor) {
-                    if *from == Status::InProgress
+                    if *from == Status::InDevelopment
                         && matches!(to, Status::Backlog | Status::ToDo | Status::Blocked | Status::Cancelled)
                     {
                         effects.push(Effect::StopTurn(thread.clone()));
@@ -125,16 +125,21 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     effects.push(Effect::Deliver { thread, text: answer_message(task.id, answer) });
                 }
             }
-            Change::Comment { text } => {
-                if let Some(thread) = executing.filter(|_| !by_executor) {
-                    let text = format!("Comment on {} from {}: {text}", task.id, actor_name(&entry.actor));
-                    effects.push(Effect::Deliver { thread, text });
+            // Comments are between people and agents: the operator's reach the agents on
+            // the task and waiting on it; agents talk to each other through their threads.
+            Change::Comment { text } if entry.actor == Actor::Operator => {
+                let text = format!("Comment on {} from {}: {text}", task.id, actor_name(&entry.actor));
+                if let Some(thread) = executing {
+                    effects.push(Effect::Deliver { thread, text: text.clone() });
+                }
+                for to in watchers(tasks, task, &entry.actor) {
+                    effects.push(Effect::Notify { to, text: text.clone() });
                 }
             }
             _ => {}
         }
     }
-    effects.extend(applied.ready.iter().map(|id| Effect::Start(*id)));
+    effects.extend(applied.start.iter().map(|id| Effect::Start(*id)));
     dedup(effects)
 }
 
@@ -290,14 +295,14 @@ mod tests {
         let ended = |more| ThreadEvent::TurnEnded { last_reply: Some("Fixed the redirect".into()), more_waiting: more };
         // More messages wait for the agent: its work goes on.
         follow(&mut tasks, &thread("a"), &ended(true));
-        assert_eq!(tasks.get(id).unwrap().status, Status::InProgress);
+        assert_eq!(tasks.get(id).unwrap().status, Status::InDevelopment);
         follow(&mut tasks, &thread("a"), &ended(false));
         let task = tasks.get(id).unwrap();
         assert_eq!(task.status, Status::InReview);
         assert_eq!(task.outcome.as_deref(), Some("Fixed the redirect"));
         // A new turn takes it back.
         follow(&mut tasks, &thread("a"), &ThreadEvent::Running);
-        assert_eq!(tasks.get(id).unwrap().status, Status::InProgress);
+        assert_eq!(tasks.get(id).unwrap().status, Status::InDevelopment);
     }
 
     #[test]
@@ -371,31 +376,77 @@ mod tests {
     }
 
     #[test]
-    fn comments_reach_the_agent_working_on_the_task() {
+    fn the_operators_comments_reach_the_agents_on_the_task_and_agents_comments_reach_no_agent() {
         let mut tasks = Tasks::default();
-        let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
+        let lead = Role::Agent { thread: thread("lead") };
+        let id = tasks.apply(&lead, Op::Create(new("Fix")), 1).unwrap().created.unwrap();
+        tasks.apply(&Role::App, Op::Start { id, thread: thread("a") }, 2).unwrap();
         let applied = tasks.apply(&Role::Operator, Op::Comment { id, text: "Use the new API".into() }, 3).unwrap();
+        let text = "Comment on t1 from the operator: Use the new API".to_owned();
         assert_eq!(
             effects(&tasks, &applied),
-            [Effect::Deliver { thread: thread("a"), text: "Comment on t1 from the operator: Use the new API".into() }]
+            [
+                Effect::Deliver { thread: thread("a"), text: text.clone() },
+                Effect::Notify { to: Actor::Agent { thread: thread("lead") }, text }
+            ]
         );
+        // The agent that made it, the agent on it, a bot: none hears another's comment.
+        for role in [lead, Role::Agent { thread: thread("a") }, Role::Bot { id: "planner".into(), projects: vec![] }] {
+            let applied = tasks.apply(&role, Op::Comment { id, text: "For the operator".into() }, 4);
+            if let Ok(applied) = applied {
+                assert_eq!(effects(&tasks, &applied), []);
+            }
+        }
     }
 
     #[test]
-    fn a_pipeline_starts_its_next_task() {
+    fn finishing_a_task_starts_nothing_that_waited_for_it() {
         let mut tasks = Tasks::default();
         let bot = Role::Bot { id: "planner".into(), projects: vec!["/p".into()] };
         let first = started(&mut tasks, &bot, NewTask { review: Some(Review::None), ..new("Schema") }, "a");
-        let next = NewTask { blocked_by: vec![first], start_when_unblocked: true, ..new("Migration") };
+        let next = NewTask { blocked_by: vec![first], ..new("Migration") };
         let next = tasks.apply(&bot, Op::Create(next), 3).unwrap().created.unwrap();
         let applied =
             tasks.apply(&Role::Agent { thread: thread("a") }, Op::Complete { id: first, outcome: "Ok".into() }, 4);
         let effects = effects(&tasks, &applied.unwrap());
-        assert!(effects.contains(&Effect::Start(next)));
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::Start(_))));
+        assert_eq!(tasks.get(next).unwrap().status, Status::ToDo);
+        // The bot hears, and moves the next one on itself.
         assert!(effects.contains(&Effect::Notify {
             to: Actor::Bot { id: "planner".into() },
             text: "t1 (Schema) is done: Ok".into()
         }));
+        let develop = Op::SetStatus { id: next, status: Status::InDevelopment, comment: None };
+        assert_eq!(effects_of(&tasks, &tasks.clone().apply(&bot, develop, 5).unwrap()), [Effect::Start(next)]);
+    }
+
+    #[test]
+    fn moving_a_task_into_development_starts_its_agent_unless_it_is_already_on_it() {
+        let mut tasks = Tasks::default();
+        let id = tasks.apply(&Role::Operator, Op::Create(new("Fix")), 1).unwrap().created.unwrap();
+        let develop = Op::SetStatus { id, status: Status::InDevelopment, comment: None };
+        let applied = tasks.apply(&Role::Operator, develop.clone(), 2).unwrap();
+        assert_eq!(applied.start, [id]);
+        assert_eq!(effects(&tasks, &applied), [Effect::Start(id)]);
+        // Its thread running keeps it there without starting it again.
+        tasks.apply(&Role::App, Op::Start { id, thread: thread("a") }, 3).unwrap();
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::InReview, comment: None }, 4).unwrap();
+        let follow_ops = on_thread(&tasks, &thread("a"), &ThreadEvent::Running);
+        for op in follow_ops {
+            assert_eq!(tasks.apply(&Role::App, op, 5).unwrap().start, []);
+        }
+        assert_eq!(tasks.get(id).unwrap().status, Status::InDevelopment);
+        // Nor does its own agent moving it back.
+        let agent = Role::Agent { thread: thread("a") };
+        tasks.apply(&agent, Op::SetStatus { id, status: Status::Blocked, comment: Some("Key".into()) }, 6).unwrap();
+        assert_eq!(tasks.apply(&agent, develop, 7).unwrap().start, []);
+        // Only work for an agent starts: an unassigned task is refused, the operator's own moves.
+        let mine = NewTask { assignee: Assignee::Unassigned, ..new("Decide") };
+        let mine = tasks.apply(&Role::Operator, Op::Create(mine), 8).unwrap().created.unwrap();
+        let develop = |id| Op::SetStatus { id, status: Status::InDevelopment, comment: None };
+        assert!(tasks.apply(&Role::Operator, develop(mine), 9).is_err());
+        tasks.apply(&Role::Operator, Op::Assign { id: mine, assignee: Assignee::Operator }, 9).unwrap();
+        assert_eq!(tasks.apply(&Role::Operator, develop(mine), 10).unwrap().start, []);
     }
 
     #[test]
@@ -471,7 +522,7 @@ mod tests {
         assert_eq!(tasks.get(id).unwrap().status, Status::Done);
         // The answer runs the agent again, which takes its task back.
         follow(&mut tasks, &thread("a"), &ThreadEvent::Running);
-        assert_eq!(tasks.get(work).unwrap().status, Status::InProgress);
+        assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
         let approved = ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: vec![] };
         assert_eq!(answer_message(id, &approved), "Review t2: approved");
     }

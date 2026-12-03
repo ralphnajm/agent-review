@@ -3,8 +3,8 @@
 //! back as text.
 //!
 //! Agents get the tools for their own task (update it, comment, complete it,
-//! make subtasks, read the project's tasks); bots also assign and start
-//! tasks. The server lists the tools of its role; the app checks every call
+//! make subtasks, read the project's tasks); bots also assign tasks. Moving
+//! an agent's task to `in_development` starts its agent. The server lists the tools of its role; the app checks every call
 //! against the caller's role itself (`ar_tasks::permissions`), whatever the
 //! server lists.
 
@@ -57,7 +57,7 @@ impl ToolRole {
     }
 }
 
-const AGENT_TOOLS: [&str; 10] = [
+const AGENT_TOOLS: [&str; 14] = [
     "task_get",
     "task_list",
     "task_create",
@@ -68,8 +68,12 @@ const AGENT_TOOLS: [&str; 10] = [
     "task_delete",
     "task_restore",
     "request_review",
+    "thread_list",
+    "thread_read",
+    "thread_send",
+    "thread_watch",
 ];
-const BOT_TOOLS: [&str; 17] = [
+const BOT_TOOLS: [&str; 20] = [
     "task_get",
     "task_list",
     "task_create",
@@ -80,13 +84,16 @@ const BOT_TOOLS: [&str; 17] = [
     "task_delete",
     "task_restore",
     "task_assign",
-    "task_start",
     "request_review",
     "automation_create",
     "automation_list",
     "automation_update",
     "automation_pause",
     "automation_delete",
+    "thread_list",
+    "thread_read",
+    "thread_send",
+    "thread_watch",
 ];
 
 /// A task tool's call, read; `None` ids mean the caller's own task.
@@ -113,12 +120,6 @@ pub enum Call {
     },
     /// Ask the operator to review work: a new review task.
     Review(NewTask),
-    /// Start work on the task in a new thread, or in `thread`.
-    Start {
-        id: TaskId,
-        thread: Option<String>,
-        worktree: Option<bool>,
-    },
 }
 
 /// One change a call makes to a task.
@@ -212,15 +213,15 @@ impl TaskBase for HubTasks {
 }
 
 /// Carries out `call` by `role`, from the thread `caller`, on `base`: what
-/// the tool answers. Starting a task and asking for a review need the app's
-/// threads; they come back as they are, for the app to carry out.
+/// the tool answers. Asking for a review needs the app's threads; it comes
+/// back as it is, for the app to carry out.
 pub fn carry_out(
     base: &mut impl TaskBase,
     role: &Role,
     caller: &ThreadRef,
     call: Call,
 ) -> std::result::Result<std::result::Result<String, String>, Box<Call>> {
-    if matches!(call, Call::Review(_) | Call::Start { .. }) {
+    if matches!(call, Call::Review(_)) {
         return Err(Box::new(call));
     }
     Ok(answer(base, role, caller, call))
@@ -272,7 +273,7 @@ fn answer(
             let task = base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
             Ok(line(task))
         }
-        Call::Review(_) | Call::Start { .. } => Err("Only the app starts tasks and opens reviews".into()),
+        Call::Review(_) => Err("Only the app opens reviews".into()),
     }
 }
 
@@ -316,7 +317,6 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             blocked_by: args.tasks("blocked_by")?,
             review: args.text("review").map(review).transpose()?,
             ready: args.flag("ready").unwrap_or(true),
-            start_when_unblocked: args.flag("start_when_unblocked").unwrap_or(false),
             ..NewTask::default()
         }),
         "task_update" => {
@@ -359,11 +359,6 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             };
             Call::Change { id: Some(id.context("id is missing")?), changes: vec![change] }
         }
-        "task_start" => Call::Start {
-            id: id.context("id is missing")?,
-            thread: args.text("thread").map(str::to_owned),
-            worktree: args.flag("worktree"),
-        },
         "task_comment" => {
             let text = args.text("text").context("text is missing")?.to_owned();
             Call::Change { id, changes: vec![Change::Comment(text)] }
@@ -451,6 +446,10 @@ impl Args<'_> {
 
 fn status(value: &Value) -> Result<Status> {
     let name = value.as_str().context("a status is a string")?;
+    // Its name before it was renamed.
+    if name == "in_progress" {
+        return Ok(Status::InDevelopment);
+    }
     Status::ALL
         .into_iter()
         .find(|status| status_name(*status) == name)
@@ -461,7 +460,7 @@ pub fn status_name(status: Status) -> &'static str {
     match status {
         Status::Backlog => "backlog",
         Status::ToDo => "to_do",
-        Status::InProgress => "in_progress",
+        Status::InDevelopment => "in_development",
         Status::InReview => "in_review",
         Status::Blocked => "blocked",
         Status::Done => "done",
@@ -568,9 +567,6 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry]) -> String {
     }
     for thread in &task.threads.attached {
         let _ = write!(text, "\nAttached thread {}", thread.id);
-    }
-    if task.start_when_unblocked {
-        text.push_str("\nStarts by itself once what it waits for is done.");
     }
     if let Some(reason) = &task.blocked_reason {
         let _ = write!(text, "\nBlocked: {reason}");
@@ -695,7 +691,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "name": "task_create",
             "description": match role {
                 ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
-                ToolRole::Bot => "Makes a task: one piece of work for the operator, an agent or a bot, with what to do and why. Use it to plan: a goal as a parent task with subtasks, each saying what it waits for with blocked_by; start_when_unblocked makes a pipeline start each task once the ones before it are done.",
+                ToolRole::Bot => "Makes a task: one piece of work for the operator, an agent or a bot, with what to do and why. Use it to plan: a goal as a parent task with subtasks, each saying what it waits for with blocked_by. Waiting never moves a task: when one is done you hear it, and move the next to in_development to start it.",
             },
             "inputSchema": {
                 "type": "object",
@@ -709,14 +705,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "project": id("The project's folder; your own project by default."),
                     "review": id("Who reviews the result: operator, none or bot:<name>; by default whoever asked for an agent's work."),
-                    "start_when_unblocked": { "type": "boolean", "description": "Starts by itself once the tasks it waits for are done." },
                 },
                 "required": ["title"],
             },
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task: its title, purpose, priority, outcome, parent or what it waits for, or moves it to another status with a comment saying why (blocked needs a reason, such as what you need from the operator). Use it to keep your task's status true as your work goes; finish it with task_complete instead of setting done.",
+            "description": "Changes a task: its title, purpose, priority, outcome, parent or what it waits for, or moves it to another status with a comment saying why (blocked needs a reason, such as what you need from the operator). Moving a task assigned to an agent to in_development starts that agent on it, in a thread of its own (a worktree when its agent can make one); you hear when it's done, in review, blocked or failed. Use it to keep your task's status true as your work goes, and to start a task you made once it says everything its agent needs; finish your own with task_complete instead of setting done.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -735,7 +730,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history, which whoever works on it receives as a message. Use it to pass on something a task's worker or the operator should know: a finding, a question, a change of plan.",
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment.") },
@@ -823,28 +818,16 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "required": ["title", "summary"],
         },
     }));
+    tools.extend(crate::threads::definitions());
     if role == ToolRole::Bot {
         tools.extend(automation_definitions());
         tools.push(json!({
             "name": "task_assign",
-            "description": "Gives a task to someone: the operator, a bot, or an agent with its model and effort. Use it when you decide who does a task, before starting it.",
+            "description": "Gives a task to someone: the operator, a bot, or an agent with its model and effort. Use it when you decide who does a task, before moving it to in_development.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id("The task's id."), "assignee": id(assignee) },
                 "required": ["id", "assignee"],
-            },
-        }));
-        tools.push(json!({
-            "name": "task_start",
-            "description": "Starts a task assigned to an agent: a new thread in its project, in a worktree of its own unless worktree is false, gets the task as its first message; or the thread given works on it. You hear when it's done, in review, blocked or failed. Use it once the task says everything its agent needs and nothing it waits for is open. You can have only a few tasks running at once (3 unless you were set up otherwise); past that the start is refused, so start the next when one finishes.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "id": id("The task's id."),
-                    "thread": id("A thread that already has the context, to work in instead of a new one."),
-                    "worktree": { "type": "boolean", "description": "Whether a new thread works in a git worktree of its own." },
-                },
-                "required": ["id"],
             },
         }));
     }
@@ -952,7 +935,15 @@ mod tests {
             parse("task_update", &json!({"status": "finished"})).unwrap_err().to_string().contains("isn't a status")
         );
         assert!(parse("task_create", &json!({"title": "x", "assignee": "gpt"})).is_err());
-        assert!(parse("task_start", &json!({})).is_err());
+        assert!(parse("task_start", &json!({"id": "t1"})).is_err());
+        let old_name = parse("task_update", &json!({"id": "t1", "status": "in_progress"})).unwrap();
+        assert_eq!(
+            old_name,
+            Call::Change {
+                id: Some(TaskId(1)),
+                changes: vec![Change::Status { status: Status::InDevelopment, comment: None }]
+            }
+        );
         assert!(parse("task_delete", &json!({})).is_err());
         assert_eq!(
             parse("task_delete", &json!({"id": "t4"})).unwrap(),
@@ -1017,7 +1008,7 @@ mod tests {
                 assert!(tool["description"].as_str().unwrap().contains("Use it"), "{}", tool["name"]);
             }
         }
-        assert!(!ToolRole::Agent.tools().contains(&"task_start"));
+        assert!(ToolRole::Bot.tools().iter().chain(ToolRole::Agent.tools()).all(|tool| *tool != "task_start"));
         assert_eq!(ToolRole::parse("bot"), Some(ToolRole::Bot));
     }
 

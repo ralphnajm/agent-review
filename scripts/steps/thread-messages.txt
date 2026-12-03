@@ -1,0 +1,27 @@
+# One thread's agent reaches another through Agent Hub's thread tools (called here
+# through the tool server as the first thread's agent would): it lists it, messages
+# it, and the message arrives as from another thread; the second thread's reply
+# comes back to the first by itself. Then it watches the second thread.
+click 835 444
+type first thread
+key Return
+item OK: first thread
+click 324 123
+wait 600
+click 835 444
+type second thread
+key Return
+item OK: second thread
+entity thread "title=first thread"
+entity thread "title=second thread"
+sh python3 scripts/mcp-call.py "first thread" thread_list '{}' 'second thread'
+sh python3 scripts/mcp-call.py "first thread" thread_send '{"thread": "@second thread", "message": "Can you take the parser?"}' 'Sent to thread'
+item Can you take the parser?
+item "origin":"thread"
+# The second thread's agent answered: its reply goes back, and the wait for it ends.
+item Reply from thread
+noentity thread_watch reply=true
+sh python3 scripts/mcp-call.py "first thread" thread_read '{"thread": "@second thread", "last": 2}' '[another thread] Message from thread'
+sh python3 scripts/mcp-call.py "first thread" thread_watch '{"thread": "@second thread", "events": ["turn_end"]}' 'Watching thread'
+entity thread_watch reply=false
+shot messages

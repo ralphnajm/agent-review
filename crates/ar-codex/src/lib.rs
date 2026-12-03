@@ -33,11 +33,17 @@ const SANDBOX: &str = "workspace-write";
 /// Codex's approval policy and sandbox for `mode`.
 fn permission_mode(mode: PermissionMode) -> (&'static str, &'static str) {
     match mode {
-        PermissionMode::Ask => ("untrusted", "workspace-write"),
-        PermissionMode::AcceptEdits => (APPROVAL_POLICY, SANDBOX),
-        PermissionMode::Plan => ("on-request", "read-only"),
+        // Codex's own Auto preset, with its approvals reviewed by Codex ([`reviewer`]).
+        PermissionMode::Auto => (APPROVAL_POLICY, SANDBOX),
         PermissionMode::FullAccess => ("never", "danger-full-access"),
     }
+}
+
+/// Who answers Codex's approval requests in `mode`: in Auto, Codex's own
+/// reviewer, which weighs each request's risk and approves or denies it;
+/// in Full access none come.
+fn reviewer(mode: PermissionMode) -> &'static str {
+    if mode == PermissionMode::Auto { "auto_review" } else { "user" }
 }
 
 /// The names the adapter gives Codex's own tools in tool calls and rules.
@@ -186,6 +192,9 @@ pub struct Codex {
     waiting: Vec<Vec<Value>>,
     model: Option<String>,
     effort: Option<String>,
+    /// Whether the permission mode changed since the thread opened, to pass
+    /// on with the next turn.
+    mode_changed: bool,
     /// The server's requests the user answers, by their id as text.
     asks: HashMap<String, Ask>,
     /// Items whose text has started, so each starts a block once.
@@ -265,6 +274,9 @@ impl Codex {
         if let Some(instructions) = &self.options.system_prompt {
             params["developerInstructions"] = json!(instructions);
         }
+        if let Some(mode) = self.options.permission_mode {
+            params["approvalsReviewer"] = json!(reviewer(mode));
+        }
         if let Some(model) = &self.model {
             params["model"] = json!(model);
         }
@@ -289,7 +301,24 @@ impl Codex {
         if let Some(effort) = &self.effort {
             params["effort"] = json!(effort);
         }
+        // A mode switched in the session holds from this turn on.
+        if let Some(mode) = self.options.permission_mode.filter(|_| std::mem::take(&mut self.mode_changed)) {
+            let (approval, sandbox) = permission_mode(mode);
+            params["approvalPolicy"] = json!(approval);
+            params["sandboxPolicy"] = self.sandbox_policy(sandbox);
+            params["approvalsReviewer"] = json!(reviewer(mode));
+        }
         self.request(Asked::Turn, "turn/start", &params)
+    }
+
+    /// The sandbox `mode` as a turn takes it, with the folders the thread
+    /// opened with to write beside the workspace.
+    fn sandbox_policy(&self, mode: &str) -> Value {
+        if mode == "danger-full-access" {
+            return json!({"type": "dangerFullAccess"});
+        }
+        let roots: Vec<String> = self.options.extra_dirs.iter().map(|dir| dir.display().to_string()).collect();
+        json!({"type": "workspaceWrite", "writableRoots": roots})
     }
 
     /// The events and replies of the answer to the app's request `id`.
@@ -725,6 +754,13 @@ impl Protocol for Codex {
         Vec::new()
     }
 
+    fn set_permission_mode(&mut self, mode: PermissionMode) -> Option<Vec<String>> {
+        // Codex takes it with the next turn, for that turn and the ones after.
+        self.options.permission_mode = Some(mode);
+        self.mode_changed = true;
+        Some(Vec::new())
+    }
+
     fn request_context_usage(&mut self) -> Vec<String> {
         // Codex reports it after every turn by itself.
         Vec::new()
@@ -980,8 +1016,41 @@ mod tests {
             (line["params"]["approvalPolicy"].clone(), line["params"]["sandbox"].clone())
         };
         assert_eq!(params(None), (json!("on-request"), json!("workspace-write")));
-        assert_eq!(params(Some(PermissionMode::Plan)), (json!("on-request"), json!("read-only")));
+        assert_eq!(params(Some(PermissionMode::Auto)), (json!("on-request"), json!("workspace-write")));
         assert_eq!(params(Some(PermissionMode::FullAccess)), (json!("never"), json!("danger-full-access")));
+        // Auto has Codex review its approvals; in Full access none come.
+        let reviewer = |mode| {
+            let options = StartOptions { permission_mode: mode, ..StartOptions::default() };
+            let line: Value = serde_json::from_str(&Codex::new(options, PathBuf::from("/p")).open_thread()).unwrap();
+            line["params"]["approvalsReviewer"].clone()
+        };
+        assert_eq!(reviewer(Some(PermissionMode::Auto)), json!("auto_review"));
+        assert_eq!(reviewer(Some(PermissionMode::FullAccess)), json!("user"));
+        assert_eq!(reviewer(None), Value::Null);
+    }
+
+    #[test]
+    fn a_mode_switched_in_the_session_goes_with_the_next_turn() {
+        let options = StartOptions { extra_dirs: vec![PathBuf::from("/scratch")], ..StartOptions::default() };
+        let mut codex = Codex::new(options, PathBuf::from("/p"));
+        codex.thread = Some("t".into());
+        let turn = |codex: &mut Codex| serde_json::from_str::<Value>(&codex.start_turn(&[])).unwrap()["params"].clone();
+        assert!(turn(&mut codex).get("approvalPolicy").is_none());
+
+        assert_eq!(codex.set_permission_mode(PermissionMode::Auto), Some(Vec::new()));
+        let switched = turn(&mut codex);
+        assert_eq!(switched["approvalPolicy"], "on-request");
+        assert_eq!(switched["approvalsReviewer"], "auto_review");
+        assert_eq!(switched["sandboxPolicy"], json!({"type": "workspaceWrite", "writableRoots": ["/scratch"]}));
+        // It holds in Codex from then on: the turns after don't repeat it.
+        assert!(turn(&mut codex).get("approvalPolicy").is_none());
+
+        codex.set_permission_mode(PermissionMode::FullAccess);
+        let full = turn(&mut codex);
+        assert_eq!(
+            (full["approvalPolicy"].clone(), full["sandboxPolicy"].clone()),
+            (json!("never"), json!({"type": "dangerFullAccess"}))
+        );
     }
 
     #[test]

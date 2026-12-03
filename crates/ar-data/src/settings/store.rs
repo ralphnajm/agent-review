@@ -366,14 +366,11 @@ mod tests {
     fn agent_defaults_and_shortcuts_set_and_reset() {
         let store = Store::in_memory(Settings::default());
         store.set("agent_defaults.codex.model", "gpt-5".into()).unwrap();
-        store.set("agent_defaults.claude.permission_mode", "plan".into()).unwrap();
+        store.set("permission_mode", "full_access".into()).unwrap();
         store.set("shortcuts.new_thread", "ctrl-shift-n".into()).unwrap();
         let settings = store.settings();
+        assert_eq!(settings.permission_mode, ar_agents::PermissionMode::FullAccess);
         assert_eq!(settings.agent_defaults(ar_agents::AgentKind::Codex).model.as_deref(), Some("gpt-5"));
-        assert_eq!(
-            settings.agent_defaults(ar_agents::AgentKind::Claude).permission_mode,
-            Some(ar_agents::PermissionMode::Plan)
-        );
         assert_eq!(settings.shortcuts.get("new_thread").map(String::as_str), Some("ctrl-shift-n"));
         assert!(matches!(store.set("shortcuts.fixed.open_thread", "ctrl-9".into()), Err(SetError::NotStored(_))));
 

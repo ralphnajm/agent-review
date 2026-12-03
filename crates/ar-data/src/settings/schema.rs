@@ -388,15 +388,17 @@ fn build() -> Vec<Def> {
         Def::new("appearance.animations", Appearance, "Animations", Kind::Toggle)
             .describe("The orbs while an agent works"),
     ];
+    let modes = PermissionMode::ALL.map(|mode| choice(serde_json::to_value(mode).unwrap_or_default(), mode.label()));
+    defs.push(
+        Def::new("permission_mode", Agents, "Permission mode", Kind::Choice(modes.to_vec()))
+            .describe("Auto: the agent judges what's safe. Full access: no checks, fewer tokens")
+            .group("All agents"),
+    );
     for kind in AgentKind::ALL {
         let name = kind.name();
         let key =
             serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
         let id = |field: &str| format!("agent_defaults.{key}.{field}");
-        let mut modes = vec![choice(Value::Null, "The agent's own")];
-        modes.extend(
-            PermissionMode::ALL.map(|mode| choice(serde_json::to_value(mode).unwrap_or_default(), mode.label())),
-        );
         defs.extend(
             [
                 Def::new(format!("agents.{key}.enabled"), Agents, "Enabled", Kind::AgentSwitch(kind))
@@ -410,8 +412,6 @@ fn build() -> Vec<Def> {
                     .describe("The model new threads start with"),
                 Def::new(id("effort"), Agents, "Default effort", Kind::Pick(Source::Efforts(kind)))
                     .describe("How hard new threads think"),
-                Def::new(id("permission_mode"), Agents, "Permission mode", Kind::Choice(modes))
-                    .describe("What new threads may do without asking"),
                 Def::new(
                     id("instructions"),
                     Agents,
@@ -442,7 +442,7 @@ fn build() -> Vec<Def> {
     for (field, label) in [
         ("backlog", "Backlog"),
         ("to_do", "To do"),
-        ("in_progress", "In progress"),
+        ("in_progress", "In development"),
         ("in_review", "In review"),
         ("blocked", "Blocked"),
         ("done", "Done"),
