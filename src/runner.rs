@@ -30,7 +30,7 @@ use ar_agents::{
 };
 use ar_data::Entity as _;
 use ar_repo::worktree::{Landed, Removal};
-use ar_store::bots::{BotStore, CHECKPOINT_REQUEST, bot_prompt, needs_rollover};
+use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover};
 use ar_store::git_data::{self, GitAction, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::AgentDefaults;
@@ -64,12 +64,15 @@ pub struct ThreadInit {
     /// The newest items of its conversation, from place `offset` on.
     pub items: Vec<Item>,
     pub offset: usize,
+    /// The bot whose thread it is: known from the start, since what waits
+    /// for the thread's agent may start its session at once.
+    pub bot: Option<BotLink>,
 }
 
 impl ThreadInit {
     /// A thread that hasn't started.
     pub fn new(id: String) -> Self {
-        Self { id, meta: None, items: Vec::new(), offset: 0 }
+        Self { id, meta: None, items: Vec::new(), offset: 0, bot: None }
     }
 }
 
@@ -145,6 +148,10 @@ pub struct ThreadRunner {
     /// Where the next session resumes the conversation up to, after messages were taken back.
     resume_at: Option<String>,
     events_task: Option<Task<()>>,
+    /// Which of its sessions the thread listens to, counting them: a session
+    /// it stopped listening to isn't heard again, even for what it had
+    /// already said (its exit, when the thread ended it).
+    listening: u64,
     /// Whether the worktree of a done thread can be removed, once checked.
     worktree_removal: Option<Removal>,
     /// Follows the folder's reads for the removal check, while the thread is done.
@@ -155,8 +162,12 @@ pub struct ThreadRunner {
     pub bot: Option<BotLink>,
     /// Whether the session was started fresh, rather than resumed.
     fresh_session: bool,
-    /// Whether a bot is saving its memory before its session gives way to a fresh one.
-    rolling_over: bool,
+    /// A bot's handoff to its next session, while it writes it: out of the conversation.
+    handoff: Option<Handoff>,
+    /// No handoff starts until another message of the conversation has gone to
+    /// the agent: the last one was stopped or refused by the agent's usage
+    /// limit, or the session is the fresh one it led to.
+    handoff_put_off: bool,
     /// Set by the agent saying its usage limit refused the running turn.
     limit_hit: Option<LimitHit>,
     /// How much work the agent started goes on outside its turn, as it last
@@ -196,6 +207,17 @@ struct LimitHit {
     until: Option<i64>,
 }
 
+/// A bot handing over to its next session: the turn of the session that
+/// ends in which it brings its memory up to date and writes the next one's
+/// first message. The thread shows as working, and none of the turn joins
+/// its conversation.
+struct Handoff {
+    /// What the bot does in that turn; its last reply is the handoff.
+    turn: Transcript,
+    /// The user stopped it: the session stays.
+    stopped: bool,
+}
+
 /// A bot's thread: its sessions start with the bot's instructions and
 /// memory, and get the bot's tools.
 #[derive(Debug, Clone)]
@@ -205,11 +227,12 @@ pub struct BotLink {
 }
 
 impl BotLink {
-    /// What the bot's next session starts with: who it is, its instructions and its memory.
-    fn prompt(&self) -> Option<String> {
+    /// What the bot's next session starts with: who it is, its instructions and its memory,
+    /// and its last handoff unless the session has it as its first message (`handed_over`).
+    fn prompt(&self, handed_over: bool) -> Option<String> {
         let bot = self.store.get(&self.id)?;
         let (memory, cut) = self.store.memory_index(&self.id);
-        let checkpoint = self.store.checkpoint(&self.id);
+        let checkpoint = self.store.checkpoint(&self.id).filter(|_| !handed_over);
         Some(bot_prompt(
             &bot,
             &self.store.instructions(&self.id),
@@ -307,12 +330,14 @@ impl ThreadRunner {
             last_sent: None,
             resume_at: None,
             events_task: None,
+            listening: 0,
             worktree_removal: None,
             folder_watch: None,
             removing: None,
-            bot: None,
+            bot: thread.bot,
             fresh_session: false,
-            rolling_over: false,
+            handoff: None,
+            handoff_put_off: false,
             limit_hit: None,
             background_work: 0,
             auto_resumes: 0,
@@ -382,6 +407,9 @@ impl ThreadRunner {
     }
 
     pub fn activity(&self) -> Option<Activity> {
+        if self.handoff.is_some() {
+            return Some(Activity::HandingOver);
+        }
         self.transcript.activity()
     }
 
@@ -482,8 +510,10 @@ impl ThreadRunner {
             return ThreadState::Done;
         }
         if self.transcript.busy {
-            // A crash while the interrupt is on its way must honor Stop.
-            return if self.stopping { ThreadState::Idle } else { ThreadState::Running };
+            // A crash while the interrupt is on its way must honor Stop. A bot's handoff
+            // isn't a turn of the conversation: cut short, there's nothing to go on with.
+            let idle = self.stopping || self.handoff.is_some();
+            return if idle { ThreadState::Idle } else { ThreadState::Running };
         }
         if self.pause.is_some() {
             return ThreadState::Paused;
@@ -564,8 +594,8 @@ impl ThreadRunner {
         if self.removable_worktree().is_none() {
             return;
         }
+        self.stop_listening();
         self.session = None;
-        self.events_task = None;
         self.delivery.ended();
         self.worktree_removal = None;
         let folder = self.folder.read(cx).path().to_path_buf();
@@ -1003,7 +1033,7 @@ impl ThreadRunner {
     /// the agent's conversation can't be taken back to it.
     pub fn rewind(&mut self, index: usize, cx: &mut Context<Self>) -> Option<Queued> {
         let message = match self.transcript.items.get(index) {
-            Some(Item::User { text, images, rewind: Some(_), .. }) => {
+            Some(Item::User { text, images, .. }) if self.transcript.rewind_point(index).is_some() => {
                 let sent = self.last_sent.as_ref().filter(|sent| &sent.text == text);
                 sent.cloned().unwrap_or_else(|| Queued {
                     id: String::new(),
@@ -1016,8 +1046,9 @@ impl ThreadRunner {
             _ => return None,
         };
         // The agent picks the conversation up again from the rewind point, in a new process.
+        self.stop_listening();
         self.session = None;
-        self.events_task = None;
+        self.handoff = None;
         self.stopping = false;
         self.interrupted = false;
         self.restart_message = None;
@@ -1157,6 +1188,7 @@ impl ThreadRunner {
     fn taken(&mut self, message: Queued, cx: &mut Context<Self>) {
         self.finished_at = None;
         self.interrupted = false;
+        self.handoff_put_off = false;
         if message.origin == Origin::User {
             self.last_sent = Some(message.clone());
         }
@@ -1174,22 +1206,29 @@ impl ThreadRunner {
         self.restart_message = None;
         self.finished_at = None;
         self.interrupted = false;
+        self.handoff_put_off = message.origin == Origin::Handoff;
         if message.origin == Origin::User {
             self.last_sent = Some(message.clone());
         }
         let files = message.attachments.iter().cloned().map(Attachment::Path);
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
         let sent = session.send(&message.text, &attachments);
-        let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
-        // Recovery can include tool inputs the agent needs to reissue requests.
-        // Show the short notice alongside the actual request cards.
-        let text = if message.origin == Origin::App && message.text.starts_with(RESTART_MESSAGE) {
-            RESTART_MESSAGE.to_owned()
+        let mut changed = self.transcript.items.len();
+        if message.origin == Origin::Handoff {
+            // What a bot wrote for its fresh session starts that session's first turn
+            // without showing as a message: the mark of the fresh session holds it.
+            self.transcript.busy = true;
         } else {
-            message.text
-        };
-        self.transcript.push_user(text, labels, message.images, message.origin);
-        let mut changed = self.transcript.items.len() - 1;
+            let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
+            // Recovery can include tool inputs the agent needs to reissue requests.
+            // Show the short notice alongside the actual request cards.
+            let text = if message.origin == Origin::App && message.text.starts_with(RESTART_MESSAGE) {
+                RESTART_MESSAGE.to_owned()
+            } else {
+                message.text
+            };
+            self.transcript.push_user(text, labels, message.images, message.origin);
+        }
         match sent {
             Ok(()) => cx.emit(ThreadEvent::Running),
             Err(err) => {
@@ -1252,7 +1291,9 @@ impl ThreadRunner {
         }
         // A bot's sessions get the bot's tools, and start knowing who it is.
         let role = if self.bot.is_some() { ToolRole::Bot } else { ToolRole::Agent };
-        let bot_prompt = self.bot.as_ref().and_then(BotLink::prompt);
+        // Its last handoff is the session's first message, or else part of what it starts knowing.
+        let handed_over = self.transcript.began_with_handoff();
+        let bot_prompt = self.bot.as_ref().and_then(|bot| bot.prompt(handed_over));
         // The app's tools for the agent: the workspace, its changes, and showing files.
         let tools = std::env::current_exe().ok().map(|program| {
             let folder = self.folder.read(cx).path().to_path_buf();
@@ -1299,9 +1340,20 @@ impl ThreadRunner {
                 self.delivery.set_steering(session.steering());
                 self.session = Some(session);
                 self.session_mode = options.permission_mode;
+                self.listening += 1;
+                let listening = self.listening;
                 self.events_task = Some(cx.spawn(async move |this, cx| {
                     while let Ok(event) = events.recv().await {
-                        if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
+                        // A session the thread ended while following one of its events may
+                        // have said more already: none of that is the thread's any more.
+                        let heard = this.update(cx, |this, cx| {
+                            let heard = this.listening == listening;
+                            if heard {
+                                this.on_event(event, cx);
+                            }
+                            heard
+                        });
+                        if !matches!(heard, Ok(true)) {
                             break;
                         }
                     }
@@ -1345,6 +1397,10 @@ impl ThreadRunner {
                 book.update(cx, |book, cx| book.record(kind, update, cx));
             }
         }
+        if self.handoff.is_some() {
+            self.on_handoff_event(event, cx);
+            return;
+        }
         let limited = match &event {
             Event::TurnFinished { error: Some(_) } if !self.stopping => self.limit_hit.take(),
             Event::TurnFinished { .. } | Event::Exited { .. } => {
@@ -1362,11 +1418,11 @@ impl ThreadRunner {
             _ => None,
         };
         let finished = matches!(event, Event::TurnFinished { error: None }) && !self.stopping;
-        let started_fresh = matches!(event, Event::Started { .. }) && self.fresh_session;
-        let usage = match &event {
-            Event::ContextUsage(usage) => Some((usage.used, usage.max)),
-            _ => None,
-        };
+        // Once for a session: the agent says it started at each of its turns.
+        let started_fresh = matches!(event, Event::Started { .. }) && std::mem::take(&mut self.fresh_session);
+        // How full the session is, asked once a turn has finished: a bot's may be due for a
+        // fresh one. (Not as its background work ends, when the agent goes on by itself.)
+        let settled = matches!(event, Event::ContextUsage(_));
         // The agent's process ended; the next message resumes its session.
         let exited = matches!(event, Event::Exited { .. });
         let ready = matches!(event, Event::Models(_) | Event::TurnFinished { .. });
@@ -1409,24 +1465,8 @@ impl ThreadRunner {
             self.interrupted = true;
         }
         self.add_hint();
-        // A bot's session gives way to a fresh one when it's full or old, after saving its memory.
-        let mut steps = steps;
-        if let Some(bot) = self.bot.clone() {
-            if started_fresh {
-                bot.set_session_started(Some(now()));
-            }
-            if finished && self.rolling_over {
-                self.finish_rollover(&bot, cx);
-                steps = self.delivery.release();
-            } else if let Some((used, max)) = usage
-                && !self.transcript.busy
-                && !self.rolling_over
-                && self.delivery.pending().next().is_none()
-                && needs_rollover(used, max, bot.session_started(), now())
-            {
-                self.rolling_over = true;
-                self.deliver(CHECKPOINT_REQUEST.to_owned(), Origin::App, cx);
-            }
+        if started_fresh && let Some(bot) = &self.bot {
+            bot.set_session_started(Some(now()));
         }
         if finished {
             cx.emit(ThreadEvent::TurnEnded {
@@ -1450,6 +1490,100 @@ impl ThreadRunner {
             self.auto_resumes = 0;
         }
         self.run(steps, cx);
+        if settled {
+            self.hand_over_if_due(cx);
+        }
+    }
+
+    /// Has a bot hand over to a fresh session when its session is full or
+    /// old, and only while nothing else goes on in its thread: no turn, no
+    /// work in the background, nothing waiting for it, and nothing held by a
+    /// turn that failed or was stopped. It's asked, out of the conversation,
+    /// to bring its memory up to date and write the fresh session's first
+    /// message ([`HANDOFF_REQUEST`]); what's sent to it meanwhile waits for
+    /// the fresh session.
+    fn hand_over_if_due(&mut self, cx: &mut Context<Self>) {
+        let (Some(bot), Some(context), Some(session)) = (&self.bot, &self.transcript.context, &self.session) else {
+            return;
+        };
+        let quiet = self.handoff.is_none()
+            && !self.handoff_put_off
+            && !self.transcript.busy
+            && !self.stopping
+            && !self.is_done()
+            && self.pause.is_none()
+            && self.background_work == 0
+            && self.delivery.is_free();
+        if !quiet || !needs_rollover(context.used, context.max, bot.session_started(), now()) {
+            return;
+        }
+        if let Err(err) = session.send(HANDOFF_REQUEST, &[]) {
+            tracing::warn!(bot = %bot.id, "Could not ask the bot to hand over to a fresh session: {err:#}");
+            self.handoff_put_off = true;
+            return;
+        }
+        tracing::info!(bot = %bot.id, used = context.used, max = context.max, "Bot hands over to a fresh session");
+        self.delivery.reserve();
+        self.handoff = Some(Handoff { turn: Transcript::default(), stopped: false });
+        // The thread shows as working, so what the user sends meanwhile waits.
+        self.transcript.busy = true;
+        self.changed(self.transcript.items.len(), cx);
+    }
+
+    /// Follows the turn in which a bot hands over: none of it joins the
+    /// conversation or moves the thread's task. Its last reply is the
+    /// handoff, which the fresh session starts with. A turn that fails falls
+    /// back to a fresh session from the bot's memory and its last handoff;
+    /// one the user stopped, or the usage limit refused, leaves the session
+    /// as it was, to hand over after a later turn.
+    fn on_handoff_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        let Some(handoff) = &mut self.handoff else { return };
+        let error = match event {
+            // Nobody sees the turn to answer what it asks: it's refused.
+            Event::PermissionRequest(request) => {
+                tracing::info!(thread = %self.id, tool = %request.tool, "Refused what a bot's handoff asked");
+                if let Some(Err(err)) = self.session.as_ref().map(|session| session.answer(&request, false)) {
+                    tracing::warn!("Could not refuse what a bot's handoff asked: {err:#}");
+                }
+                return;
+            }
+            Event::TurnFinished { error } => error,
+            Event::Exited { error } => {
+                self.session = None;
+                Some(error.unwrap_or_else(|| "The agent has stopped.".to_owned()))
+            }
+            event => {
+                handoff.turn.apply(event);
+                return;
+            }
+        };
+        let Some(handoff) = self.handoff.take() else { return };
+        let limited = self.limit_hit.take().is_some();
+        self.transcript.busy = false;
+        if handoff.stopped || limited {
+            tracing::info!(thread = %self.id, limited, "Put off the bot's handoff to a fresh session");
+            self.handoff_put_off = true;
+            if self.session.is_none() {
+                self.delivery.ended();
+            }
+            let steps = self.delivery.unreserve();
+            self.changed(self.transcript.items.len(), cx);
+            self.run(steps, cx);
+            return;
+        }
+        let written = handoff.turn.last_reply().map(|reply| reply.trim().to_owned());
+        match (&error, &written) {
+            (None, Some(_)) => {}
+            (Some(error), _) => tracing::warn!(thread = %self.id, "The bot's handoff failed: {error}"),
+            (None, None) => tracing::warn!(thread = %self.id, "The bot wrote no handoff"),
+        }
+        self.start_fresh(written.filter(|_| error.is_none()), cx);
+    }
+
+    /// Stops following the session's events, before the thread ends it itself.
+    fn stop_listening(&mut self) {
+        self.events_task = None;
+        self.listening += 1;
     }
 
     /// Saves the thread after [`STREAM_SAVE`], unless a save is already on its way.
@@ -1466,35 +1600,52 @@ impl ThreadRunner {
         }));
     }
 
-    /// Ends a bot's session after it saved its memory: its reply is kept as
-    /// where it left off, and the next message starts a fresh session.
-    fn finish_rollover(&mut self, bot: &BotLink, cx: &mut Context<Self>) {
-        self.rolling_over = false;
-        if let Some(reply) = self.last_reply()
-            && let Err(err) = bot.store.set_checkpoint(&bot.id, &reply)
-        {
-            tracing::error!("Could not save the bot {}'s checkpoint: {err}", bot.id);
+    /// Ends a bot's session for a fresh one, marked in the conversation. The
+    /// fresh session starts at once with `handoff`, what the bot wrote for it,
+    /// as its first message, ahead of what waited meanwhile. Without one (the
+    /// bot couldn't write it) it starts with the next message, from the bot's
+    /// memory and its last handoff.
+    fn start_fresh(&mut self, handoff: Option<String>, cx: &mut Context<Self>) {
+        let mut name = String::new();
+        if let Some(bot) = &self.bot {
+            name = bot.store.get(&bot.id).map_or_default(|bot| bot.name);
+            if let Some(handoff) = &handoff
+                && let Err(err) = bot.store.set_checkpoint(&bot.id, handoff)
+            {
+                tracing::error!("Could not save the bot {}'s handoff: {err}", bot.id);
+            }
+            bot.set_session_started(None);
+            tracing::info!(bot = %bot.id, handed_over = handoff.is_some(), "Bot session gave way to a fresh one");
         }
-        bot.set_session_started(None);
         // The old session's exit isn't news: stop listening before ending it.
-        self.events_task = None;
+        self.stop_listening();
         self.session = None;
         self.delivery.ended();
+        self.transcript.busy = false;
         self.transcript.session_id = None;
+        // The fresh session's conversation can't go back into the old one's.
+        self.transcript.checkpoint = None;
         self.transcript.context = None;
         let at = self.transcript.items.len();
-        self.transcript.items.push(Item::Notice { text: "New session, from memory".into() });
+        self.transcript.items.push(Item::FreshSession { bot: name, handoff: handoff.clone() });
         self.changed(at, cx);
         cx.emit(SaveThread);
-        tracing::info!(bot = %bot.id, "Bot session rolled over");
+        if let Some(handoff) = handoff {
+            self.delivery.wait_first(Queued {
+                id: message_id(),
+                text: handoff_prompt(&handoff),
+                attachments: Vec::new(),
+                images: Vec::new(),
+                origin: Origin::Handoff,
+            });
+        }
+        let steps = self.delivery.unreserve();
+        self.run(steps, cx);
     }
 
     /// The agent's last reply in the conversation.
     fn last_reply(&self) -> Option<String> {
-        self.transcript.items.iter().rev().find_map(|item| match item {
-            Item::Agent { text } if !text.trim().is_empty() => Some(text.clone()),
-            _ => None,
-        })
+        self.transcript.last_reply().map(str::to_owned)
     }
 
     /// A test hook for screenshots: adds `item` to the conversation as if the agent made it.
@@ -1629,6 +1780,15 @@ impl ThreadRunner {
         if !self.transcript.busy || self.session.is_none() || self.stopping {
             return;
         }
+        // Nothing of the conversation runs while a bot hands over: that is put off, without a notice.
+        if let Some(handoff) = &mut self.handoff {
+            if !std::mem::replace(&mut handoff.stopped, true)
+                && let Some(Err(err)) = self.session.as_ref().map(Session::interrupt)
+            {
+                tracing::warn!("Could not stop the bot's handoff: {err:#}");
+            }
+            return;
+        }
         // What the agent keeps until its next point is asked back first, to wait with the rest.
         let steps = self.delivery.stopped();
         self.run(steps, cx);
@@ -1651,7 +1811,9 @@ impl ThreadRunner {
     pub fn end_session(&mut self, cx: &mut Context<Self>) {
         let _ = self.delivery.stopped();
         self.delivery.ended();
-        self.rolling_over = false;
+        if self.handoff.take().is_some() {
+            self.transcript.busy = false;
+        }
         if let Some(session) = self.session.take() {
             cx.background_spawn(async move { session.shutdown(SHUTDOWN_GRACE) }).detach();
         }
@@ -1835,5 +1997,242 @@ mod tests {
         let nested = Event::Subagent { tool_call_id: "t".into(), event: Box::new(Event::TextDelta("x".into())) };
         assert!(writes(&nested));
         assert!(!writes(&Event::TurnFinished { error: None }));
+    }
+}
+
+/// A bot's thread run against `scripts/fake-claude.py`, the stand-in for
+/// Claude Code that the UI checks use: a message with `fills` makes its
+/// session say its context is 90% full, so it hands over to a fresh one.
+#[cfg(all(test, unix))]
+mod handoff_tests {
+    use std::time::{Duration, Instant};
+
+    use gpui::TestAppContext;
+
+    use ar_store::bots::NewBot;
+
+    use super::*;
+
+    /// What the stand-in writes when asked to hand over.
+    const HANDOFF: &str = "Carry on: watch the index.";
+
+    struct Bench {
+        cx: TestAppContext,
+        runner: Entity<ThreadRunner>,
+        bots: BotStore,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Bench {
+        /// The thread of a bot named Keeper, before its first message.
+        fn new() -> Self {
+            Self::opened(None)
+        }
+
+        /// The thread of a bot named Keeper as the app opens it: with
+        /// `waiting`, a message that waited for its agent since the app's
+        /// last run.
+        fn opened(waiting: Option<&str>) -> Self {
+            let cx = TestAppContext::single();
+            let dir = tempfile::tempdir().unwrap();
+            // The bot is this test's own; the settings are every test's.
+            let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+            crate::data::settings().update(|settings| settings.agents = vec![AgentKind::Claude]);
+            let bots = BotStore::new(hub.clone(), dir.path().join("bots"), dir.path().join("trash"));
+            let new = NewBot { name: "Keeper".into(), ..NewBot::default() };
+            let thread = ar_store::threads::new_thread_id(now_millis());
+            let bot = bots.create(&new, AgentKind::Claude, thread, now()).unwrap();
+            let home = bots.home(&bot.id);
+            let claude = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-claude.py");
+            let runner = cx.update(|cx| {
+                let app = SharedContext {
+                    agents: vec![DetectedAgent { kind: AgentKind::Claude, path: claude, version: None }],
+                    catalog: cx.new(|_| Catalog::default()),
+                    app_socket: None,
+                    store: ThreadStore::new(dir.path().join("threads")),
+                    policies: PolicyStore::new(hub),
+                    reviews: cx.new(Reviews::new),
+                };
+                let folder = cx.new(|cx| Folder::new(&home, cx));
+                let link = BotLink { store: bots.clone(), id: bot.id.clone() };
+                let mut init = ThreadInit { bot: Some(link), ..ThreadInit::new(bot.thread.clone()) };
+                if let Some(text) = waiting {
+                    let message = Queued {
+                        id: message_id(),
+                        text: text.to_owned(),
+                        attachments: Vec::new(),
+                        images: Vec::new(),
+                        origin: Origin::User,
+                    };
+                    let enqueue = ThreadAction::Enqueue { project: home.clone(), thread: bot.thread.clone(), message };
+                    crate::data::database().apply(&ar_data::Actor::App, &enqueue).unwrap();
+                    let meta = serde_json::json!({
+                        "id": bot.thread, "agent": AgentKind::Claude, "title": "Keeper", "created": 0, "updated": 0,
+                    });
+                    init.meta = Some(serde_json::from_value(meta).unwrap());
+                }
+                cx.new(|cx| ThreadRunner::new(app, home.clone(), init, folder, ToolPolicy::default(), cx))
+            });
+            Self { cx, runner, bots, _dir: dir }
+        }
+
+        fn read<R>(&self, read: impl FnOnce(&ThreadRunner) -> R) -> R {
+            self.runner.read_with(&self.cx, |runner, _| read(runner))
+        }
+
+        fn update<R>(&mut self, update: impl FnOnce(&mut ThreadRunner, &mut Context<ThreadRunner>) -> R) -> R {
+            self.runner.update(&mut self.cx, update)
+        }
+
+        fn send(&mut self, text: &str) {
+            assert!(self.update(|runner, cx| runner.send_user(text.to_owned(), Vec::new(), Vec::new(), cx)));
+        }
+
+        /// Follows the session until `done`, which `what` names.
+        #[track_caller]
+        fn wait(&mut self, what: &str, done: impl Fn(&ThreadRunner) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                self.cx.run_until_parked();
+                if self.read(&done) {
+                    return;
+                }
+                let items = self.read(|runner| runner.transcript.items.clone());
+                assert!(Instant::now() < deadline, "waited too long for {what}: {items:#?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// The conversation, a line an item: who, and what they said.
+        fn lines(&self) -> Vec<String> {
+            self.read(|runner| {
+                let line = |item: &Item| match item {
+                    Item::User { text, origin, .. } => format!("{origin:?}: {text}"),
+                    Item::Agent { text } => format!("Agent: {text}"),
+                    Item::FreshSession { bot, handoff } => format!("Fresh session of {bot}: {handoff:?}"),
+                    Item::Notice { text } => format!("Notice: {text}"),
+                    Item::Error { text, .. } => format!("Error: {text}"),
+                    Item::Tool(_) | Item::Thinking { .. } | Item::Compacted { .. } => "Other".to_owned(),
+                };
+                runner.transcript.items.iter().map(line).collect()
+            })
+        }
+
+        fn session_id(&self) -> Option<String> {
+            self.read(|runner| runner.transcript.session_id.clone())
+        }
+    }
+
+    #[test]
+    fn a_message_that_waited_for_a_bot_starts_its_session_as_the_bot() {
+        // The app opens the bot's thread with a message still waiting from its last run:
+        // the session it starts at once is the bot's, with its role in what it's told.
+        let mut bench = Bench::opened(Some("whoami"));
+        bench.wait("the bot's reply", |runner| answered(runner, "I am"));
+        assert_eq!(bench.lines(), ["User: whoami", "Agent: I am Keeper."]);
+    }
+
+    /// Whether the agent replied to a message holding `text`, and is done.
+    fn answered(runner: &ThreadRunner, text: &str) -> bool {
+        let replied = |item: &Item| matches!(item, Item::Agent { text: reply } if reply.contains(text));
+        !runner.transcript.busy && runner.transcript.items.iter().any(replied)
+    }
+
+    #[test]
+    fn a_bots_full_session_hands_over_to_a_fresh_one_out_of_sight() {
+        let mut bench = Bench::new();
+        bench.send("the cache fills gradually");
+        bench.wait("the handoff to start", |runner| runner.activity() == Some(Activity::HandingOver));
+        let first_session = bench.session_id().expect("the first session said its id");
+        assert_eq!(bench.lines(), ["User: the cache fills gradually", "Agent: OK: the cache fills gradually"]);
+        // The thread shows as working, but it isn't a turn to go on with after a restart.
+        assert!(bench.read(|runner| runner.is_busy() && runner.state() == ThreadState::Idle));
+
+        // What's sent meanwhile waits, without being held, for the fresh session.
+        bench.update(|runner, cx| {
+            runner.queue_user("and the tests?".into(), Vec::new(), Vec::new(), cx);
+            runner.deliver("t1 (Index the docs) is done".into(), Origin::Task, cx);
+        });
+        let waiting: Vec<String> =
+            bench.read(|runner| runner.waiting().into_iter().map(|queued| queued.text).collect());
+        assert_eq!(waiting, ["and the tests?", "t1 (Index the docs) is done"]);
+        assert!(!bench.read(ThreadRunner::is_held));
+
+        bench.wait("the fresh session to answer what waited", |runner| answered(runner, "and the tests?"));
+        let lines = bench.lines();
+        // Neither the request nor the bot's reply to it is in the conversation: one mark is.
+        assert!(
+            !lines.iter().any(|line| line.contains("give way") || line == &format!("Agent: {HANDOFF}")),
+            "{lines:#?}"
+        );
+        assert_eq!(lines[2], format!("Fresh session of Keeper: Some({HANDOFF:?})"));
+        assert_eq!(lines.iter().filter(|line| line.starts_with("Fresh session")).count(), 1);
+        assert!(!lines.iter().any(|line| line.starts_with("Notice") || line.starts_with("Error")), "{lines:#?}");
+        // The fresh session is another one, and the handoff was its first message, not shown as one.
+        let fresh_session = bench.session_id().expect("the fresh session said its id");
+        assert_ne!(fresh_session, first_session);
+        let first_reply =
+            format!("Agent: OK: {}", handoff_prompt(HANDOFF).split_whitespace().collect::<Vec<_>>().join(" "));
+        assert_eq!(lines[3], first_reply);
+        // What was sent during the handoff reached the fresh session, after the handoff.
+        assert_eq!(lines[4..6], ["User: and the tests?", "Task: t1 (Index the docs) is done"]);
+        assert_eq!(lines[6], "Agent: OK: and the tests? t1 (Index the docs) is done");
+        assert_eq!(lines.len(), 7);
+        assert!(bench.read(|runner| runner.waiting().is_empty() && !runner.is_held()));
+        // The handoff is kept for a session that starts without one, and this one doesn't hand over again.
+        let bot = bench.read(|runner| runner.bot.clone()).unwrap();
+        assert_eq!(bench.bots.checkpoint(&bot.id).as_deref(), Some(HANDOFF));
+        assert!(bot.session_started().is_some());
+        assert!(bench.read(|runner| runner.activity().is_none() && runner.transcript.began_with_handoff()));
+    }
+
+    #[test]
+    fn a_handoff_that_fails_falls_back_to_a_fresh_session_from_memory() {
+        let mut bench = Bench::new();
+        bench.send("the cache fills badly");
+        let fresh = |runner: &ThreadRunner| matches!(runner.transcript.items.last(), Some(Item::FreshSession { .. }));
+        bench.wait("the fallback to a fresh session", fresh);
+        let first_session = bench.read(|runner| {
+            // Nothing to retry and nothing stopped: the old session is gone, quietly.
+            assert!(!runner.is_busy() && !runner.has_session() && !runner.is_held());
+            assert_eq!(runner.state(), ThreadState::Idle);
+            runner.transcript.session_id.clone()
+        });
+        assert_eq!(first_session, None);
+        assert_eq!(
+            bench.lines(),
+            ["User: the cache fills badly", "Agent: OK: the cache fills badly", "Fresh session of Keeper: None"]
+        );
+        // The next message starts the fresh session.
+        bench.send("still there?");
+        bench.wait("the fresh session's reply", |runner| answered(runner, "OK: still there?"));
+        assert!(bench.session_id().is_some());
+        assert_eq!(bench.lines().len(), 5);
+    }
+
+    #[test]
+    fn stopping_a_handoff_keeps_the_session_without_a_notice() {
+        let mut bench = Bench::new();
+        bench.send("the cache fills gradually");
+        bench.wait("the handoff to start", |runner| runner.activity() == Some(Activity::HandingOver));
+        let session = bench.session_id();
+        bench.update(|runner, cx| {
+            runner.queue_user("never mind".into(), Vec::new(), Vec::new(), cx);
+            runner.stop(cx);
+        });
+        // What waited goes to the session that stays; nothing says a turn was stopped.
+        bench.wait("the reply in the same session", |runner| answered(runner, "OK: never mind"));
+        assert_eq!(bench.session_id(), session);
+        assert_eq!(
+            bench.lines(),
+            [
+                "User: the cache fills gradually",
+                "Agent: OK: the cache fills gradually",
+                "User: never mind",
+                "Agent: OK: never mind"
+            ]
+        );
+        // It hands over after that turn instead.
+        bench.wait("the next handoff", |runner| runner.activity() == Some(Activity::HandingOver));
     }
 }

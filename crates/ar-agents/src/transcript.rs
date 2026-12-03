@@ -64,6 +64,17 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens_after: Option<u64>,
     },
+    /// A bot's session gave way to a fresh one here. What the bot did to
+    /// hand over isn't in the conversation: only this marks it.
+    FreshSession {
+        /// The bot's name then.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        bot: String,
+        /// What the bot wrote for the fresh session, which started with it as
+        /// its first message; none when it starts from the bot's memory alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff: Option<String>,
+    },
 }
 
 /// Where an agent's conversation goes back to, to take a message back.
@@ -199,6 +210,9 @@ pub enum Activity {
     Tool(ToolKind),
     /// Waiting for the user to allow a tool.
     Waiting,
+    /// A bot handing over to its next session, out of the conversation: the
+    /// thread's runner says so, the transcript never does.
+    HandingOver,
 }
 
 #[derive(Debug, Default)]
@@ -283,12 +297,20 @@ impl Transcript {
         }
     }
 
+    /// Where the agent's conversation goes back to, to take back the user's
+    /// message at `index`; `None` when that isn't known, or the message is
+    /// from before a fresh session, whose conversation never held it.
+    pub fn rewind_point(&self, index: usize) -> Option<&Rewind> {
+        let Some(Item::User { rewind: Some(rewind), .. }) = self.items.get(index) else { return None };
+        let fresh_since = self.items[index..].iter().any(|item| matches!(item, Item::FreshSession { .. }));
+        (!fresh_since).then_some(rewind)
+    }
+
     /// Takes back the user's message at `index` and what followed it;
     /// returns where the agent's conversation goes back to, or `None` (and
-    /// changes nothing) when that isn't known.
+    /// changes nothing) when it can't ([`Self::rewind_point`]).
     pub fn rewind(&mut self, index: usize) -> Option<Rewind> {
-        let Some(Item::User { rewind: Some(rewind), .. }) = self.items.get(index) else { return None };
-        let rewind = rewind.clone();
+        let rewind = self.rewind_point(index)?.clone();
         self.items.truncate(index);
         self.busy = false;
         match &rewind {
@@ -549,7 +571,8 @@ impl Transcript {
             return Some(Activity::Tool(kind));
         }
         Some(match self.items.last() {
-            Some(Item::User { .. }) | None => Activity::Starting,
+            // Nothing has come back yet for the message, or for a fresh session's handoff.
+            Some(Item::User { .. } | Item::FreshSession { .. }) | None => Activity::Starting,
             Some(Item::Agent { .. }) => Activity::Writing,
             Some(
                 Item::Tool(_)
@@ -559,6 +582,24 @@ impl Transcript {
                 | Item::Compacted { .. },
             ) => Activity::Thinking,
         })
+    }
+
+    /// The agent's last reply among the items at hand.
+    pub fn last_reply(&self) -> Option<&str> {
+        self.items.iter().rev().find_map(|item| match item {
+            Item::Agent { text } if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Whether the agent's session started with what it wrote for itself at
+    /// the end of the one before ([`Item::FreshSession`]), as far as the
+    /// items at hand say.
+    pub fn began_with_handoff(&self) -> bool {
+        self.items.iter().rev().find_map(|item| match item {
+            Item::FreshSession { handoff, .. } => Some(handoff.is_some()),
+            _ => None,
+        }) == Some(true)
     }
 
     /// Ends the turn the user stopped: whatever the agent reports for it is
@@ -913,6 +954,29 @@ mod tests {
         // Not to a message that isn't the user's.
         let mut chat = Transcript::restore(vec![Item::Agent { text: "hi".into() }]);
         assert_eq!(chat.rewind(0), None);
+    }
+
+    #[test]
+    fn a_message_from_before_a_fresh_session_stays() {
+        let mut chat = Transcript::default();
+        chat.push_user("first".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.apply(Event::TextDelta("OK".into()));
+        chat.apply(Event::TurnFinished { error: None });
+        assert_eq!(chat.last_reply(), Some("OK"));
+        assert!(!chat.began_with_handoff());
+        chat.items.push(Item::FreshSession { bot: "Hubie".into(), handoff: Some("Carry on.".into()) });
+        assert!(chat.began_with_handoff());
+        // The fresh session never saw it: there's nowhere to go back to.
+        assert_eq!(chat.rewind(0), None);
+        assert_eq!(chat.items.len(), 3);
+        // A session that started from memory alone didn't begin with a handoff.
+        chat.items.push(Item::FreshSession { bot: String::new(), handoff: None });
+        assert!(!chat.began_with_handoff());
+        // Saved with only what it has.
+        assert_eq!(serde_json::to_string(&chat.items[3]).unwrap(), r#"{"type":"fresh_session"}"#);
+        let saved = r#"{"type":"fresh_session","bot":"Hubie","handoff":"Carry on."}"#;
+        assert_eq!(serde_json::to_string(&chat.items[2]).unwrap(), saved);
+        assert_eq!(serde_json::from_str::<Item>(saved).unwrap(), chat.items[2]);
     }
 
     #[test]

@@ -116,7 +116,9 @@ impl WorkspaceView {
             runner
         });
         let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
-        // The operator talks to the bot in its thread; the bot's own agent is the other end.
+        // The runner is the bot's from the start (`add_runner`), unless the bot is newer than
+        // the list of them. The operator talks to the bot in its thread; the bot's own agent
+        // is the other end.
         runner.update(cx, |runner, cx| {
             runner.bot = Some(link);
             runner.join(Participant::Operator, cx);

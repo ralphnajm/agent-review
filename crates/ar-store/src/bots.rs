@@ -64,10 +64,30 @@ pub const ROLLOVER_PERCENT: u64 = 80;
 /// …or after this long, in seconds.
 pub const ROLLOVER_AGE: i64 = 7 * 24 * 60 * 60;
 
-/// What a bot is asked before its session gives way to a fresh one.
-pub const CHECKPOINT_REQUEST: &str = "Your session is about to start over fresh, from your instructions and your memory. \
-     Before it does, update your memory with what you'll need to carry on: what you're working on, what you decided \
-     and why, what you're waiting for. Then reply with a short note of where you are, for your next session.";
+/// What a bot is asked before its session gives way to a fresh one: to bring
+/// its memory up to date, and to write the fresh session's first message.
+/// Neither this nor its reply shows in the bot's thread.
+pub const HANDOFF_REQUEST: &str = "Agent Hub: your session is about to give way to a fresh one, because its context is nearly full or it has \
+     run for a long time. The fresh session knows your instructions and your memory, and nothing else of this \
+     conversation. The user sees neither this message nor your reply, and isn't waiting for you.\n\n\
+     First bring your memory files up to date with what should outlast this session and later ones: what you \
+     decided and why, what you learned, how you work with the user.\n\n\
+     Then reply with the first message of your fresh session, and nothing else. Write it to yourself, as the \
+     prompt you'd want to start from: what you're doing, what you're waiting for and from whom, and what to do \
+     next. Leave out what your memory already holds.";
+
+/// The first message of a bot's fresh session: `handoff`, what its last
+/// session wrote for it in answer to [`HANDOFF_REQUEST`]. It doesn't show in
+/// the bot's thread either.
+pub fn handoff_prompt(handoff: &str) -> String {
+    format!(
+        "Agent Hub: this is a fresh session. Your last one gave way to it, and wrote the handoff below for you. \
+         The user sees neither this message nor the handoff, and isn't waiting for an answer: carry on from it, \
+         and write to them only what they need to know or decide.\n\n\
+         # Handoff from your last session\n\n{}",
+        handoff.trim()
+    )
+}
 
 /// Whether a bot's session should give way to a fresh one: its context is
 /// `used` of `max` tokens, and it started at `started` (Unix seconds).
@@ -405,7 +425,7 @@ impl BotStore {
         durable::write_atomic(&self.home(id).join("instructions.md"), text.trim().as_bytes())
     }
 
-    /// Where the bot's last session left off, in its own words.
+    /// The bot's last handoff: what the last session that handed over wrote for the next.
     pub fn checkpoint(&self, id: &str) -> Option<String> {
         std::fs::read_to_string(self.home(id).join("checkpoint.md")).ok().filter(|text| !text.trim().is_empty())
     }
@@ -616,7 +636,9 @@ fn backup(folders: &[&Path], data_dir: &Path) -> std::io::Result<()> {
 }
 
 /// What a bot's sessions start with, after the app's own context: who it
-/// is, its instructions, its memory index, and how it works.
+/// is, its instructions, its memory index, and how it works. `checkpoint` is
+/// its last handoff, for a session that didn't get it as its first message
+/// ([`handoff_prompt`]): one that started fresh without the bot handing over.
 pub fn bot_prompt(
     bot: &Bot,
     instructions: &str,
@@ -752,6 +774,19 @@ mod tests {
         assert!(prompt.contains("wait on you, not on the user") && prompt.contains("only real decisions"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
+        // A session that gets the handoff as its first message doesn't get it twice.
+        let prompt = bot_prompt(&bot, &store.instructions(&bot.id), &memory, cut, None, &store.home(&bot.id));
+        assert!(!prompt.contains("Waiting on t3.") && !prompt.contains("left off"));
+    }
+
+    #[test]
+    fn a_handoff_asks_for_the_memory_and_the_next_sessions_first_message() {
+        assert!(HANDOFF_REQUEST.contains("memory files"));
+        assert!(HANDOFF_REQUEST.contains("first message of your fresh session"));
+        assert!(HANDOFF_REQUEST.contains("The user sees neither"));
+        let prompt = handoff_prompt("  Waiting on t3; merge it when it's in review.\n");
+        assert!(prompt.starts_with("Agent Hub: this is a fresh session."));
+        assert!(prompt.ends_with("# Handoff from your last session\n\nWaiting on t3; merge it when it's in review."));
     }
 
     #[test]

@@ -1,0 +1,49 @@
+# A bot whose session is full hands over to a fresh one out of sight: the app's
+# request and the bot's handoff never show as messages, the thread shows as
+# working meanwhile, and one quiet line marks the fresh session, opening to the
+# handoff it started with. A message sent during the handoff waits and reaches
+# the fresh session. Nothing asks for a click: no Stopped notice, no Retry.
+# The stand-in's session says it's 90% full after a message with `fills`, and
+# writes its handoff slowly after one with `gradually`.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+wait 800
+click 140 135
+wait 800
+click 835 444
+type the cache fills gradually
+key Return
+item OK: the cache fills gradually
+# The session it started in, to compare with the fresh one's.
+sh python3 -c "import os, sqlite3; print(sqlite3.connect('file:' + os.environ['HUB'] + '?mode=ro', uri=True).execute(\"SELECT json_extract(body, '$.session_id') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0'\").fetchone()[0])" > "$XDG/first-session" && grep -q . "$XDG/first-session"
+log Bot hands over to a fresh session
+shot handing-over
+# Sent during the handoff: it waits, and isn't held.
+click 835 795
+type and the tests
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%and the tests%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"and the tests"%' => 0
+shot waiting
+# The handoff takes some 8 s. The fresh session got it as its first message, then what waited.
+wait 7000
+item OK: and the tests
+log Bot session gave way to a fresh one
+sql SELECT json_extract(body, '$.bot') || ': ' || json_extract(body, '$.handoff') FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session' => Watcher: Carry on: watch the index.
+sql SELECT json_extract(body, '$.text') LIKE 'OK: Agent Hub: this is a fresh session.%Carry on: watch the index.' FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND idx = (SELECT idx + 1 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session') => 1
+sql SELECT (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session') < (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"and the tests"%') => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%and the tests%' => 0
+# Another session, not the first one resumed.
+sh test "$(python3 -c "import os, sqlite3; print(sqlite3.connect('file:' + os.environ['HUB'] + '?mode=ro', uri=True).execute(\"SELECT json_extract(body, '$.session_id') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0'\").fetchone()[0])")" != "$(cat "$XDG/first-session")"
+file data/agent-hub/bots/watcher/checkpoint.md Carry on: watch the index.
+# Neither the request nor the bot's reply to it is in the conversation, and nothing was stopped.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND (body LIKE '%give way to a fresh one%' OR json_extract(body, '$.text') = 'Carry on: watch the index.') => 0
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') IN ('notice', 'error') => 0
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle
+shot handed-over
+# The line opens to the handoff.
+mark
+click 650 279
+wait 500
+changed 472 290 700 60
+shot handoff-open

@@ -184,7 +184,7 @@ impl WorkspaceView {
                     let who = match origin {
                         Origin::User | Origin::Review => "user",
                         Origin::Thread => "another thread",
-                        Origin::Task | Origin::Worker | Origin::App => "Agent Hub",
+                        Origin::Task | Origin::Worker | Origin::App | Origin::Handoff => "Agent Hub",
                     };
                     Some(format!("[{who}] {}", shortened(text)))
                 }

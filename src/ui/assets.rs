@@ -86,6 +86,7 @@ gpui_kit_assets::icon_assets!(
         SquareKanban,
         SquarePen,
         SquareSlash,
+        Sunrise,
         Terminal,
         TextQuote,
         Trash,

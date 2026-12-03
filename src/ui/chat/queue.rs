@@ -60,7 +60,7 @@ impl ChatView {
                 Origin::Task => Some("Task"),
                 Origin::Worker => Some("Worker"),
                 Origin::Thread => Some("Another thread"),
-                Origin::App => Some("Agent Hub"),
+                Origin::App | Origin::Handoff => Some("Agent Hub"),
             };
             let attached = message.attachments.len() + message.images.len();
             let user = message.origin == Origin::User;
