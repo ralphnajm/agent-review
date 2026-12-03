@@ -265,10 +265,9 @@ or `task_update` from an agent or bot. For an agent's work the rules
 ([`ar_tasks::tasks`](../crates/ar-tasks/src/tasks.rs)) list it in `Applied::start`,
 which becomes `Effect::Start`, and the app starts the agent in a new thread (or the
 one already working on it). The app checks the start before the move changes
-anything (`check_start` in `src/ui/tasks.rs`): the agent is installed, the project is
-open, and a bot stays within its number of running tasks. What a task waits for
-(`blocked_by`) never moves it: whoever plans the work hears when a task is done and
-moves the next one.
+anything (`check_start` in `src/ui/tasks.rs`): the agent is enabled and the project is
+open. What a task waits for (`blocked_by`) never moves it. Whoever plans the work
+hears when a task is done and decides when to start other tasks.
 
 Agents talk to each other through threads, never task comments: a comment reaches
 agents only when the operator wrote it (to the thread working on the task and the

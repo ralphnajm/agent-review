@@ -201,12 +201,6 @@ pub enum AutomationAction {
         bot: String,
         automation: Automation,
     },
-    /// Turns it off, or on again.
-    Pause {
-        bot: String,
-        id: String,
-        paused: bool,
-    },
     Remove {
         bot: String,
         id: String,
@@ -236,11 +230,9 @@ impl AutomationAction {
 
     fn bot(&self) -> &str {
         match self {
-            Self::Add { bot, .. }
-            | Self::Save { bot, .. }
-            | Self::Pause { bot, .. }
-            | Self::Remove { bot, .. }
-            | Self::RecordRun { bot, .. } => bot,
+            Self::Add { bot, .. } | Self::Save { bot, .. } | Self::Remove { bot, .. } | Self::RecordRun { bot, .. } => {
+                bot
+            }
         }
     }
 }
@@ -250,7 +242,6 @@ impl ar_data::Action for AutomationAction {
         match self {
             Self::Add { .. } => "automation.add",
             Self::Save { .. } => "automation.save",
-            Self::Pause { .. } => "automation.pause",
             Self::Remove { .. } => "automation.remove",
             Self::RecordRun { .. } => "automation.record_run",
         }
@@ -295,13 +286,6 @@ impl ar_data::Action for AutomationAction {
                 };
                 if automation != known.automation {
                     tx.put(&StoredAutomation { bot: bot.to_owned(), automation });
-                }
-            }
-            Self::Pause { id, paused, .. } => {
-                let mut stored = get(tx, id)?.ok_or_else(|| not_found(id))?;
-                if stored.automation.enabled == *paused {
-                    stored.automation.enabled = !*paused;
-                    tx.put(&stored);
                 }
             }
             Self::Remove { id, .. } => {
@@ -502,11 +486,6 @@ impl AutomationStore {
         change(&mut automation);
         self.apply(&AutomationAction::Save { bot: self.bot.clone(), automation })?;
         Ok(true)
-    }
-
-    /// Turns automation `id` off, or on again.
-    pub fn set_paused(&self, id: &str, paused: bool) -> std::io::Result<()> {
-        self.apply(&AutomationAction::Pause { bot: self.bot.clone(), id: id.to_owned(), paused })
     }
 
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {

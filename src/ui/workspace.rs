@@ -854,7 +854,7 @@ impl WorkspaceView {
         if self.app_settings.is_none() {
             let (detected, catalog) = (self.detected.clone(), self.catalog.clone());
             let page = cx.new(|cx| SettingsPage::new(detected, catalog, window, cx));
-            self.app_settings_events = Some(cx.subscribe_in(&page, window, Self::settings_page_event));
+            self.app_settings_events = Some(cx.subscribe(&page, Self::settings_page_event));
             cx.observe(&page, |_, _, cx| cx.notify()).detach();
             self.app_settings = Some(page);
         }
@@ -882,18 +882,9 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Does what the settings page asks: shows or restores a bot, or forgets a project's reviewed marks.
-    fn settings_page_event(
-        &mut self,
-        _: &Entity<SettingsPage>,
-        event: &PageEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Does what the settings page asks: restores a bot, or forgets a project's reviewed marks.
+    fn settings_page_event(&mut self, _: Entity<SettingsPage>, event: &PageEvent, cx: &mut Context<Self>) {
         match event {
-            PageEvent::OpenBot(id) => {
-                self.open_bot(id, window, cx);
-            }
             PageEvent::RestoreBot(id) => self.restore_deleted_bot(id, cx),
             PageEvent::ClearReviewed(project) => {
                 // At once, so the settings page shows none left as it draws again.

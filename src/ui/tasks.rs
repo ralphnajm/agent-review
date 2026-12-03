@@ -34,7 +34,7 @@ impl WorkspaceView {
     /// changes anything, when its agent couldn't start on it.
     pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, TaskError> {
         if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
-            self.check_start(role, *id).map_err(TaskError::Refused)?;
+            self.check_start(*id).map_err(TaskError::Refused)?;
         }
         let applied = self.tasks.apply(role, op)?;
         self.applied_task(&applied, cx);
@@ -143,10 +143,9 @@ impl WorkspaceView {
         }
     }
 
-    /// Why task `id`'s agent couldn't start on it if `role` moved it into
-    /// development now, if it couldn't: its agent isn't installed, its
-    /// project isn't open, or the bot behind it has its most tasks running.
-    fn check_start(&self, role: &Role, id: TaskId) -> Result<(), String> {
+    /// Checks that a task's agent is enabled and its project is open before
+    /// moving it into development.
+    fn check_start(&self, id: TaskId) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
         let Assignee::Agent { kind, .. } = &task.assignee else { return Ok(()) };
         if task.status == Status::InDevelopment || task.kind != ar_tasks::TaskKind::Work {
@@ -162,23 +161,6 @@ impl WorkspaceView {
             }
             None if !executing => return Err(format!("{id} has no project to work in")),
             _ => {}
-        }
-        // A bot has at most its number of tasks running: those it starts, and those it made.
-        let bot = match role {
-            Role::Bot { id, .. } => Some(id.clone()),
-            _ => match &task.created_by {
-                Actor::Bot { id } => Some(id.clone()),
-                _ => None,
-            },
-        };
-        if let Some(bot) = bot.and_then(|bot| self.bots.iter().find(|known| known.id == bot)) {
-            let running = self.bot_workers(bot);
-            if running >= bot.max_workers {
-                return Err(format!(
-                    "{} already has {running} tasks running, its most; start {id} when one is done",
-                    bot.name
-                ));
-            }
         }
         Ok(())
     }
