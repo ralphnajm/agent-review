@@ -901,6 +901,16 @@ mod tests {
         assert!(state.filters.is_empty());
     }
 
+    #[test]
+    fn the_removed_settings_tab_opens_general_without_losing_other_state() {
+        let state: UiState =
+            serde_json::from_str(r#"{"settings_tab": "automations", "bot": "scout", "bot_settings_open": true}"#)
+                .unwrap();
+        assert_eq!(state.settings_tab, Tab::General);
+        assert_eq!(state.bot.as_deref(), Some("scout"));
+        assert!(state.bot_settings_open);
+    }
+
     const V7: &str = include_str!("../tests/fixtures/ui-state-v7.json");
     const V8: &str = include_str!("../tests/fixtures/ui-state-v8.json");
 

@@ -1,7 +1,6 @@
 //! The parts of the settings tabs the app draws itself, after the tab's
-//! declared settings: each project's setup, every bot's
-//! automations, the reviewed marks of each project, the deleted bots to
-//! restore, and who the user is.
+//! declared settings: each project's setup and reviewed marks, the deleted
+//! bots to restore, and who the user is.
 
 use std::path::{Path, PathBuf};
 
@@ -9,11 +8,9 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
-use jiff::tz::TimeZone;
 
 use super::page::{PageEvent, SettingsPage};
 use super::store;
@@ -21,7 +18,6 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_profiles::{Avatar, GithubStatus, Profile};
-use ar_store::automations::describe_trigger;
 use ar_store::bots::BotStore;
 use ar_store::settings::schema::Tab;
 use ar_store::settings::{bots_dir, bots_trash_dir};
@@ -35,7 +31,6 @@ impl SettingsPage {
     pub(super) fn render_sections(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.tab {
             Tab::Projects => self.render_projects(window, cx),
-            Tab::Automations => Self::render_automations(cx),
             Tab::Tasks => Self::render_reviewed(cx),
             Tab::Profile => self.render_profiles(cx),
             Tab::Storage => Self::render_deleted_bots(cx),
@@ -106,70 +101,6 @@ impl SettingsPage {
             }
         }
         let _ = window;
-        rows
-    }
-
-    fn render_automations(cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
-        let zone = TimeZone::system();
-        let bots = BotStore::new(crate::data::hub(cx), bots_dir(), bots_trash_dir());
-        let mut rows = vec![group("Automations", cx)];
-        let mut any = false;
-        for bot in bots.list() {
-            let automations = bots.automations(&bot.id);
-            for automation in automations.list() {
-                any = true;
-                let (bot_id, store, id) = (bot.id.clone(), bots.automations(&bot.id), automation.id.clone());
-                let switch = Switch::new(SharedString::from(format!("automation-{}-{}", bot.id, automation.id)))
-                    .checked(automation.enabled)
-                    .on_click(cx.listener(move |_, checked: &bool, _, cx| {
-                        let enabled = *checked;
-                        if let Err(err) = store.set_paused(&id, !enabled) {
-                            tracing::error!("Could not change the automation: {err}");
-                        }
-                        cx.notify();
-                    }));
-                let open = Button::new(SharedString::from(format!("automation-bot-{}-{}", bot.id, automation.id)))
-                    .label(SharedString::from(bot.name.clone()))
-                    .icon(icon(IconName::Bot, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .tooltip("Open the bot")
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PageEvent::OpenBot(bot_id.clone()))));
-                let detail = format!("{} · ran {}", describe_trigger(&automation.trigger, &zone), automation.runs);
-                rows.push(
-                    column(
-                        h_flex()
-                            .gap_3()
-                            .px_3()
-                            .py_2()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(SharedString::from(automation.name.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .text(Text::Xs, cx)
-                                            .text_color(theme.muted_foreground)
-                                            .truncate()
-                                            .child(SharedString::from(detail)),
-                                    ),
-                            )
-                            .child(open)
-                            .child(switch),
-                    )
-                    .into_any_element(),
-                );
-            }
-        }
-        if !any {
-            rows.push(column(muted("No automations. Bots set them up themselves.", cx)).into_any_element());
-        }
         rows
     }
 

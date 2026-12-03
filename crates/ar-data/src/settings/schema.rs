@@ -24,13 +24,13 @@ use super::Settings;
 #[serde(rename_all = "snake_case")]
 pub enum Tab {
     #[default]
+    #[serde(alias = "automations")] // Where Settings opened before the tab was removed.
     General,
     Appearance,
     Agents,
     /// Settings a project changes for itself.
     Projects,
     Integrations,
-    Automations,
     Tasks,
     Keyboard,
     Storage,
@@ -39,13 +39,12 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Appearance,
         Self::Agents,
         Self::Projects,
         Self::Integrations,
-        Self::Automations,
         Self::Tasks,
         Self::Keyboard,
         Self::Profile,
@@ -60,7 +59,6 @@ impl Tab {
             Self::Agents => "Agents",
             Self::Projects => "Projects",
             Self::Integrations => "Integrations",
-            Self::Automations => "Bots and automations",
             Self::Tasks => "Tasks and reviews",
             Self::Keyboard => "Keyboard",
             Self::Storage => "Storage",
@@ -92,10 +90,6 @@ pub enum Source {
     Models(AgentKind),
     /// The effort levels the agent's models take.
     Efforts(AgentKind),
-    /// The models of the agent new bots run as.
-    BotModels,
-    /// The agents enabled.
-    Agents,
     /// The themes from the themes folder.
     Themes,
 }
@@ -346,7 +340,7 @@ fn choice(value: impl Into<Value>, label: &str) -> Choice {
 }
 
 fn build() -> Vec<Def> {
-    use Tab::{About, Agents, Appearance, Automations, General, Keyboard, Profile, Storage, Tasks};
+    use Tab::{About, Agents, Appearance, General, Keyboard, Profile, Storage, Tasks};
     let mut defs = vec![
         Def::new(
             "general.on_start",
@@ -423,22 +417,6 @@ fn build() -> Vec<Def> {
             .map(|def| def.group(name)),
         );
     }
-    defs.extend([
-        Def::new("bots.agent", Automations, "Agent", Kind::Pick(Source::Agents))
-            .describe("The agent a new bot runs as")
-            .group("New bots"),
-        Def::new("bots.model", Automations, "Model", Kind::Pick(Source::BotModels))
-            .describe("The model a new bot's sessions use")
-            .group("New bots"),
-        Def::new(
-            "bots.max_workers",
-            Automations,
-            "Tasks at once",
-            Kind::Number { min: 1., max: 10., step: 1., unit: "" },
-        )
-        .describe("How many of its tasks a new bot has agents working on at the same time")
-        .group("New bots"),
-    ]);
     defs.push(
         Def::new("reviews.open_first_file", Tasks, "Open reviews on their first file", Kind::Toggle)
             .describe("Opening a review shows the first file it asks about, rather than the review's overview")
@@ -568,7 +546,6 @@ mod tests {
                 Tab::Appearance,
                 Tab::Agents,
                 Tab::Projects,
-                Tab::Automations,
                 Tab::Tasks,
                 Tab::Keyboard,
                 Tab::Profile,
@@ -586,6 +563,9 @@ mod tests {
         assert_eq!(ids("ANIMATIONS"), ["appearance.animations"]);
         assert_eq!(ids("licenses"), ["about.licenses"]);
         assert_eq!(ids("codex model"), ["agent_defaults.codex.model"]);
+        assert_eq!(ids("New bots"), Vec::<&str>::new());
+        assert_eq!(ids("Tasks at once"), Vec::<&str>::new());
+        assert_eq!(ids("Bots and automations"), Vec::<&str>::new());
         assert_eq!(ids(""), Vec::<&str>::new());
         assert_eq!(ids("nothing like this"), Vec::<&str>::new());
     }

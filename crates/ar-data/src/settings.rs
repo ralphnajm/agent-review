@@ -164,26 +164,7 @@ pub struct Settings {
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
     /// The keys of the shortcuts the user changed, by shortcut id.
     pub shortcuts: BTreeMap<String, String>,
-    /// What new bots start with.
-    pub bots: BotDefaults,
     pub reviews: ReviewDefaults,
-}
-
-/// What new bots start with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct BotDefaults {
-    /// The agent; the first enabled one when unset.
-    pub agent: Option<AgentKind>,
-    pub model: Option<String>,
-    /// How many tasks a bot has running at once, at most.
-    pub max_workers: u32,
-}
-
-impl Default for BotDefaults {
-    fn default() -> Self {
-        Self { agent: None, model: None, max_workers: 3 }
-    }
 }
 
 /// How reviews open.
@@ -218,7 +199,6 @@ impl Default for Settings {
             permission_mode: PermissionMode::default(),
             agent_defaults: AgentKind::ALL.into_iter().map(|kind| (kind, AgentDefaults::default())).collect(),
             shortcuts: BTreeMap::new(),
-            bots: BotDefaults::default(),
             reviews: ReviewDefaults::default(),
         }
     }

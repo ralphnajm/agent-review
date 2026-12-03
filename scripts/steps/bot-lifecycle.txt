@@ -23,7 +23,7 @@ nofile data/agent-hub/bots/keeper/instructions.md
 file data/agent-hub/trash/bots/keeper/instructions.md
 click 25 845
 wait 1000
-click 113 333
+click 113 303
 wait 800
 shot deleted
 click 1115 453

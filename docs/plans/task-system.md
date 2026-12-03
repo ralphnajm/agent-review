@@ -237,7 +237,7 @@ tools of its role (`--role agent|bot` added to `server_command`).
 | `task_update` | any field, status, with an optional comment | its own task and the subtasks it made | tasks it created or is assigned |
 | `task_assign` | operator, a bot, or an agent with model and effort | no | yes |
 | `task_attach` | attach a thread (or make it the executing one); detach | its own thread to a task | yes |
-| `task_start` | start, optionally in a given thread or a new worktree; returns the thread | no (decision 3) | yes, within its worker limit |
+| `task_start` | start, optionally in a given thread or a new worktree; returns the thread | no (decision 3) | yes |
 | `task_comment` | add a comment; delivered to the executor | yes | yes |
 | `task_complete` | outcome; defaults to the caller's task | its own task | its tasks |
 | `task_delete` | delete, optionally with its subtasks; kept with its history and thread links, and restorable | tasks it created, when no task it didn't create waits for them or is their subtask | the same |
@@ -309,8 +309,7 @@ Following DESIGN.md: labels, not explanations; whole cards as targets; one title
 
 ## 11. How the bot plan changes
 
-- Orchestration (its section 4) becomes these task tools; the bot keeps its limits (3 parallel
-  started tasks per bot, a cap for the app), applied by `task_start`.
+- The task tools replace the orchestration tools from the bot plan.
 - The bot's Workers tab becomes its board: tasks it created or owns.
 - Planning is the bot's job, written down as tasks: a parent per goal, subtasks with blockers and
   `start_when_unblocked` for pipelines.
@@ -351,5 +350,4 @@ Tasks with review requests: about 11 days. Net change to the earlier estimates: 
    `request_review` when it wants (recommended: keeps the operator's board to what needs them),
    or always the operator.
 3. **May agents start tasks?** No (recommended): agents create subtasks and file backlog tasks,
-   only the operator and bots start agents, so spawning stays where the limits are. Yes would let
-   any thread fan out work.
+   only the operator and bots start agents. Yes would let any thread fan out work.

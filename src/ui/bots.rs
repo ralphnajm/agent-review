@@ -41,7 +41,7 @@ pub struct BotForm {
 
 impl WorkspaceView {
     /// The bots' running tasks: those they made that a thread works on now.
-    pub(super) fn bot_workers(&self, bot: &Bot) -> usize {
+    fn bot_workers(&self, bot: &Bot) -> usize {
         self.tasks
             .tasks()
             .all()
@@ -131,11 +131,7 @@ impl WorkspaceView {
             TextareaState::new(window, cx).auto_grow(6, 20).placeholder("Its instructions: what to look after, and how")
         });
         name.update(cx, |name, cx| name.focus(window, cx));
-        // The agent the settings give new bots, if it's enabled; else the first.
-        let preferred = crate::ui::settings::store().read(|settings| settings.bots.agent);
-        let agent = preferred
-            .filter(|kind| self.agents.iter().any(|agent| agent.kind == *kind))
-            .or_else(|| self.agents.first().map(|agent| agent.kind));
+        let agent = self.agents.first().map(|agent| agent.kind);
         self.bot_form = Some(BotForm { name, purpose, instructions, agent, access: Access::All, error: None });
         self.bot_settings = None;
         self.open_bot_id = None;
@@ -164,15 +160,7 @@ impl WorkspaceView {
             return;
         };
         match self.bot_store.create(&new, agent, new_thread_id(now_millis()), now()) {
-            Ok(mut bot) => {
-                // What the settings give new bots: the model (for its agent) and how many tasks at once.
-                let defaults = crate::ui::settings::store().read(|settings| settings.bots.clone());
-                let agent_matches = defaults.agent.is_none_or(|kind| kind == bot.agent);
-                bot.model = defaults.model.filter(|_| agent_matches);
-                bot.max_workers = usize::try_from(defaults.max_workers.max(1)).unwrap_or(1);
-                if let Err(err) = self.bot_store.save(&bot) {
-                    tracing::error!("Could not save {}'s defaults: {err}", bot.name);
-                }
+            Ok(bot) => {
                 let id = bot.id.clone();
                 self.bots = self.bot_store.list();
                 self.open_bot(&id, window, cx);

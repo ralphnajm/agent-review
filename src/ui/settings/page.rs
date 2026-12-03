@@ -62,8 +62,6 @@ pub(super) struct Conflict {
 /// What the page asks of the workspace.
 #[derive(Debug, Clone)]
 pub enum PageEvent {
-    /// Show the bot `id`.
-    OpenBot(String),
     /// Bring the deleted bot `id` back from the trash.
     RestoreBot(String),
     /// Forget which files of the project were reviewed.
@@ -619,7 +617,6 @@ fn tab_icon(tab: Tab) -> IconName {
         Tab::Agents => IconName::Bot,
         Tab::Projects => IconName::Folder,
         Tab::Integrations => IconName::Plug,
-        Tab::Automations => IconName::Sparkles,
         Tab::Tasks => IconName::SquareKanban,
         Tab::Keyboard => IconName::Keyboard,
         Tab::Storage => IconName::HardDrive,

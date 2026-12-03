@@ -59,8 +59,6 @@ const MIGRATIONS: [durable::Migration; 3] = [
 pub const TRASH_DAYS: i64 = 30;
 /// How much of `MEMORY.md` a session starts with.
 pub const MEMORY_CAP: usize = 8 * 1024;
-/// Tasks a bot may have running at once, unless it says otherwise.
-pub const DEFAULT_WORKERS: usize = 3;
 /// A bot's session gives way to a fresh one past this share of its context, in percent…
 pub const ROLLOVER_PERCENT: u64 = 80;
 /// …or after this long, in seconds.
@@ -96,9 +94,6 @@ pub struct Bot {
     /// The projects it may work in.
     #[serde(default)]
     pub access: Access,
-    /// Tasks it may have running at once.
-    #[serde(default = "default_workers")]
-    pub max_workers: usize,
     /// Its thread's id.
     pub thread: String,
     pub created: i64,
@@ -115,10 +110,6 @@ impl Bot {
     pub fn purged_at(&self) -> Option<i64> {
         self.deleted.map(|deleted| deleted + TRASH_DAYS * 24 * 60 * 60)
     }
-}
-
-fn default_workers() -> usize {
-    DEFAULT_WORKERS
 }
 
 /// A bot to make.
@@ -180,7 +171,7 @@ impl Entity for Bot {
 pub enum BotAction {
     /// A new bot; refused when its id is taken, by a deleted one too.
     Create(Bot),
-    /// The bot as it is now: its name, purpose, agent, access, workers or session.
+    /// The bot as it is now: its name, purpose, agent, access or session.
     Save(Bot),
     /// The bot `id` deleted at `at`: it waits in the trash.
     Delete { id: String, at: i64 },
@@ -371,7 +362,6 @@ impl BotStore {
             model: None,
             effort: None,
             access: new.access.clone(),
-            max_workers: DEFAULT_WORKERS,
             thread,
             created: now,
             session_started: None,
