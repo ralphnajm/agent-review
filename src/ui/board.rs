@@ -1035,21 +1035,11 @@ impl WorkspaceView {
     }
 
     fn render_board(&self, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
-        // The columns the settings show; Cancelled follows the board's filters.
+        // Every column; Cancelled follows the board's filters.
         let cancelled = shows_cancelled(&self.task_filters());
-        let shown = crate::ui::settings::store().read(|settings| settings.tasks.columns.clone());
-        let column_shown = |status: Status| match status {
-            Status::Backlog => shown.backlog,
-            Status::ToDo => shown.to_do,
-            Status::InDevelopment => shown.in_progress,
-            Status::InReview => shown.in_review,
-            Status::Blocked => shown.blocked,
-            Status::Done => shown.done,
-            Status::Cancelled => cancelled,
-        };
         let columns: Vec<AnyElement> = COLUMNS
             .into_iter()
-            .filter(|status| column_shown(*status))
+            .filter(|status| *status != Status::Cancelled || cancelled)
             .map(|status| {
                 let cards: Vec<&Task> = tasks.iter().filter(|task| task.status == status).collect();
                 self.render_column(status, &cards, cx)

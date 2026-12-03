@@ -439,16 +439,6 @@ fn build() -> Vec<Def> {
         .describe("How many of its tasks a new bot has agents working on at the same time")
         .group("New bots"),
     ]);
-    for (field, label) in [
-        ("backlog", "Backlog"),
-        ("to_do", "To do"),
-        ("in_progress", "In development"),
-        ("in_review", "In review"),
-        ("blocked", "Blocked"),
-        ("done", "Done"),
-    ] {
-        defs.push(Def::new(format!("tasks.columns.{field}"), Tasks, label, Kind::Toggle).group("Board columns"));
-    }
     defs.push(
         Def::new("reviews.open_first_file", Tasks, "Open reviews on their first file", Kind::Toggle)
             .describe("Opening a review shows the first file it asks about, rather than the review's overview")

@@ -168,7 +168,6 @@ pub struct Settings {
     pub project_defaults: BTreeMap<PathBuf, ProjectDefaults>,
     /// What new bots start with.
     pub bots: BotDefaults,
-    pub tasks: TaskDefaults,
     pub reviews: ReviewDefaults,
 }
 
@@ -199,31 +198,6 @@ pub struct BotDefaults {
 impl Default for BotDefaults {
     fn default() -> Self {
         Self { agent: None, model: None, max_workers: 3 }
-    }
-}
-
-/// The task board's defaults.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TaskDefaults {
-    pub columns: Columns,
-}
-
-/// The board's columns shown; Cancelled follows the board's own switch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Columns {
-    pub backlog: bool,
-    pub to_do: bool,
-    pub in_progress: bool,
-    pub in_review: bool,
-    pub blocked: bool,
-    pub done: bool,
-}
-
-impl Default for Columns {
-    fn default() -> Self {
-        Self { backlog: true, to_do: true, in_progress: true, in_review: true, blocked: true, done: true }
     }
 }
 
@@ -261,7 +235,6 @@ impl Default for Settings {
             shortcuts: BTreeMap::new(),
             project_defaults: BTreeMap::new(),
             bots: BotDefaults::default(),
-            tasks: TaskDefaults::default(),
             reviews: ReviewDefaults::default(),
         }
     }

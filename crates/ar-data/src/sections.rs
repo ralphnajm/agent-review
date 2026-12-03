@@ -149,3 +149,41 @@ fn merge_fields(current: &mut Map<String, Value>, before: &Map<String, Value>, a
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::settings::Settings;
+
+    /// Writes a settings row as an earlier version left it.
+    struct PutRow(&'static str, Value);
+
+    impl Action for PutRow {
+        fn name(&self) -> &'static str {
+            "test.put"
+        }
+
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            put::<Settings>(tx, self.0.into(), self.1.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn rows_of_removed_settings_are_ignored() {
+        let hub = Hub::in_memory().unwrap();
+        // The board columns setting, since removed, with columns hidden.
+        let columns = json!({"columns": {"backlog": false, "done": false}});
+        hub.apply(&Actor::App, &PutRow("tasks", columns)).unwrap();
+        assert_eq!(hub.read(read::<Settings>).unwrap(), Settings::default());
+        // Editing the settings still works beside it.
+        let edited = edit(&hub, &Actor::App, "settings.update", |settings: &mut Settings| {
+            settings.reviews.open_first_file = false;
+            Ok(())
+        });
+        assert!(edited.unwrap());
+        assert!(!hub.read(read::<Settings>).unwrap().reviews.open_first_file);
+    }
+}
