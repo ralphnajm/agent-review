@@ -1,5 +1,5 @@
 //! The parts of the settings tabs the app draws itself, after the tab's
-//! declared settings: each project's own defaults and setup, every bot's
+//! declared settings: each project's setup, every bot's
 //! automations, the reviewed marks of each project, the deleted bots to
 //! restore, and who the user is.
 
@@ -20,12 +20,11 @@ use super::store;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::AgentKind;
 use ar_profiles::{Avatar, GithubStatus, Profile};
 use ar_store::automations::describe_trigger;
 use ar_store::bots::BotStore;
 use ar_store::settings::schema::Tab;
-use ar_store::settings::{ProjectDefaults, bots_dir, bots_trash_dir};
+use ar_store::settings::{bots_dir, bots_trash_dir};
 use ar_store::threads::relative_time;
 
 /// The widest the rows read, as the declared settings.
@@ -62,7 +61,6 @@ impl SettingsPage {
             return vec![column(muted("No projects yet. Add one from the sidebar.", cx)).into_any_element()];
         };
         let projects = store().read(|settings| settings.projects.clone());
-        let defaults = store().read(|settings| settings.project_defaults.get(&project).cloned()).unwrap_or_default();
         let entity = cx.entity();
         let picker = menu(
             "project-pick",
@@ -84,120 +82,11 @@ impl SettingsPage {
         let mut rows = vec![
             column(row("Project", &project.display().to_string(), picker.into_any_element(), cx).into_any_element())
                 .into_any_element(),
-            group("New threads", cx),
         ];
         let enabled = store().read(|settings| settings.agents.clone());
-        let agent_label = defaults.agent.map_or("The first enabled", AgentKind::name);
-        let agents = std::iter::once(None).chain(enabled.iter().copied().map(Some));
-        let agent_menu = menu(
-            "project-agent",
-            agent_label.to_owned(),
-            agents
-                .map(|agent| {
-                    let project = project.clone();
-                    let label = agent.map_or("The first enabled", AgentKind::name).to_owned();
-                    (
-                        label,
-                        agent == defaults.agent,
-                        Box::new(move |_: &mut App| {
-                            change_project(&project, |defaults| {
-                                if defaults.agent != agent {
-                                    defaults.model = None;
-                                    defaults.effort = None;
-                                }
-                                defaults.agent = agent;
-                            });
-                        }) as Action,
-                    )
-                })
-                .collect(),
-        );
-        rows.push(
-            column(row("Agent", "The agent new threads here start with", agent_menu.into_any_element(), cx))
-                .into_any_element(),
-        );
-        if let Some(kind) = defaults.agent {
-            let models = self.catalog.read(cx).models.get(&kind).cloned().unwrap_or_default();
-            let current = defaults.model.clone();
-            let model_label = current
-                .as_ref()
-                .and_then(|id| models.iter().find(|model| model.id == *id).map(|model| model.name.clone()))
-                .or_else(|| current.clone())
-                .unwrap_or_else(|| "The agent's own".to_owned());
-            let model_menu = menu(
-                "project-model",
-                model_label,
-                std::iter::once((None, "The agent's own".to_owned()))
-                    .chain(models.iter().map(|model| (Some(model.id.clone()), model.name.clone())))
-                    .map(|(id, label)| {
-                        let project = project.clone();
-                        let checked = id == current;
-                        (
-                            label,
-                            checked,
-                            Box::new(move |_: &mut App| {
-                                change_project(&project, |defaults| defaults.model.clone_from(&id));
-                            }) as Action,
-                        )
-                    })
-                    .collect(),
-            );
-            rows.push(
-                column(row("Model", "The model new threads here start with", model_menu.into_any_element(), cx))
-                    .into_any_element(),
-            );
-            let mut efforts: Vec<String> = Vec::new();
-            for effort in models.iter().flat_map(|model| model.efforts.iter()) {
-                if !efforts.contains(effort) {
-                    efforts.push(effort.clone());
-                }
-            }
-            let current = defaults.effort.clone();
-            let effort_menu = menu(
-                "project-effort",
-                current.clone().unwrap_or_else(|| "The agent's own".to_owned()),
-                std::iter::once(None)
-                    .chain(efforts.into_iter().map(Some))
-                    .map(|effort| {
-                        let project = project.clone();
-                        let label = effort.clone().unwrap_or_else(|| "The agent's own".to_owned());
-                        let checked = effort == current;
-                        (
-                            label,
-                            checked,
-                            Box::new(move |_: &mut App| {
-                                change_project(&project, |defaults| defaults.effort.clone_from(&effort));
-                            }) as Action,
-                        )
-                    })
-                    .collect(),
-            );
-            rows.push(
-                column(row("Effort", "How hard new threads here think", effort_menu.into_any_element(), cx))
-                    .into_any_element(),
-            );
-        }
-        let worktree_project = project.clone();
-        let worktree = Switch::new("project-worktree").checked(defaults.worktree).on_click(move |checked, _, _| {
-            let checked = *checked;
-            change_project(&worktree_project, |defaults| defaults.worktree = checked);
-        });
-        rows.push(
-            column(row(
-                "Start in a worktree",
-                "New threads here work in a git worktree of their own",
-                worktree.into_any_element(),
-                cx,
-            ))
-            .into_any_element(),
-        );
         // The project's setup, as its agent reads it: MCP servers to turn on
         // and off, skills and hooks.
-        let agent = defaults
-            .agent
-            .and_then(|kind| self.detected.iter().find(|agent| agent.kind == kind))
-            .or_else(|| enabled.first().and_then(|kind| self.detected.iter().find(|agent| agent.kind == *kind)))
-            .cloned();
+        let agent = enabled.first().and_then(|kind| self.detected.iter().find(|agent| agent.kind == *kind)).cloned();
         if let Some(agent) = agent {
             let stale = self.project_view.as_ref().is_none_or(|view| {
                 let view = view.read(cx);
@@ -419,17 +308,6 @@ fn menu(id: &'static str, current: String, items: Vec<(String, bool, Action)>) -
                 )
             })
         })
-}
-
-/// Changes `project`'s defaults; defaults like the global ones are dropped.
-fn change_project(project: &Path, change: impl FnOnce(&mut ProjectDefaults)) {
-    store().update(|settings| {
-        let defaults = settings.project_defaults.entry(project.to_path_buf()).or_default();
-        change(defaults);
-        if *defaults == ProjectDefaults::default() {
-            settings.project_defaults.remove(project);
-        }
-    });
 }
 
 /// A labeled row, as the declared settings draw theirs.
