@@ -549,11 +549,52 @@ pub struct Choice {
     pub description: String,
 }
 
+/// The answer to one [`Question`]: the options picked, and the answer the
+/// user wrote in their own words, if they did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    /// The labels of the options picked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<String>,
+    /// The user's own answer, typed in; empty when they only picked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub typed: String,
+}
+
+impl Answer {
+    /// The options with `labels`, picked.
+    pub fn picked<S: Into<String>>(labels: impl IntoIterator<Item = S>) -> Self {
+        Self { picked: labels.into_iter().map(Into::into).collect(), typed: String::new() }
+    }
+
+    /// An answer in the user's own words.
+    pub fn typed(text: impl Into<String>) -> Self {
+        Self { picked: Vec::new(), typed: text.into() }
+    }
+
+    /// Whether it answers nothing: nothing picked, nothing written.
+    pub fn is_empty(&self) -> bool {
+        self.picked.iter().all(|label| label.trim().is_empty()) && self.typed.trim().is_empty()
+    }
+
+    /// The answer in a line: the labels picked, then the text written.
+    pub fn text(&self) -> String {
+        self.picked
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(self.typed.as_str()))
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 /// The user's answer to a [`Prompt`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptAnswer {
-    /// The labels picked for each question, in the questions' order.
-    Answers(Vec<Vec<String>>),
+    /// The answer to each question, in the questions' order.
+    Answers(Vec<Answer>),
     /// Go ahead with the plan.
     Approve,
     /// Not yet: keep working on the plan.
@@ -993,6 +1034,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_answer_reads_as_its_picks_then_its_own_words() {
+        assert_eq!(Answer::picked(["Linux", "macOS"]).text(), "Linux, macOS");
+        assert_eq!(Answer::typed(" Plan 9 ").text(), "Plan 9");
+        let both = Answer { picked: vec!["Linux".into()], typed: "BSD".into() };
+        assert_eq!(both.text(), "Linux, BSD");
+        assert!(Answer { picked: vec![" ".into()], typed: " ".into() }.is_empty());
+        assert!(!both.is_empty());
+    }
 
     #[test]
     fn reads_versions() {

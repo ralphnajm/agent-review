@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 
 use ar_agents::usage::{UsageStatus, UsageUpdate};
-use ar_agents::{Capabilities, ContextKind, Event, McpStatus, Prompt, PromptAnswer, Protocol as _, Source, ToolKind};
+use ar_agents::{
+    Answer, Capabilities, ContextKind, Event, McpStatus, Prompt, PromptAnswer, Protocol as _, Source, ToolKind,
+};
 use ar_claude::Claude;
 use ar_claude::wire::Message;
 
@@ -225,10 +227,17 @@ fn a_question_is_asked_and_answered_the_way_claude_code_takes_it() {
     assert!(first.options.len() >= 2, "{first:?}");
     // The adapter answers as the recording did: the picked label in the tool's input, by question.
     let label = first.options[0].label.clone();
-    let reply = Claude::default().answer_prompt(request, &PromptAnswer::Answers(vec![vec![label.clone()]]));
-    let reply: serde_json::Value = serde_json::from_str(&reply[0]).unwrap();
-    let answers = &reply["response"]["response"]["updatedInput"]["answers"];
-    assert_eq!(answers[first.question.as_str()], label.as_str());
+    let answered_with = |answer: Answer| {
+        let reply = Claude::default().answer_prompt(request, &PromptAnswer::Answers(vec![answer]));
+        let reply: serde_json::Value = serde_json::from_str(&reply[0]).unwrap();
+        assert_eq!(reply["response"]["response"]["behavior"], "allow");
+        let input = &reply["response"]["response"]["updatedInput"];
+        assert_eq!(input["questions"][0]["question"], first.question.as_str(), "the questions go back as asked");
+        input["answers"][first.question.as_str()].clone()
+    };
+    assert_eq!(answered_with(Answer::picked([label.clone()])), label.as_str());
+    // An answer in the user's own words goes as that question's answer, as Claude Code's own "Other" does.
+    assert_eq!(answered_with(Answer::typed("Teal, please")), "Teal, please");
     // ...which Claude Code took: its tool result names the question and the answer.
     let answered = format!("\"{}\"=\"{label}\"", first.question);
     let result = events.iter().find_map(|e| match e {

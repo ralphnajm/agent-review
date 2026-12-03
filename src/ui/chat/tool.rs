@@ -1,6 +1,7 @@
 //! A tool call's card: a row saying what was called, which opens to the
 //! call in full and what it returned; with the permission prompt when it
-//! waits for the user.
+//! waits for the user. Questions the agent asks read as a record of what it
+//! asked and what it was told; they're answered in the message box's place.
 
 use super::find::{self, Part};
 use super::items::activity_orb;
@@ -23,8 +24,8 @@ use crate::reviews::review_id;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::ToolKind;
 use ar_agents::transcript::{Activity, Tool, ToolStatus, relative_paths};
+use ar_agents::{Answer, Prompt, Question, ToolKind};
 use ar_orbs::OrbSize;
 use ar_tools::mcp::{self, Described};
 
@@ -32,6 +33,9 @@ use ar_tools::mcp::{self, Described};
 const OUTPUT_LINES: usize = 20;
 
 pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> AnyElement {
+    if let Some((questions, answers)) = asked(tool) {
+        return render_asked(tool, questions, answers, index, cx, view);
+    }
     let theme = cx.theme();
     let asking = matches!(tool.status, ToolStatus::Asking(_));
     // A question or a plan, waiting for the user, shows in place of Allow and Deny.
@@ -114,9 +118,9 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
             .gap_2()
             .child(div().flex_none().text_color(color).child(status))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(match prompt {
-                ar_agents::Prompt::Questions { questions } if questions.len() == 1 => "A question",
-                ar_agents::Prompt::Questions { .. } => "Questions",
-                ar_agents::Prompt::Plan { .. } => "A plan",
+                Prompt::Questions { questions } if questions.len() == 1 => "A question",
+                Prompt::Questions { .. } => "Questions",
+                Prompt::Plan { .. } => "A plan",
             }))
             .into_any_element(),
         (None, Some(Described::Shown { title, file })) => h_flex()
@@ -168,7 +172,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         )
         .when(!open, |this| this.children(run.and_then(|run| subagent::render_progress(run, cx))))
         .children(body.filter(|_| open || (asking && prompt.is_none())))
-        .when_some(prompt, |this, prompt| this.child(prompt::render_prompt(&prompt, index, view, cx)))
+        .when_some(prompt, |this, prompt| this.children(prompt::render_prompt(&prompt, index, view, cx)))
         .when(asking && !matches!(&tool.status, ToolStatus::Asking(request) if request.prompt.is_some()), |this| {
             let (allow_view, always_view, deny_view) = (view.clone(), view.clone(), view.clone());
             let always = matches!(&tool.status, ToolStatus::Asking(request) if request.always.is_some());
@@ -190,6 +194,92 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
                     })),
             )
         })
+        .into_any_element()
+}
+
+/// The questions the tool call asks or asked, and the answers they got, if any.
+fn asked(tool: &Tool) -> Option<(&[Question], Option<&[Answer]>)> {
+    match (&tool.status, &tool.asked) {
+        (ToolStatus::Asking(request), _) => match &request.prompt {
+            Some(Prompt::Questions { questions }) => Some((questions.as_slice(), None)),
+            _ => None,
+        },
+        (_, Some(asked)) => Some((asked.questions.as_slice(), asked.answers.as_deref())),
+        _ => None,
+    }
+}
+
+/// Questions the agent asked, read-only: each with the answer it got. While
+/// they wait on a bot, the operator may answer them instead.
+fn render_asked(
+    tool: &Tool,
+    questions: &[Question],
+    answers: Option<&[Answer]>,
+    index: usize,
+    cx: &App,
+    view: &Entity<ChatView>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let chat = view.read(cx);
+    let waiting = match &tool.status {
+        ToolStatus::Asking(request) => Some(request.id.clone()),
+        _ => None,
+    };
+    let bot = waiting.as_deref().and_then(|id| chat.runner().read(cx).waiting_on(id));
+    let (status, color): (SharedString, _) = match (&tool.status, answers) {
+        (ToolStatus::Asking(_), _) => {
+            (bot.map_or_else(|| "Asks you".into(), |bot| format!("Waiting on {bot}").into()), theme.warning)
+        }
+        (_, Some(_)) => ("Answered".into(), theme.muted_foreground),
+        (ToolStatus::Denied, None) => ("Skipped".into(), theme.muted_foreground),
+        (_, None) => ("Not answered".into(), theme.muted_foreground),
+    };
+    // What went to the thread's bot, the operator may answer here instead.
+    let answer_instead = waiting.clone().filter(|id| bot.is_some() && !chat.answers_here(id)).map(|id| {
+        let view = view.clone();
+        Button::new(("answer-instead", index))
+            .label("Answer")
+            .ghost()
+            .small()
+            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.answer_directly(id.clone(), cx)))
+    });
+    let asked = questions.iter().enumerate().map(|(at, question)| {
+        let answer = answers.and_then(|answers| answers.get(at)).map(Answer::text).filter(|text| !text.is_empty());
+        v_flex()
+            .gap_0p5()
+            .child(div().text_color(theme.muted_foreground).child(SharedString::from(question.question.clone())))
+            .when_some(answer, |this, answer| {
+                this.child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(icon(IconName::CornerDownRight, IconSize::Sm).text_color(theme.muted_foreground))
+                        .child(div().min_w_0().child(SharedString::from(answer))),
+                )
+            })
+    });
+    v_flex()
+        .id(("asked", index))
+        .gap_1p5()
+        .px_3()
+        .py_2()
+        .rounded(px(TOOL_RADIUS))
+        .border_1()
+        .border_color(if waiting.is_some() { theme.warning } else { theme.border })
+        .text(Text::Sm, cx)
+        .child(
+            h_flex()
+                .gap_2()
+                .min_w_0()
+                .child(icon(IconName::MessageCircleQuestionMark, IconSize::Md).text_color(color))
+                .child(div().flex_none().text_color(color).child(status))
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(if questions.len() == 1 {
+                    "A question"
+                } else {
+                    "Questions"
+                }))
+                .children(answer_instead),
+        )
+        .child(v_flex().gap_1p5().children(asked))
         .into_any_element()
 }
 

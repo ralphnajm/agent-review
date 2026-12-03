@@ -12,8 +12,8 @@
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 
-use ar_agents::PermissionRequest;
 use ar_agents::decision::{self, Asks, Decision};
+use ar_agents::{Answer, PermissionRequest};
 use ar_store::links::WatchEvent;
 
 /// The thread tools, which every role has.
@@ -111,20 +111,34 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
 }
 
 /// The answers of a `thread_answer` call: for each question in order, the
-/// labels picked (a list, or one label).
-fn answers(answers: Option<&Value>) -> Result<Vec<Vec<String>>> {
+/// labels picked (a list, or one label), or an answer in words (an object
+/// with `text`, and the `labels` picked besides, if any).
+fn answers(answers: Option<&Value>) -> Result<Vec<Answer>> {
     let Some(Value::Array(answers)) = answers else {
         bail!("answers is missing: a list with an answer for each question, in order, such as [[\"Blue\"]]")
+    };
+    let labels = |labels: &Vec<Value>| -> Result<Vec<String>> {
+        labels.iter().map(|label| label.as_str().map(str::to_owned).context("an answer's labels are text")).collect()
     };
     answers
         .iter()
         .map(|answer| match answer {
-            Value::String(label) => Ok(vec![label.clone()]),
-            Value::Array(labels) => labels
-                .iter()
-                .map(|label| label.as_str().map(str::to_owned).context("an answer's labels are text"))
-                .collect(),
-            _ => bail!("each answer is the labels picked, such as [\"Blue\"]"),
+            Value::String(label) => Ok(Answer::picked([label.clone()])),
+            Value::Array(picked) => Ok(Answer::picked(labels(picked)?)),
+            Value::Object(own) => {
+                let picked = match own.get("labels") {
+                    Some(Value::Array(picked)) => labels(picked)?,
+                    None => Vec::new(),
+                    Some(_) => bail!("an answer's labels are a list, such as [\"Blue\"]"),
+                };
+                let typed = match own.get("text") {
+                    Some(Value::String(text)) => text.clone(),
+                    None => String::new(),
+                    Some(_) => bail!("an answer's text is text"),
+                };
+                Ok(Answer { picked, typed })
+            }
+            _ => bail!("each answer is the labels picked, such as [\"Blue\"], or {{\"text\": \"your own answer\"}}"),
         })
         .collect()
 }
@@ -138,7 +152,10 @@ pub fn forwarded(worker: &str, title: &str, task: Option<&str>, request: &Permis
     let named = if title.is_empty() { format!("Thread {worker}") } else { format!("Thread {worker} ({title})") };
     let on = task.map_or_default(|task| format!(", working on task {task},"));
     let (what, how) = match asks {
-        Asks::Answers => ("asks you", "answers: the labels you pick for each, in order"),
+        Asks::Answers => (
+            "asks you",
+            "answers: for each, in order, the labels you pick, or {\"text\": …} to answer in your own words",
+        ),
         Asks::Plan => {
             ("asks you to approve its plan", "decision approve or keep_planning (a note says what to change)")
         }
@@ -228,8 +245,20 @@ pub fn definitions() -> Vec<Value> {
                     "request": request,
                     "answers": {
                         "type": "array",
-                        "items": { "type": "array", "items": { "type": "string" } },
-                        "description": "For each question, in order, the labels of the options you pick: one, or several where it takes any.",
+                        "items": {
+                            "anyOf": [
+                                { "type": "array", "items": { "type": "string" } },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "text": { "type": "string", "description": "Your own answer, in words, when no option fits." },
+                                        "labels": { "type": "array", "items": { "type": "string" }, "description": "Options picked besides, where the question takes any." },
+                                    },
+                                    "required": ["text"],
+                                },
+                            ],
+                        },
+                        "description": "For each question, in order, the labels of the options you pick (one, or several where it takes any), or {\"text\": \"…\"} to answer it in your own words.",
                     },
                 },
                 "required": ["thread", "request", "answers"],
@@ -301,9 +330,24 @@ mod tests {
             Call::Decide {
                 thread: "w".into(),
                 request: "r1".into(),
-                decision: Decision::Answers(vec![vec!["Blue".into()], vec!["Linux".into()]]),
+                decision: Decision::Answers(vec![Answer::picked(["Blue"]), Answer::picked(["Linux"])]),
                 note: None,
             }
+        );
+        // Answers in one's own words, with or without options picked.
+        let Call::Decide { decision, .. } = parse(
+            "thread_answer",
+            &json!({"thread": "w", "request": "r1", "answers": [{"text": "Teal"}, {"labels": ["Linux"], "text": "BSD"}]}),
+        )
+        .unwrap() else {
+            panic!("a decision")
+        };
+        assert_eq!(
+            decision,
+            Decision::Answers(vec![
+                Answer::typed("Teal"),
+                Answer { picked: vec!["Linux".into()], typed: "BSD".into() }
+            ])
         );
         assert_eq!(
             parse(
@@ -329,6 +373,10 @@ mod tests {
         let refused = |tool: &str, arguments: Value| parse(tool, &arguments).unwrap_err().to_string();
         assert!(refused("thread_answer", json!({"thread": "w", "answers": []})).starts_with("request is missing"));
         assert!(refused("thread_answer", json!({"thread": "w", "request": "r"})).starts_with("answers is missing"));
+        assert_eq!(
+            refused("thread_answer", json!({"thread": "w", "request": "r", "answers": [{"text": 3}]})),
+            "an answer's text is text"
+        );
         assert_eq!(
             refused("thread_permit", json!({"thread": "w", "request": "r", "decision": "yes"})),
             "decision is allow or deny"

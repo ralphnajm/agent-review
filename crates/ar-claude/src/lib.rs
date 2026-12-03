@@ -331,16 +331,18 @@ impl Protocol for Claude {
     fn answer_prompt(&mut self, request: &PermissionRequest, answer: &PromptAnswer) -> Vec<String> {
         let mut input: Value = serde_json::from_str(&request.input).unwrap_or_else(|_| json!({}));
         let decision = match answer {
-            // Claude Code takes the answers in the tool's input, by the question's text.
-            PromptAnswer::Answers(picked) => {
+            // Claude Code takes the answers in the tool's input, by the question's
+            // text: the labels picked, or the user's own words, as its own
+            // "Other" answer gives them.
+            PromptAnswer::Answers(given) => {
                 let questions = match &request.prompt {
                     Some(Prompt::Questions { questions }) => questions.as_slice(),
                     _ => &[],
                 };
                 let answers: serde_json::Map<String, Value> = questions
                     .iter()
-                    .zip(picked)
-                    .map(|(question, labels)| (question.question.clone(), json!(labels.join(", "))))
+                    .zip(given)
+                    .map(|(question, answer)| (question.question.clone(), json!(answer.text())))
                     .collect();
                 input["answers"] = Value::Object(answers);
                 json!({"behavior": "allow", "updatedInput": input})
@@ -1529,16 +1531,22 @@ mod tests {
         assert_eq!((questions[0].header.as_str(), questions[0].multiple), ("Library", false));
         assert_eq!(questions[0].options[0], Choice { label: "serde".into(), description: "The usual".into() });
         assert!(questions[1].multiple);
-        let picked = vec![vec!["serde".to_owned()], vec!["Linux".to_owned(), "macOS".to_owned()]];
-        let reply = Claude::default().answer_prompt(&request, &PromptAnswer::Answers(picked));
-        let reply: Value = serde_json::from_str(&reply[0]).unwrap();
-        let decision = &reply["response"]["response"];
-        assert_eq!(decision["behavior"], "allow");
-        assert_eq!(
-            decision["updatedInput"]["answers"],
-            json!({"Which library?": "serde", "Which targets?": "Linux, macOS"})
-        );
-        assert_eq!(decision["updatedInput"]["questions"], input["questions"]);
+        let answer = |answers: Vec<ar_agents::Answer>| {
+            let reply = Claude::default().answer_prompt(&request, &PromptAnswer::Answers(answers));
+            let reply: Value = serde_json::from_str(&reply[0]).unwrap();
+            let decision = reply["response"]["response"].clone();
+            assert_eq!(decision["behavior"], "allow");
+            assert_eq!(decision["updatedInput"]["questions"], input["questions"]);
+            decision["updatedInput"]["answers"].clone()
+        };
+        let picked = vec![ar_agents::Answer::picked(["serde"]), ar_agents::Answer::picked(["Linux", "macOS"])];
+        assert_eq!(answer(picked), json!({"Which library?": "serde", "Which targets?": "Linux, macOS"}));
+        // The user's own words answer a question, alone or after the options picked.
+        let typed = vec![
+            ar_agents::Answer::typed("nanoserde"),
+            ar_agents::Answer { picked: vec!["Linux".into()], typed: "FreeBSD".into() },
+        ];
+        assert_eq!(answer(typed), json!({"Which library?": "nanoserde", "Which targets?": "Linux, FreeBSD"}));
     }
 
     #[test]

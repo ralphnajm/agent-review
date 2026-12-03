@@ -331,12 +331,45 @@ pub struct Draft {
     pub text: String,
     pub attachments: Vec<PathBuf>,
     pub images: Vec<PathBuf>,
+    /// The answers given so far to the questions the agent waits on, while
+    /// the user works through them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answering: Option<Answering>,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.attachments.is_empty() && self.images.is_empty()
+        self.text.trim().is_empty() && self.attachments.is_empty() && self.images.is_empty() && self.answering.is_none()
     }
+}
+
+/// Answers in progress to the agent's questions, one question at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Answering {
+    /// The questions, by their text: what the answers are for, also once the
+    /// agent asks them again (as it does after a restart, under a new request).
+    pub questions: Vec<String>,
+    /// The question on screen.
+    pub at: usize,
+    /// For each question, what's picked and written so far.
+    pub answers: Vec<AnswerDraft>,
+}
+
+/// What's picked and written so far for one question.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnswerDraft {
+    /// The options picked, by their place among the question's options.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<usize>,
+    /// The user's own answer, as written so far.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub typed: String,
+    /// Whether their own answer is picked: one written for a question that
+    /// takes one answer stays, unpicked, when an option is picked instead.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 pub(crate) const INDEX_VERSION: u64 = 1;

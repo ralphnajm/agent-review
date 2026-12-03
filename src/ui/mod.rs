@@ -78,6 +78,8 @@ actions!(
         /// Stops the turn the agent is working on.
         StopTurn,
         DismissFind,
+        /// Skips the agent's questions, from their questionnaire.
+        SkipQuestions,
         /// Shows the keyboard shortcuts.
         ShowShortcuts,
         /// Opens the Settings section.
@@ -139,6 +141,8 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         bindings.extend(KeyBinding::load(&schema::secondary(&number.to_string()), action, None, false, None, cx).ok());
     }
     bindings.push(KeyBinding::new("escape", DismissFind, Some("ChatFind")));
+    // Escape skips the questions while their questionnaire has the keys, rather than stopping the turn.
+    bindings.push(KeyBinding::new("escape", SkipQuestions, Some("Questionnaire")));
     bindings
 }
 

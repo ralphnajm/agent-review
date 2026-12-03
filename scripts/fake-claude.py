@@ -13,6 +13,8 @@ each user message plays a recorded turn picked by a word in it:
 
     tool, permission   a Bash call that asks for permission (tool.jsonl)
     question           an AskUserQuestion (question.jsonl)
+    questions          the same asking two questions (QUESTIONS), its reply
+                       "Answers: <question>=<answer>; …" with what the app answered
     thinking, subagent, error, limit, edit   the fixture of that name
     slow               a reply streamed a word every 0.4 s, for Stop and the queue
     busy               a Bash call of 20 s, then one of 4 s, then "Done.", and
@@ -47,6 +49,13 @@ VERSION = os.environ.get("AR_FAKE_CLAUDE_VERSION", "2.1.332")
 FIXTURES = os.environ.get("AR_FAKE_CLAUDE_FIXTURES", os.path.join(ROOT, "crates/ar-claude/tests/fixtures", VERSION))
 # How Agent Hub's message forwarding a worker's request to its bot begins (ar_tools::threads::FORWARDED).
 FORWARDED = "A thread working for you waits on you."
+# What the `questions` turn asks: one question that takes one answer, then one that takes any.
+QUESTIONS = [
+    {"question": "Which color should the theme use?", "header": "Color", "multiSelect": False,
+     "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Calm"}]},
+    {"question": "Which platforms should it run on?", "header": "Platforms", "multiSelect": True,
+     "options": [{"label": "Linux"}, {"label": "macOS"}, {"label": "Windows"}]},
+]
 TURNS = {"permission": "tool", "tool": "tool", "question": "question", "thinking": "thinking",
          "subagent": "subagent", "error": "error", "limit": "limit", "edit": "mcp-edit"}
 
@@ -217,6 +226,52 @@ class Session:
                 return self.end()
         return None
 
+    def questions(self):
+        """question.jsonl's turn asking QUESTIONS instead of its one: the tool's result and the reply
+        then say what the app answered, "Answers: <question>=<answer>; …"."""
+        lines = [line for line in load("question")
+                 if line.get("event", {}).get("delta", {}).get("type") != "input_json_delta"]
+        # Fresh ids for the request and its tool call each time, as each question asked has.
+        for line in [line for line in lines if line.get("type") == "control_request"]:
+            for previous in (line["request_id"], line["request"]["tool_use_id"]):
+                replacement = str(uuid.uuid4())
+                lines = [json.loads(json.dumps(entry).replace(previous, replacement)) for entry in lines]
+        recorded = next((line.get("session_id") for line in lines if line.get("session_id")), None)
+        summary = None
+        for line in lines:
+            if line.get("type") == "control_response":
+                continue
+            line = self.own(line, recorded)
+            if line.get("type") == "control_request":
+                line["request"]["input"] = {"questions": QUESTIONS}
+            elif line.get("type") == "assistant":
+                for block in line["message"]["content"]:
+                    if block.get("type") == "tool_use":
+                        block["input"] = {"questions": QUESTIONS}
+                    elif block.get("type") == "text" and summary:
+                        block["text"] = summary
+            elif summary and line.get("type") == "user":
+                content = line["message"]["content"][0]
+                content["content"] = f"Your questions have been answered: {summary}"
+                line.pop("tool_use_result", None)
+            elif summary and line.get("event", {}).get("delta", {}).get("type") == "text_delta":
+                line["event"]["delta"]["text"] = summary
+            elif summary and isinstance(line.get("result"), str):
+                line["result"] = summary
+            self.emit(line)
+            if line.get("type") == "control_request":
+                answer = self.wait_for(line["request_id"])
+                if answer is None:
+                    return self.end()
+                decision = answer.get("response", {}).get("response", {})
+                if decision.get("behavior") == "deny":
+                    return self.denied(line)
+                answers = decision.get("updatedInput", {}).get("answers", {})
+                summary = "Answers: " + "; ".join(f"{question}={given}" for question, given in answers.items())
+            elif self.interrupted(0.02):
+                return self.end()
+        return None
+
     def denied(self, request):
         """The rest of a turn whose tool the app denied: the tool's error, then a short reply."""
         tool_id = request.get("request", {}).get("tool_use_id") or "toolu_denied"
@@ -282,6 +337,8 @@ class Session:
             return self.replay("question") if "escalate" in lowered else self.reply(["Noted."], 0.01)
         if text.startswith("Agent Hub restarted while you were working.") and self.resumed:
             if "Reissue these unanswered requests" in text:
+                if "AskUserQuestion:" in text and QUESTIONS[1]["question"] in text:
+                    return self.questions()
                 if "AskUserQuestion:" in text:
                     return self.replay("question", fresh_requests=True)
                 if "Bash:" in text:
@@ -291,6 +348,8 @@ class Session:
             return self.reply(["Done."], 0.01, work=(20, 4))
         if "slow" in lowered:
             return self.reply(["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4)
+        if "questions" in lowered:
+            return self.questions()
         for word, name in TURNS.items():
             if word in lowered:
                 return self.replay(name)

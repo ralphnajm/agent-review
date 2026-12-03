@@ -39,7 +39,8 @@ On the first launch, Agent Hub lets you choose agents and suggests projects from
 Claude Code history. The first message in a thread starts its session.
 
 - **Conversations.** Follow streamed replies, tool output, inline diffs and subagent runs.
-  Answer questions, approve a plan or decide tool permissions in the thread. When a tool
+  Answer an agent's questions one at a time in place of the message box, picking options or
+  writing your own answer; approve a plan or decide tool permissions in the thread. When a tool
   offers a permission rule, **Always allow** saves it for that project.
 - **Messages.** Attach files and images with **+**, paste or drag and drop. Use **@** to pick
   paths, threads or subagents, and **/** for agent commands and skills. Send messages

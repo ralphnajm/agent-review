@@ -4,7 +4,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Capabilities, ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, ToolKind};
+use crate::decision::Reply;
+use crate::{
+    Answer, Capabilities, ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, Prompt, PromptAnswer,
+    Question, ToolKind,
+};
 
 // Serde's `skip_serializing_if` takes a reference.
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -93,6 +97,30 @@ pub struct Tool {
     /// The subagent the call started, and what it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentRun>,
+    /// The questions the call asked the user, and how they were answered,
+    /// once they no longer wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Asked>,
+}
+
+/// Questions the agent asked through a tool call, kept with their answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    pub questions: Vec<Question>,
+    /// The answer to each question, in order; `None` when they were skipped
+    /// or the turn ended first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<Answer>>,
+}
+
+impl Asked {
+    /// The questions `request` asks, unanswered; `None` when it asks none.
+    fn unanswered(request: &PermissionRequest) -> Option<Self> {
+        match &request.prompt {
+            Some(Prompt::Questions { questions }) => Some(Self { questions: questions.clone(), answers: None }),
+            _ => None,
+        }
+    }
 }
 
 /// A subagent's work, under the tool call that started it.
@@ -127,6 +155,7 @@ impl Tool {
             server: call.server,
             input: call.input,
             subagent: None,
+            asked: None,
         }
     }
 
@@ -236,6 +265,10 @@ impl Transcript {
     /// subagent's too.
     fn interrupt(&mut self) {
         fn stop(tool: &mut Tool) {
+            if let ToolStatus::Asking(request) = &tool.status {
+                // Its questions stay on record, unanswered.
+                tool.asked = Asked::unanswered(request);
+            }
             if matches!(tool.status, ToolStatus::Running | ToolStatus::Asking(_)) {
                 tool.status = ToolStatus::Interrupted;
             }
@@ -412,6 +445,7 @@ impl Transcript {
                     server: None,
                     input: request.input.clone(),
                     subagent: None,
+                    asked: None,
                     status: ToolStatus::Asking(request),
                 }))))
             }
@@ -557,13 +591,20 @@ impl Transcript {
         })
     }
 
-    /// Records the answer to the permission request of the tool at `index`,
-    /// returning the request to pass on to the agent.
-    pub fn answer(&mut self, index: usize, allow: bool) -> Option<PermissionRequest> {
+    /// Records `reply` to the request of the tool at `index`, returning the
+    /// request to pass on to the agent. Questions are kept with their answers.
+    pub fn answer(&mut self, index: usize, reply: &Reply) -> Option<PermissionRequest> {
         let Some(Item::Tool(tool)) = self.items.get_mut(index) else { return None };
         let ToolStatus::Asking(request) = &tool.status else { return None };
         let request = request.clone();
-        tool.status = if allow { ToolStatus::Running } else { ToolStatus::Denied };
+        tool.asked = Asked::unanswered(&request).map(|asked| Asked {
+            answers: match reply {
+                Reply::Prompt(PromptAnswer::Answers(answers)) => Some(answers.clone()),
+                _ => None,
+            },
+            ..asked
+        });
+        tool.status = if reply.allows() { ToolStatus::Running } else { ToolStatus::Denied };
         Some(request)
     }
 
@@ -830,7 +871,7 @@ mod tests {
         assert_eq!(chat.activity(), Some(Activity::Tool(ToolKind::Run)));
         chat.apply(Event::PermissionRequest(request(Some("t1"))));
         assert_eq!(chat.activity(), Some(Activity::Waiting));
-        chat.answer(1, true);
+        chat.answer(1, &Reply::Permission(true));
         chat.apply(Event::ToolResult { id: "t1".into(), output: String::new(), is_error: false });
         assert_eq!(chat.activity(), Some(Activity::Thinking));
         chat.apply(Event::TextStarted);
@@ -924,13 +965,50 @@ mod tests {
             let mut chat = Transcript::default();
             chat.apply(tool_call());
             assert_eq!(chat.apply(Event::PermissionRequest(request(id))), Some(0));
-            assert_eq!(chat.answer(0, false), Some(request(id)));
-            assert_eq!(chat.answer(0, false), None);
+            assert_eq!(chat.answer(0, &Reply::Permission(false)), Some(request(id)));
+            assert_eq!(chat.answer(0, &Reply::Permission(false)), None);
             chat.apply(Event::ToolResult { id: "t1".into(), output: "denied".into(), is_error: true });
             let Item::Tool(tool) = &chat.items[0] else { panic!() };
             assert_eq!(tool.status, ToolStatus::Denied);
             assert_eq!(tool.output.as_deref(), Some("denied"));
+            assert_eq!(tool.asked, None);
         }
+    }
+
+    #[test]
+    fn questions_stay_on_record_with_their_answers() {
+        let question = Question {
+            question: "Which color?".into(),
+            header: "Color".into(),
+            options: vec![crate::Choice { label: "Red".into(), description: String::new() }],
+            multiple: false,
+        };
+        let asking = PermissionRequest {
+            tool: "AskUserQuestion".into(),
+            prompt: Some(Prompt::Questions { questions: vec![question.clone()] }),
+            ..request(Some("t1"))
+        };
+        let asked = |reply: &Reply| {
+            let mut chat = Transcript::default();
+            chat.apply(tool_call());
+            chat.apply(Event::PermissionRequest(asking.clone()));
+            chat.answer(0, reply);
+            let Item::Tool(tool) = &chat.items[0] else { panic!() };
+            tool.asked.clone()
+        };
+        let teal = vec![Answer::typed("Teal")];
+        assert_eq!(
+            asked(&Reply::Prompt(PromptAnswer::Answers(teal.clone()))),
+            Some(Asked { questions: vec![question.clone()], answers: Some(teal) })
+        );
+        // Skipped, or cut short by the turn's end: the questions alone.
+        assert_eq!(asked(&Reply::Permission(false)), Some(Asked { questions: vec![question.clone()], answers: None }));
+        let mut chat = Transcript::default();
+        chat.apply(tool_call());
+        chat.apply(Event::PermissionRequest(asking));
+        chat.interrupt();
+        let Item::Tool(tool) = &chat.items[0] else { panic!() };
+        assert_eq!(tool.asked, Some(Asked { questions: vec![question], answers: None }));
     }
 
     #[test]

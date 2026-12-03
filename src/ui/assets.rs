@@ -82,6 +82,7 @@ gpui_kit_assets::icon_assets!(
         SignalLow,
         SignalMedium,
         Sparkles,
+        SquareCheck,
         SquareKanban,
         SquarePen,
         SquareSlash,
