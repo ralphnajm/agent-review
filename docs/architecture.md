@@ -186,6 +186,26 @@ process. Shutdown closes agent input and then stops remaining process groups on 
 or process trees on Windows. Crash recovery checks recorded PIDs against their
 programs on Linux before reaping them.
 
+### Participants and notifications
+
+A thread has its agent on one end and its participants on the other
+(`ar_store::threads::Participants`, kept on the thread's record): the operator or bots, the
+one who started it first. A chat the user starts and a bot's home thread have the operator;
+a task's thread has whoever started the task ([`ar_tasks::participants`](../crates/ar-tasks/src/participants.rs):
+the bot that moved it into In development, else the operator). The operator joins any thread
+they write in or answer a prompt in (`ThreadRunner::join`). Records from before participants
+get them by the same rules as the app opens `hub.db` (`participants::migrate`, the task's
+maker standing in for who started it), and only those that have none.
+
+A desktop notification ([`ui::notifications`](../src/ui/notifications.rs)) fires only for a
+new request that needs the operator and that they aren't looking at: a question, plan
+approval or permission request in a thread whose participants include the operator, or a
+task newly among those waiting on the operator for a request of its own (assigned to them,
+in review with them as reviewer, blocked asking them; not a failed or stopped thread, and
+not a change the operator made). Those waiting as the app starts count as told, so a restart
+doesn't repeat them. Everything else a thread does (a turn ending, failing, stopping) only
+marks it unread.
+
 ## App MCP tools and IPC
 
 The runner registers the `agent-hub` MCP server in each supported session. The agent
@@ -205,7 +225,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, change or assign a task, comment, report an outcome for review, or link a thread, subject to task permissions: agents and bots may change any task they see (a bot, those of its projects; an agent, its project's), and only a task's reviewer or the operator moves reviewed work to done. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
-| `thread_list`, `thread_read` | List the other threads the caller may reach (its project's; a bot's, those of its projects) with their state and task, and read a thread's last messages. |
+| `thread_list`, `thread_read` | List the other threads the caller may reach (its project's; a bot's, those of its projects) with their state, task and participants, and read a thread's last messages. |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
 | `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |

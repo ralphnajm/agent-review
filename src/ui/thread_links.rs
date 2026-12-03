@@ -13,7 +13,7 @@ use crate::clock::now;
 use ar_agents::delivery::Origin;
 use ar_agents::transcript::Item;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
-use ar_store::threads::{ThreadMeta, ThreadState};
+use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 use ar_tasks::ThreadRef;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::threads::{self as thread_tools, Call};
@@ -116,10 +116,30 @@ impl WorkspaceView {
                 if let Some(bot) = self.bot_of_thread(&meta.id) {
                     let _ = write!(line, ", the bot {}", bot.name);
                 }
+                let with = self.participant_names(&thread, meta, cx);
+                if !with.is_empty() {
+                    let _ = write!(line, ", with {}", with.join(" and "));
+                }
                 line
             })
             .collect();
         lines.join("\n")
+    }
+
+    /// Who `thread`'s agent works with, as another agent reads it: the user, a bot by name.
+    fn participant_names(&self, thread: &ThreadRef, meta: &ThreadMeta, cx: &Context<Self>) -> Vec<String> {
+        let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
+        let participants = runner.map_or(&meta.participants, |runner| runner.participants());
+        participants
+            .iter()
+            .map(|who| match who {
+                Participant::Operator => "the user".to_owned(),
+                Participant::Bot(id) => {
+                    let bot = self.bots.iter().chain(&self.deleted_bots).find(|bot| bot.id == *id);
+                    format!("the bot {}", bot.map_or(id.as_str(), |bot| bot.name.as_str()))
+                }
+            })
+            .collect()
     }
 
     /// Where `thread` stands, in a word.

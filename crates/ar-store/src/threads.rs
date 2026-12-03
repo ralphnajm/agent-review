@@ -52,6 +52,68 @@ pub struct ThreadMeta {
     /// Set while the thread waits for its agent's usage limit to reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Pause>,
+    /// Who the thread's agent works with, on the other end.
+    #[serde(default, skip_serializing_if = "Participants::is_empty")]
+    pub participants: Participants,
+}
+
+/// Someone on the other end of a thread from its agent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Participant {
+    /// The user.
+    Operator,
+    /// A bot, by its id.
+    Bot(String),
+}
+
+/// A thread's participants: who started it first, then whoever joined it
+/// since (the operator, by writing in it or answering it). Empty only in
+/// records from before participants were kept, until they're migrated.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Participants(Vec<Participant>);
+
+impl Participants {
+    /// A thread `who` started.
+    pub fn started_by(who: Participant) -> Self {
+        Self(vec![who])
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Participant> {
+        self.0.iter()
+    }
+
+    /// Who started the thread.
+    pub fn starter(&self) -> Option<&Participant> {
+        self.0.first()
+    }
+
+    /// Adds `who`, unless they're in it already; whether they weren't.
+    pub fn join(&mut self, who: Participant) -> bool {
+        let new = !self.0.contains(&who);
+        if new {
+            self.0.push(who);
+        }
+        new
+    }
+
+    /// Whether the operator is one: what they're asked in the thread is for them.
+    pub fn has_operator(&self) -> bool {
+        self.0.contains(&Participant::Operator)
+    }
+
+    /// The bot among them, if one is: the one its agent's questions go to.
+    pub fn bot(&self) -> Option<&str> {
+        self.0.iter().find_map(|who| match who {
+            Participant::Bot(id) => Some(id.as_str()),
+            Participant::Operator => None,
+        })
+    }
 }
 
 /// A thread paused by its agent's usage limit: it goes on by itself once the
@@ -401,6 +463,7 @@ mod tests {
             plan: Vec::new(),
             checkpoint: None,
             paused: None,
+            participants: Participants::default(),
         }
     }
 

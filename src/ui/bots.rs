@@ -24,7 +24,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::transcript::Activity;
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::bots::{Access, Bot, NewBot};
-use ar_store::threads::{new_thread_id, relative_time};
+use ar_store::threads::{Participant, new_thread_id, relative_time};
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{Actor, Status, TaskId, ThreadRef};
 
@@ -51,16 +51,18 @@ impl WorkspaceView {
             .count()
     }
 
-    /// The bot whose task thread `thread` of `project` works on: the bot that started it.
+    /// The bot that started thread `thread` of `project`, which it works for.
     pub(super) fn bot_starting(&self, project: &std::path::Path, thread: &str) -> Option<&Bot> {
-        let task = self.tasks.tasks().all().find(|task| {
-            task.threads
-                .executing
-                .as_ref()
-                .is_some_and(|executing| executing.id == thread && executing.project == project)
-        })?;
-        let Actor::Bot { id } = &task.created_by else { return None };
-        self.bots.iter().find(|bot| bot.id == *id)
+        let id = self.thread_bot_id(project, thread)?;
+        self.bots.iter().find(|bot| bot.id == id)
+    }
+
+    /// The id of the bot that started thread `thread` of `project`, if a bot did.
+    pub(super) fn thread_bot_id(&self, project: &std::path::Path, thread: &str) -> Option<&str> {
+        match self.workspace.thread(project, thread)?.participants.starter()? {
+            Participant::Bot(id) => Some(id),
+            Participant::Operator => None,
+        }
     }
 
     /// The bots with work running in `project` now.
@@ -115,7 +117,11 @@ impl WorkspaceView {
             runner
         });
         let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
-        runner.update(cx, |runner, _| runner.bot = Some(link));
+        // The operator talks to the bot in its thread; the bot's own agent is the other end.
+        runner.update(cx, |runner, cx| {
+            runner.bot = Some(link);
+            runner.join(Participant::Operator, cx);
+        });
         runner
     }
 

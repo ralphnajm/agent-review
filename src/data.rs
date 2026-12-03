@@ -77,6 +77,12 @@ pub fn open() -> Result<(), Error> {
             Err(err) => tracing::error!("Could not import {}: {err}", dir.display()),
         }
     }
+    // Threads from before participants were kept get theirs.
+    match ar_tasks::participants::migrate(&hub) {
+        Ok(0) => {}
+        Ok(filled) => tracing::info!(filled, "Gave the threads from before their participants"),
+        Err(err) => tracing::error!("Could not give the threads from before their participants: {err}"),
+    }
     // Threads that were running when the app stopped didn't finish.
     if let Err(err) = hub.apply(&Actor::App, &ar_store::thread_data::ThreadAction::InterruptRunning) {
         tracing::error!("Could not mark the threads that were running interrupted: {err}");

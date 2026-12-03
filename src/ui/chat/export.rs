@@ -85,6 +85,7 @@ mod tests {
             plan: Vec::new(),
             checkpoint: None,
             paused: None,
+            participants: ar_store::threads::Participants::default(),
         };
         let items = vec![
             Item::User {

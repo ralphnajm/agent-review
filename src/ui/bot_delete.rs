@@ -48,14 +48,8 @@ impl WorkspaceView {
 
     /// The deleted bot that started the thread `thread` of `project`, if a deleted one did.
     pub(super) fn deleted_bot_starting(&self, project: &std::path::Path, thread: &str) -> Option<&Bot> {
-        let task = self.tasks.tasks().all().find(|task| {
-            task.threads
-                .executing
-                .as_ref()
-                .is_some_and(|executing| executing.id == thread && executing.project == project)
-        })?;
-        let Actor::Bot { id } = &task.created_by else { return None };
-        self.deleted_bots.iter().find(|bot| bot.id == *id)
+        let id = self.thread_bot_id(project, thread)?;
+        self.deleted_bots.iter().find(|bot| bot.id == id)
     }
 
     /// Asks before deleting the bot `id`; Cancel has the focus, Escape cancels.

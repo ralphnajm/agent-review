@@ -35,7 +35,8 @@ Checks, each retried for up to 3 seconds (the app saves in the background):
     file GLOB text            a file matching GLOB (under the app's XDG folders, or
                               absolute; $PROJECT works) holds the text
     nofile GLOB               no file matches
-    log text                  the app's log has the text
+    log text                  the app's log (its output, or its log files) has the text
+    nolog text                the app's log hasn't it (checked once, not retried)
     sh command                runs in a shell (with $PROJECT, $XDG and $HUB); fails on a
                               nonzero status
 
@@ -271,6 +272,14 @@ def matching(pattern):
     return glob.glob(pattern if os.path.isabs(pattern) else os.path.join(XDG, pattern), recursive=True)
 
 
+def logged(text):
+    """None if the app's output or its log files hold `text`, else why not."""
+    for pattern in (LOG, os.path.join(XDG, "state/agent-hub/logs/*")):
+        if pattern and holds(pattern, text) is None:
+            return None
+    return f"the app's log doesn't hold {text!r}"
+
+
 def holds(pattern, text):
     for path in matching(pattern):
         try:
@@ -402,9 +411,12 @@ def run(steps, window, out, name):
                 if found:
                     raise AssertionError(f"found {found}")
             elif verb == "log":
-                error = eventually(lambda: holds(LOG, rest))
+                error = eventually(lambda: logged(rest))
                 if error:
                     raise AssertionError(error)
+            elif verb == "nolog":
+                if logged(rest) is None:
+                    raise AssertionError(f"the log has {rest!r}")
             elif verb == "sh":
                 done = subprocess.run(["bash", "-c", rest], env=ENV, capture_output=True, text=True)
                 if done.returncode:

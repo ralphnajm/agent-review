@@ -1,13 +1,18 @@
-//! Unseen thread activity and the desktop notifications that open it.
+//! Unseen thread activity, and the desktop notifications for what newly
+//! needs the operator: a question, plan or permission asked in a thread
+//! they're a participant of, and a task that newly waits on them. Anything
+//! else (a turn ending, failing or stopping, a thread working for a bot)
+//! only marks its thread unread.
 
-use std::{collections::HashMap, path::Path};
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
 use gpui::{App, AppContext as _, Context, IntoElement, Styled as _, Window, div, px};
 use gpui_component::ActiveTheme as _;
 
 use ar_agents::Prompt;
 use ar_agents::transcript::{Item, ToolStatus};
-use ar_tasks::{ThreadRef, sync::ThreadEvent};
+use ar_tasks::{Actor, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
 use super::workspace::WorkspaceView;
@@ -21,6 +26,47 @@ pub(super) fn thread_unread(project: &Path, id: &str) -> bool {
     super::places::store().read(|state| state.unread_threads.get(project).is_some_and(|ids| ids.contains(id)))
 }
 
+/// What a desktop notification opens when it's clicked.
+enum Opens {
+    Thread(ThreadRef),
+    Task(TaskId),
+}
+
+/// The tasks waiting on the operator for a request of their own: assigned
+/// to them, in review with them as reviewer, or blocked asking them. Not
+/// those whose thread failed or stopped, which don't notify.
+pub(super) fn operator_requests(tasks: &Tasks) -> BTreeSet<TaskId> {
+    tasks.waiting_on_operator(|_| false).iter().map(|task| task.id).collect()
+}
+
+/// The tasks among `now` that weren't among `before`, and so newly wait on the
+/// operator, but for those the operator put there themselves (`by_operator`).
+pub(super) fn new_requests(
+    before: &BTreeSet<TaskId>,
+    now: &BTreeSet<TaskId>,
+    by_operator: impl Fn(TaskId) -> bool,
+) -> Vec<TaskId> {
+    now.difference(before).copied().filter(|id| !by_operator(*id)).collect()
+}
+
+/// Why `task` waits on the operator, in its notification.
+fn task_reason(task: &Task) -> &'static str {
+    match task.status {
+        Status::InReview => "Waiting for your review",
+        Status::Blocked => "Blocked: it needs you",
+        _ => "Assigned to you",
+    }
+}
+
+/// What the agent asks in a prompt, in its notification.
+fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
+    match prompt {
+        Some(Prompt::Questions { .. }) => "The agent has a question",
+        Some(Prompt::Plan { .. }) => "The agent is waiting for plan approval",
+        None => "The agent is waiting for permission",
+    }
+}
+
 impl WorkspaceView {
     pub(super) fn unread_project_count(&self) -> usize {
         super::places::store().read(|state| {
@@ -28,7 +74,7 @@ impl WorkspaceView {
                 .projects()
                 .iter()
                 .filter_map(|project| state.unread_threads.get(project))
-                .map(std::collections::BTreeSet::len)
+                .map(BTreeSet::len)
                 .sum()
         })
     }
@@ -102,53 +148,100 @@ impl WorkspaceView {
             return;
         }
         requests.insert(index, request.id.clone());
-        let reason = match &request.prompt {
-            Some(Prompt::Questions { .. }) => "The agent has a question",
-            Some(Prompt::Plan { .. }) => "The agent is waiting for plan approval",
-            None => "The agent is waiting for permission",
-        };
+        let reason = prompt_reason(request.prompt.as_ref());
+        // Asked of the operator only where they're a participant; a bot's worker asks its bot.
+        let for_operator = runner.participants().has_operator();
         let thread = ThreadRef { project: runner.cwd().into(), id: runner.id().into() };
-        self.notify_unread(thread.clone(), reason, cx);
+        if self.mark_unread(&thread, cx) && for_operator {
+            let title = self.thread_title(&thread);
+            self.desktop_notify(title, reason, Opens::Thread(thread.clone()), cx);
+        }
         self.thread_asking(&thread, cx);
     }
 
-    pub(super) fn notify_thread_event(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
-        let reason = match event {
-            ThreadEvent::TurnEnded { .. } => "The agent finished a turn",
-            ThreadEvent::Failed { .. } => "The agent's turn failed",
-            ThreadEvent::Interrupted
-                if self.runners.get(&thread.id).is_some_and(|runner| {
-                    matches!(runner.read(cx).transcript.items.last(), Some(Item::Error { .. }))
-                }) =>
-            {
-                "The agent stopped unexpectedly"
-            }
-            _ => return,
+    /// Marks `thread` unread when its turn ended, failed or stopped
+    /// unexpectedly; that's no desktop notification.
+    pub(super) fn thread_event_unread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
+        let unread = match event {
+            ThreadEvent::TurnEnded { .. } | ThreadEvent::Failed { .. } => true,
+            ThreadEvent::Interrupted => self
+                .runners
+                .get(&thread.id)
+                .is_some_and(|runner| matches!(runner.read(cx).transcript.items.last(), Some(Item::Error { .. }))),
+            _ => false,
         };
-        self.notify_unread(thread.clone(), reason, cx);
+        if unread {
+            self.mark_unread(thread, cx);
+        }
     }
 
-    fn notify_unread(&mut self, thread: ThreadRef, reason: &'static str, cx: &mut Context<Self>) {
+    /// Marks `thread` unread, unless the user is looking at it; whether it did.
+    fn mark_unread(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) -> bool {
         if self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.project && runner.id() == thread.id) {
-            return;
+            return false;
         }
         super::places::store().update(|state| {
             state.unread_threads.entry(thread.project.clone()).or_default().insert(thread.id.clone());
         });
         cx.notify();
+        true
+    }
+
+    fn thread_title(&self, thread: &ThreadRef) -> String {
+        self.workspace
+            .thread(&thread.project, &thread.id)
+            .map_or_else(|| "Agent Hub".to_owned(), |meta| meta.title.clone())
+    }
+
+    /// The tasks changed: those that newly wait on the operator, for a request
+    /// of their own and not of the operator's making, each get a notification,
+    /// unless the user is looking at it. Once each: those waiting as the app
+    /// starts are where it begins.
+    pub(super) fn notify_task_requests(&mut self, cx: &mut Context<Self>) {
+        let now = operator_requests(self.tasks.tasks());
+        if now == self.operator_requests {
+            return;
+        }
+        let new = new_requests(&self.operator_requests, &now, |id| {
+            // Who changed it last: the operator needs no telling of what they did.
+            self.tasks.history(id).last().is_some_and(|entry| entry.actor == Actor::Operator)
+        });
+        self.operator_requests = now;
+        for id in new {
+            if self.task_visible(id) {
+                continue;
+            }
+            let Some(task) = self.tasks.tasks().get(id) else { continue };
+            let title = format!("{id}: {}", task.title);
+            self.desktop_notify(title, task_reason(task), Opens::Task(id), cx);
+        }
+    }
+
+    /// Whether the user is looking at task `id`'s page.
+    fn task_visible(&self, id: TaskId) -> bool {
+        self.rail() == Rail::Tasks && self.task_page_open() == Some(id)
+    }
+
+    /// Shows a desktop notification, if the settings have them, which opens
+    /// what it's about when clicked.
+    fn desktop_notify(&mut self, title: String, reason: &'static str, opens: Opens, cx: &mut Context<Self>) {
         if !super::settings::store().read(|settings| settings.general.desktop_notifications) {
             return;
         }
-        let title = self
-            .workspace
-            .thread(&thread.project, &thread.id)
-            .map_or_else(|| "Agent Hub".to_owned(), |meta| meta.title.clone());
+        tracing::info!("Desktop notification: {title}: {reason}");
         let window = self.window;
         cx.spawn(async move |this, cx| {
             let opened = cx.background_spawn(desktop_notification(title, reason)).await;
             if opened {
                 let _ = window.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.open_notification(thread, window, cx));
+                    let _ = this.update(cx, |this, cx| match opens {
+                        Opens::Thread(thread) => this.open_notification(thread, window, cx),
+                        Opens::Task(id) => {
+                            this.select_task(id, window, cx);
+                            cx.activate(true);
+                            window.activate_window();
+                        }
+                    });
                 });
             }
         })
@@ -232,4 +325,80 @@ async fn desktop_notification(title: String, reason: &str) -> bool {
         let _ = send.try_send(opened);
     });
     started.is_ok() && receive.recv().await.unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use ar_agents::AgentKind;
+    use ar_store::threads::{Participant, Participants};
+    use ar_tasks::{Assignee, NewTask, Op, Role};
+
+    use super::*;
+
+    fn worker() -> ThreadRef {
+        ThreadRef { project: PathBuf::from("/work/app"), id: "worker".into() }
+    }
+
+    fn create(tasks: &mut Tasks, role: &Role, title: &str, assignee: Assignee) -> TaskId {
+        let new = NewTask {
+            title: title.into(),
+            project: Some(worker().project),
+            assignee,
+            ready: true,
+            ..NewTask::default()
+        };
+        tasks.apply(role, Op::Create(new), 1).unwrap().created.unwrap()
+    }
+
+    #[test]
+    fn only_a_participating_operator_is_asked_in_a_thread() {
+        let chat = Participants::started_by(Participant::Operator);
+        let mut for_bot = Participants::started_by(Participant::Bot("hubie".into()));
+        assert!(chat.has_operator());
+        // A bot's worker asks its bot, until the operator writes in it or answers it.
+        assert!(!for_bot.has_operator());
+        assert_eq!(for_bot.bot(), Some("hubie"));
+        for_bot.join(Participant::Operator);
+        assert!(for_bot.has_operator());
+        assert_eq!(prompt_reason(None), "The agent is waiting for permission");
+    }
+
+    #[test]
+    fn a_task_notifies_once_when_it_newly_waits_on_the_operator() {
+        let mut tasks = Tasks::default();
+        let bot = Role::Bot { id: "hubie".into(), projects: vec![worker().project] };
+        let agent = Assignee::Agent { kind: AgentKind::Claude, model: None, effort: None };
+        let work = create(&mut tasks, &Role::Operator, "Work", agent);
+        tasks.apply(&Role::App, Op::Start { id: work, thread: worker() }, 2).unwrap();
+        let before = operator_requests(&tasks);
+        assert!(before.is_empty());
+        // Its thread failing waits on the operator in the app, but isn't a request to notify.
+        assert_eq!(tasks.waiting_on_operator(|_| true).len(), 1);
+
+        // The agent hands its work in for the operator's review; a bot gives them a task.
+        let agent = Role::Agent { thread: worker() };
+        tasks.apply(&agent, Op::SetStatus { id: work, status: Status::InReview, comment: None }, 3).unwrap();
+        let theirs = create(&mut tasks, &bot, "For you", Assignee::Operator);
+        let now = operator_requests(&tasks);
+        assert_eq!(new_requests(&before, &now, |_| false), [work, theirs]);
+        assert_eq!(task_reason(tasks.get(work).unwrap()), "Waiting for your review");
+        assert_eq!(task_reason(tasks.get(theirs).unwrap()), "Assigned to you");
+        // Drawn again, or the app restarted with them waiting: nothing new.
+        assert_eq!(new_requests(&now, &operator_requests(&tasks), |_| false), []);
+
+        // What the operator did themselves isn't news to them.
+        let mine = create(&mut tasks, &Role::Operator, "Mine", Assignee::Operator);
+        assert_eq!(new_requests(&now, &operator_requests(&tasks), |id| id == mine), []);
+
+        // Blocked asking them, by hand on a task of their own.
+        let asks = create(&mut tasks, &Role::Operator, "Asks", Assignee::Unassigned);
+        let quiet = operator_requests(&tasks);
+        assert!(!quiet.contains(&asks));
+        let blocked = Op::SetStatus { id: asks, status: Status::Blocked, comment: Some("Needs a key".into()) };
+        tasks.apply(&Role::Agent { thread: worker() }, blocked, 4).unwrap();
+        assert_eq!(new_requests(&quiet, &operator_requests(&tasks), |_| false), [asks]);
+        assert_eq!(task_reason(tasks.get(asks).unwrap()), "Blocked: it needs you");
+    }
 }

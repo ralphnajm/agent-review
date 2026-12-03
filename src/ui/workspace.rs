@@ -141,6 +141,9 @@ pub struct WorkspaceView {
     pub(super) store: ThreadStore,
     /// Every task, for every project.
     pub(super) tasks: TaskBook,
+    /// The tasks waiting on the operator for a request of their own, as last
+    /// told: a task new among them gets a desktop notification.
+    pub(super) operator_requests: std::collections::BTreeSet<ar_tasks::TaskId>,
     /// The change log's position the threads were last read at, or changed here.
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
@@ -282,6 +285,8 @@ impl WorkspaceView {
             detecting: 0,
             workspace,
             store: ThreadStore::new(settings::threads_dir()),
+            // Those already waiting as the app starts were told of before.
+            operator_requests: super::notifications::operator_requests(tasks.tasks()),
             tasks,
             threads_seq,
             _threads: threads,

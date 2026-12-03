@@ -76,7 +76,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "thread_list",
-            "description": "Lists the other threads you can reach in Agent Hub, a line each: id, title, agent, state (running, idle, asking, done…) and the task it works on. Use it to find the thread to message, read or watch, such as the agent working on a task you made.",
+            "description": "Lists the other threads you can reach in Agent Hub, a line each: id, title, agent, state (running, idle, asking, done…), the task it works on and who it works with (the user, a bot). Use it to find the thread to message, read or watch, such as the agent working on a task you made.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": true },
         }),

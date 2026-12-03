@@ -57,6 +57,7 @@ impl WorkspaceView {
             self.board.editing = None;
         }
         self.tasks_changed(cx);
+        self.notify_task_requests(cx);
         cx.notify();
     }
 
@@ -66,7 +67,7 @@ impl WorkspaceView {
             let runner = runner.read(cx);
             ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
         };
-        self.notify_thread_event(&thread, event, cx);
+        self.thread_event_unread(&thread, event, cx);
         self.follow_thread(&thread, event, cx);
     }
 
@@ -232,7 +233,12 @@ impl WorkspaceView {
             self.load_runner(&thread.project, &thread.id, cx)
                 .ok_or_else(|| format!("Thread {} isn't there", thread.id))?
         };
-        runner.update(cx, |runner, cx| runner.deliver(message, Origin::Task, cx));
+        // The thread works with whoever started the task: the bot that moved it into development, else the operator.
+        let starter = ar_tasks::participants::started_by(&self.tasks.history(id));
+        runner.update(cx, |runner, cx| {
+            runner.join(starter, cx);
+            runner.deliver(message, Origin::Task, cx);
+        });
         Ok(thread)
     }
 

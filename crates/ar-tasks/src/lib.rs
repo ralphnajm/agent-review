@@ -19,6 +19,7 @@ pub mod data;
 pub mod history;
 pub mod legacy;
 pub mod model;
+pub mod participants;
 pub mod permissions;
 pub mod query;
 pub mod reviews;

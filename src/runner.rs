@@ -32,7 +32,9 @@ use ar_store::git_data::{self, GitAction, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::AgentDefaults;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
-use ar_store::threads::{Draft, Pause, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name};
+use ar_store::threads::{
+    Draft, Participant, Participants, Pause, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name,
+};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
 use ar_tools::tasks::ToolRole;
@@ -172,6 +174,8 @@ pub struct ThreadRunner {
     title: Option<String>,
     /// The waiting messages and whether they were held, as last saved.
     saved_queue: (Vec<Queued>, bool),
+    /// Who its agent works with: who started it, and the operator once they write in it or answer it.
+    participants: Participants,
 }
 
 /// The usage limit that refused a turn, as the agent said: when it resets, if it did.
@@ -292,6 +296,7 @@ impl ThreadRunner {
             interrupted: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Interrupted),
             saved_queue,
             title: meta.as_ref().map(|meta| meta.title.clone()),
+            participants: meta.as_ref().map_or_default(|meta| meta.participants.clone()),
         };
         if held {
             let _ = this.delivery.stopped();
@@ -424,7 +429,20 @@ impl ThreadRunner {
             plan: self.transcript.plan.clone(),
             checkpoint: self.transcript.checkpoint.clone(),
             paused: self.pause,
+            participants: self.participants.clone(),
         })
+    }
+
+    /// Who the thread's agent works with.
+    pub fn participants(&self) -> &Participants {
+        &self.participants
+    }
+
+    /// Adds `who` to the thread's participants, saving it when they're new.
+    pub fn join(&mut self, who: Participant, cx: &mut Context<Self>) {
+        if self.participants.join(who) {
+            cx.emit(SaveThread);
+        }
     }
 
     /// Where the thread stands.
@@ -672,6 +690,7 @@ impl ThreadRunner {
         images: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.participants.join(Participant::Operator);
         // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
         self.end_pause();
@@ -684,6 +703,7 @@ impl ThreadRunner {
     /// agent can take it in, joined with the user's message still waiting,
     /// if any. It goes at once when nothing runs.
     pub fn queue_user(&mut self, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.participants.join(Participant::Operator);
         self.finished_at = None;
         let message = Queued { id: message_id(), text, attachments: files, images, origin: Origin::User };
         let steps = self.delivery.deliver(message);
@@ -1416,6 +1436,7 @@ impl ThreadRunner {
     /// Answers the permission request of the tool call at `index`.
     pub fn answer(&mut self, index: usize, allow: bool, cx: &mut Context<Self>) {
         let Some(request) = self.transcript.answer(index, allow) else { return };
+        self.join(Participant::Operator, cx);
         if let Some(session) = &self.session
             && let Err(err) = session.answer(&request, allow)
         {
@@ -1430,6 +1451,7 @@ impl ThreadRunner {
     pub fn answer_prompt(&mut self, index: usize, answer: &PromptAnswer, cx: &mut Context<Self>) {
         let allow = *answer != PromptAnswer::KeepPlanning;
         let Some(request) = self.transcript.answer(index, allow) else { return };
+        self.join(Participant::Operator, cx);
         if let Some(session) = &self.session
             && let Err(err) = session.answer_prompt(&request, answer)
         {

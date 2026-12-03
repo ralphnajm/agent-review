@@ -1,0 +1,56 @@
+# Desktop notifications only for what newly needs the user: a question in a
+# thread they're a participant of, and a task newly waiting on them. A bot's
+# worker asking its bot, and a turn ending, only mark the thread unread.
+# The bot Watcher comes from files kept before the data layer.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# The user talks to the bot in its thread: they're its participant.
+click 25 65
+wait 800
+click 140 135
+wait 800
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'hello watcher' => ["operator"]
+# The bot starts a task: its thread works for the bot, whom its question is for.
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Ask a question\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t1%' => [{"bot":"watcher"}]
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t1%') AND body LIKE '%"asking":%' => 1
+wait 500
+nolog Desktop notification
+shot worker
+# The user's own chats.
+click 25 105
+wait 800
+click 835 444
+type first thread
+key Return
+item OK: first thread
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'first thread' => ["operator"]
+click 324 123
+wait 600
+click 835 444
+type second thread
+key Return
+item OK: second thread
+# A turn ending in the first thread, while the user looks at the second: unread, no notification.
+sh python3 scripts/mcp-call.py "second thread" thread_send '{"thread": "@first thread", "message": "Just a note", "reply": false}' 'Sent to thread'
+item OK: Message from thread
+sql SELECT body LIKE '%' || (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'first thread') || '%' FROM entities WHERE kind = 'ui_state' AND body LIKE '%unread_threads%' => 1
+wait 500
+nolog Desktop notification
+# A question there is for the user: it notifies.
+sh python3 scripts/mcp-call.py "second thread" thread_send '{"thread": "@first thread", "message": "A question for the user", "reply": false}' 'Sent to thread'
+log Desktop notification: first thread: The agent has a question
+# A task an agent gives the user notifies once it's theirs to do (not in the backlog), once.
+sh python3 scripts/mcp-call.py "second thread" task_create "{\"title\": \"Pick a logo\", \"project\": \"$PROJECT\", \"assignee\": \"operator\"}"
+wait 500
+nolog Desktop notification: t2
+sh python3 scripts/mcp-call.py "second thread" task_update '{"id": "t2", "status": "to_do"}'
+log Desktop notification: t2: Pick a logo: Assigned to you
+shot notified
+restart
+wait 2000
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c 'Desktop notification: t2')" = 1

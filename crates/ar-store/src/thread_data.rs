@@ -23,7 +23,7 @@ use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, SeqItem, Tx};
 use ar_repo::hash;
 
 use crate::durable;
-use crate::threads::{self, Draft, ThreadMeta, ThreadState};
+use crate::threads::{self, Draft, Participants, ThreadMeta, ThreadState};
 
 /// What marks the threads imported.
 pub const DOMAIN: &str = "threads";
@@ -146,6 +146,11 @@ pub enum ThreadAction {
     },
     /// Threads that were running when the app stopped are interrupted.
     InterruptRunning,
+    /// The participants of threads kept from before participants were, by
+    /// thread id: given only to those that have none.
+    FillParticipants {
+        threads: Vec<(String, Participants)>,
+    },
     /// Keeps the message being written in `thread` (or the project's new
     /// thread); an empty one is forgotten. Once a thread has started, the new
     /// thread's draft it began as is done with.
@@ -184,6 +189,7 @@ impl Action for ThreadAction {
             Self::MarkDone { .. } => "thread.mark_done",
             Self::Attach { .. } => "thread.attach",
             Self::InterruptRunning => "thread.interrupt_running",
+            Self::FillParticipants { .. } => "thread.fill_participants",
             Self::SaveDraft { .. } => "thread.save_draft",
             Self::Enqueue { .. } => "thread.enqueue",
             Self::Dequeue { .. } => "thread.dequeue",
@@ -233,6 +239,17 @@ impl Action for ThreadAction {
                 for mut thread in running {
                     thread.meta.state = ThreadState::Interrupted;
                     tx.put(&thread);
+                }
+            }
+            Self::FillParticipants { threads } => {
+                for (id, participants) in threads {
+                    if let Some(mut thread) = get::<StoredThread>(tx, id)?
+                        && thread.meta.participants.is_empty()
+                        && !participants.is_empty()
+                    {
+                        thread.meta.participants = participants.clone();
+                        tx.put(&thread);
+                    }
                 }
             }
             Self::SaveDraft { project, thread, draft } => {
@@ -804,6 +821,37 @@ mod tests {
         assert!(matches!(by_agent, Err(Error::Refused(Refused::NotAllowed(_)))));
         assert_eq!(hub.read(|read| threads_of(read, &project())).unwrap().len(), 1);
         assert_eq!(hub.read(|read| threads_of(read, Path::new("/other"))).unwrap(), []);
+    }
+
+    #[test]
+    fn participants_are_kept_and_filled_only_where_missing() {
+        use crate::threads::{Participant, Participants};
+        let hub = Hub::in_memory().unwrap();
+        let mut bots = Participants::started_by(Participant::Bot("hubie".into()));
+        assert!(!bots.join(Participant::Bot("hubie".into())), "once each");
+        assert!(bots.join(Participant::Operator));
+        assert_eq!(serde_json::to_value(&bots).unwrap(), serde_json::json!([{ "bot": "hubie" }, "operator"]));
+        assert_eq!(
+            (bots.starter(), bots.bot(), bots.has_operator()),
+            (Some(&Participant::Bot("hubie".into())), Some("hubie"), true)
+        );
+        // A record from before participants has none; one now keeps them.
+        apply(&hub, ThreadAction::Create { project: project(), meta: meta("old") }).unwrap();
+        let new = ThreadMeta { participants: bots.clone(), ..meta("new") };
+        apply(&hub, ThreadAction::Create { project: project(), meta: new }).unwrap();
+        assert!(stored(&hub, "old").participants.is_empty());
+        let operator = Participants::started_by(Participant::Operator);
+        let fill = ThreadAction::FillParticipants {
+            threads: vec![
+                ("old".into(), operator.clone()),
+                ("new".into(), operator.clone()),
+                ("gone".into(), operator.clone()),
+            ],
+        };
+        apply(&hub, fill.clone()).unwrap();
+        assert_eq!(stored(&hub, "old").participants, operator);
+        assert_eq!(stored(&hub, "new").participants, bots, "those it has stay");
+        assert!(apply(&hub, fill).unwrap().changes.changes.is_empty(), "filled once");
     }
 
     #[test]
