@@ -19,8 +19,26 @@ pub enum Message {
     ControlRequest(ControlRequest),
     ControlResponse(ControlResponse),
     RateLimitEvent(RateLimitEvent),
+    CommandLifecycle(CommandLifecycle),
     #[serde(other)]
     Other,
+}
+
+/// Where a message sent with a `uuid` is: `queued`, `started` (taken in),
+/// `cancelled` (given back, as asked) or `completed`.
+#[derive(Debug, Deserialize)]
+pub struct CommandLifecycle {
+    #[serde(default)]
+    pub command_uuid: String,
+    #[serde(default)]
+    pub state: String,
+}
+
+/// The answer to `cancel_async_message`.
+#[derive(Debug, Default, Deserialize)]
+pub struct Cancelled {
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// The plan's rate limits changed, as the API's answers said.

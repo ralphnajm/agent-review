@@ -162,7 +162,15 @@ its script) isn't wired to the UI yet; when it is, it belongs in a connector's e
 4. [`Delivery`](../crates/ar-agents/src/delivery.rs) decides when to start a session
    and send the next message. The runner carries out those steps. User messages and
    app messages such as task starts or comments share the queue. During a turn,
-   messages wait in order. A failed or stopped turn holds the queue until the user
+   a message goes at the earliest point the agent can take it in, which its
+   protocol says (`Protocol::steering`): Claude Code queues it (sent with a uuid)
+   and takes it in once its running tool calls end, reporting that with
+   `command_lifecycle` lines, and gives it back on `cancel_async_message` until
+   then; Codex takes it into the turn at once (`turn/steer`); other agents get it
+   when the turn ends. The message joins the conversation when the agent takes it
+   in (`Event::Steered`). Until then the user's messages join into one, which the
+   user can take back to edit or remove; a message the agent keeps is asked back
+   for that. A failed or stopped turn holds the queue until the user
    resumes it, sends a new message or retries. Waiting messages, and whether they're
    held, are saved with the thread (`Enqueue`, `Dequeue`, `Hold` and `Release` thread
    actions), and startup reloads threads with saved pending messages; held ones stay

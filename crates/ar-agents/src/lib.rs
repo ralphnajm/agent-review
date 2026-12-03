@@ -385,6 +385,10 @@ pub enum Event {
     /// The agent wrote a message the conversation can later be rewound to,
     /// dropping what came after it; `id` names it ([`StartOptions::resume_at`]).
     Checkpoint { id: String },
+    /// The message `id`, sent into the running turn ([`Session::steer`]),
+    /// was taken in (`taken`), or given back unread, as asked
+    /// ([`Session::recall`]) or because the agent couldn't take it now.
+    Steered { id: String, taken: bool },
 }
 
 /// What a session offers the user and the agent.
@@ -588,6 +592,22 @@ pub trait Protocol: Send {
     fn request_context_usage(&mut self) -> Vec<String>;
     /// Stops the turn the agent is working on.
     fn interrupt(&mut self) -> Vec<String>;
+    /// How the agent takes a message sent while a turn runs. Without its
+    /// own way, the message waits for the turn to finish.
+    fn steering(&self) -> delivery::Steering {
+        delivery::Steering::BetweenTurns
+    }
+    /// The lines that send `text` into the running turn as the message
+    /// `id`, which the agent answers with [`Event::Steered`]; `None` when it
+    /// can't take a message now.
+    fn steer(&mut self, _id: &str, _text: &str, _attachments: &[Attachment]) -> Option<Vec<String>> {
+        None
+    }
+    /// The lines that ask the agent to give back the message `id`, sent into
+    /// the turn and not taken in yet; `None` when it can't.
+    fn recall(&mut self, _id: &str) -> Option<Vec<String>> {
+        None
+    }
     fn decode(&mut self, line: &str) -> Decoded;
 }
 
@@ -850,6 +870,29 @@ impl Session {
         let mut writer = self.writer.lock().unwrap();
         let lines = writer.protocol.user_message(text, attachments);
         writer.write(&lines).context("Could not send the message to the agent")
+    }
+
+    /// How the agent takes a message sent while a turn runs.
+    pub fn steering(&self) -> delivery::Steering {
+        self.writer.lock().unwrap().protocol.steering()
+    }
+
+    /// Sends `text` into the running turn as the message `id`; the agent
+    /// answers with [`Event::Steered`]. False when it can't take it now.
+    pub fn steer(&self, id: &str, text: &str, attachments: &[Attachment]) -> Result<bool> {
+        let mut writer = self.writer.lock().unwrap();
+        let Some(lines) = writer.protocol.steer(id, text, attachments) else { return Ok(false) };
+        writer.write(&lines).context("Could not send the message to the agent")?;
+        Ok(true)
+    }
+
+    /// Asks the agent to give back the message `id` it hasn't taken in yet;
+    /// it answers with [`Event::Steered`]. False when it can't.
+    pub fn recall(&self, id: &str) -> Result<bool> {
+        let mut writer = self.writer.lock().unwrap();
+        let Some(lines) = writer.protocol.recall(id) else { return Ok(false) };
+        writer.write(&lines).context("Could not ask the agent for the message back")?;
+        Ok(true)
     }
 
     pub fn answer(&self, request: &PermissionRequest, allow: bool) -> Result<()> {

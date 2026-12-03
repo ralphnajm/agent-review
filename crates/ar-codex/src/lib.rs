@@ -14,6 +14,7 @@ mod config;
 pub mod usage;
 pub mod wire;
 
+use ar_agents::delivery::Steering;
 use ar_agents::policy::AllowRule;
 use ar_agents::{
     Adapter, AgentKind, Attachment, Capabilities, Compaction, ContextUsage, Decoded, DetectedAgent, Event, FileEdit,
@@ -190,6 +191,8 @@ pub struct Codex {
     turn: Option<String>,
     /// Messages sent before the thread was open, to start turns with once it is.
     waiting: Vec<Vec<Value>>,
+    /// The app's messages sent into the running turn, by the id of the request that sent each.
+    steered: HashMap<u64, String>,
     model: Option<String>,
     effort: Option<String>,
     /// Whether the permission mode changed since the thread opened, to pass
@@ -213,6 +216,8 @@ enum Asked {
     Models,
     Thread,
     Turn,
+    /// A message sent into the running turn (`turn/steer`).
+    Steer,
     Skills,
     McpStatus,
     Other,
@@ -293,6 +298,17 @@ impl Codex {
         }
     }
 
+    /// The input items of a message: its text and attachments, and the
+    /// skill it uses when it starts with a skill's /name.
+    fn message_input(&self, text: &str, attachments: &[Attachment]) -> Vec<Value> {
+        let mut input = input_items(text, attachments);
+        let named = text.strip_prefix('/').and_then(|rest| rest.split_whitespace().next());
+        if let Some(skill) = named.and_then(|name| self.skills.iter().find(|skill| skill.name == name)) {
+            input.insert(0, json!({"type": "skill", "name": skill.name, "path": skill.path}));
+        }
+        input
+    }
+
     fn start_turn(&mut self, input: &[Value]) -> String {
         let mut params = json!({ "threadId": self.thread, "input": input });
         if let Some(model) = &self.model {
@@ -324,12 +340,19 @@ impl Codex {
     /// The events and replies of the answer to the app's request `id`.
     fn answered(&mut self, id: u64, line: wire::Line, decoded: &mut Decoded) {
         let asked = self.pending.remove(&id).unwrap_or(Asked::Other);
+        // Taken into the turn, or refused, such as when it had just finished or can't be steered.
+        if asked == Asked::Steer {
+            if let Some(message) = self.steered.remove(&id) {
+                decoded.events.push(Event::Steered { id: message, taken: line.error.is_none() });
+            }
+            return;
+        }
         if let Some(error) = line.error {
             match asked {
                 Asked::Thread | Asked::Turn | Asked::Initialize => {
                     decoded.events.push(Event::TurnFinished { error: Some(error.message) });
                 }
-                Asked::Models | Asked::Skills | Asked::McpStatus | Asked::Other => {
+                Asked::Models | Asked::Skills | Asked::McpStatus | Asked::Steer | Asked::Other => {
                     tracing::debug!("Codex refused a request: {}", error.message);
                 }
             }
@@ -404,7 +427,7 @@ impl Codex {
                 self.servers = list.data;
                 decoded.events.push(Event::Capabilities(self.capabilities()));
             }
-            Asked::Turn | Asked::Other => {}
+            Asked::Turn | Asked::Steer | Asked::Other => {}
         }
     }
 
@@ -705,17 +728,26 @@ impl Protocol for Codex {
     }
 
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String> {
-        let mut input = input_items(text, attachments);
-        // A message that starts with a skill's /name uses it.
-        let named = text.strip_prefix('/').and_then(|rest| rest.split_whitespace().next());
-        if let Some(skill) = named.and_then(|name| self.skills.iter().find(|skill| skill.name == name)) {
-            input.insert(0, json!({"type": "skill", "name": skill.name, "path": skill.path}));
-        }
+        let input = self.message_input(text, attachments);
         if self.thread.is_none() {
             self.waiting.push(input);
             return Vec::new();
         }
         vec![self.start_turn(&input)]
+    }
+
+    fn steering(&self) -> Steering {
+        // Codex takes a message into the running turn as it comes (`turn/steer`).
+        Steering::AtOnce
+    }
+
+    fn steer(&mut self, id: &str, text: &str, attachments: &[Attachment]) -> Option<Vec<String>> {
+        let (thread, turn) = (self.thread.clone()?, self.turn.clone()?);
+        let input = self.message_input(text, attachments);
+        let params = json!({"threadId": thread, "input": input, "expectedTurnId": turn});
+        let line = self.request(Asked::Steer, "turn/steer", &params);
+        self.steered.insert(self.next_id, id.to_owned());
+        Some(vec![line])
     }
 
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String> {
@@ -1051,6 +1083,30 @@ mod tests {
             (full["approvalPolicy"].clone(), full["sandboxPolicy"].clone()),
             (json!("never"), json!({"type": "dangerFullAccess"}))
         );
+    }
+
+    #[test]
+    fn a_message_during_a_turn_is_steered_into_it() {
+        let mut codex = Codex::default();
+        assert_eq!(codex.steering(), Steering::AtOnce);
+        codex.thread = Some("t".into());
+        // Not before the turn has started: it waits for the next.
+        assert_eq!(codex.steer("m1", "Also this", &[]), None);
+        let started =
+            json!({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "t", "turn": {"id": "u1"}}});
+        codex.decode(&started.to_string());
+        let line: Value = serde_json::from_str(&codex.steer("m1", "Also this", &[]).unwrap()[0]).unwrap();
+        assert_eq!(line["method"], "turn/steer");
+        assert_eq!(line["params"]["expectedTurnId"], "u1");
+        assert_eq!(line["params"]["input"][0]["text"], "Also this");
+        let answer = json!({"jsonrpc": "2.0", "id": line["id"], "result": {"turnId": "u1"}});
+        assert_eq!(codex.decode(&answer.to_string()).events, [Event::Steered { id: "m1".into(), taken: true }]);
+        // Refused, such as when the turn had just finished: given back.
+        let line: Value = serde_json::from_str(&codex.steer("m2", "And that", &[]).unwrap()[0]).unwrap();
+        let refused =
+            json!({"jsonrpc": "2.0", "id": line["id"], "error": {"code": -32600, "message": "no active turn"}});
+        assert_eq!(codex.decode(&refused.to_string()).events, [Event::Steered { id: "m2".into(), taken: false }]);
+        assert_eq!(codex.recall("m2"), None);
     }
 
     #[test]

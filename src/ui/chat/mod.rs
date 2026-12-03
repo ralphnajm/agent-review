@@ -529,7 +529,7 @@ impl ChatView {
         }
         let text = self.input.read(cx).value().trim().to_owned();
         let Some((files, images)) = self.message_files(cx) else { return };
-        // While a turn runs, the message waits for it to end.
+        // While a turn runs, the message goes at the earliest point the agent can take it in.
         let busy = self.transcript(cx).busy && self.thread(cx).has_session();
         if busy {
             self.runner.update(cx, |runner, cx| runner.queue_user(text, files, images, cx));

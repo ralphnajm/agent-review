@@ -15,12 +15,19 @@ each user message plays a recorded turn picked by a word in it:
     question           an AskUserQuestion (question.jsonl)
     thinking, subagent, error, limit, edit   the fixture of that name
     slow               a reply streamed a word every 0.4 s, for Stop and the queue
+    busy               a Bash call of 20 s, then one of 4 s, then "Done.", and
+                       "Noted: <…>" with the messages it took in meanwhile
     anything else      the reply "OK: <the message>"
 
 A permission or a question waits for the app's answer before the turn goes
 on; a denied one ends with the tool's error and "Understood, I won't run it."
 An interrupt (Stop) ends the turn at once. Keep these words out of messages
 meant only as plain replies.
+
+A message sent during a turn with a uuid, as the app sends one into a turn,
+is queued, as Claude Code 2.1.335 does: reported by `command_lifecycle`
+lines, taken in once the running tool call ends, or else as a turn of its
+own after the turn, and given back by `cancel_async_message` until then.
 """
 
 import json
@@ -59,6 +66,8 @@ class Session:
         self.answers = answers()
         self.buffer = b""
         self.pending = []
+        # Messages sent during the turn with a uuid, until taken in.
+        self.queued = []
 
     def emit(self, line):
         sys.stdout.write(json.dumps(line) + "\n")
@@ -83,10 +92,39 @@ class Session:
         line, self.buffer = self.buffer.split(b"\n", 1)
         return json.loads(line) if line.strip() else self.read_line(timeout)
 
+    def lifecycle(self, message, state):
+        self.emit({"type": "command_lifecycle", "command_uuid": message["uuid"], "state": state,
+                   "uuid": str(uuid.uuid4()), "session_id": self.id})
+
+    def arrived(self, line):
+        """A message sent during the turn: queued if it has a uuid, else played after the turn."""
+        if line.get("type") == "user" and line.get("uuid"):
+            self.queued.append(line)
+            self.lifecycle(line, "queued")
+        else:
+            self.pending.append(line)
+
+    def take_in(self):
+        """Takes in the queued messages, as at the end of a tool call; returns their texts."""
+        taken, self.queued = self.queued, []
+        for message in taken:
+            self.lifecycle(message, "started")
+        return [text_of(message) for message in taken]
+
     def answer(self, request):
         """Answers a control request; True if it was an interrupt."""
         request_id = request.get("request_id")
         subtype = request.get("request", {}).get("subtype")
+        if subtype == "cancel_async_message":
+            wanted = request["request"].get("message_uuid")
+            found = next((message for message in self.queued if message["uuid"] == wanted), None)
+            if found:
+                self.queued.remove(found)
+                self.lifecycle(found, "cancelled")
+            response = {"cancelled": True, "message_uuid": wanted} if found else {"cancelled": False}
+            self.emit({"type": "control_response",
+                       "response": {"subtype": "success", "request_id": request_id, "response": response}})
+            return False
         key = {"get_settings": "settings", "get_context_usage": "context", "get_usage": "usage"}.get(subtype, subtype)
         recorded = self.answers.get(key, {"subtype": "success", "response": {}})
         self.emit({"type": "control_response", "response": {**recorded, "request_id": request_id}})
@@ -104,20 +142,20 @@ class Session:
                 if self.answer(line):
                     return None
             else:
-                self.pending.append(line)
+                self.arrived(line)
 
     def interrupted(self, pause):
-        """Answers what the app sent meanwhile; True if it asked to stop."""
-        line = self.read_line(pause)
-        while line is not None:
+        """Waits `pause` seconds, answering what the app sends meanwhile; True if it asked to stop."""
+        deadline = time.time() + pause
+        while True:
+            line = self.read_line(max(0, deadline - time.time()))
+            if line is None:
+                return False
             if line.get("type") == "control_request":
                 if self.answer(line):
                     return True
             else:
-                self.pending.append(line)
-                return False
-            line = self.read_line(0)
-        return False
+                self.arrived(line)
 
     def own(self, line, recorded_id):
         text = json.dumps(line).replace(recorded_id, self.id) if recorded_id else json.dumps(line)
@@ -159,14 +197,39 @@ class Session:
             "parent_tool_use_id": None, "session_id": self.id})
         return self.reply(["Understood,", "I", "won't", "run", "it."], 0.01)
 
-    def reply(self, words, pause):
-        """A reply of `words`, from reply.jsonl's shape."""
+    def work(self, *durations):
+        """A Bash call of each of `durations` seconds, taking in what was sent meanwhile as each
+        ends, as Claude Code does; returns the texts taken in, or None if stopped."""
+        taken = []
+        for number, seconds in enumerate(durations, 1):
+            tool_id = f"toolu_fake_{number}_{uuid.uuid4().hex[:8]}"
+            self.emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": tool_id, "name": "Bash",
+                 "input": {"command": f"sleep {seconds}", "description": f"Step {number}"}}]},
+                "parent_tool_use_id": None, "session_id": self.id, "uuid": str(uuid.uuid4())})
+            if self.interrupted(seconds):
+                return None
+            self.emit({"type": "user", "message": {"role": "user", "content": [
+                {"tool_use_id": tool_id, "type": "tool_result", "content": f"step {number} done", "is_error": False}]},
+                "parent_tool_use_id": None, "session_id": self.id, "uuid": str(uuid.uuid4())})
+            taken += self.take_in()
+        return taken
+
+    def reply(self, words, pause, work=None):
+        """A reply of `words`, from reply.jsonl's shape; after `work` (durations of tool calls), if given."""
         lines = load("reply")
         recorded = next((line.get("session_id") for line in lines if line.get("session_id")), None)
         for line in lines:
             if line.get("type") == "control_response":
                 continue
             line = self.own(line, recorded)
+            if work and line.get("type") == "stream_event":
+                taken = self.work(*work)
+                if taken is None:
+                    return self.end()
+                if taken:
+                    words = words + ["Noted:"] + " / ".join(taken).split()
+                work = None
             event = line.get("event", {})
             if event.get("type") == "content_block_delta":
                 for index, word in enumerate(words):
@@ -183,12 +246,10 @@ class Session:
         return None
 
     def turn(self, message):
-        content = message.get("message", {}).get("content", "")
-        if isinstance(content, list):
-            text = " ".join(block.get("text", "") for block in content if isinstance(block, dict))
-        else:
-            text = str(content)
+        text = text_of(message)
         lowered = text.lower()
+        if "busy" in lowered:
+            return self.reply(["Done."], 0.01, work=(20, 4))
         if "slow" in lowered:
             return self.reply(["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4)
         for word, name in TURNS.items():
@@ -204,7 +265,23 @@ class Session:
             if line.get("type") == "control_request":
                 self.answer(line)
             elif line.get("type") == "user":
-                self.turn(line)
+                if line.get("uuid"):
+                    self.lifecycle(line, "queued")
+                    self.queued.append(line)
+                else:
+                    self.turn(line)
+            # What was sent during the turn and not taken in: a turn of its own.
+            while self.queued and not self.pending:
+                first = self.queued[0]
+                texts = self.take_in()
+                self.turn({**first, "message": {"role": "user", "content": "\n".join(texts)}})
+
+
+def text_of(message):
+    content = message.get("message", {}).get("content", "")
+    if isinstance(content, list):
+        return " ".join(block.get("text", "") for block in content if isinstance(block, dict))
+    return str(content)
 
 
 def main():

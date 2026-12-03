@@ -1,0 +1,49 @@
+# A message sent while the agent works reaches it at the next point it can
+# take one in: the fake Claude's busy turn runs a 20 s tool call, then a 4 s
+# one, and takes in what was sent meanwhile as each ends. Until then the
+# message waits on one line above the message box: the next one joins it, Up
+# takes it back to change, and its x removes it.
+click 835 444
+type keep busy please
+key Return
+wait 1500
+click 835 795
+type first note
+key Return
+# Sent to the agent, which keeps it until the tool call ends; not in the conversation yet.
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%first note%' => 1
+noitem first note
+shot sent
+# The next message joins it, to go as one.
+type second note
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%first note\nsecond note%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' => 1
+shot joined
+# Up in the empty message box takes it back to change; it leaves the queue.
+key Up
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' => 0
+shot taken-back
+key ctrl+a
+type third note
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%third note%' => 1
+shot third
+# Its x removes it before it goes.
+click 1188 746
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' => 0
+shot removed
+type last note
+key Return
+# Taken in mid-turn, as soon as the running tool call ended: after the first
+# call, before the second, in the same turn, whose reply says what it took in.
+wait 22000
+sql SELECT (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%sleep 20%') < (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"last note"%') => 1
+sql SELECT (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"last note"%') < (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%sleep 4%') => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"Done. Noted: last note"%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Done.%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' => 0
+# What was taken back or removed never reached the agent.
+noitem first note
+noitem third note
+shot delivered

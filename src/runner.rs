@@ -4,9 +4,10 @@
 //!
 //! The chat view shows a runner; tasks start runners nobody has open. All
 //! that reaches the agent goes through the runner's [`Delivery`]: the
-//! user's messages, task messages, comments and review answers, one per
-//! turn, the waiting ones saved with the thread. The runner reports where
-//! its thread stands as [`ThreadEvent`]s, which keep its task in step.
+//! user's messages, task messages, comments and review answers, each as soon
+//! as the agent can take it in, the waiting ones saved with the thread. The
+//! runner reports where its thread stands as [`ThreadEvent`]s, which keep its
+//! task in step.
 
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,7 @@ use crate::clock::{now, now_millis};
 use crate::reviews::Reviews;
 use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
-use ar_agents::delivery::{Delivery, Origin, Queued, Step};
+use ar_agents::delivery::{Delivery, Origin, Queued, Steering, Step};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::{
@@ -169,8 +170,8 @@ pub struct ThreadRunner {
     interrupted: bool,
     /// Its name as saved, for when its first message isn't at hand.
     title: Option<String>,
-    /// The waiting messages (by id) and whether they were held, as last saved.
-    saved_queue: (Vec<String>, bool),
+    /// The waiting messages and whether they were held, as last saved.
+    saved_queue: (Vec<Queued>, bool),
 }
 
 /// The usage limit that refused a turn, as the agent said: when it resets, if it did.
@@ -246,7 +247,7 @@ impl ThreadRunner {
             thread_data::StoredQueue::default()
         });
         let held = stored.held && !stored.items.is_empty();
-        let saved_queue = (stored.items.iter().map(|queued| queued.id.clone()).collect(), held);
+        let saved_queue = (stored.items.clone(), held);
         let pending = stored.items;
         let pause = meta
             .as_ref()
@@ -296,13 +297,13 @@ impl ThreadRunner {
             title: meta.as_ref().map(|meta| meta.title.clone()),
         };
         if held {
-            this.delivery.stopped();
+            let _ = this.delivery.stopped();
         }
         if this.is_done() {
             this.check_worktree(cx);
         }
         if this.pause.is_some() {
-            this.delivery.stopped();
+            let _ = this.delivery.stopped();
             this.schedule_resume(cx);
         }
         if resume {
@@ -394,6 +395,12 @@ impl ThreadRunner {
 
     pub fn has_session(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// Whether the session's agent takes a message during a turn, instead
+    /// of after it.
+    pub fn steers(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.steering() != Steering::BetweenTurns)
     }
 
     /// Whether the agent is working on a turn.
@@ -682,21 +689,14 @@ impl ThreadRunner {
         // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
         self.end_pause();
-        let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
-        for queued in &waiting {
-            self.delivery.take(&queued.id);
-        }
-        let mut steps = self.delivery.release();
         let message = Queued { id: message_id(), text, attachments: files, images, origin: Origin::User };
-        steps.extend(self.delivery.deliver(message));
-        for queued in waiting {
-            steps.extend(self.delivery.deliver(queued));
-        }
+        let steps = self.delivery.deliver_first(message);
         self.run(steps, cx)
     }
 
-    /// Queues the user's message behind what already waits, such as while a
-    /// turn runs; it goes at once when nothing does.
+    /// Sends the user's message while a turn runs: at the earliest point the
+    /// agent can take it in, joined with the user's message still waiting,
+    /// if any. It goes at once when nothing runs.
     pub fn queue_user(&mut self, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.finished_at = None;
         let message = Queued { id: message_id(), text, attachments: files, images, origin: Origin::User };
@@ -704,9 +704,10 @@ impl ThreadRunner {
         self.run(steps, cx);
     }
 
-    /// The messages waiting for the agent, in the order they'll go.
-    pub fn waiting(&self) -> impl Iterator<Item = &Queued> {
-        self.delivery.pending()
+    /// The messages waiting for the agent that can still be taken back, in
+    /// the order they'll go: the user's joined into one.
+    pub fn waiting(&self) -> Vec<Queued> {
+        self.delivery.waiting()
     }
 
     /// Whether the waiting messages are held, after a failed or stopped turn,
@@ -715,12 +716,19 @@ impl ThreadRunner {
         self.delivery.is_paused()
     }
 
-    /// Takes back the waiting message `id`, such as to edit it.
+    /// Takes back the waiting message `id`, such as to remove it.
     pub fn take_waiting(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Queued> {
-        let message = self.delivery.take(id)?;
-        self.save_queue();
-        cx.notify();
-        Some(message)
+        let (message, steps) = self.delivery.take(id);
+        self.run(steps, cx);
+        message
+    }
+
+    /// Takes back the user's waiting message, joined into one, such as to
+    /// edit it: it leaves the queue until it's sent again.
+    pub fn take_user_waiting(&mut self, cx: &mut Context<Self>) -> Option<Queued> {
+        let (message, steps) = self.delivery.take_user();
+        self.run(steps, cx);
+        message
     }
 
     /// Asks a question and a plan, as Claude Code would, for screenshots.
@@ -781,7 +789,7 @@ impl ThreadRunner {
     /// Holds two messages, as a stopped turn would, for screenshots.
     #[cfg(debug_assertions)]
     pub fn test_hold(&mut self, cx: &mut Context<Self>) {
-        self.delivery.stopped();
+        let _ = self.delivery.stopped();
         for text in ["Then run the tests and fix what fails", "Also update the changelog"] {
             let message = Queued {
                 id: message_id(),
@@ -823,7 +831,8 @@ impl ThreadRunner {
         let until = until.filter(|until| *until > now());
         self.pause = Some(Pause { since: now(), until });
         tracing::info!(thread = %self.id, ?until, "Paused by the agent's usage limit");
-        self.delivery.stopped();
+        let steps = self.delivery.stopped();
+        self.run(steps, cx);
         self.schedule_resume(cx);
         cx.emit(SaveThread);
         cx.notify();
@@ -877,11 +886,6 @@ impl ThreadRunner {
     fn resume_after_limit(&mut self, cx: &mut Context<Self>) {
         self.end_pause();
         tracing::info!(thread = %self.id, "Going on after the usage limit");
-        let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
-        for queued in &waiting {
-            self.delivery.take(&queued.id);
-        }
-        let mut steps = self.delivery.release();
         let message = Queued {
             id: message_id(),
             text: LIMIT_RESET_MESSAGE.to_owned(),
@@ -889,10 +893,7 @@ impl ThreadRunner {
             images: Vec::new(),
             origin: Origin::App,
         };
-        steps.extend(self.delivery.deliver(message));
-        for queued in waiting {
-            steps.extend(self.delivery.deliver(queued));
-        }
+        let steps = self.delivery.deliver_first(message);
         cx.emit(SaveThread);
         self.run(steps, cx);
     }
@@ -1001,11 +1002,6 @@ impl ThreadRunner {
             return;
         }
         self.interrupted = false;
-        let waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
-        for queued in &waiting {
-            self.delivery.take(&queued.id);
-        }
-        let mut steps = self.delivery.release();
         let message = Queued {
             id: message_id(),
             text: CARRY_ON_MESSAGE.to_owned(),
@@ -1013,10 +1009,7 @@ impl ThreadRunner {
             images: Vec::new(),
             origin: Origin::App,
         };
-        steps.extend(self.delivery.deliver(message));
-        for queued in waiting {
-            steps.extend(self.delivery.deliver(queued));
-        }
+        let steps = self.delivery.deliver_first(message);
         self.run(steps, cx);
         self.changed(self.transcript.items.len(), cx);
     }
@@ -1040,11 +1033,11 @@ impl ThreadRunner {
     /// Carries out the delivery's steps. False when the session couldn't start.
     fn run(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) -> bool {
         let mut started = true;
-        let mut steps = steps.into_iter().peekable();
-        while let Some(step) = steps.next() {
+        let mut steps: std::collections::VecDeque<Step> = steps.into();
+        while let Some(step) = steps.pop_front() {
             match step {
                 Step::Start => {
-                    let first = match steps.peek() {
+                    let first = match steps.front() {
                         Some(Step::Send(message)) => message.text.clone(),
                         _ => String::new(),
                     };
@@ -1053,28 +1046,57 @@ impl ThreadRunner {
                         // What the app had for the agent waits for the user to try again;
                         // the user's own message stays in the message box.
                         self.delivery.ended();
-                        self.delivery.stopped();
-                        if let Some(Step::Send(message)) = steps.next()
+                        let _ = self.delivery.stopped();
+                        if let Some(Step::Send(message)) = steps.pop_front()
                             && message.origin != Origin::User
                         {
-                            let mut waiting: Vec<Queued> = self.delivery.pending().cloned().collect();
-                            for queued in &waiting {
-                                self.delivery.take(&queued.id);
-                            }
-                            waiting.insert(0, message);
-                            for queued in waiting {
-                                self.delivery.deliver(queued);
-                            }
+                            self.delivery.wait_first(message);
                         }
                         break;
                     }
                 }
                 Step::Send(message) => self.send_now(message, cx),
+                Step::Steer(message) => {
+                    let files = message.attachments.iter().cloned().map(Attachment::Path);
+                    let attachments: Vec<Attachment> =
+                        files.chain(message.images.iter().map(|path| image(path))).collect();
+                    let sent =
+                        self.session.as_ref().map(|session| session.steer(&message.id, &message.text, &attachments));
+                    if let Some(Err(err)) = &sent {
+                        tracing::warn!("Could not send a message into the turn: {err:#}");
+                    }
+                    // The agent can't take it now: it goes once the turn has finished.
+                    if !matches!(sent, Some(Ok(true))) {
+                        steps.extend(self.delivery.observe(&Event::Steered { id: message.id, taken: false }));
+                    }
+                }
+                Step::Recall(id) => {
+                    // Unless it's given back, it's taken in, and joins the conversation then.
+                    if let Some(Err(err)) = self.session.as_ref().map(|session| session.recall(&id)) {
+                        tracing::warn!("Could not ask the agent for a message back: {err:#}");
+                    }
+                }
+                Step::Taken(message) => self.taken(message, cx),
             }
         }
         self.save_queue();
         cx.notify();
         started
+    }
+
+    /// Shows the message the agent took into its turn, where it took it in.
+    fn taken(&mut self, message: Queued, cx: &mut Context<Self>) {
+        self.finished_at = None;
+        self.interrupted = false;
+        if message.origin == Origin::User {
+            self.last_sent = Some(message.clone());
+        }
+        let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
+        self.transcript.push_steered(message.text, labels, message.images, message.origin);
+        let changed = self.transcript.items.len() - 1;
+        cx.emit(ThreadEvent::Running);
+        self.changed(changed, cx);
+        cx.emit(SaveThread);
     }
 
     fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) {
@@ -1112,12 +1134,13 @@ impl ThreadRunner {
         let held = self.delivery.is_paused();
         let (saved, was_held) = &self.saved_queue;
         let mut actions = Vec::new();
-        let kept: Vec<&String> = saved.iter().filter(|id| pending.iter().any(|queued| queued.id == **id)).collect();
+        // A message the user's next one joined is saved again, as it is now.
+        let kept: Vec<&Queued> = saved.iter().filter(|saved| pending.contains(saved)).collect();
         // What stays keeps its place ahead of what's new; anything else is put in again in order.
-        let in_order = pending.iter().zip(&kept).all(|(queued, id)| queued.id == **id);
-        for id in saved {
-            if !in_order || !kept.contains(&id) {
-                actions.push(ThreadAction::Dequeue { thread: self.id.clone(), message: id.clone() });
+        let in_order = pending.iter().zip(&kept).all(|(queued, saved)| queued == saved);
+        for saved in saved {
+            if !in_order || !kept.contains(&saved) {
+                actions.push(ThreadAction::Dequeue { thread: self.id.clone(), message: saved.id.clone() });
             }
         }
         let first_new = if in_order { kept.len() } else { 0 };
@@ -1136,7 +1159,7 @@ impl ThreadRunner {
                 return;
             }
         }
-        self.saved_queue = (pending.iter().map(|queued| queued.id.clone()).collect(), held);
+        self.saved_queue = (pending.into_iter().cloned().collect(), held);
     }
 
     /// Starts the thread's session, or resumes it; `message` is the one it
@@ -1196,6 +1219,7 @@ impl ThreadRunner {
                 // What the user always allows in the project is answered without asking.
                 session.follow_policy(self.policy.clone());
                 let events = session.events();
+                self.delivery.set_steering(session.steering());
                 self.session = Some(session);
                 self.session_mode = options.permission_mode;
                 self.events_task = Some(cx.spawn(async move |this, cx| {
@@ -1320,10 +1344,7 @@ impl ThreadRunner {
             }
         }
         if finished {
-            cx.emit(ThreadEvent::TurnEnded {
-                last_reply: self.last_reply(),
-                more_waiting: steps.iter().any(|step| matches!(step, Step::Send(_))),
-            });
+            cx.emit(ThreadEvent::TurnEnded { last_reply: self.last_reply(), more_waiting: self.delivery.is_busy() });
         }
         if let Some(thread_event) = thread_event {
             cx.emit(thread_event);
@@ -1462,11 +1483,16 @@ impl ThreadRunner {
     /// Stops the agent's turn. The agent ends it with an error, which the
     /// thread shows as stopped instead; what waits stays until the next message.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_none() {
+            return;
+        }
+        // What the agent keeps until its next point is asked back first, to wait with the rest.
+        let steps = self.delivery.stopped();
+        self.run(steps, cx);
         let Some(session) = &self.session else { return };
         match session.interrupt() {
             Ok(()) => {
                 self.stopping = true;
-                self.delivery.stopped();
             }
             Err(err) => {
                 let changed = self.push_error(format!("{err:#}"));
@@ -1480,7 +1506,7 @@ impl ThreadRunner {
     /// shutdown in the background (asked to finish, then stopped). Its exit
     /// still reaches the thread, which notes a turn it cut short.
     pub fn end_session(&mut self, cx: &mut Context<Self>) {
-        self.delivery.stopped();
+        let _ = self.delivery.stopped();
         self.delivery.ended();
         self.rolling_over = false;
         if let Some(session) = self.session.take() {
