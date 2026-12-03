@@ -23,6 +23,7 @@ mod project_settings;
 mod requests;
 mod resize_handle;
 mod review;
+mod running_tasks;
 pub(crate) mod settings;
 mod setup;
 mod sidebar;

@@ -1,0 +1,335 @@
+//! The tasks a bot has running, from its thread: a pill above the message
+//! box ("3 tasks running") that opens a panel of them. Each row shows the
+//! task, its agent, what its thread is doing and for how long; clicking it
+//! opens the thread, and its button the task's page.
+
+use gpui::{
+    AnyElement, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::popover::Popover;
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+
+use super::assets::agent_icon;
+use super::thread_sidebar::state_mark;
+use super::workspace::WorkspaceView;
+use crate::clock::now;
+use crate::ui::chat::activity_orb;
+use crate::ui::icons::{IconName, icon};
+use crate::ui::orb::orb;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_agents::AgentKind;
+use ar_orbs::{OrbSize, OrbState};
+use ar_store::threads::ThreadState;
+use ar_tasks::{TaskId, ThreadRef};
+
+/// The panel of a bot's running tasks: whether it's open, the row the keys
+/// are on, and where they go while it's open.
+pub(super) struct RunningPanel {
+    open: bool,
+    highlighted: usize,
+    focus: FocusHandle,
+}
+
+impl RunningPanel {
+    pub(super) fn new(cx: &mut gpui::App) -> Self {
+        Self { open: false, highlighted: 0, focus: cx.focus_handle() }
+    }
+}
+
+/// One running task as its row shows it.
+struct Row {
+    id: TaskId,
+    title: String,
+    thread: ThreadRef,
+    agent: AgentKind,
+    model: String,
+    doing: Doing,
+    /// When its thread started, in Unix seconds.
+    since: i64,
+}
+
+/// What a running task's thread is doing now.
+enum Doing {
+    /// The agent works: the orb and the word for what it's at.
+    Working(OrbState, &'static str),
+    /// It waits on the bot, named, to answer what it asked.
+    OnBot(String),
+    /// It waits on the user: a question when `question`, else a permission.
+    OnYou { question: bool },
+    /// Anything else, such as paused by a usage limit.
+    Other(ThreadState),
+}
+
+impl WorkspaceView {
+    /// The running tasks of bot `bot`, as the panel's rows show them.
+    fn running_rows(&self, bot: &str, cx: &gpui::App) -> Vec<Row> {
+        self.bot_running_tasks(bot)
+            .into_iter()
+            .filter_map(|task| {
+                let thread = task.threads.executing.clone()?;
+                let meta = self.workspace.thread(&thread.project, &thread.id);
+                let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
+                let agent = runner.and_then(crate::runner::ThreadRunner::agent_kind).or(meta.map(|meta| meta.agent))?;
+                let model = runner
+                    .and_then(|runner| runner.current_model(cx))
+                    .map(|model| model.name)
+                    .or_else(|| meta.and_then(|meta| meta.model.clone()))
+                    .unwrap_or_else(|| agent.name().into());
+                let doing = match runner {
+                    Some(runner) => {
+                        let asking =
+                            runner.transcript.requests().find(|request| runner.waiting_on(&request.id).is_none());
+                        if let Some(request) = asking {
+                            Doing::OnYou { question: request.prompt.is_some() }
+                        } else if let Some(bot) = runner.waiting_on_bot() {
+                            Doing::OnBot(bot.to_owned())
+                        } else if runner.state() == ThreadState::Running {
+                            let (orb, word) = runner.activity().map_or((OrbState::Working, "Working"), activity_orb);
+                            Doing::Working(orb, word)
+                        } else {
+                            Doing::Other(runner.state())
+                        }
+                    }
+                    None => Doing::Other(meta.map_or(ThreadState::Idle, |meta| meta.state)),
+                };
+                let since = meta.map_or(task.updated, |meta| meta.created);
+                Some(Row { id: task.id, title: task.title.clone(), thread, agent, model, doing, since })
+            })
+            .collect()
+    }
+
+    /// The pill above the message box of bot `bot`'s thread while it has
+    /// tasks running, opening the panel of them.
+    pub(super) fn render_running_tasks(&mut self, bot: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.bot_running_tasks(bot).len();
+        if count == 0 {
+            self.running.open = false;
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let label = if count == 1 { "1 task running".to_owned() } else { format!("{count} tasks running") };
+        let trigger = Button::new("running-tasks")
+            .small()
+            .outline()
+            .rounded_full()
+            .bg(theme.popover)
+            .shadow_md()
+            .accessibility_label(label.clone())
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text(Text::Sm, cx)
+                    .child(orb("running-tasks-orb", OrbState::Working, OrbSize::Small).tint(theme.primary))
+                    .child(SharedString::from(label))
+                    .child(
+                        icon(if self.running.open { IconName::ChevronDown } else { IconName::ChevronUp }, IconSize::Sm)
+                            .text_color(theme.muted_foreground),
+                    ),
+            );
+        let (view, changed) = (cx.entity(), cx.entity());
+        let bot = bot.to_owned();
+        Some(
+            Popover::new("running-tasks-panel")
+                .anchor(gpui::Anchor::BottomLeft)
+                .p_1()
+                .open(self.running.open)
+                .track_focus(&self.running.focus)
+                .on_open_change(move |open, _, cx| {
+                    changed.update(cx, |this, cx| {
+                        this.running.open = *open;
+                        this.running.highlighted = 0;
+                        cx.notify();
+                    });
+                })
+                .trigger(trigger)
+                .content(move |_, _, cx| view.update(cx, |this, cx| this.render_running_panel(&bot, cx)))
+                .into_any_element(),
+        )
+    }
+
+    /// The panel of bot `bot`'s running tasks, a row each.
+    fn render_running_panel(&mut self, bot: &str, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.running_rows(bot, cx);
+        self.running.highlighted = self.running.highlighted.min(rows.len().saturating_sub(1));
+        let elements: Vec<AnyElement> =
+            rows.into_iter().enumerate().map(|(index, row)| self.render_running_row(bot, index, row, cx)).collect();
+        let bot = bot.to_owned();
+        v_flex()
+            .id("running-tasks-list")
+            .track_focus(&self.running.focus)
+            .w(px(420.))
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .gap_0p5()
+            .text(Text::Sm, cx)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if this.running_key(&bot, event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(elements)
+            .into_any_element()
+    }
+
+    /// Up and Down move between the rows, Enter opens the highlighted one's thread.
+    fn running_key(&mut self, bot: &str, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if event.keystroke.modifiers != gpui::Modifiers::default() {
+            return false;
+        }
+        let count = self.bot_running_tasks(bot).len();
+        match event.keystroke.key.as_str() {
+            "up" => self.running.highlighted = self.running.highlighted.saturating_sub(1),
+            "down" => self.running.highlighted = (self.running.highlighted + 1).min(count.saturating_sub(1)),
+            "enter" => {
+                let thread = self.running_rows(bot, cx).into_iter().nth(self.running.highlighted).map(|row| row.thread);
+                if let Some(thread) = thread {
+                    self.open_running_thread(bot, thread, window, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn open_running_thread(&mut self, bot: &str, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.running.open = false;
+        self.open_bot_worker(bot, thread, window, cx);
+    }
+
+    fn render_running_row(&self, bot: &str, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (mark, word, color): (AnyElement, SharedString, Hsla) = match row.doing {
+            Doing::Working(state, word) => (
+                orb(SharedString::from(format!("running-orb-{}", row.id)), state, OrbSize::Small)
+                    .tint(theme.primary)
+                    .into_any_element(),
+                word.into(),
+                theme.muted_foreground,
+            ),
+            Doing::OnBot(name) => (
+                icon(IconName::Bot, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                format!("Waiting on {name}").into(),
+                theme.muted_foreground,
+            ),
+            Doing::OnYou { question } => (
+                icon(IconName::CircleAlert, IconSize::Sm).text_color(theme.warning).into_any_element(),
+                if question { "Asks you" } else { "Asks your permission" }.into(),
+                theme.warning,
+            ),
+            Doing::Other(state) => {
+                let (glyph, color, word) = state_mark(state, cx);
+                (icon(glyph, IconSize::Sm).text_color(color).into_any_element(), word.into(), color)
+            }
+        };
+        let (bot, thread, id) = (bot.to_owned(), row.thread, row.id);
+        let highlighted = index == self.running.highlighted;
+        h_flex()
+            .id(("running-task", index))
+            .px_2()
+            .py_1p5()
+            .gap_2()
+            .rounded_md()
+            .cursor_pointer()
+            .when(highlighted, |row| row.bg(theme.accent))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.running.highlighted != index {
+                    this.running.highlighted = index;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_running_thread(&bot, thread.clone(), window, cx);
+            }))
+            .child(div().flex_none().w(IconSize::Md.px()).flex().justify_center().child(mark))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text(Text::Xs, cx)
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(row.id.to_string())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(SharedString::from(row.title)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text(Text::Xs, cx)
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(running_for(now() - row.since))),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(agent_icon(row.agent).size(IconSize::Sm.px()).flex_none())
+                            .child(div().min_w_0().truncate().child(SharedString::from(row.model)))
+                            .child(div().flex_none().child("·"))
+                            .child(div().flex_none().text_color(color).child(word)),
+                    ),
+            )
+            .child(
+                Button::new(("running-task-page", index))
+                    .icon(icon(IconName::SquareKanban, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .tooltip("Open task")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.running.open = false;
+                        this.select_task(id, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+/// How long something has been running, `seconds` of it, the short way:
+/// under a minute, minutes, then hours and days with the next unit down.
+fn running_for(seconds: i64) -> String {
+    let minutes = seconds.max(0) / 60;
+    match minutes {
+        0 => "<1m".to_owned(),
+        1..60 => format!("{minutes}m"),
+        60..1_440 if minutes % 60 == 0 => format!("{}h", minutes / 60),
+        60..1_440 => format!("{}h {}m", minutes / 60, minutes % 60),
+        _ if minutes / 60 % 24 == 0 => format!("{}d", minutes / 1_440),
+        _ => format!("{}d {}h", minutes / 1_440, minutes / 60 % 24),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::running_for;
+
+    #[test]
+    fn running_time_reads_short() {
+        assert_eq!(running_for(-5), "<1m");
+        assert_eq!(running_for(59), "<1m");
+        assert_eq!(running_for(60), "1m");
+        assert_eq!(running_for(59 * 60 + 59), "59m");
+        assert_eq!(running_for(3_600), "1h");
+        assert_eq!(running_for(3_600 + 5 * 60), "1h 5m");
+        assert_eq!(running_for(86_400), "1d");
+        assert_eq!(running_for(2 * 86_400 + 3 * 3_600 + 59), "2d 3h");
+    }
+}

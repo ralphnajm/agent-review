@@ -25,7 +25,7 @@ use ar_orbs::{OrbSize, OrbState};
 use ar_store::bots::{Access, Bot, NewBot};
 use ar_store::threads::{Participant, new_thread_id, relative_time};
 use ar_store::ui_state::SidebarGroup;
-use ar_tasks::{Actor, Status, TaskId, ThreadRef};
+use ar_tasks::{Actor, Status, Task, TaskId, ThreadRef};
 
 /// A bot being made.
 pub struct BotForm {
@@ -40,14 +40,19 @@ pub struct BotForm {
 }
 
 impl WorkspaceView {
-    /// The bots' running tasks: those they made that a thread works on now.
-    fn bot_workers(&self, bot: &Bot) -> usize {
-        self.tasks
+    /// The bot `id`'s running tasks: those it made that are in development,
+    /// with a thread executing them; by id.
+    pub(super) fn bot_running_tasks(&self, id: &str) -> Vec<&Task> {
+        let maker = Actor::Bot { id: id.to_owned() };
+        let mut tasks: Vec<&Task> = self
+            .tasks
             .tasks()
             .all()
-            .filter(|task| task.created_by == Actor::Bot { id: bot.id.clone() })
+            .filter(|task| task.created_by == maker)
             .filter(|task| task.status == Status::InDevelopment && task.threads.executing.is_some())
-            .count()
+            .collect();
+        tasks.sort_by_key(|task| task.id);
+        tasks
     }
 
     /// The bot that started thread `thread` of `project`, which it works for.
@@ -69,11 +74,9 @@ impl WorkspaceView {
         self.bots
             .iter()
             .filter(|bot| {
-                self.tasks.tasks().all().any(|task| {
-                    task.created_by == Actor::Bot { id: bot.id.clone() }
-                        && task.status == Status::InDevelopment
-                        && task.threads.executing.as_ref().is_some_and(|thread| thread.project == project)
-                })
+                self.bot_running_tasks(&bot.id)
+                    .iter()
+                    .any(|task| task.threads.executing.as_ref().is_some_and(|thread| thread.project == project))
             })
             .collect()
     }
@@ -332,7 +335,7 @@ impl WorkspaceView {
         let open = self.group_open(&group);
         let bot_id = bot.id.clone();
         let home_id = bot.id.clone();
-        let running = self.bot_workers(bot);
+        let running = self.bot_running_tasks(&bot.id).len();
         let settings_open = self.bot_settings.as_ref().is_some_and(|settings| settings.bot() == bot.id);
         let (settings_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
         Some(

@@ -203,6 +203,8 @@ pub struct WorkspaceView {
     pub(super) open_bot_id: Option<String>,
     /// The bot worker whose chat is open in the main area.
     pub(super) open_worker: Option<ar_tasks::ThreadRef>,
+    /// The panel of the open bot's running tasks, above its message box.
+    pub(super) running: super::running_tasks::RunningPanel,
     /// A bot being made.
     pub(super) bot_form: Option<BotForm>,
     /// The bot settings open in the main area.
@@ -325,6 +327,7 @@ impl WorkspaceView {
             bot_focus: cx.focus_handle(),
             open_bot_id: None,
             open_worker: None,
+            running: super::running_tasks::RunningPanel::new(cx),
             bot_form: None,
             bot_settings: None,
             seen_changes: SeenChanges::default(),
