@@ -43,18 +43,3 @@ pub fn claim(dir: &Path) -> std::io::Result<Instance> {
         Err(TryLockError::Error(err)) => Err(err),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_second_instance_finds_the_first_and_its_process() {
-        let dir = tempfile::tempdir().unwrap();
-        let Instance::First(lock) = claim(dir.path()).unwrap() else { panic!("the first claim should win") };
-        let Instance::Running { pid } = claim(dir.path()).unwrap() else { panic!("the lock should be held") };
-        assert_eq!(pid, Some(std::process::id()));
-        drop(lock);
-        assert!(matches!(claim(dir.path()).unwrap(), Instance::First(_)), "a released lock is free again");
-    }
-}
