@@ -10,6 +10,7 @@
 //! task in step.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
@@ -172,6 +173,8 @@ pub struct ThreadRunner {
     /// Whether its last turn was cut short by the agent or the app ending, such as
     /// the app quitting mid-turn, until something is sent again.
     interrupted: bool,
+    /// The continuation to send when the startup scheduler reaches this thread.
+    restart_message: Option<String>,
     /// Its name as saved, for when its first message isn't at hand.
     title: Option<String>,
     /// The waiting messages and whether they were held, as last saved.
@@ -243,6 +246,10 @@ impl ThreadRunner {
         // A thread keeps its own agent; a new one starts with the first enabled.
         let kind = meta.as_ref().map(|meta| meta.agent);
         let active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
+        let restart_message = meta
+            .as_ref()
+            .filter(|meta| meta.resume_on_start && meta.state == ThreadState::Interrupted && meta.paused.is_none())
+            .map(|meta| restart_message(&thread.items, meta.session_id.is_some()));
         let mut transcript = Transcript::restore_from(thread.offset, thread.items);
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
         transcript.checkpoint = meta.as_ref().and_then(|meta| meta.checkpoint.clone());
@@ -260,7 +267,16 @@ impl ThreadRunner {
             .as_ref()
             .and_then(|meta| meta.paused)
             .filter(|_| meta.as_ref().is_some_and(|meta| meta.state != ThreadState::Done));
-        let resume = !pending.is_empty() && pause.is_none() && !held;
+        let agent_enabled = kind.is_some_and(|kind| {
+            agents.iter().any(|agent| agent.kind == kind)
+                && crate::data::settings().read(|settings| settings.agent_enabled(kind))
+        });
+        let resume = !pending.is_empty()
+            && pause.is_none()
+            && !held
+            && restart_message.is_none()
+            && agent_enabled
+            && meta.as_ref().is_some_and(|meta| !matches!(meta.state, ThreadState::Done | ThreadState::Failed));
         let mut this = Self {
             id: thread.id,
             created: meta.as_ref().map_or_else(now, |meta| meta.created),
@@ -300,12 +316,13 @@ impl ThreadRunner {
             resume_timer: None,
             stream_save: None,
             interrupted: meta.as_ref().is_some_and(|meta| meta.state == ThreadState::Interrupted),
+            restart_message,
             saved_queue,
             title: meta.as_ref().map(|meta| meta.title.clone()),
             participants: meta.as_ref().map_or_default(|meta| meta.participants.clone()),
             routed: HashMap::new(),
         };
-        if held {
+        if held || this.restart_message.is_some() {
             let _ = this.delivery.stopped();
         }
         if this.is_done() {
@@ -313,7 +330,9 @@ impl ThreadRunner {
         }
         if this.pause.is_some() {
             let _ = this.delivery.stopped();
-            this.schedule_resume(cx);
+            if agent_enabled {
+                this.schedule_resume(cx);
+            }
         }
         if resume {
             let steps = this.delivery.release();
@@ -433,6 +452,7 @@ impl ThreadRunner {
             workspace: Some(self.folder.read(cx).path().to_path_buf()).filter(|folder| *folder != self.cwd),
             branch: self.folder.read(cx).info.branch.clone(),
             state: self.state(),
+            resume_on_start: self.restart_message.is_some(),
             plan: self.transcript.plan.clone(),
             checkpoint: self.transcript.checkpoint.clone(),
             paused: self.pause,
@@ -458,7 +478,8 @@ impl ThreadRunner {
             return ThreadState::Done;
         }
         if self.transcript.busy {
-            return ThreadState::Running;
+            // A crash while the interrupt is on its way must honor Stop.
+            return if self.stopping { ThreadState::Idle } else { ThreadState::Running };
         }
         if self.pause.is_some() {
             return ThreadState::Paused;
@@ -487,6 +508,7 @@ impl ThreadRunner {
             return;
         }
         self.finished_at = Some(now());
+        self.restart_message = None;
         self.end_pause();
         cx.emit(SaveThread);
         cx.emit(ThreadEvent::MarkedDone);
@@ -824,8 +846,12 @@ impl ThreadRunner {
             self.resume_after_limit(cx);
             return;
         }
-        let steps = self.delivery.release();
-        self.run(steps, cx);
+        if self.restart_message.is_some() {
+            self.resume_after_restart(cx);
+        } else {
+            let steps = self.delivery.release();
+            self.run(steps, cx);
+        }
     }
 
     /// The usage limit that holds the thread, while one does.
@@ -870,6 +896,10 @@ impl ThreadRunner {
     /// Goes on if the limit is gone; else waits again.
     fn check_pause(&mut self, cx: &mut Context<Self>) {
         let Some(pause) = self.pause else { return };
+        if !self.agent_kind().is_some_and(|kind| crate::data::settings().read(|settings| settings.agent_enabled(kind)))
+        {
+            return;
+        }
         let now = now();
         let status = UsageBook::global(cx)
             .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()));
@@ -985,6 +1015,7 @@ impl ThreadRunner {
         self.events_task = None;
         self.stopping = false;
         self.interrupted = false;
+        self.restart_message = None;
         self.delivery.ended();
         let rewind = self.transcript.rewind(index)?;
         self.resume_at = match rewind {
@@ -1014,17 +1045,37 @@ impl ThreadRunner {
         if !self.is_interrupted() {
             return;
         }
+        if self.restart_message.is_some() {
+            self.resume_after_restart(cx);
+        } else {
+            self.continue_turn(CARRY_ON_MESSAGE.to_owned(), cx);
+        }
+    }
+
+    /// Resumes the session interrupted by shutdown before delivering its queue.
+    pub fn resume_after_restart(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.restart_message.take() {
+            // Save the old calls as interrupted. Only live requests from the
+            // resumed CLI should be actionable or kept for another restart.
+            if let Some(first) = self
+                .transcript
+                .items
+                .iter()
+                .position(|item| matches!(item, Item::Tool(tool) if tool.status == ToolStatus::Interrupted))
+            {
+                self.changed(first, cx);
+            }
+            self.continue_turn(text, cx);
+        }
+    }
+
+    fn continue_turn(&mut self, text: String, cx: &mut Context<Self>) {
         self.interrupted = false;
-        let message = Queued {
-            id: message_id(),
-            text: CARRY_ON_MESSAGE.to_owned(),
-            attachments: Vec::new(),
-            images: Vec::new(),
-            origin: Origin::App,
-        };
+        let message =
+            Queued { id: message_id(), text, attachments: Vec::new(), images: Vec::new(), origin: Origin::App };
         let steps = self.delivery.deliver_first(message);
         self.run(steps, cx);
-        self.changed(self.transcript.items.len(), cx);
+        cx.emit(SaveThread);
     }
 
     /// Sends the user's last message again, after its turn failed or was
@@ -1115,6 +1166,7 @@ impl ThreadRunner {
     fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) {
         self.follow_permission_mode();
         let Some(session) = &self.session else { return };
+        self.restart_message = None;
         self.finished_at = None;
         self.interrupted = false;
         if message.origin == Origin::User {
@@ -1124,7 +1176,14 @@ impl ThreadRunner {
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
         let sent = session.send(&message.text, &attachments);
         let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
-        self.transcript.push_user(message.text, labels, message.images, message.origin);
+        // Recovery can include tool inputs the agent needs to reissue requests.
+        // Show the short notice alongside the actual request cards.
+        let text = if message.origin == Origin::App && message.text.starts_with(RESTART_MESSAGE) {
+            RESTART_MESSAGE.to_owned()
+        } else {
+            message.text
+        };
+        self.transcript.push_user(text, labels, message.images, message.origin);
         let mut changed = self.transcript.items.len() - 1;
         match sent {
             Ok(()) => cx.emit(ThreadEvent::Running),
@@ -1316,7 +1375,9 @@ impl ThreadRunner {
         // A turn the user stopped ends with its own notice and Retry; others cut short can go on.
         let stopped = self.stopping;
         let changed = match event {
-            Event::TurnFinished { .. } if std::mem::take(&mut self.stopping) => Some(self.transcript.stopped()),
+            Event::TurnFinished { .. } | Event::Exited { .. } if std::mem::take(&mut self.stopping) => {
+                Some(self.transcript.stopped())
+            }
             event => self.transcript.apply(event),
         };
         // What the agent is doing comes after the items, and changes with every event.
@@ -1467,6 +1528,7 @@ impl ThreadRunner {
             self.changed(changed, cx);
         }
         self.changed(index, cx);
+        cx.emit(SaveThread);
     }
 
     /// Decides request `id` its agent waits on, from another thread (its
@@ -1545,21 +1607,25 @@ impl ThreadRunner {
     /// Stops the agent's turn. The agent ends it with an error, which the
     /// thread shows as stopped instead; what waits stays until the next message.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.session.is_none() {
+        if self.restart_message.take().is_some() {
+            cx.emit(SaveThread);
+            cx.notify();
+        }
+        if !self.transcript.busy || self.session.is_none() || self.stopping {
             return;
         }
         // What the agent keeps until its next point is asked back first, to wait with the rest.
         let steps = self.delivery.stopped();
         self.run(steps, cx);
         let Some(session) = &self.session else { return };
-        match session.interrupt() {
-            Ok(()) => {
-                self.stopping = true;
-            }
-            Err(err) => {
-                let changed = self.push_error(format!("{err:#}"));
-                self.changed(changed, cx);
-            }
+        self.stopping = true;
+        let action = ThreadAction::SetState { id: self.id.clone(), state: ThreadState::Idle, at: now() };
+        if let Err(err) = crate::data::database().apply(&ar_data::Actor::App, &action) {
+            tracing::error!("Could not save that the turn was stopped: {err}");
+        }
+        if let Err(err) = session.interrupt() {
+            let changed = self.push_error(format!("{err:#}"));
+            self.changed(changed, cx);
         }
     }
 
@@ -1645,6 +1711,47 @@ impl ThreadRunner {
         cx.notify();
     }
 }
+
+/// The previous process owned its outstanding requests. Ask the resumed
+/// session to issue fresh requests so decisions go through the normal live
+/// CLI, policy and bot routing again.
+fn restart_message(items: &[Item], has_session: bool) -> String {
+    let mut message = RESTART_MESSAGE.to_owned();
+    let turn = items.iter().rposition(|item| matches!(item, Item::User { .. }));
+    if let Some(index) = turn
+        && !has_session
+        && let Item::User { text, .. } = &items[index]
+    {
+        let _ = write!(message, "\n\nThe interrupted message was:\n{text}");
+    }
+    let mut requests = items[turn.map_or(0, |index| index + 1)..]
+        .iter()
+        .filter_map(|item| match item {
+            Item::Tool(tool) => match &tool.status {
+                ToolStatus::Asking(request) => Some(request),
+                _ => None,
+            },
+            _ => None,
+        })
+        .peekable();
+    if requests.peek().is_some() {
+        message.push_str(
+            "\n\nReissue these unanswered requests through your tools before continuing. \
+                          They still need a decision.",
+        );
+        for request in requests {
+            let _ = write!(message, "\n- {}: {}", request.tool, request.input);
+            if let Some(prompt) = &request.prompt
+                && let Ok(json) = serde_json::to_string(prompt)
+            {
+                let _ = write!(message, "\n  {json}");
+            }
+        }
+    }
+    message
+}
+
+const RESTART_MESSAGE: &str = "Agent Hub restarted while you were working. Carry on from where you left off and re-run any command that was cut off.";
 
 /// What a thread cut short tells its agent when the user carries on.
 const CARRY_ON_MESSAGE: &str = "Your last turn was cut short before it finished. Carry on where you left off.";

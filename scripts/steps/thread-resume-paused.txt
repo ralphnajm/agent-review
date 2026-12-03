@@ -1,0 +1,18 @@
+# A limit pause keeps its original reset time. Startup recovery waits while the
+# agent is limited, even for another thread that was working at quit.
+click 835 444
+type busy before limit
+key Return
+item sleep 20
+click 324 123
+wait 600
+click 835 444
+type hit the limit
+key Return
+entity thread "title=hit the limit" state=paused
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.paused.until') > unixepoch() => 1
+restart
+entity thread "title=hit the limit" state=paused
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.paused.until') > unixepoch() => 1
+entity thread "title=busy before limit" state=interrupted resume_on_start=true
+noitem Agent Hub restarted while you were working.

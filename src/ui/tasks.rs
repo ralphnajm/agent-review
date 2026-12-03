@@ -96,10 +96,17 @@ impl WorkspaceView {
         for effect in effects {
             match effect {
                 Effect::StopTurn(thread) => {
-                    if let Some(runner) = self.runners.get(&thread.id).cloned()
-                        && runner.read(cx).is_busy()
-                    {
+                    if let Some(runner) = self.runners.get(&thread.id).cloned() {
                         runner.update(cx, ThreadRunner::stop);
+                    } else if let Some(mut meta) = self.workspace.thread(&thread.project, &thread.id).cloned()
+                        && meta.resume_on_start
+                    {
+                        meta.resume_on_start = false;
+                        self.apply_thread(&ar_store::thread_data::ThreadAction::Save {
+                            project: thread.project.clone(),
+                            meta: meta.clone(),
+                        });
+                        self.workspace.save_thread(&thread.project, meta);
                     }
                 }
                 Effect::MarkThreadDone(thread) => match self.runners.get(&thread.id).cloned() {
@@ -282,6 +289,7 @@ impl WorkspaceView {
             return;
         }
         meta.state = ar_store::threads::ThreadState::Done;
+        meta.resume_on_start = false;
         let finished = now();
         meta.updated = finished;
         meta.finished_at = Some(finished);

@@ -43,6 +43,9 @@ pub struct ThreadMeta {
     pub branch: Option<String>,
     #[serde(default)]
     pub state: ThreadState,
+    /// The app stopped during this turn. Its runner picks it up on the next start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_on_start: bool,
     /// The agent's plan for its work, as last set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanStep>,
@@ -462,6 +465,7 @@ mod tests {
             state: ThreadState::Idle,
             plan: Vec::new(),
             checkpoint: None,
+            resume_on_start: false,
             paused: None,
             participants: Participants::default(),
         }

@@ -40,8 +40,8 @@ Checks, each retried for up to 3 seconds (the app saves in the background):
     sh command                runs in a shell (with $PROJECT, $XDG and $HUB); fails on a
                               nonzero status
 
-`restart` (handled by scripts/screenshot.sh) quits the app and starts it again
-on the same data, before the steps after it.
+`restart` and `crash` (handled by scripts/screenshot.sh) stop the app using
+SIGTERM and SIGKILL respectively, then start it again on the same data.
 
 A step that fails stops the run with its line number, and the exit status is 1.
 """

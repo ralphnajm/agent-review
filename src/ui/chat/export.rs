@@ -84,6 +84,7 @@ mod tests {
             state: ThreadState::Idle,
             plan: Vec::new(),
             checkpoint: None,
+            resume_on_start: false,
             paused: None,
             participants: ar_store::threads::Participants::default(),
         };
