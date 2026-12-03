@@ -1,13 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-toolbox_name=$1 cargo=$2 output=$3
+cargo=$1 output=$2
 cd "$(dirname "$0")/.."
 output="$PWD/$output"
 app_id=io.github.ralphnajm.AgentHub
 
 if [[ $(uname -sm) != 'Linux x86_64' || -e /run/.toolboxenv ]]; then
-    echo "Run make appimage on the x86-64 Linux host so it can check the host's runtime libraries." >&2
+    echo "Run make appimage on the x86-64 Linux host, outside any container, so it can check the host's runtime libraries." >&2
     exit 1
 fi
 
@@ -37,7 +37,7 @@ download "$runtime" 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec
     https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 chmod +x "$cache/$packager"
 
-build_env=(toolbox run -c "$toolbox_name" env -u DISPLAY -u WAYLAND_DISPLAY -u CARGO_TARGET_DIR -u LD_LIBRARY_PATH -u LD_PRELOAD)
+build_env=(env -u DISPLAY -u WAYLAND_DISPLAY -u CARGO_TARGET_DIR -u LD_LIBRARY_PATH -u LD_PRELOAD)
 # RPATH also resolves indirect dependencies in usr/lib. Keep the environment clean for
 # gh and the agent CLIs, which run as host programs with their own libraries.
 "${build_env[@]}" "$cargo" rustc --release --locked --bin agent-hub -- \
@@ -57,11 +57,11 @@ install -Dm644 LICENSE "$appdir/usr/share/doc/agent-hub/LICENSE"
 install -Dm644 THIRD-PARTY-NOTICES.md "$appdir/usr/share/doc/agent-hub/THIRD-PARTY-NOTICES.md"
 install -Dm755 scripts/appimage-run.sh "$appdir/AppRun"
 
-# Toolbox ldd locates the source of each dependency, including indirect ones.
-# Use the host's library directory to decide which ones actually need to travel.
+# ldd locates the source of each dependency, including indirect ones. Those outside
+# the host's system library directory need to travel with the app.
 deps=$("${build_env[@]}" ldd "$bin")
 if [[ $deps == *'=> not found'* ]]; then
-    printf 'Missing library in %s:\n%s\n' "$toolbox_name" "$deps" >&2
+    printf 'Missing library:\n%s\n' "$deps" >&2
     exit 1
 fi
 while read -r soname path; do
@@ -76,7 +76,7 @@ while read -r soname path; do
     "${build_env[@]}" install -Dm755 "$path" "$appdir/usr/lib/$soname"
 done < <(awk '$2 == "=>" && $3 ~ /^\// { print $1, $3 }' <<<"$deps")
 
-# Resolve with the real host loader after staging, without toolbox or shell overrides.
+# Resolve with the real host loader after staging, without shell overrides.
 host_deps=$(env -u LD_LIBRARY_PATH -u LD_PRELOAD ldd "$bin")
 printf '%s\n' "$host_deps"
 if [[ $host_deps == *'not found'* ]]; then

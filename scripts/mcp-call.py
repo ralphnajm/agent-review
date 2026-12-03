@@ -68,8 +68,6 @@ def main():
     project, thread_id = thread(title)
     binary = pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target") / "debug/agent-hub"
     command = [str(binary), "--mcp-tools", "--workspace", project, "--thread", thread_id, "--app", app_socket()]
-    if os.environ.get("TOOLBOX"):
-        command = ["toolbox", "run", "-c", os.environ["TOOLBOX"], *command]
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call",

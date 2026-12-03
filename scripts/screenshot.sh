@@ -10,7 +10,6 @@
 #
 #   WAIT=8          seconds to wait after the window shows, before the shot
 #   SIZE=1300x900   the virtual monitor
-#   TOOLBOX=name    run the app inside this toolbox (its build dependencies)
 #   BIN=path        the app to run (default target/debug/agent-hub, under CARGO_TARGET_DIR if set)
 #   FRAMES=n        take n shots instead of one, as NAME-00.png and on, to see motion;
 #                   NAME.times lists when each was taken, in ms after the first
@@ -24,7 +23,7 @@
 #   XVFB=1          use Xvfb without input steps
 #
 # AGENT_HUB_* and AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
-# reach the app, in a toolbox too.
+# reach the app.
 #
 # A steps file (INPUT=…, see scripts/interact.py) may have `restart` lines: the app
 # quits there as on SIGTERM and starts again on the same data, and the steps go on.
@@ -143,7 +142,6 @@ while IFS= read -r variable; do forwarded+=("$variable=${!variable}"); done \
     < <(compgen -e | grep -E '^(AGENT_HUB_|AGENT_REVIEW_|AR_TEST_)' || true)
 launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSION_BUS_ADDRESS="$bus_address"
     XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" XDG_CACHE_HOME="$xdg/cache" "${forwarded[@]}" "$bin" "$@")
-[ -n "${TOOLBOX:-}" ] && launch=(toolbox run -c "$TOOLBOX" "${launch[@]}")
 : > "$out/$name.log"
 
 # Starts the app and waits for its window; tries again (three times in all) if no
@@ -171,7 +169,7 @@ start_app() {
         sleep 1
     done
     [ -n "$window" ] || { echo "The app's window didn't show; see $out/$name.log" >&2; exit 1; }
-    # AppImage and toolbox launchers may wrap the process. Use the PID of the
+    # AppImage launchers may wrap the process. Use the PID of the
     # window on this run's private display to stop only this app.
     window_pid=$(x xprop -id "$window" _NET_WM_PID | sed -n 's/^_NET_WM_PID(CARDINAL) = \([1-9][0-9]*\)$/\1/p')
     sleep "${WAIT:-8}"
