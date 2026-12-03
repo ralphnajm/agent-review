@@ -33,8 +33,10 @@ lines, taken in once the running tool call ends, or else as a turn of its
 own after the turn, and given back by `cancel_async_message` until then.
 """
 
+from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import select
 import sys
 import time
@@ -66,9 +68,12 @@ def answers():
 
 class Session:
     def __init__(self, args):
-        self.id = args[args.index("--resume") + 1] if "--resume" in args else str(uuid.uuid4())
+        self.resumed = "--resume" in args
+        self.id = args[args.index("--resume") + 1] if self.resumed else str(uuid.uuid4())
         self.cwd = os.getcwd()
         self.answers = answers()
+        state = os.environ.get("XDG_STATE_HOME")
+        self.limit_file = Path(state) / "fake-claude-limit" if state else None
         self.buffer = b""
         self.pending = []
         # Messages sent during the turn with a uuid, until taken in.
@@ -132,6 +137,13 @@ class Session:
             return False
         key = {"get_settings": "settings", "get_context_usage": "context", "get_usage": "usage"}.get(subtype, subtype)
         recorded = self.answers.get(key, {"subtype": "success", "response": {}})
+        if key == "usage" and self.limit_file and self.limit_file.exists():
+            reset = int(self.limit_file.read_text())
+            if reset > time.time():
+                limits = recorded["response"]["rate_limits"]
+                limits["five_hour"]["utilization"] = 100
+                limits["five_hour"]["resets_at"] = datetime.fromtimestamp(reset, timezone.utc).isoformat()
+                limits["extra_usage"]["is_enabled"] = False
         self.emit({"type": "control_response", "response": {**recorded, "request_id": request_id}})
         return subtype == "interrupt"
 
@@ -174,8 +186,20 @@ class Session:
                    "session_id": self.id, "stop_reason": "end_turn"})
         self.emit({"type": "system", "subtype": "session_state_changed", "state": "idle", "session_id": self.id})
 
-    def replay(self, name):
+    def replay(self, name, fresh_requests=False):
         lines = load(name)
+        if fresh_requests:
+            # Give reissued requests and their tool calls fresh ids, as a new CLI process does.
+            for line in lines:
+                if line.get("type") == "control_request":
+                    for previous in (line["request_id"], line["request"]["tool_use_id"]):
+                        replacement = str(uuid.uuid4())
+                        lines = [json.loads(json.dumps(entry).replace(previous, replacement)) for entry in lines]
+        if name == "limit":
+            reset = int(time.time()) + 3600
+            if self.limit_file:
+                self.limit_file.write_text(str(reset))
+            lines = [json.loads(json.dumps(line).replace("1796144400", str(reset))) for line in lines]
         recorded = next((line.get("session_id") for line in lines if line.get("session_id")), None)
         for line in lines:
             if line.get("type") == "control_response":
@@ -256,6 +280,13 @@ class Session:
         # What a bot's worker asks it: noted, unless the bot is to bring it to the user.
         if text.startswith(FORWARDED):
             return self.replay("question") if "escalate" in lowered else self.reply(["Noted."], 0.01)
+        if text.startswith("Agent Hub restarted while you were working.") and self.resumed:
+            if "Reissue these unanswered requests" in text:
+                if "AskUserQuestion:" in text:
+                    return self.replay("question", fresh_requests=True)
+                if "Bash:" in text:
+                    return self.replay("tool", fresh_requests=True)
+            return self.reply(["Resumed", "session", self.id], 0.01)
         if "busy" in lowered:
             return self.reply(["Done."], 0.01, work=(20, 4))
         if "slow" in lowered:

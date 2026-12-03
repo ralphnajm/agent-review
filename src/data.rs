@@ -83,10 +83,8 @@ pub fn open() -> Result<(), Error> {
         Ok(filled) => tracing::info!(filled, "Gave the threads from before their participants"),
         Err(err) => tracing::error!("Could not give the threads from before their participants: {err}"),
     }
-    // Threads that were running when the app stopped didn't finish.
-    if let Err(err) = hub.apply(&Actor::App, &ar_store::thread_data::ThreadAction::InterruptRunning) {
-        tracing::error!("Could not mark the threads that were running interrupted: {err}");
-    }
+    // After a crash the running threads are still marked as running.
+    recover_running(&hub);
     prune(&hub);
     // And once a day while the app runs.
     let daily = hub.clone();
@@ -101,6 +99,14 @@ pub fn open() -> Result<(), Error> {
     }
     let _ = DATABASE.set(hub);
     Ok(())
+}
+
+/// At quit, record the interrupted turns before stopping their sessions. At
+/// startup, do the same for turns left running by a crash.
+pub fn recover_running(hub: &Hub) {
+    if let Err(err) = hub.apply(&Actor::App, &ar_store::thread_data::ThreadAction::RecoverRunning) {
+        tracing::error!("Could not save the threads to resume: {err}");
+    }
 }
 
 /// Imports the bots in `dir`, and those in the trash.

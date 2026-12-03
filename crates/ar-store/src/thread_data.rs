@@ -144,8 +144,8 @@ pub enum ThreadAction {
         workspace: Option<PathBuf>,
         branch: Option<String>,
     },
-    /// Threads that were running when the app stopped are interrupted.
-    InterruptRunning,
+    /// Save the threads whose turns the app cut short, for the next start.
+    RecoverRunning,
     /// The participants of threads kept from before participants were, by
     /// thread id: given only to those that have none.
     FillParticipants {
@@ -188,7 +188,7 @@ impl Action for ThreadAction {
             Self::SetState { .. } => "thread.set_state",
             Self::MarkDone { .. } => "thread.mark_done",
             Self::Attach { .. } => "thread.attach",
-            Self::InterruptRunning => "thread.interrupt_running",
+            Self::RecoverRunning => "thread.recover_running",
             Self::FillParticipants { .. } => "thread.fill_participants",
             Self::SaveDraft { .. } => "thread.save_draft",
             Self::Enqueue { .. } => "thread.enqueue",
@@ -218,11 +218,13 @@ impl Action for ThreadAction {
             Self::Rename { id, title } => change(tx, id, |meta| meta.title.clone_from(title))?,
             Self::SetState { id, state, at } => change(tx, id, |meta| {
                 meta.state = *state;
+                meta.resume_on_start = false;
                 meta.updated = *at;
             })?,
             Self::MarkDone { id, at } => change(tx, id, |meta| {
                 if meta.state != ThreadState::Done {
                     meta.state = ThreadState::Done;
+                    meta.resume_on_start = false;
                     meta.updated = *at;
                     meta.finished_at = Some(*at);
                 }
@@ -231,13 +233,15 @@ impl Action for ThreadAction {
                 meta.workspace.clone_from(workspace);
                 meta.branch.clone_from(branch);
             })?,
-            Self::InterruptRunning => {
+            Self::RecoverRunning => {
                 let running = tx
                     .read()
                     .filter::<StoredThread>("json_extract(body, '$.state') = 'running'", &[])
                     .map_err(invalid)?;
                 for mut thread in running {
-                    thread.meta.state = ThreadState::Interrupted;
+                    thread.meta.state =
+                        if thread.meta.paused.is_some() { ThreadState::Paused } else { ThreadState::Interrupted };
+                    thread.meta.resume_on_start = thread.meta.paused.is_none();
                     tx.put(&thread);
                 }
             }
@@ -805,10 +809,14 @@ mod tests {
         assert_eq!((a.title.as_str(), a.state, a.updated), ("Fix it", ThreadState::Running, 5));
         assert_eq!((a.workspace.as_deref(), a.branch.as_deref()), (Some(Path::new("/w")), Some("b")));
         // The app stopped while it ran.
-        apply(&hub, ThreadAction::InterruptRunning).unwrap();
+        apply(&hub, ThreadAction::RecoverRunning).unwrap();
         assert_eq!(stored(&hub, "a").state, ThreadState::Interrupted);
+        assert!(stored(&hub, "a").resume_on_start);
+        let again = apply(&hub, ThreadAction::RecoverRunning).unwrap();
+        assert!(again.changes.changes.is_empty());
         apply(&hub, ThreadAction::MarkDone { id: "a".into(), at: 9 }).unwrap();
         assert_eq!((stored(&hub, "a").state, stored(&hub, "a").finished_at), (ThreadState::Done, Some(9)));
+        assert!(!stored(&hub, "a").resume_on_start);
         // Done again changes nothing.
         let again = apply(&hub, ThreadAction::MarkDone { id: "a".into(), at: 10 }).unwrap();
         assert!(again.changes.changes.is_empty());
@@ -817,7 +825,7 @@ mod tests {
             Err(Error::Refused(Refused::NotFound(_)))
         ));
         // Agents don't write threads.
-        let by_agent = hub.apply(&Actor::Agent { thread: "a".into() }, &ThreadAction::InterruptRunning);
+        let by_agent = hub.apply(&Actor::Agent { thread: "a".into() }, &ThreadAction::RecoverRunning);
         assert!(matches!(by_agent, Err(Error::Refused(Refused::NotAllowed(_)))));
         assert_eq!(hub.read(|read| threads_of(read, &project())).unwrap().len(), 1);
         assert_eq!(hub.read(|read| threads_of(read, Path::new("/other"))).unwrap(), []);
@@ -968,7 +976,7 @@ mod tests {
         let new = hub.read(|read| draft(read, &project(), None)).unwrap().unwrap();
         assert_eq!(new.text, "A new idea");
         // Running when the app quit: interrupted as the app starts.
-        hub.apply(&Actor::App, &ThreadAction::InterruptRunning).unwrap();
+        hub.apply(&Actor::App, &ThreadAction::RecoverRunning).unwrap();
         assert_eq!(stored(&hub, "19b000000bb-1-1").state, ThreadState::Interrupted);
 
         assert_eq!(snapshot(&dir), before);

@@ -25,8 +25,8 @@
 # AGENT_HUB_* and AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
 # reach the app.
 #
-# A steps file (INPUT=…, see scripts/interact.py) may have `restart` lines: the app
-# quits there as on SIGTERM and starts again on the same data, and the steps go on.
+# A steps file (INPUT=…, see scripts/interact.py) may have `restart` or `crash`
+# lines: the app gets SIGTERM or SIGKILL and starts again on the same data.
 #
 #   AR_TEST_MESSAGE=text   a new thread's message starts as text (debug builds)
 #   AR_TEST_CHIPS=1        ... with its @path words as chips
@@ -175,9 +175,9 @@ start_app() {
     sleep "${WAIT:-8}"
 }
 
-# Quits the app as SIGTERM does (like a normal quit), waiting for it to go.
-quit_app() {
-    kill -TERM "${window_pid:-$app}" 2> /dev/null || true
+# Stops only this app, waiting for it to go.
+stop_app() {
+    kill "-$1" "${window_pid:-$app}" 2> /dev/null || true
     for _ in $(seq 100); do
         kill -0 "${window_pid:-$app}" 2> /dev/null || break
         sleep 0.1
@@ -197,20 +197,22 @@ quit_app() {
 
 start_app
 if [ -n "${INPUT:-}" ]; then
-    # A `restart` line quits the app and starts it again on the same data; the
-    # steps go on in the new window.
+    # Steps after a restart or crash go on in the new window.
     awk -v dir="$run" 'BEGIN { part = 0; file = dir "/steps-0.txt"; printf "" > file }
-        /^restart[[:space:]]*$/ { part++; file = dir "/steps-" part ".txt"; printf "" > file; next }
+        /^(restart|crash)[[:space:]]*$/ {
+            part++; print ($1 == "restart" ? "TERM" : "KILL") > (dir "/signal-" part)
+            file = dir "/steps-" part ".txt"; printf "" > file; next
+        }
         { print > file }' "$INPUT"
     part=0
     while [ -f "$run/steps-$part.txt" ]; do
         if [ "$part" -gt 0 ]; then
-            quit_app
+            stop_app "$(cat "$run/signal-$part")"
             start_app
         fi
         AR_UI_XDG="$xdg" AR_UI_LOG="$out/$name.log" \
             x python3 "$root/scripts/interact.py" run "$run/steps-$part.txt" "$window" "$out" "$name" \
-            || { echo "In part $((part + 1)) of $INPUT (parts are split at its restart lines)" >&2; exit 1; }
+            || { echo "In part $((part + 1)) of $INPUT (parts are split at restart and crash lines)" >&2; exit 1; }
         part=$((part + 1))
     done
     sleep 0.5

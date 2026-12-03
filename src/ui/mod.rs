@@ -181,6 +181,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         }
         supervisor::record_in(record);
         cx.on_app_quit(|_| {
+            crate::data::recover_running(crate::data::database());
             supervisor::shutdown_all(crate::runner::SHUTDOWN_GRACE);
             if let Err(err) = places::store().flush() {
                 tracing::error!("Could not save where the app was left: {err}");

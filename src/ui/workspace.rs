@@ -4,8 +4,9 @@
 //! Every thread opened keeps its own chat, and with it its agent's session,
 //! so switching threads or projects never stops or mixes conversations.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
@@ -332,7 +333,6 @@ impl WorkspaceView {
         look_up_operators(this.workspace.projects(), cx);
         this.ask_models(cx);
         this.listen(cx);
-        this.resume_waiting(cx);
         this.purge_deleted_bots(cx);
         if let Some(id) = places::store().read(|state| state.bot.clone()) {
             this.restore_bot(&id, window, cx);
@@ -382,6 +382,8 @@ impl WorkspaceView {
                 page.update(cx, |page, cx| page.test_hook(&tab, window, cx));
             }
         }
+        this.resume_waiting(cx);
+        this.resume_interrupted(cx);
         // Bots' automations run while the app is open.
         Self::start_scheduler(cx);
         this.save_settings();
@@ -712,15 +714,87 @@ impl WorkspaceView {
                 .iter()
                 // Paused ones too, to go on when their agent's usage limit resets.
                 .filter(|thread| {
-                    thread.paused.is_some()
-                        || hub
-                            .read(|read| thread_data::queue(read, &thread.id))
-                            .is_ok_and(|queue| !queue.items.is_empty())
+                    !thread.resume_on_start
+                        && !matches!(thread.state, ThreadState::Failed | ThreadState::Done)
+                        && self.agents.iter().any(|agent| agent.kind == thread.agent)
+                        && (thread.paused.is_some()
+                            || hub
+                                .read(|read| thread_data::queue(read, &thread.id))
+                                .is_ok_and(|queue| !queue.held && !queue.items.is_empty()))
                 })
                 .map(|thread| thread.id.clone())
                 .collect();
             for id in waiting {
                 self.load_runner(&project, &id, cx);
+            }
+        }
+    }
+
+    /// Starts a few interrupted turns at a time. A limited agent waits while
+    /// the other agents can still take work.
+    fn resume_interrupted(&self, cx: &mut Context<Self>) {
+        let homes = self.bots.iter().map(|bot| self.bot_store.home(&bot.id));
+        let projects = self.workspace.projects().iter().cloned().chain(homes);
+        let mut pending = VecDeque::new();
+        for project in projects {
+            pending.extend(
+                self.workspace
+                    .threads(&project)
+                    .iter()
+                    .filter(|thread| thread.resume_on_start)
+                    .map(|thread| ar_tasks::ThreadRef { project: project.clone(), id: thread.id.clone() }),
+            );
+        }
+        if pending.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            while !pending.is_empty() {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if this.update(cx, |this, cx| this.resume_batch(&mut pending, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn resume_batch(&mut self, pending: &mut VecDeque<ar_tasks::ThreadRef>, cx: &mut Context<Self>) {
+        let mut started = 0;
+        for _ in 0..pending.len() {
+            let Some(thread) = pending.pop_front() else { break };
+            let Some(meta) = self.workspace.thread(&thread.project, &thread.id) else { continue };
+            if !meta.resume_on_start
+                || !self.agents.iter().any(|agent| agent.kind == meta.agent)
+                || matches!(
+                    self.catalog.read(cx).readiness.get(&meta.agent),
+                    Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. })
+                )
+                || !thread.project.is_dir()
+            {
+                continue;
+            }
+            let limited = UsageBook::global(cx)
+                .and_then(|book| book.read(cx).status(meta.agent).map(|status| status.is_limited(crate::clock::now())))
+                .unwrap_or(false);
+            if limited {
+                pending.push_back(thread);
+                continue;
+            }
+            let bot = self.bots.iter().find(|bot| bot.thread == thread.id).cloned();
+            let runner = if let Some(bot) = bot {
+                Some(self.bot_runner(&bot, cx))
+            } else if self.workspace.projects().contains(&thread.project) {
+                self.load_runner(&thread.project, &thread.id, cx)
+            } else {
+                None
+            };
+            if let Some(runner) = runner {
+                runner.update(cx, ThreadRunner::resume_after_restart);
+                started += 1;
+                if started == 2 {
+                    break;
+                }
             }
         }
     }
@@ -912,7 +986,7 @@ impl WorkspaceView {
         self.detecting += 1;
         let generation = self.detecting;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+            cx.background_executor().timer(Duration::from_millis(600)).await;
             if this.update(cx, |this, _| this.detecting != generation).unwrap_or(true) {
                 return;
             }
