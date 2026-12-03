@@ -1,0 +1,54 @@
+# The Threads sidebar and badge show user chats. Starting a worker leaves
+# both alone, even though its task thread is unread and can still be opened.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+wait 800
+click 140 135
+wait 800
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+click 25 105
+wait 800
+click 835 444
+type my own chat
+key Return
+item OK: my own chat
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tidy the readme\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "my own chat" task_attach '{"id": "t1"}'
+mark
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+entity task "title=Tidy the readme" status=in_development idle=true
+sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS project JOIN json_each(project.value) AS unread JOIN entities AS worker ON worker.id = unread.value WHERE ui.kind = 'ui_state' AND ui.id = 'unread_threads' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task t1: Tidy the readme' => 1
+# Compare the Threads rail button and the list below the project header.
+# Leave out the relative timestamps and the project's bot activity.
+unchanged 8 87 36 37
+unchanged 52 143 262 650
+shot user-chats
+# Open the worker from the task page, then return to the user chat via its row.
+click 25 146
+wait 800
+click 1050 135
+wait 600
+shot task-page
+click 525 292
+sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS project JOIN entities AS worker ON worker.id = json_extract(project.value, '$.thread') WHERE ui.kind = 'ui_state' AND ui.id = 'projects' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task t1: Tidy the readme' => 1
+shot opened-from-task
+click 169 188
+sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS project JOIN entities AS chat ON chat.id = json_extract(project.value, '$.thread') WHERE ui.kind = 'ui_state' AND ui.id = 'projects' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'my own chat' => 1
+move 835 444
+unchanged 52 143 262 650
+# Search can find the worker even though the normal list hides it.
+click 157 60
+type Tidy the readme
+wait 500
+shot search
+click 164 188
+sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS project JOIN entities AS worker ON worker.id = json_extract(project.value, '$.thread') WHERE ui.kind = 'ui_state' AND ui.id = 'projects' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task t1: Tidy the readme' => 1
+# The bot also has its worker in the Bots sidebar.
+click 25 65
+wait 800
+click 185 213
+sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task t1: Tidy the readme' => 1
+shot opened-from-bot
