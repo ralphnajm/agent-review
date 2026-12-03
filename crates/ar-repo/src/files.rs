@@ -1,9 +1,9 @@
 //! A thread's workspace: the folder it works in, its branch, and what changed
 //! there, for the file viewer and the agent's tools.
 //!
-//! What changed is measured from where the branch left the main branch, so a
-//! branch's own commits count as well as what isn't committed yet; on the main
-//! branch, from `HEAD`.
+//! What changed is what isn't committed yet: the working tree against the
+//! workspace's own `HEAD`, on any branch or worktree. A branch's commits since
+//! it left the main branch are listed beside it.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -69,7 +69,7 @@ pub struct FileChange {
 /// What changed in a workspace.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Changes {
-    /// What the changes are measured from: `HEAD`, or the base branch.
+    /// What the changes are measured from: always `HEAD`.
     pub base: String,
     pub files: Vec<FileChange>,
     diffs: HashMap<String, FileDiff>,
@@ -90,23 +90,21 @@ impl Changes {
 /// The most commits since the base branch the changes list.
 const MAX_COMMITS: usize = 100;
 
-/// What changed in `info`'s repository: since the merge-base with the base
-/// branch when on another branch, else since `HEAD`. Empty outside a repository.
+/// What changed in `info`'s repository: the working tree against its own
+/// `HEAD`, with the commits made since the merge-base with the base branch
+/// when on another branch. Empty outside a repository.
 pub fn changes(info: &WorkspaceInfo) -> Result<Changes> {
     let Some(root) = &info.root else { return Ok(Changes::default()) };
     let repo = Repo::discover(root)?;
     let head = repo.head();
+    let snapshot = repo.snapshot_since(head.as_deref().unwrap_or(EMPTY_TREE))?;
     let on_base = info.branch.is_some() && info.branch == info.base_branch;
-    let (base, label) = match (&info.base_branch, &head) {
-        (Some(base), Some(head)) if !on_base => match repo.merge_base(base, head) {
-            Ok(id) => (id, base.clone()),
-            Err(_) => (head.clone(), "HEAD".to_owned()),
-        },
-        (_, Some(head)) => (head.clone(), "HEAD".to_owned()),
-        (_, None) => (EMPTY_TREE.to_owned(), "HEAD".to_owned()),
+    let commits = match (&info.base_branch, &head) {
+        (Some(base), Some(head)) if !on_base => {
+            repo.merge_base(base, head).and_then(|fork| repo.commits_since(&fork, MAX_COMMITS)).unwrap_or_default()
+        }
+        _ => Vec::new(),
     };
-    let snapshot = repo.snapshot_since(&base)?;
-    let commits = if label == "HEAD" { Vec::new() } else { repo.commits_since(&base, MAX_COMMITS).unwrap_or_default() };
     let files = snapshot
         .files
         .iter()
@@ -120,7 +118,7 @@ pub fn changes(info: &WorkspaceInfo) -> Result<Changes> {
             }
         })
         .collect();
-    Ok(Changes { base: label, files, diffs: snapshot.diffs, commits })
+    Ok(Changes { base: "HEAD".to_owned(), files, diffs: snapshot.diffs, commits })
 }
 
 /// An entry of a folder.
@@ -321,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn on_a_branch_changes_include_its_commits() {
+    fn on_a_branch_changes_are_what_isnt_committed_beside_its_commits() {
         let (_dir, root) = repo();
         git(&root, &["checkout", "-q", "-b", "feature"]);
         std::fs::write(root.join("b.txt"), "b\n").unwrap();
@@ -330,9 +328,38 @@ mod tests {
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         let info = WorkspaceInfo::of(&root);
         let changes = changes(&info).unwrap();
-        assert_eq!(changes.base, "main");
+        assert_eq!(changes.base, "HEAD");
         let paths: Vec<_> = changes.files.iter().map(|file| (file.path.as_str(), file.kind)).collect();
-        assert_eq!(paths, [("a.txt", ChangeKind::Modified), ("b.txt", ChangeKind::Added)]);
+        assert_eq!(paths, [("a.txt", ChangeKind::Modified)]);
+        assert!(changes.diff("b.txt").is_none());
+        let subjects: Vec<_> = changes.commits.iter().map(|commit| commit.subject.as_str()).collect();
+        assert_eq!(subjects, ["Add b"]);
+    }
+
+    #[test]
+    fn in_a_linked_worktree_changes_are_against_its_own_head() {
+        let (dir, root) = repo();
+        let linked = dir.path().canonicalize().unwrap().join("linked");
+        git(&root, &["worktree", "add", "-q", "-b", "fix", linked.to_str().unwrap()]);
+        std::fs::write(linked.join("c.txt"), "c\n").unwrap();
+        git(&linked, &["add", "."]);
+        git(&linked, &["commit", "-q", "-m", "Add c"]);
+        std::fs::write(linked.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        // What isn't committed in the main checkout stays out of the worktree's changes.
+        std::fs::write(root.join("main-only.txt"), "x\n").unwrap();
+        let info = WorkspaceInfo::of(&linked);
+        let uncommitted = changes(&info).unwrap();
+        assert_eq!(uncommitted.base, "HEAD");
+        assert_eq!(
+            uncommitted.files,
+            [FileChange { path: "a.txt".into(), kind: ChangeKind::Modified, additions: 1, deletions: 0 }]
+        );
+        assert_eq!(uncommitted.commits.len(), 1);
+        // Once it's committed, nothing is left to show.
+        git(&linked, &["commit", "-q", "-am", "Three"]);
+        let committed = changes(&info).unwrap();
+        assert_eq!(committed.files, []);
+        assert_eq!(committed.commits.len(), 2);
     }
 
     #[test]

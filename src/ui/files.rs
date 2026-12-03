@@ -841,7 +841,7 @@ impl FilesPanel {
             let hint = "Files the agent edits in this workspace show up here.";
             return empty_state(IconName::GitCompareArrows, "No changes", hint, branch, cx).into_any_element();
         }
-        let base = if changes.base == "HEAD" { "Uncommitted".to_owned() } else { format!("Since {}", changes.base) };
+        let base = "Uncommitted";
         let open = self.open_path();
         let rows = changes.files.iter().enumerate().map(|(index, file)| {
             let (dir, name) = split_path(&file.path);

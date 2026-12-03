@@ -105,12 +105,8 @@ pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
         let _ = write!(text, ", on the branch {branch}");
     }
     text.push('.');
-    match (&info.branch, &info.base_branch) {
-        (Some(branch), Some(base)) if branch != base => {
-            let _ = write!(text, "\nThe user reviews your work as the changes since this branch left {base}.");
-        }
-        (_, Some(_)) => text.push_str("\nThe user reviews your work as the changes not committed yet."),
-        _ => {}
+    if info.root.is_some() {
+        text.push_str("\nThe user sees your work as the changes not committed yet, against this folder's HEAD.");
     }
     let _ = write!(
         text,
@@ -398,7 +394,7 @@ fn file_diff(info: &WorkspaceInfo, path: &str) -> Result<String> {
 }
 
 fn measured_from(base: &str) -> String {
-    if base == "HEAD" { "uncommitted, against HEAD".to_owned() } else { format!("since the branch left {base}") }
+    format!("uncommitted, against {base}")
 }
 
 fn text_content(text: &str) -> Value {
@@ -739,7 +735,7 @@ mod tests {
         };
         let prompt = session_prompt(&info, Path::new("/data/t1.scratch"));
         assert!(prompt.contains("You work in /p/app-fix, a git worktree of /p/app, on the branch fix."), "{prompt}");
-        assert!(prompt.contains("since this branch left main"), "{prompt}");
+        assert!(prompt.contains("changes not committed yet, against this folder's HEAD"), "{prompt}");
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("reveal_file") && !prompt.contains(SERVER_NAME), "{prompt}");
         assert!(prompt.contains("scratch pad") && prompt.contains("/data/t1.scratch"), "{prompt}");
