@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{PermissionRequest, Prompt, PromptAnswer};
+use crate::{Answer, PermissionRequest, Prompt, PromptAnswer, Question};
 
 /// The most of a tool's input a description shows.
 const INPUT_MOST: usize = 2000;
@@ -35,8 +35,8 @@ impl Asks {
 /// What someone decided about a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// The labels picked for each question, in the questions' order.
-    Answers(Vec<Vec<String>>),
+    /// The answer to each question, in the questions' order.
+    Answers(Vec<Answer>),
     /// Allow the tool call, or deny it.
     Permit { allow: bool },
     /// Approve the plan, or have the agent keep planning.
@@ -93,36 +93,8 @@ impl Decision {
                 let answers = questions
                     .iter()
                     .zip(picked)
-                    .map(|(question, labels)| {
-                        let labels: Vec<&str> =
-                            labels.iter().map(|label| label.trim()).filter(|label| !label.is_empty()).collect();
-                        if labels.is_empty() {
-                            return Err(format!("Pick an option for \"{}\"", question.question));
-                        }
-                        if labels.len() > 1 && !question.multiple {
-                            return Err(format!("\"{}\" takes one option", question.question));
-                        }
-                        labels
-                            .iter()
-                            .map(|label| {
-                                question
-                                    .options
-                                    .iter()
-                                    .find(|option| option.label.trim().eq_ignore_ascii_case(label))
-                                    .map(|option| option.label.clone())
-                                    .ok_or_else(|| {
-                                        let options: Vec<&str> =
-                                            question.options.iter().map(|option| option.label.as_str()).collect();
-                                        format!(
-                                            "\"{label}\" isn't an option of \"{}\": pick from {}",
-                                            question.question,
-                                            options.join(", ")
-                                        )
-                                    })
-                            })
-                            .collect::<Result<Vec<String>, String>>()
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
+                    .map(|(question, answer)| fit(question, answer))
+                    .collect::<Result<_, _>>()?;
                 Reply::Prompt(PromptAnswer::Answers(answers))
             }
             (Self::Plan { approve: true }, _) => Reply::Prompt(PromptAnswer::Approve),
@@ -131,6 +103,38 @@ impl Decision {
             (Self::Answers(_), _) => unreachable!("the kinds match"),
         })
     }
+}
+
+/// `answer` to `question`, once it fits: an answer at all, options it has
+/// (their labels as it spells them), one answer for a question that takes one.
+fn fit(question: &Question, answer: &Answer) -> Result<Answer, String> {
+    let labels: Vec<&str> = answer.picked.iter().map(|label| label.trim()).filter(|label| !label.is_empty()).collect();
+    let typed = answer.typed.trim();
+    if labels.is_empty() && typed.is_empty() {
+        return Err(format!("Pick an option for \"{}\", or write an answer", question.question));
+    }
+    if labels.len() + usize::from(!typed.is_empty()) > 1 && !question.multiple {
+        return Err(format!("\"{}\" takes one answer", question.question));
+    }
+    let picked = labels
+        .iter()
+        .map(|label| {
+            question
+                .options
+                .iter()
+                .find(|option| option.label.trim().eq_ignore_ascii_case(label))
+                .map(|option| option.label.clone())
+                .ok_or_else(|| {
+                    let options: Vec<&str> = question.options.iter().map(|option| option.label.as_str()).collect();
+                    format!(
+                        "\"{label}\" isn't an option of \"{}\": pick from {}, or write your own answer as text",
+                        question.question,
+                        options.join(", ")
+                    )
+                })
+        })
+        .collect::<Result<Vec<String>, String>>()?;
+    Ok(Answer { picked, typed: typed.to_owned() })
 }
 
 fn asks_for(asks: Asks) -> &'static str {
@@ -224,7 +228,7 @@ mod tests {
     }
 
     fn answers(picked: &[&[&str]]) -> Decision {
-        Decision::Answers(picked.iter().map(|labels| labels.iter().map(|&label| label.to_owned()).collect()).collect())
+        Decision::Answers(picked.iter().map(|labels| Answer::picked(labels.iter().copied())).collect())
     }
 
     #[test]
@@ -232,17 +236,42 @@ mod tests {
         let asked = request(Some(questions()));
         assert_eq!(
             answers(&[&["blue"], &["Linux", " macos "]]).reply_to(&asked),
-            Ok(Reply::Prompt(PromptAnswer::Answers(vec![vec!["Blue".into()], vec!["Linux".into(), "macOS".into()]])))
+            Ok(Reply::Prompt(PromptAnswer::Answers(vec![
+                Answer::picked(["Blue"]),
+                Answer::picked(["Linux", "macOS"])
+            ])))
         );
         let refused = |decision: Decision| decision.reply_to(&asked).unwrap_err();
         assert_eq!(refused(answers(&[&["Red"]])), "It asks 2 questions: give an answer for each, in order");
-        assert_eq!(refused(answers(&[&["Red", "Blue"], &["Linux"]])), "\"Which color?\" takes one option");
-        assert_eq!(refused(answers(&[&[" "], &["Linux"]])), "Pick an option for \"Which color?\"");
+        assert_eq!(refused(answers(&[&["Red", "Blue"], &["Linux"]])), "\"Which color?\" takes one answer");
+        assert_eq!(refused(answers(&[&[" "], &["Linux"]])), "Pick an option for \"Which color?\", or write an answer");
         assert_eq!(
             refused(answers(&[&["Green"], &["Linux"]])),
-            "\"Green\" isn't an option of \"Which color?\": pick from Red, Blue"
+            "\"Green\" isn't an option of \"Which color?\": pick from Red, Blue, or write your own answer as text"
         );
         assert_eq!(refused(Decision::Permit { allow: true }), "It asks for answers, not permission");
+    }
+
+    #[test]
+    fn answers_may_be_written_in_ones_own_words() {
+        let asked = request(Some(questions()));
+        let own = Decision::Answers(vec![
+            Answer::typed(" Teal "),
+            Answer { picked: vec!["linux".into()], typed: "BSD".into() },
+        ]);
+        assert_eq!(
+            own.reply_to(&asked),
+            Ok(Reply::Prompt(PromptAnswer::Answers(vec![
+                Answer::typed("Teal"),
+                Answer { picked: vec!["Linux".into()], typed: "BSD".into() },
+            ])))
+        );
+        // One answer to a question that takes one: an option or one's own, not both.
+        let both = Decision::Answers(vec![
+            Answer { picked: vec!["Red".into()], typed: "Teal".into() },
+            Answer::picked(["Linux"]),
+        ]);
+        assert_eq!(both.reply_to(&asked).unwrap_err(), "\"Which color?\" takes one answer");
     }
 
     #[test]

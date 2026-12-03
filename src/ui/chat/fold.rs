@@ -108,6 +108,7 @@ mod tests {
             server: None,
             input: String::new(),
             subagent: None,
+            asked: None,
         }))
     }
 

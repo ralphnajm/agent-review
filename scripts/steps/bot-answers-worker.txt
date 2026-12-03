@@ -58,11 +58,13 @@ click 140 135
 wait 800
 shot escalated
 # The user answers the bot; the bot passes it on.
-click 558 625
-click 518 661
+click 555 741                 # Blue, in the questionnaire in the message box's place
+click 1162 834                # Send
 wait 800
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"asking":%' => 0
-sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task t2: Escalate a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 'Answered: request 1bd08049'
+# In the user's own words: the bot passes on what they wrote.
+sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task t2: Escalate a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [{"text": "Teal, the user says"}]}' 'Answered: request 1bd08049'
+sql SELECT json_extract(body, '$.asked.answers[0].typed') FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t2: Escalate a colour') AND json_extract(body, '$.asked') IS NOT NULL => Teal, the user says
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t2: Escalate a colour') AND body LIKE '%"asking":%' => 0
 shot relayed
 # The user may answer in a worker's thread instead: they join it, and the bot is too late.
@@ -73,8 +75,10 @@ wait 500
 click 185 213
 wait 800
 shot override
-click 507 406                 # Red
-click 518 442                 # Answer
+click 1153 320                # Answer, on the record of what it asks: the questionnaire shows
+wait 500
+shot answering
+key 1 Return                  # Red, and Send
 wait 800
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t3: Another colour' => [{"bot":"watcher"},"operator"]
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t3: Another colour') AND body LIKE '%"asking":%' => 0

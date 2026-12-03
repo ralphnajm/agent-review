@@ -819,6 +819,7 @@ impl ThreadRunner {
                 server: None,
                 input: String::new(),
                 subagent: None,
+                asked: None,
             })));
         }
         let first = self.transcript.items.len() - 2;
@@ -1531,7 +1532,7 @@ impl ThreadRunner {
 
     /// Passes `reply` on to the agent for the request of the tool call at `index`.
     fn reply(&mut self, index: usize, reply: &Reply, cx: &mut Context<Self>) {
-        let Some(request) = self.transcript.answer(index, reply.allows()) else { return };
+        let Some(request) = self.transcript.answer(index, reply) else { return };
         self.routed.remove(&request.id);
         let sent = self.session.as_ref().map(|session| match reply {
             Reply::Permission(allow) => session.answer(&request, *allow),

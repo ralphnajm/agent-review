@@ -1079,6 +1079,7 @@ mod tests {
                 server: None,
                 input: r#"{"command":"cargo test"}"#.into(),
                 subagent: None,
+                asked: None,
             }))
         };
         let items: Vec<(usize, Item)> = (0..5000)

@@ -171,6 +171,11 @@ never for large fills.
 - **Message box** (Raised, radius 10): attachments as chips, the text, then a row with
   **+** on the left and a round accent **Send** on the right. The project's folder and branch
   sit below it in muted 12px text.
+- **Questions** take the message box's place while the agent waits on them (Raised, radius 10,
+  a warning edge): the question's header and progress dots, the question, then its options as
+  rows (number key, radio or checkbox, label, muted description; selected rows in the accent at
+  15%), with the user's own answer as the last row. Back, Skip, and Next (Send on the last) below.
+  The conversation keeps a read-only record of each question and its answer.
 - **Selectable card** (Raised): mark, name, one line of muted metadata, and its checkbox; the
   accent border when selected.
 - **Chip** (Raised, radius 6): icon or thumbnail, a name, and an × that appears on hover.

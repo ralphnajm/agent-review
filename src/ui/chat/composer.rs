@@ -265,8 +265,12 @@ impl ChatView {
     }
 
     /// The message box: the attachments, the text, and its toolbar.
-    pub(super) fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // The agent's questions take the message box's place while they wait,
+        // and what shows above it steps aside; both come back as they were.
+        let questionnaire = self.render_questionnaire(window, cx);
+        let answering = questionnaire.is_some();
         let attachments =
             h_flex().flex_wrap().gap_2().children(self.attachments.iter().enumerate().map(|(index, pending)| {
                 let remove = Button::new(("remove-attachment", index))
@@ -392,9 +396,8 @@ impl ChatView {
             .children(self.render_readiness(cx))
             .children(self.render_plan(cx))
             .children(self.render_paused(cx))
-            .children(self.render_waiting(cx))
-            .children(self.render_mention(cx))
-            .when(self.thread(cx).is_done(), |composer| {
+            .when(!answering, |composer| composer.children(self.render_waiting(cx)).children(self.render_mention(cx)))
+            .when(!answering && self.thread(cx).is_done(), |composer| {
                 composer.child(
                     h_flex()
                         .gap_2()
@@ -408,41 +411,46 @@ impl ChatView {
                         .child("Done. Send a message to reopen."),
                 )
             })
-            .child(
-                v_flex()
-                    .id("composer")
-                    .relative()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(COMPOSER_RADIUS))
-                    .border_1()
-                    // A quiet accent edge while the agent works.
-                    .border_color(if self.transcript(cx).busy { theme.primary.opacity(0.55) } else { theme.input })
-                    .bg(theme.muted)
-                    .capture_action(cx.listener(Self::paste))
-                    // While the `@` picker is open, it takes the keys that move through it.
-                    .capture_action(cx.listener(Self::mention_up))
-                    .capture_action(cx.listener(Self::mention_down))
-                    .capture_action(cx.listener(Self::mention_enter))
-                    .capture_action(cx.listener(Self::mention_tab))
-                    .capture_action(cx.listener(Self::mention_escape))
-                    .capture_action(cx.listener(Self::history_up))
-                    .capture_action(cx.listener(Self::history_down))
-                    .capture_action(cx.listener(Self::escape_stops))
-                    .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                        this.attach_paths(paths.paths().to_vec(), cx);
-                    }))
-                    .when(!self.attachments.is_empty(), |this| this.child(attachments))
-                    .child(Textarea::new(&self.input).appearance(false).large().token(render_chip).on_token_click({
-                        let view = cx.entity();
-                        move |click, _, cx| {
-                            let id = click.token().id().to_string();
-                            view.update(cx, |this, cx| this.chip_clicked(&id, cx));
-                        }
-                    }))
-                    .child(toolbar),
-            )
+            .children(questionnaire)
+            .when(!answering, |composer| {
+                composer.child(
+                    v_flex()
+                        .id("composer")
+                        .relative()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(COMPOSER_RADIUS))
+                        .border_1()
+                        // A quiet accent edge while the agent works.
+                        .border_color(if self.transcript(cx).busy { theme.primary.opacity(0.55) } else { theme.input })
+                        .bg(theme.muted)
+                        .capture_action(cx.listener(Self::paste))
+                        // While the `@` picker is open, it takes the keys that move through it.
+                        .capture_action(cx.listener(Self::mention_up))
+                        .capture_action(cx.listener(Self::mention_down))
+                        .capture_action(cx.listener(Self::mention_enter))
+                        .capture_action(cx.listener(Self::mention_tab))
+                        .capture_action(cx.listener(Self::mention_escape))
+                        .capture_action(cx.listener(Self::history_up))
+                        .capture_action(cx.listener(Self::history_down))
+                        .capture_action(cx.listener(Self::escape_stops))
+                        .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
+                        .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                            this.attach_paths(paths.paths().to_vec(), cx);
+                        }))
+                        .when(!self.attachments.is_empty(), |this| this.child(attachments))
+                        .child(Textarea::new(&self.input).appearance(false).large().token(render_chip).on_token_click(
+                            {
+                                let view = cx.entity();
+                                move |click, _, cx| {
+                                    let id = click.token().id().to_string();
+                                    view.update(cx, |this, cx| this.chip_clicked(&id, cx));
+                                }
+                            },
+                        ))
+                        .child(toolbar),
+                )
+            })
     }
 }
 

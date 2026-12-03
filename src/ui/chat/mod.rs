@@ -14,6 +14,7 @@ mod marks;
 mod mention;
 mod picker;
 mod prompt;
+mod questions;
 mod queue;
 mod review_card;
 mod subagent;
@@ -105,9 +106,12 @@ pub struct ChatView {
     /// What was just copied, such as a message, to show it did; and the task
     /// that forgets it after a moment.
     copied: Option<(String, Task<()>)>,
-    /// The options picked so far for the questions the agent asks, by the
-    /// tool call that asks them, then by question.
-    picks: std::collections::HashMap<usize, Vec<Vec<usize>>>,
+    /// The questions the agent waits on, answered in the message box's place.
+    questionnaire: Option<questions::Questionnaire>,
+    /// Answers in progress kept from before, until their questions show.
+    saved_answering: Option<ar_store::threads::Answering>,
+    /// The requests that went to a bot which the operator chose to answer.
+    answer_directly: std::collections::HashSet<String>,
     folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
     find: Option<find::Find>,
@@ -266,7 +270,9 @@ impl ChatView {
             unfolded: std::collections::HashSet::new(),
             full_output: std::collections::HashSet::new(),
             copied: None,
-            picks: std::collections::HashMap::new(),
+            questionnaire: None,
+            saved_answering: None,
+            answer_directly: std::collections::HashSet::new(),
             folder_observer,
             scroller,
             find: None,
@@ -297,7 +303,6 @@ impl ChatView {
         shift(&mut self.toggled);
         shift(&mut self.unfolded);
         shift(&mut self.full_output);
-        self.picks = self.picks.drain().map(|(index, picks)| (index + count, picks)).collect();
         self.scroller.update(cx, |scroller, cx| {
             scroller.prepend(count, cx);
         });
@@ -326,6 +331,7 @@ impl ChatView {
     pub(super) fn restore_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let started = self.thread(cx).meta(cx).is_some();
         let Some(draft) = self.thread(cx).draft(started) else { return };
+        self.restore_answering(draft.answering);
         if !self.box_is_empty(cx) {
             return;
         }
@@ -354,7 +360,7 @@ impl ChatView {
     fn save_draft(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
         let Some((attachments, images)) = self.message_files(cx) else { return };
-        let draft = Draft { text, attachments, images, ..Draft::default() };
+        let draft = Draft { text, attachments, images, answering: self.answering(), ..Draft::default() };
         let started = self.thread(cx).meta(cx).is_some();
         if let Err(err) = self.thread(cx).save_draft(started, &draft) {
             tracing::error!("Could not keep the message being written: {err}");
@@ -615,7 +621,9 @@ impl ChatView {
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        if std::mem::take(&mut self.refocus_input) && self.find.is_none() {
+        // The agent's questions show in the message box's place while they wait.
+        self.sync_questionnaire(window, cx);
+        if std::mem::take(&mut self.refocus_input) && self.find.is_none() && !self.focus_questionnaire(window, cx) {
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
         // A file opened from the viewer shows in the conversation's place; the
@@ -683,7 +691,7 @@ impl Render for ChatView {
                 .min_h_0()
                 .children(find)
                 .child(above.flex_1().min_h_0())
-                .child(self.render_composer(cx))
+                .child(self.render_composer(window, cx))
                 .child(space_below)
                 .into_any_element()
         };

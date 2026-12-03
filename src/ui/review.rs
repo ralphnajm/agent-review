@@ -187,6 +187,7 @@ impl WorkspaceView {
             server: Some(ar_tools::mcp::SERVER_NAME.to_owned()),
             input: "{}".to_owned(),
             subagent: None,
+            asked: None,
         };
         runner.update(cx, |runner, cx| runner.push_test_item(Item::Tool(Box::new(tool)), cx));
     }

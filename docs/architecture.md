@@ -158,7 +158,9 @@ its script) isn't wired to the UI yet; when it is, it belongs in a connector's e
    neutral events. The runner applies them to the transcript and emits changes for
    chat rendering and persistence. Shared project rules can auto-answer matching
    tool permissions. Questions and plan approval go back through the session as
-   explicit prompt answers.
+   explicit prompt answers: for each question the options picked and an answer in the
+   user's own words (`ar_agents::Answer`), which the transcript keeps on the tool call
+   (`Tool::asked`) as the conversation's record of them.
 4. [`Delivery`](../crates/ar-agents/src/delivery.rs) decides when to start a session
    and send the next message. The runner carries out those steps. User messages and
    app messages such as task starts or comments share the queue. During a turn,
@@ -224,7 +226,8 @@ The bot decides with `thread_answer`, `thread_permit` or `thread_plan`, or asks 
 its own thread first and passes their answer on. Only the thread's bot participant, or the
 agent that last moved the thread's task into In development, may decide
 (`participants::may_decide`); the decision is checked against the request
-(`ar_agents::decision`: its kind, an answer per question, labels among its options) and refused
+(`ar_agents::decision`: its kind, an answer per question, labels among its options or text of
+its own) and refused
 once nothing waits on that request. Deciding doesn't make the decider a participant; the
 operator answering in the worker's thread does, as any answer of theirs.
 
@@ -250,7 +253,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `thread_list`, `thread_read` | List the other threads the caller may reach (its project's; a bot's, those of its projects) with their state, task and participants, and read a thread's last messages. |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
-| `thread_answer`, `thread_permit`, `thread_plan` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each), allow or deny a tool (with a reason it gets as a message), approve its plan or have it keep planning (with a note). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
+| `thread_answer`, `thread_permit`, `thread_plan` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), allow or deny a tool (with a reason it gets as a message), approve its plan or have it keep planning (with a note). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
 | `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the
