@@ -4,7 +4,8 @@
 #   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
 #   make screenshot NAME=x ARGS=…      run the built app on a headless display and screenshot it
 #   make screenshot NAME=x INPUT=steps  ... driving it first with clicks, keys and typing (scripts/interact.py)
-#   make check-ui [STEPS=file…]        click through the app headless (scripts/steps/, scripts/check-ui.sh)
+#   make check-ui [STEPS=file…]        click through the app headless (scripts/steps/, scripts/check-ui.sh);
+#                                      JOBS=n runs at a time, half the CPUs (up to 6) by default
 #   make check                         format, lint, test, validate data files and release notes
 #   make licenses                      regenerate the bundled third-party notices
 #   make check-cross                   compile-check installed Windows and macOS targets
@@ -74,7 +75,7 @@ screenshot:
 
 # Click through the app headless (scripts/check-ui.sh): every steps file under scripts/steps/,
 # on a private Xvfb, against a fresh fixture and a recorded stand-in for Claude Code. Build it
-# first; STEPS=file… runs only those.
+# first. STEPS=file… selects files, JOBS=n sets the number of concurrent runs.
 check-ui:
 	scripts/check-ui.sh $(STEPS)
 

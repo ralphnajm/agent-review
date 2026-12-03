@@ -6,7 +6,7 @@
 click 835 444
 type keep busy please
 key Return
-wait 1500
+item sleep 20
 click 835 795
 type first note
 key Return
@@ -37,7 +37,7 @@ type last note
 key Return
 # Taken in mid-turn, as soon as the running tool call ended: after the first
 # call, before the second, in the same turn, whose reply says what it took in.
-wait 22000
+within 25 item Done. Noted: last note
 sql SELECT (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%sleep 20%') < (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"last note"%') => 1
 sql SELECT (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"last note"%') < (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%sleep 4%') => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"Done. Noted: last note"%' => 1

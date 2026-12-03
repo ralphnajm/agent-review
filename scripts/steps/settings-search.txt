@@ -1,22 +1,23 @@
 # An example for `make screenshot INPUT=scripts/steps/settings-search.txt`: opens
 # Settings from the rail, searches it, and checks the search can be copied.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
+window
 click 25 845
-wait 800
+text Search settings
 shot tabs
 click 210 60
 type Theme file
-wait 600
 shot searched
 key ctrl+a ctrl+c
 clipboard Theme file
 # The results pane for the retired setting matches a search with no results.
 key ctrl+a
 type nonexistent setting
-wait 600
+notext The last project
 mark
 key ctrl+a
 type Tasks at once
+# Nothing to wait for: the results must stay as they were.
 wait 600
 unchanged 455 55 750 700
 shot removed-setting-search

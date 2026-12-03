@@ -2,32 +2,30 @@
 # its context menu, and restored from Settings › Storage, its home back in place.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 click 25 65
-wait 800
+text New bot
 click 835 492
-wait 800
+text Name
 type Keeper
 click 572 464
-wait 1500
 sql SELECT json_extract(body, '$.name') FROM entities WHERE kind = 'bot' => Keeper
 file data/agent-hub/bots/keeper/instructions.md
 nofile data/agent-hub/bots/keeper/bot.json
 shot made
+mark
 rclick 140 135
-wait 600
+changed 155 173 110 35
 click 190 188
-wait 800
+text Cancel
 click 825 574
-wait 800
 sql SELECT json_extract(body, '$.deleted') IS NOT NULL FROM entities WHERE kind = 'bot' => 1
 nofile data/agent-hub/bots/keeper/instructions.md
 file data/agent-hub/trash/bots/keeper/instructions.md
 click 25 845
-wait 1000
+text Search settings
 click 113 303
-wait 800
+text Restore
 shot deleted
 click 1115 453
-wait 800
 sql SELECT json_extract(body, '$.deleted') IS NULL FROM entities WHERE kind = 'bot' => 1
 file data/agent-hub/bots/keeper/instructions.md
 shot restored

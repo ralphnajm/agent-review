@@ -7,13 +7,10 @@ file state/agent-hub/logs/* items=200 of=5000
 shot opened
 # Scrolling up past what's at hand brings the page before it, keeping the place.
 scroll 835 400 -150
-wait 300
 scroll 835 400 -150
-wait 300
 scroll 835 400 -150
-wait 500
 shot scrolled
 key ctrl+f
+text Find in thread
 type the first of them all
-wait 1500
 shot found

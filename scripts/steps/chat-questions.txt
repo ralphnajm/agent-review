@@ -7,67 +7,66 @@ click 835 444
 type ask me questions
 key Return
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'AskUserQuestion' => 1
-wait 800
+text Your own answer
 shot first
 # Number keys pick (Blue), Enter goes on to the second question.
 key 2 Return
 # It takes any: Linux, and your own answer, the last choice, in words.
 key 1 4
 type FreeBSD
-wait 1500
 sql SELECT json_extract(body, '$.draft.answering.answers[1].typed') FROM entities WHERE kind = 'thread_draft' => FreeBSD
 shot typed
 # After a restart the agent asks again, and the answers so far come back.
 restart
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'AskUserQuestion' => 1
-wait 1500
+# Back on the second question, its answers kept: Send instead of Next.
+text Send
 shot restored
 # Back to the first question (Left) to change its answer; there the arrows pick (Red).
 key Left
-wait 300
+text Next
 shot back
 key Up Return
-wait 300
+text Send
 shot kept
 # The second kept its answers: Enter sends them all.
 key Return
 item Answers: Which color should the theme use?=Red; Which platforms should it run on?=Linux, FreeBSD
 sql SELECT json_extract(body, '$.asked.answers[1].typed') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status') = 'done' AND json_extract(body, '$.asked') IS NOT NULL => FreeBSD
 sql SELECT count(*) FROM entities WHERE kind = 'thread_draft' => 0
-wait 500
+text Message Claude Code
 shot answered
 # Skip declines them all.
 click 835 795
 type skip these questions
 key Return
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'AskUserQuestion' => 1
-wait 800
+text Skip
 click 1109 834
 item Understood, I won't run it.
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status') = 'denied' AND json_extract(body, '$.asked') IS NOT NULL => 1
-wait 500
+text Message Claude Code
 shot skipped
 # Asked while a message waits and another is being written: both step aside
 # for the questions, and come back once Escape skips them.
 click 835 795
 type go slow please
 key Return
-wait 1500
+item slowly: step 1.
 click 835 795
 type more questions please
 key Return
 click 835 795
 type half a thought
-wait 500
+sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => half a thought
 shot queued
 # The slow turn takes some 16 s; then the waiting message asks the questions.
-wait 15000
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'AskUserQuestion' => 1
-wait 800
+within 25 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'AskUserQuestion' => 1
+text Your own answer
 shot asked-over-draft
 key Escape
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status') = 'denied' AND json_extract(body, '$.asked') IS NOT NULL => 2
-wait 800
+text Message Claude Code
 shot draft-back
 click 835 795
 key ctrl+a ctrl+c

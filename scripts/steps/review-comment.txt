@@ -2,20 +2,18 @@
 # request changes; the comment is kept as a draft until then, and the answer
 # with it reaches the agent's thread.
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
-# Reviews keep drafts in hub.db (review_draft); builds before the data layer in reviewed/drafts/.
-wait 1000
 # The review's first file, then its line 3: the comment box opens below.
 click 952 228
-wait 800
+text Mark reviewed
 click 600 177
-wait 600
+text Comment
 shot picked
 type Say what the checks cover.
 click 820 838
-wait 800
-sh grep -qs '"line":3,.*Say what the checks cover' $XDG/data/agent-hub/reviewed/drafts/t1.json || python3 -c 'import os, sqlite3, sys; sys.exit(not sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True).execute("select 1 from entities where kind = ? and body like ? and body like ?", ("review_draft", "%Say what the checks cover%", "%\"line\":3%")).fetchone())'
+sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%Say what the checks cover%' AND body LIKE '%"line":3%' => 1
 shot added
 # The comment is listed in the review, which moves its answer box down.
+text Comment on the review
 click 1090 418
 type Nearly there.
 click 1112 471

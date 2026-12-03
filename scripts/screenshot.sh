@@ -8,7 +8,7 @@
 # the app. The app keeps its settings and threads under $OUT/xdg, apart
 # from the user's own; set HEADLESS_XDG to use other ones.
 #
-#   WAIT=8          seconds to wait after the window shows, before the shot
+#   WAIT=8          optional delay after the window is ready (default 0 with INPUT)
 #   SIZE=1300x900   the virtual monitor
 #   BIN=path        the app to run (default target/debug/agent-hub, under CARGO_TARGET_DIR if set)
 #   FRAMES=n        take n shots instead of one, as NAME-00.png and on, to see motion;
@@ -73,18 +73,29 @@ xdg=${HEADLESS_XDG:-$out/xdg}
 # This checkout's own build: its CARGO_TARGET_DIR if set, else its target folder.
 bin=${BIN:-${CARGO_TARGET_DIR:-$root/target}/debug/agent-hub}
 mkdir -p "$out" "$xdg/config" "$xdg/data" "$xdg/state" "$xdg/cache"
-run=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-hub-headless.XXXXXX")
+# Keep sockets (including the app's PID-specific MCP socket) and portal
+# services in a short, per-run runtime directory.
+run=$(mktemp -d /tmp/agent-hub-headless.XXXXXX)
+unset AT_SPI_BUS_ADDRESS
+export XDG_RUNTIME_DIR="$run"
+export XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data"
+export XDG_STATE_HOME="$xdg/state" XDG_CACHE_HOME="$xdg/cache"
 socket="$(basename "$run")-wayland"
 
 bus=""
+a11y=""
+registry=""
 compositor=""
 app=""
 window_pid=""
 cleanup() {
     [ -n "${window_pid:-$app}" ] && kill "${window_pid:-$app}" 2> /dev/null || true
     [ -n "$compositor" ] && kill "$compositor" 2> /dev/null || true
+    [ -n "$registry" ] && kill "$registry" 2> /dev/null || true
+    [ -n "$a11y" ] && kill "$a11y" 2> /dev/null || true
     [ -n "$bus" ] && kill "$bus" 2> /dev/null || true
-    [ -n "${KEEP:-}" ] || rm -rf "$run"
+    # Portals can mount filesystems here. Never traverse them on cleanup.
+    [ -n "${KEEP:-}" ] || rm -rf --one-file-system "$run" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -92,9 +103,27 @@ trap cleanup EXIT
 # portals, a folder chooser) mustn't reach the desktop's display either: no DISPLAY, and a
 # Wayland display that doesn't exist (libwayland falls back to wayland-0, the desktop's).
 # Once this run's display is up, the bus's services get it instead (below).
-bus_address="unix:path=$run/bus"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus"
+bus_config=(--session)
+if [ "${HEADLESS_PORTALS:-1}" = 0 ]; then
+    # Most flows don't use desktop services. Disable their activation so each
+    # worker doesn't start an entire portal stack and duplicate its watchers.
+    cat > "$run/bus.conf" <<'DBUS'
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+DBUS
+    bus_config=(--config-file="$run/bus.conf")
+fi
 bus=$(env -u DISPLAY WAYLAND_DISPLAY=agent-hub-headless-none GDK_BACKEND=x11 \
-    dbus-daemon --session --address="$bus_address" --fork --print-pid)
+    dbus-daemon "${bus_config[@]}" --address="$DBUS_SESSION_BUS_ADDRESS" --fork --print-pid)
 
 display=""
 auth=""
@@ -105,21 +134,23 @@ if [ -n "${INPUT:-}" ] || [ -n "${XVFB:-}" ]; then
     xvfb=$(command -v Xvfb || true)
     xroot=${XVFB_DIR:-${CARGO_TARGET_DIR:-$root/target}/headless/xvfb}/root
     [ -n "$xvfb" ] || xvfb="$xroot/usr/bin/Xvfb"
-    number=90
-    while [ -e "/tmp/.X11-unix/X$number" ] || [ -e "/tmp/.X$number-lock" ]; do number=$((number + 1)); done
-    display=":$number"
+    # Let the X server claim a free display atomically and report it once ready.
     env -u DISPLAY -u WAYLAND_DISPLAY LD_LIBRARY_PATH="$xroot/usr/lib64" PATH="$xroot/usr/bin:$PATH" \
-        "$xvfb" "$display" -screen 0 "${SIZE:-1300x900}x24" -nolisten tcp -xkbdir /usr/share/X11/xkb \
-        > "$run/xvfb.log" 2>&1 &
+        "$xvfb" -displayfd 3 -screen 0 "${SIZE:-1300x900}x24" -nolisten tcp -xkbdir /usr/share/X11/xkb \
+        3> "$run/display" > "$run/xvfb.log" 2>&1 &
     compositor=$!
-    for _ in $(seq 50); do
-        [ -e "/tmp/.X11-unix/X$number" ] && break
-        sleep 0.1
+    for _ in $(seq 100); do
+        if read -r number < "$run/display" && [[ "$number" =~ ^[0-9]+$ ]]; then
+            display=":$number"
+            break
+        fi
+        kill -0 "$compositor" 2> /dev/null || break
+        sleep 0.05
     done
-    [ -e "/tmp/.X11-unix/X$number" ] || { echo "Xvfb didn't start:" >&2; cat "$run/xvfb.log" >&2; exit 1; }
+    [ -n "$display" ] || { echo "Xvfb didn't start:" >&2; cat "$run/xvfb.log" >&2; exit 1; }
 else
     # The display: headless mutter with a virtual monitor, and Xwayland in it.
-    env -u DISPLAY -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS="$bus_address" \
+    env -u DISPLAY -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
         mutter --headless --wayland --wayland-display="$socket" --virtual-monitor "${SIZE:-1300x900}" \
         > "$run/mutter.log" 2>&1 &
     compositor=$!
@@ -129,19 +160,41 @@ else
         sleep 0.2
     done
     [ -n "$display" ] || { echo "The headless display didn't start:" >&2; cat "$run/mutter.log" >&2; exit 1; }
-    auth=$(ls -t "${XDG_RUNTIME_DIR:-/tmp}"/.mutter-Xwaylandauth.* | head -1)
+    auth=$(ls -t "$run"/.mutter-Xwaylandauth.* | head -1)
 fi
 x() { env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" "$@"; }
+if [ -n "${INPUT:-}" ] && grep -qE '^[[:space:]]*(within [^ ]+ )?(text|notext) ' "$INPUT"; then
+    # Register AT-SPI on this run's bus before GPUI creates its window.
+    launcher=$(sed -n 's/^Exec=//p' /usr/share/dbus-1/services/org.a11y.Bus.service)
+    ATSPI_DBUS_IMPLEMENTATION=dbus-daemon x "$launcher" --launch-immediately > "$run/a11y.log" 2>&1 &
+    a11y=$!
+    address=""
+    for _ in $(seq 100); do
+        if address=$(gdbus call --timeout 1 --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+            --method org.a11y.Bus.GetAddress 2>/dev/null); then
+            break
+        fi
+        kill -0 "$a11y" 2> /dev/null || { cat "$run/a11y.log" >&2; exit 1; }
+        sleep 0.05
+    done
+    AT_SPI_BUS_ADDRESS=$(sed -n "s/^('\(.*\)',)$/\1/p" <<< "$address")
+    export AT_SPI_BUS_ADDRESS
+    [ -n "$AT_SPI_BUS_ADDRESS" ] || { echo "The accessibility bus didn't start" >&2; exit 1; }
+    registry_bin=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' /usr/share/dbus-1/accessibility-services/org.a11y.atspi.Registry.service)
+    x "$registry_bin" > "$run/a11y-registry.log" 2>&1 &
+    registry=$!
+    gdbus call --timeout 1 --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+        --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' >/dev/null
+fi
 # Whatever the bus starts from now on shows on this run's display, never the desktop's.
-DBUS_SESSION_BUS_ADDRESS="$bus_address" dbus-update-activation-environment \
+dbus-update-activation-environment \
     DISPLAY="$display" XAUTHORITY="$auth" WAYLAND_DISPLAY=agent-hub-headless-none GDK_BACKEND=x11 2> /dev/null || true
 
 # The app, on that display only.
 forwarded=()
 while IFS= read -r variable; do forwarded+=("$variable=${!variable}"); done \
     < <(compgen -e | grep -E '^(AGENT_HUB_|AGENT_REVIEW_|AR_TEST_)' || true)
-launch=(env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" DBUS_SESSION_BUS_ADDRESS="$bus_address"
-    XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data" XDG_STATE_HOME="$xdg/state" XDG_CACHE_HOME="$xdg/cache" "${forwarded[@]}" "$bin" "$@")
+launch=(env -u WAYLAND_DISPLAY TMPDIR="$run" DISPLAY="$display" XAUTHORITY="$auth" "${forwarded[@]}" "$bin" "$@")
 : > "$out/$name.log"
 
 # Starts the app and waits for its window; tries again (three times in all) if no
@@ -160,7 +213,7 @@ start_app() {
             done
         else
             # No window manager on Xvfb to list the windows: look for it.
-            window=$(x python3 "$root/scripts/interact.py" window 2> /dev/null || true)
+            window=$(x python3 "$root/scripts/interact.py" window 30 2> /dev/null || true)
         fi
         [ -n "$window" ] && break
         echo "screenshot.sh: no window on attempt $attempt; starting the app again" >> "$out/$name.log"
@@ -172,7 +225,13 @@ start_app() {
     # AppImage launchers may wrap the process. Use the PID of the
     # window on this run's private display to stop only this app.
     window_pid=$(x xprop -id "$window" _NET_WM_PID | sed -n 's/^_NET_WM_PID(CARDINAL) = \([1-9][0-9]*\)$/\1/p')
-    sleep "${WAIT:-8}"
+    local delay=${WAIT:-0}
+    if [[ -z "${INPUT:-}" && -z "${WAIT:-}" ]]; then
+        delay=8
+    fi
+    if [ "$delay" != 0 ]; then
+        sleep "$delay"
+    fi
 }
 
 # Stops only this app, waiting for it to go.
@@ -201,21 +260,26 @@ if [ -n "${INPUT:-}" ]; then
     awk -v dir="$run" 'BEGIN { part = 0; file = dir "/steps-0.txt"; printf "" > file }
         /^(restart|crash)[[:space:]]*$/ {
             part++; print ($1 == "restart" ? "TERM" : "KILL") > (dir "/signal-" part)
+            print NR + 1 > (dir "/line-" part)
             file = dir "/steps-" part ".txt"; printf "" > file; next
         }
         { print > file }' "$INPUT"
     part=0
+    first_line=1
     while [ -f "$run/steps-$part.txt" ]; do
         if [ "$part" -gt 0 ]; then
+            first_line=$(cat "$run/line-$part")
             stop_app "$(cat "$run/signal-$part")"
             start_app
         fi
-        AR_UI_XDG="$xdg" AR_UI_LOG="$out/$name.log" \
+        AR_UI_INPUT="$INPUT" AR_UI_FIRST_LINE="$first_line" AR_UI_XDG="$xdg" AR_UI_LOG="$out/$name.log" AR_UI_PID="${window_pid:-$app}" \
             x python3 "$root/scripts/interact.py" run "$run/steps-$part.txt" "$window" "$out" "$name" \
-            || { echo "In part $((part + 1)) of $INPUT (parts are split at restart and crash lines)" >&2; exit 1; }
+            || {
+                x timeout 5 import -window "$window" "$out/$name-failed.png" 2>/dev/null || true
+                exit 1
+            }
         part=$((part + 1))
     done
-    sleep 0.5
 fi
 # A window that stopped answering mustn't hang the run.
 if [ -n "${FRAMES:-}" ]; then

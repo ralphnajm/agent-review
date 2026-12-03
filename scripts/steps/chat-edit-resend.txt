@@ -5,13 +5,13 @@ key Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: first draft%' => 1
 # Its edit button shows while the pointer is over the message.
 move 1150 104
-wait 500
 shot hover
 mark
 click 1062 94
-wait 500
 shot editing
 # The thread keeps its one row in the sidebar: no second "New thread" row above it.
+# Nothing to wait for: the sidebar must stay as it was.
+wait 500
 unchanged 56 160 312 100
 # Taken back from the thread, it is in the message box to change.
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: first draft%' => 0

@@ -3,18 +3,16 @@
 click 835 444
 type slow stopped turn
 key Return
+item slowly: step 1.
 entity thread "title=slow stopped turn" state=running
-wait 1000
 key Escape
 item {"type":"notice","text":"Stopped"}
 click 324 123
-wait 600
 click 835 444
 type error from agent
 key Return
 entity thread "title=error from agent" state=failed
 click 324 123
-wait 600
 click 835 444
 type busy during quit
 key Return
@@ -26,7 +24,6 @@ key Return
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND json_extract(body, '$.items[0].text') = 'note after quit' => 1
 # Leave the running thread offscreen before quitting.
 click 324 123
-wait 600
 restart
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Agent Hub restarted while you were working.%' => 1
 sql SELECT count(*) FROM sequences s JOIN entities e ON e.id = s.owner WHERE s.kind = 'transcript_item' AND e.kind = 'thread' AND json_extract(e.body, '$.title') = 'busy during quit' AND json_extract(s.body, '$.text') = 'Resumed session ' || json_extract(e.body, '$.session_id') => 1
@@ -36,7 +33,6 @@ item OK: note after quit
 sql SELECT (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Agent Hub restarted%') < (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') = 'note after quit') => 1
 entity thread "title=busy during quit" state=idle
 click 324 123
-wait 600
 click 835 444
 type busy during crash
 key Return

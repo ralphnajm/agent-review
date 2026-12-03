@@ -3,22 +3,17 @@
 # an edge forgets its width, back to the default.
 # The sidebar: 320 px by default, its edge at x=371; 80 px wider.
 drag 371 400 451 400
-wait 1200
 sql select json_extract(body, '$.value.regular.section_sidebar') between 395 and 405 from entities where kind='ui_state' and id='pane_widths' => 1
 # The changes panel (title bar's panel button), its edge at x=880; 20 px wider
 # (it can't leave the main pane under 400 px).
 click 1166 19
-wait 800
 drag 880 600 860 600
-wait 1200
 sql select json_extract(body, '$.value.regular.chat_panel') between 432 and 446 from entities where kind='ui_state' and id='pane_widths' => 1
 shot dragged
 # Double-clicks put each back.
 dclick 860 600
-wait 1200
 sql select json_extract(body, '$.value.regular.chat_panel') is null from entities where kind='ui_state' and id='pane_widths' => 1
 sql select json_extract(body, '$.value.regular.section_sidebar') between 395 and 405 from entities where kind='ui_state' and id='pane_widths' => 1
 dclick 451 600
-wait 1200
 sql select json_extract(body, '$.value.regular.section_sidebar') is null from entities where kind='ui_state' and id='pane_widths' => 1
 shot restored

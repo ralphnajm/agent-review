@@ -1,4 +1,7 @@
 # Typing / opens the commands picker; pick tidy and send it.
+# The picker's matches are computed in the background and its rows aren't in the
+# accessibility tree, so nothing shows when they are ready: plain waits.
+# The agent's commands are read in the background as the app starts.
 click 835 444
 wait 1500
 type /
@@ -8,7 +11,6 @@ type tid
 wait 600
 shot filtered
 key Return
-wait 300
 shot picked
 key Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"/tidy"%' => 1

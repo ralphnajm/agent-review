@@ -4,7 +4,7 @@
 click 835 444
 type go slow please
 key Return
-wait 2000
+item slowly: step 1.
 click 835 795
 type held for later
 key Return
@@ -13,8 +13,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%he
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"held for later"%' => 0
 shot queued
 # The first turn takes some 16 s; then the queued message goes out and is answered.
-wait 15000
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: held for later%' => 1
+within 25 item OK: held for later
 # It went out after the slow turn's last step, and left the queue.
 sql SELECT (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%step 39.%') < (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"held for later"%') => 1
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%held for later%' => 0
