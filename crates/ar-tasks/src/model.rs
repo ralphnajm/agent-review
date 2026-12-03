@@ -78,6 +78,10 @@ pub struct Task {
     /// Why it's blocked.
     #[serde(default)]
     pub blocked_reason: Option<String>,
+    /// Its agent ended a turn without completing it and has nothing running
+    /// in the background: the work is stalled until the agent goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
     /// When it was made and last changed, in Unix seconds.
     pub created: i64,
     pub updated: i64,

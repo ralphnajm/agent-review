@@ -70,6 +70,9 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     }
     match role {
         Role::Operator | Role::App => Ok(op),
+        _ if matches!(op, Op::SetIdle { .. }) => {
+            Err(Refused::NotAllowed("Only Agent Hub marks a task's agent idle, following its thread".into()))
+        }
         Role::Bot { id, projects } => admit_bot(tasks, id, projects, op),
         Role::Agent { thread } => admit_agent(tasks, thread, op),
     }
@@ -160,7 +163,7 @@ fn admit_bot(tasks: &Tasks, bot: &str, projects: &[PathBuf], op: Op) -> Result<O
 
 fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused> {
     match op {
-        Op::Delete { .. } | Op::Restore { .. } => unreachable!("admit checked it"),
+        Op::Delete { .. } | Op::Restore { .. } | Op::SetIdle { .. } => unreachable!("admit checked it"),
         Op::Create(mut new) => {
             match &new.project {
                 Some(project) if *project != thread.project => {

@@ -439,7 +439,11 @@ impl Transcript {
             }
             // The app keeps the usage and the thread its mode, and the delivery follows a message sent
             // into the turn (which joins the conversation as it's taken in): the conversation doesn't change.
-            Event::WorkspaceChanged { .. } | Event::Usage(_) | Event::PermissionMode(_) | Event::Steered { .. } => None,
+            Event::WorkspaceChanged { .. }
+            | Event::Usage(_)
+            | Event::PermissionMode(_)
+            | Event::Steered { .. }
+            | Event::BackgroundWork { .. } => None,
             Event::ThinkingStarted => {
                 self.thinking_since = Some(std::time::Instant::now());
                 Some(self.push(Item::Thinking { text: String::new(), seconds: None }))

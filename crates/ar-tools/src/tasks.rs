@@ -537,7 +537,15 @@ pub fn line(task: &Task) -> String {
         Priority::Normal => String::new(),
         other => format!(", {}", priority_name(other)),
     };
-    format!("{} [{}{priority}] {} ({})", task.id, status_name(task.status), task.title, assignee_name(&task.assignee))
+    // Its agent stopped without completing it, with nothing running.
+    let idle = if task.idle { ", agent idle" } else { "" };
+    format!(
+        "{} [{}{priority}{idle}] {} ({})",
+        task.id,
+        status_name(task.status),
+        task.title,
+        assignee_name(&task.assignee)
+    )
 }
 
 /// Tasks, a line each.
@@ -746,7 +754,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then done, or in review when someone reviews it. Use it when the work of your task is finished, as the last thing you do.",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then done, or in review when someone reviews it. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "outcome": id("What came of it, in a few sentences.") },

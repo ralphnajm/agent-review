@@ -158,6 +158,9 @@ pub struct ThreadRunner {
     rolling_over: bool,
     /// Set by the agent saying its usage limit refused the running turn.
     limit_hit: Option<LimitHit>,
+    /// How much work the agent started goes on outside its turn, as it last
+    /// said: it takes up its work again by itself when that ends.
+    background_work: usize,
     /// How many times in a row the thread went on by itself after a usage
     /// limit and was refused again; it waits longer each time, and stops at
     /// [`MAX_AUTO_RESUMES`] for the user.
@@ -295,6 +298,7 @@ impl ThreadRunner {
             fresh_session: false,
             rolling_over: false,
             limit_hit: None,
+            background_work: 0,
             auto_resumes: 0,
             pause,
             resume_timer: None,
@@ -1265,6 +1269,12 @@ impl ThreadRunner {
         if let Event::PermissionMode(mode) = event {
             self.session_mode = Some(mode);
         }
+        match event {
+            Event::BackgroundWork { running } => self.background_work = running,
+            // What ran in the background ended with the agent's process.
+            Event::Exited { .. } => self.background_work = 0,
+            _ => {}
+        }
         // What the agent says about its usage goes to the app's book; a limit that refuses the turn pauses it.
         if let Event::Usage(update) = &event {
             if update.is_limited() && self.transcript.busy {
@@ -1357,7 +1367,11 @@ impl ThreadRunner {
             }
         }
         if finished {
-            cx.emit(ThreadEvent::TurnEnded { last_reply: self.last_reply(), more_waiting: self.delivery.is_busy() });
+            cx.emit(ThreadEvent::TurnEnded {
+                last_reply: self.last_reply(),
+                more_waiting: self.delivery.is_busy(),
+                background: self.background_work > 0,
+            });
         }
         if let Some(thread_event) = thread_event {
             cx.emit(thread_event);

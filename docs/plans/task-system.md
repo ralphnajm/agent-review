@@ -183,7 +183,8 @@ Starting an operator task just moves it to In progress; a bot task sends it into
 |---|---|
 | Running | In progress (from To do, Blocked-manual, In review after changes requested) |
 | Agent calls `task_complete(outcome)` | outcome saved; Done if no review, else In review |
-| Turn ends without `task_complete`, nothing pending | In review, outcome = the last reply (decision 1) |
+| Turn ends without `task_complete`, nothing pending (no message waiting, no background work) | status and outcome stay; the task is marked *agent idle* and the bot that made it (else the operator) is told, once (decision 1) |
+| Turn ends with background work running | nothing: the agent wakes by itself when it ends |
 | `request_review` (thread → needs_review) | a review task is created; the work task moves to In review |
 | Failed / Interrupted | status stays; the card shows the thread's state and it counts as waiting on the operator; the owning bot gets a message |
 | Marked done | Done (an open review on it is approved) |
@@ -344,9 +345,10 @@ Tasks with review requests: about 11 days. Net change to the earlier estimates: 
 
 ## 13. Decisions for the owner
 
-1. **A turn that ends without `task_complete`**: send the task to In review with the last reply as
-   its outcome (recommended: the agent stopped without saying it's done, so someone should look),
-   or treat any finished turn as done when no review was asked.
+1. **A turn that ends without `task_complete`**: decided (t43): only `task_complete` or
+   `request_review` moves a task to In review. Agents often end a turn while still at work (waiting
+   for a background test run to wake them), so a turn end leaves the task In development; when
+   nothing is pending, the task is marked agent idle and whoever runs it is told.
 2. **Who reviews bot-created tasks**: the bot itself, escalating to the operator with
    `request_review` when it wants (recommended: keeps the operator's board to what needs them),
    or always the operator.

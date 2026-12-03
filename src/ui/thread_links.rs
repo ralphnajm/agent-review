@@ -241,7 +241,7 @@ impl WorkspaceView {
     /// watches it ends.
     pub(crate) fn fire_watches(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
         let (event, said) = match event {
-            ThreadEvent::TurnEnded { more_waiting: false, last_reply } => (WatchEvent::TurnEnd, last_reply.clone()),
+            ThreadEvent::TurnEnded { more_waiting: false, last_reply, .. } => (WatchEvent::TurnEnd, last_reply.clone()),
             ThreadEvent::Failed { error } => (WatchEvent::Error, Some(error.clone())),
             ThreadEvent::Interrupted => (WatchEvent::Error, None),
             ThreadEvent::Paused { .. } => (WatchEvent::Paused, None),

@@ -6,12 +6,18 @@
 //! ([`effects`]): stopping a turn, marking a thread done, delivering the
 //! operator's comments, telling whoever waits on a task, starting the agents of tasks
 //! moved into development.
+//!
+//! A task goes to review only when its agent completes it (`task_complete`)
+//! or asks for a review (`request_review`). A turn ending doesn't: the agent
+//! may still be at work, waiting on something it runs in the background. When
+//! it stopped with nothing running, the task is marked idle and whoever runs
+//! it hears ([`Effect::Stalled`]).
 
 use std::fmt::Write as _;
 
 use crate::history::{Change, Entry};
 use crate::model::{Actor, ReviewAnswer, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
-use crate::tasks::{Applied, Edit, Op, Tasks};
+use crate::tasks::{Applied, Op, Tasks};
 
 /// Where a thread stands, as the app follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,8 +25,9 @@ pub enum ThreadEvent {
     /// A message went to the agent and it's working.
     Running,
     /// The agent finished its turn; `more_waiting` when another message
-    /// for it goes next, so its work goes on.
-    TurnEnded { last_reply: Option<String>, more_waiting: bool },
+    /// for it goes next, and `background` when work it started still runs
+    /// (it goes on by itself when that ends): either way its work goes on.
+    TurnEnded { last_reply: Option<String>, more_waiting: bool, background: bool },
     /// The turn ended with an error, or the session couldn't start.
     Failed { error: String },
     /// The turn was stopped, or the agent's process ended during it.
@@ -43,6 +50,9 @@ pub enum Effect {
     Deliver { thread: ThreadRef, text: String },
     /// Tell `to` (the agent of a thread, or a bot) about a task.
     Notify { to: Actor, text: String },
+    /// Tell `to`, who runs the task `thread` executes (its bot, or the
+    /// operator), that its agent stopped without completing it.
+    Stalled { thread: ThreadRef, to: Actor, text: String },
     /// Start the task's agent on it: the task was moved into development.
     Start(TaskId),
 }
@@ -56,24 +66,59 @@ pub fn on_thread(tasks: &Tasks, thread: &ThreadRef, event: &ThreadEvent) -> Vec<
         ThreadEvent::Running if task.status != Status::InDevelopment => {
             vec![Op::SetStatus { id, status: Status::InDevelopment, comment: None }]
         }
-        // The agent stopped without completing its task: someone should look.
-        ThreadEvent::TurnEnded { last_reply, more_waiting: false } if task.status == Status::InDevelopment => {
-            let mut ops = Vec::new();
-            if let Some(reply) = last_reply.as_deref().map(str::trim).filter(|reply| !reply.is_empty()) {
-                ops.push(Op::Edit { id, edit: Edit { outcome: Some(Some(reply.to_owned())), ..Edit::default() } });
-            }
-            ops.push(Op::SetStatus { id, status: Status::InReview, comment: None });
-            ops
-        }
+        // Its agent goes on: no longer idle.
+        ThreadEvent::Running if task.idle => vec![Op::SetIdle { id, idle: false }],
+        // The agent stopped without completing its task: it stays in development, marked.
+        ThreadEvent::TurnEnded { .. } if stalls(task, event) => vec![Op::SetIdle { id, idle: true }],
         ThreadEvent::MarkedDone => vec![Op::SetStatus { id, status: Status::Done, comment: None }],
         _ => Vec::new(),
     }
 }
 
+/// Whether `event` leaves `task` stalled: its agent ended its turn while
+/// the task is in development and not yet marked idle, with no message
+/// waiting for it and nothing running in the background.
+fn stalls(task: &Task, event: &ThreadEvent) -> bool {
+    matches!(event, ThreadEvent::TurnEnded { more_waiting: false, background: false, .. })
+        && task.status == Status::InDevelopment
+        && !task.idle
+}
+
+/// The task `event` in `thread` leaves stalled, if it does: its agent
+/// stopped without completing it. See [`stalls`].
+pub fn stalled<'a>(tasks: &'a Tasks, thread: &ThreadRef, event: &ThreadEvent) -> Option<&'a Task> {
+    tasks.executed_by(thread).filter(|task| stalls(task, event))
+}
+
+/// Who runs `task`, and hears when its agent stops: the bot that made it,
+/// or else the operator.
+pub fn runner_of(task: &Task) -> Actor {
+    match &task.created_by {
+        Actor::Bot { id } => Actor::Bot { id: id.clone() },
+        _ => Actor::Operator,
+    }
+}
+
+/// The longest an agent's last reply is quoted in a notice, in characters.
+const QUOTED_REPLY: usize = 600;
+
 /// What the app tells about `event` in `thread`: a failure goes to whoever
-/// waits on the thread's task.
+/// waits on the thread's task, an agent stopping without completing it to
+/// whoever runs it.
 pub fn thread_notices(tasks: &Tasks, thread: &ThreadRef, event: &ThreadEvent) -> Vec<Effect> {
     let Some(task) = tasks.executed_by(thread) else { return Vec::new() };
+    if let ThreadEvent::TurnEnded { last_reply, .. } = event {
+        if !stalls(task, event) {
+            return Vec::new();
+        }
+        let mut text = format!("The agent on {} ({}) stopped without completing it", task.id, task.title);
+        if let Some(reply) = last_reply.as_deref().map(str::trim).filter(|reply| !reply.is_empty()) {
+            let quoted: String = reply.chars().take(QUOTED_REPLY).collect();
+            let more = if quoted.len() < reply.len() { "…" } else { "" };
+            let _ = write!(text, ": {quoted}{more}");
+        }
+        return vec![Effect::Stalled { thread: thread.clone(), to: runner_of(task), text }];
+    }
     let text = match event {
         ThreadEvent::Failed { error } => format!("{} ({}) failed: {error}", task.id, task.title),
         ThreadEvent::Interrupted => format!("{} ({}) was interrupted", task.id, task.title),
@@ -288,21 +333,101 @@ mod tests {
         id
     }
 
+    fn ended(reply: &str, more_waiting: bool, background: bool) -> ThreadEvent {
+        ThreadEvent::TurnEnded { last_reply: Some(reply.into()), more_waiting, background }
+    }
+
     #[test]
-    fn a_turn_ending_without_completing_puts_the_task_in_review_with_the_reply() {
+    fn a_turn_ending_without_completing_leaves_the_task_in_development_and_marks_it_idle() {
         let mut tasks = Tasks::default();
-        let id = started(&mut tasks, &Role::Operator, NewTask { review: Some(Review::None), ..new("Fix") }, "a");
-        let ended = |more| ThreadEvent::TurnEnded { last_reply: Some("Fixed the redirect".into()), more_waiting: more };
-        // More messages wait for the agent: its work goes on.
-        follow(&mut tasks, &thread("a"), &ended(true));
-        assert_eq!(tasks.get(id).unwrap().status, Status::InDevelopment);
-        follow(&mut tasks, &thread("a"), &ended(false));
+        let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
+        let effects = follow(&mut tasks, &thread("a"), &ended("I'll wait for `make check`", false, false));
         let task = tasks.get(id).unwrap();
-        assert_eq!(task.status, Status::InReview);
-        assert_eq!(task.outcome.as_deref(), Some("Fixed the redirect"));
-        // A new turn takes it back.
+        assert_eq!((task.status, task.idle, task.outcome.as_deref()), (Status::InDevelopment, true, None));
+        // The operator runs it, and hears once.
+        assert_eq!(
+            effects,
+            [Effect::Stalled {
+                thread: thread("a"),
+                to: Actor::Operator,
+                text: "The agent on t1 (Fix) stopped without completing it: I'll wait for `make check`".into()
+            }]
+        );
+        assert_eq!(follow(&mut tasks, &thread("a"), &ended("Still here", false, false)), []);
+        // Its agent going on takes the mark off.
         follow(&mut tasks, &thread("a"), &ThreadEvent::Running);
-        assert_eq!(tasks.get(id).unwrap().status, Status::InDevelopment);
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.idle), (Status::InDevelopment, false));
+    }
+
+    #[test]
+    fn the_bot_that_made_a_task_hears_when_its_agent_stops() {
+        let mut tasks = Tasks::default();
+        let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
+        let id = started(&mut tasks, &bot, new("Index"), "a");
+        let effects = follow(
+            &mut tasks,
+            &thread("a"),
+            &ThreadEvent::TurnEnded { last_reply: None, more_waiting: false, background: false },
+        );
+        assert_eq!(
+            effects,
+            [Effect::Stalled {
+                thread: thread("a"),
+                to: Actor::Bot { id: "hubie".into() },
+                text: "The agent on t1 (Index) stopped without completing it".into()
+            }]
+        );
+        assert!(tasks.get(id).unwrap().idle);
+    }
+
+    #[test]
+    fn a_turn_ending_with_work_going_on_is_quiet() {
+        let mut tasks = Tasks::default();
+        let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
+        // Work running in the background wakes the agent by itself; a message waiting goes next.
+        for event in [ended("Waiting for `make check`", false, true), ended("On it", true, false)] {
+            assert_eq!(follow(&mut tasks, &thread("a"), &event), []);
+            let task = tasks.get(id).unwrap();
+            assert_eq!((task.status, task.idle, task.outcome.as_deref()), (Status::InDevelopment, false, None));
+        }
+    }
+
+    #[test]
+    fn completing_or_asking_for_review_moves_the_task_to_review() {
+        let mut tasks = Tasks::default();
+        let agent = Role::Agent { thread: thread("a") };
+        let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
+        follow(&mut tasks, &thread("a"), &ended("Halfway", false, false));
+        tasks.apply(&agent, Op::Complete { id, outcome: "Fixed the redirect".into() }, 3).unwrap();
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.idle), (Status::InReview, false));
+        assert_eq!(task.outcome.as_deref(), Some("Fixed the redirect"));
+        // Its turn ending afterwards changes nothing, and tells no one.
+        assert_eq!(follow(&mut tasks, &thread("a"), &ended("Done", false, false)), []);
+        assert_eq!(tasks.get(id).unwrap().outcome.as_deref(), Some("Fixed the redirect"));
+
+        let other = started(&mut tasks, &Role::Operator, new("Login"), "b");
+        let agent = Role::Agent { thread: thread("b") };
+        tasks.apply(&agent, Op::Create(review("Login fix", None)), 4).unwrap();
+        assert_eq!(tasks.get(other).unwrap().status, Status::InReview);
+        assert_eq!(follow(&mut tasks, &thread("b"), &ended("Asked for review", false, false)), []);
+        assert!(!tasks.get(other).unwrap().idle);
+    }
+
+    #[test]
+    fn only_the_app_marks_a_task_idle() {
+        let mut tasks = Tasks::default();
+        let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
+        let mark = Op::SetIdle { id, idle: true };
+        assert!(tasks.apply(&Role::Agent { thread: thread("a") }, mark.clone(), 3).is_err());
+        let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
+        assert!(tasks.apply(&bot, mark.clone(), 3).is_err());
+        tasks.apply(&Role::App, mark, 3).unwrap();
+        assert!(tasks.get(id).unwrap().idle);
+        // Moving it on clears it.
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::ToDo, comment: None }, 4).unwrap();
+        assert!(!tasks.get(id).unwrap().idle);
     }
 
     #[test]
@@ -310,7 +435,11 @@ mod tests {
         let mut tasks = Tasks::default();
         let id = started(&mut tasks, &Role::Operator, NewTask { review: Some(Review::None), ..new("Fix") }, "a");
         tasks.apply(&Role::Agent { thread: thread("a") }, Op::Complete { id, outcome: "Done".into() }, 3).unwrap();
-        follow(&mut tasks, &thread("a"), &ThreadEvent::TurnEnded { last_reply: None, more_waiting: false });
+        follow(
+            &mut tasks,
+            &thread("a"),
+            &ThreadEvent::TurnEnded { last_reply: None, more_waiting: false, background: false },
+        );
         assert_eq!(tasks.get(id).unwrap().status, Status::Done);
         assert_eq!(tasks.get(id).unwrap().outcome.as_deref(), Some("Done"));
     }
@@ -500,7 +629,11 @@ mod tests {
         let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| false).iter().map(|t| t.id).collect();
         assert_eq!(waiting, [id]);
         // Its turn ending doesn't move its task on.
-        follow(&mut tasks, &thread("a"), &ThreadEvent::TurnEnded { last_reply: None, more_waiting: false });
+        follow(
+            &mut tasks,
+            &thread("a"),
+            &ThreadEvent::TurnEnded { last_reply: None, more_waiting: false, background: false },
+        );
         assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
 
         let answer = ReviewAnswer {

@@ -156,12 +156,21 @@ pub struct System {
     pub commands: Vec<Command>,
     /// `compact_boundary`.
     pub compact_metadata: Option<CompactMetadata>,
-    // `task_started`, `task_progress`, `task_notification`: a subagent's work.
+    // `task_started`, `task_progress`, `task_updated`, `task_notification`: work
+    // the agent started, a subagent's or a command's in the background.
+    pub task_id: Option<String>,
+    /// `task_updated`: what changed, its `status` included when it ended.
+    pub patch: Option<TaskPatch>,
     pub tool_use_id: Option<String>,
     pub description: Option<String>,
     pub subagent_type: Option<String>,
     pub status: Option<String>,
     pub summary: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TaskPatch {
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

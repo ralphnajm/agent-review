@@ -1,0 +1,35 @@
+# A task's agent ending its turn without completing it leaves the task In
+# development, its outcome unset, marked "Agent idle" on its page and card.
+click 25 146
+wait 800
+click 1103 19                 # + in the title bar
+wait 600
+type Tidy the readme
+key ctrl+Return
+wait 600
+click 392 19                  # back to the board
+wait 500
+click 780 135                 # its card opens its page
+wait 600
+key a
+wait 500
+type Claude
+key Return                    # Claude Code, to its models
+wait 500
+click 1095 278                # Default model
+wait 500
+key Escape
+wait 300
+entity task "title=Tidy the readme" assignee.type=agent assignee.kind=claude
+click 1083 104                # its status
+wait 500
+type development
+shot status
+key Return                    # In development: its agent starts on it
+wait 3000
+item OK: Task t1: Tidy the readme
+entity task "title=Tidy the readme" status=in_development idle=true outcome=null
+shot idle
+click 392 19                  # back to the board: its card is marked too
+wait 500
+shot board

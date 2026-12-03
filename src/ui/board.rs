@@ -864,7 +864,8 @@ impl WorkspaceView {
                     .pl(indent)
                     .child(icon(glyph, IconSize::Sm).text_color(color).flex_none())
                     .when(matches!(task.kind, TaskKind::Review(_)), |this| this.child(review_mark(cx)))
-                    .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone()))),
+                    .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
+                    .when(task.idle, |this| this.child(idle_mark(cx))),
             )
             .child(
                 div()
@@ -1158,6 +1159,7 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(id.to_string()))
                     .when(is_review, |this| this.child(review_mark(cx)))
+                    .when(task.idle, |this| this.child(idle_mark(cx)))
                     .children(
                         priority_icon(task.priority, cx)
                             .map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
@@ -1265,7 +1267,8 @@ impl WorkspaceView {
                     .min_w_0()
                     .gap_2()
                     .when(matches!(task.kind, TaskKind::Review(_)), |this| this.child(review_mark(cx)))
-                    .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone()))),
+                    .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
+                    .when(task.idle, |this| this.child(idle_mark(cx))),
             )
             .child(
                 h_flex()
@@ -1381,6 +1384,17 @@ fn review_mark(cx: &App) -> impl IntoElement + use<> {
         .text_color(cx.theme().primary)
         .child(icon(IconName::Eye, IconSize::Sm))
         .child("Review")
+}
+
+/// Marks a task whose agent stopped without completing it.
+pub(super) fn idle_mark(cx: &App) -> impl IntoElement + use<> {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .text(Text::Xs, cx)
+        .text_color(cx.theme().warning)
+        .child(icon(IconName::CirclePause, IconSize::Sm))
+        .child("Agent idle")
 }
 
 /// Keeps the comment being written on task `id`, until it's sent or emptied.

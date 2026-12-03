@@ -3,7 +3,7 @@
 //! (with partial messages for streaming text) and control requests, such as
 //! asking to use a tool, as JSON lines on stdout.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
@@ -201,6 +201,9 @@ pub struct Claude {
     steered: HashMap<String, String>,
     /// How many messages were sent into turns, to give each a uuid of its own.
     steers: u64,
+    /// The work the agent started that hasn't ended, by task id: subagents,
+    /// and commands it runs in the background, which outlast its turn.
+    running: HashSet<String>,
 }
 
 /// Claude Code's name for `mode`.
@@ -553,8 +556,11 @@ impl Claude {
                     tokens_after: metadata.and_then(|metadata| metadata.post_tokens),
                 })]
             }
-            "task_started" | "task_progress" | "task_notification" => {
-                let Some(tool_call_id) = system.tool_use_id else { return Vec::new() };
+            "task_started" | "task_progress" | "task_updated" | "task_notification" => {
+                let background = self.follow_task(&system);
+                let Some(tool_call_id) = system.tool_use_id.filter(|_| system.subtype != "task_updated") else {
+                    return background.into_iter().collect();
+                };
                 let description = system.description.unwrap_or_default();
                 vec![match system.subtype.as_str() {
                     "task_started" => {
@@ -567,9 +573,31 @@ impl Claude {
                         Event::SubagentFinished { tool_call_id, error }
                     }
                 }]
+                .into_iter()
+                .chain(background)
+                .collect()
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Follows the work the agent started through a message about it: what
+    /// is still running when its turn ends goes on in the background. Returns
+    /// how much is running when that changed.
+    fn follow_task(&mut self, system: &wire::System) -> Option<Event> {
+        let id = system.task_id.clone()?;
+        let ended = match system.subtype.as_str() {
+            "task_started" => false,
+            "task_notification" => true,
+            "task_updated" => system
+                .patch
+                .as_ref()
+                .and_then(|patch| patch.status.as_deref())
+                .is_some_and(|status| !matches!(status, "pending" | "running")),
+            _ => return None,
+        };
+        let changed = if ended { self.running.remove(&id) } else { self.running.insert(id) };
+        changed.then_some(Event::BackgroundWork { running: self.running.len() })
     }
 
     /// Remembers a call of a worktree tool, to follow the agent once it's done.
@@ -1705,5 +1733,33 @@ mod tests {
         let reply: Value = serde_json::from_str(&decoded.replies[0]).unwrap();
         assert_eq!(reply["response"]["subtype"], "error");
         assert_eq!(reply["response"]["request_id"], "req-2");
+    }
+
+    #[test]
+    fn work_left_running_at_the_end_of_a_turn_goes_on_in_the_background() {
+        let mut claude = Claude::default();
+        let mut send = |line: Value| claude.decode(&line.to_string()).events;
+        let shell = json!({"type": "system", "subtype": "task_started", "task_id": "b1", "task_type": "local_bash",
+            "description": "make check", "session_id": "s"});
+        assert_eq!(send(shell.clone()), [Event::BackgroundWork { running: 1 }]);
+        // Said again, it's the same work.
+        assert_eq!(send(shell), []);
+        let agent = json!({"type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "call",
+            "description": "Count", "subagent_type": "general-purpose", "session_id": "s"});
+        let started = Event::SubagentStarted {
+            tool_call_id: "call".into(),
+            subagent: Some("general-purpose".into()),
+            description: "Count".into(),
+        };
+        assert_eq!(send(agent), [started, Event::BackgroundWork { running: 2 }]);
+        let running = json!({"type": "system", "subtype": "task_updated", "task_id": "a1",
+            "patch": {"status": "running"}, "session_id": "s"});
+        assert_eq!(send(running), []);
+        let done = json!({"type": "system", "subtype": "task_updated", "task_id": "a1",
+            "patch": {"status": "completed"}, "session_id": "s"});
+        assert_eq!(send(done), [Event::BackgroundWork { running: 1 }]);
+        let notified = json!({"type": "system", "subtype": "task_notification", "task_id": "b1",
+            "status": "completed", "summary": "passed", "session_id": "s"});
+        assert_eq!(send(notified), [Event::BackgroundWork { running: 0 }]);
     }
 }

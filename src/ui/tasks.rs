@@ -111,6 +111,7 @@ impl WorkspaceView {
                 }
                 // Bots come later; until then what they'd hear is logged.
                 Effect::Notify { to, text } => tracing::info!("For {to:?}: {text}"),
+                Effect::Stalled { thread, to, text } => self.tell_stalled(&thread, &to, text, cx),
                 // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
                     if let Err(err) = self.start_task(&Role::App, id, &StartTask::default(), cx) {
@@ -118,6 +119,18 @@ impl WorkspaceView {
                     }
                 }
             }
+        }
+    }
+
+    /// Tells `to` that the agent of `thread` stopped without completing its
+    /// task: a bot in its own thread, the operator as a notification.
+    fn tell_stalled(&mut self, thread: &ThreadRef, to: &Actor, text: String, cx: &mut Context<Self>) {
+        let Actor::Bot { id } = to else { return self.notify_stalled(thread, cx) };
+        if let Some(bot) = self.bots.iter().find(|bot| bot.id == *id).cloned() {
+            let runner = self.bot_runner(&bot, cx);
+            runner.update(cx, |runner, cx| runner.deliver(text, Origin::Task, cx));
+        } else {
+            tracing::info!("For the deleted bot {id}: {text}");
         }
     }
 

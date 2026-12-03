@@ -179,6 +179,17 @@ impl WorkspaceView {
         }
     }
 
+    /// Tells the operator the agent of `thread` stopped without completing
+    /// its task: the thread is unread, and the task newly needs them.
+    pub(super) fn notify_stalled(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
+        self.mark_unread(thread, cx);
+        let Some(task) = self.tasks.tasks().executed_by(thread) else { return };
+        let (id, title) = (task.id, format!("{}: {}", task.id, task.title));
+        if !self.task_visible(id) {
+            self.desktop_notify(title, "The agent stopped without completing it", Opens::Task(id), cx);
+        }
+    }
+
     /// Marks `thread` unread, unless the user is looking at it; whether it did.
     fn mark_unread(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) -> bool {
         if self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.project && runner.id() == thread.id) {

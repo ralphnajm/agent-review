@@ -390,6 +390,10 @@ pub enum Event {
     /// was taken in (`taken`), or given back unread, as asked
     /// ([`Session::recall`]) or because the agent couldn't take it now.
     Steered { id: String, taken: bool },
+    /// How many pieces of work the agent started are still going on outside
+    /// its turn, such as commands it runs in the background; when one ends,
+    /// the agent takes up its work again by itself. Said each time it changes.
+    BackgroundWork { running: usize },
 }
 
 /// What a session offers the user and the agent.

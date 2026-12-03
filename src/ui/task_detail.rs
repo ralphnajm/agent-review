@@ -20,7 +20,7 @@ use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 
-use super::board::{Editing, Rail, status_icon};
+use super::board::{Editing, Rail, idle_mark, status_icon};
 use super::places;
 use super::sidebar::path_name;
 use super::task_picker::{Field, Target, priority_label, priority_mark};
@@ -518,6 +518,7 @@ impl WorkspaceView {
         });
         let threads = self.thread_rows(&task, cx);
         let activity = self.render_activity(&task, cx);
+        let review = self.review_section(&task, cx);
 
         let text = v_flex()
             .w_full()
@@ -556,7 +557,8 @@ impl WorkspaceView {
                     .child("Subtask of")
                     .child(SharedString::from(format!("{other} {}", parent.title)))
             }))
-            .child(v_flex().gap_3().child(title).child(purpose))
+            .child(v_flex().gap_3().child(title).when(task.idle, |this| this.child(idle_mark(cx))).child(purpose))
+            .children(review)
             .child(
                 v_flex()
                     .gap_1()
@@ -628,6 +630,47 @@ impl WorkspaceView {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// What to review of work in review: the review its agent asked for, with
+    /// its files, or else, completed without one, its outcome and changes.
+    fn review_section(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if task.status != Status::InReview || task.kind != TaskKind::Work {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let requests: Vec<Task> = self
+            .tasks
+            .tasks()
+            .children(task.id)
+            .filter(|child| child.is_open() && matches!(child.kind, TaskKind::Review(_)))
+            .cloned()
+            .collect();
+        let section = v_flex().gap_1().text(Text::Sm, cx);
+        if requests.is_empty() {
+            return Some(
+                section
+                    .child(section_heading("Completed".into(), cx))
+                    .child(div().text_color(theme.muted_foreground).child("Review the outcome and changes"))
+                    .into_any_element(),
+            );
+        }
+        let mut rows = Vec::new();
+        for request in &requests {
+            rows.push(self.task_row(request, "review", cx));
+            if let TaskKind::Review(asked) = &request.kind {
+                rows.extend(asked.files().into_iter().map(|path| {
+                    h_flex()
+                        .pl_8()
+                        .gap_1p5()
+                        .text_color(theme.muted_foreground)
+                        .child(icon(IconName::File, IconSize::Sm))
+                        .child(div().min_w_0().truncate().child(SharedString::from(path.to_owned())))
+                        .into_any_element()
+                }));
+            }
+        }
+        Some(section.child(section_heading("Review requested".into(), cx)).children(rows).into_any_element())
     }
 
     /// A task as a row that opens it.

@@ -122,6 +122,12 @@ pub enum Op {
         id: TaskId,
         answer: ReviewAnswer,
     },
+    /// Marks whether the task's agent stopped without completing it (the
+    /// app, following its thread).
+    SetIdle {
+        id: TaskId,
+        idle: bool,
+    },
 }
 
 impl Op {
@@ -142,7 +148,8 @@ impl Op {
             | Self::Start { id, .. }
             | Self::Comment { id, .. }
             | Self::Complete { id, .. }
-            | Self::Answer { id, .. } => Some(*id),
+            | Self::Answer { id, .. }
+            | Self::SetIdle { id, .. } => Some(*id),
         }
     }
 }
@@ -418,6 +425,11 @@ impl Run<'_> {
             }
             Op::Complete { id, outcome } => self.complete(id, &outcome),
             Op::Answer { id, answer } => self.answer(id, answer),
+            // A mark the board shows, not a change worth a history entry.
+            Op::SetIdle { id, idle } => {
+                self.task_mut_checked(id)?.idle = idle;
+                Ok(())
+            }
         }
     }
 
@@ -524,6 +536,7 @@ impl Run<'_> {
             review,
             outcome: None,
             blocked_reason: None,
+            idle: false,
             created: self.now,
             updated: self.now,
             deleted: false,
@@ -697,6 +710,7 @@ impl Run<'_> {
         }
         self.check_free(id, &thread)?;
         self.link(id, thread.clone(), true);
+        self.task_mut(id).idle = false;
         self.record(id, Change::Started { thread });
         self.move_to(id, Status::InDevelopment, None);
         Ok(())
@@ -788,7 +802,10 @@ impl Run<'_> {
         if from == to {
             return;
         }
-        self.task_mut(id).status = to;
+        let task = self.task_mut(id);
+        task.status = to;
+        // Moved on, it no longer waits on its agent going on.
+        task.idle = false;
         if from == Status::Blocked {
             let reason = self.task_mut(id).blocked_reason.take();
             if reason.is_some() {

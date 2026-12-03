@@ -193,6 +193,7 @@ impl Action for TaskAction {
             Op::Comment { .. } => "task.comment",
             Op::Complete { .. } => "task.complete",
             Op::Answer { .. } => "task.answer",
+            Op::SetIdle { .. } => "task.set_idle",
         }
     }
 
