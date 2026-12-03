@@ -80,8 +80,6 @@ pub struct Hub {
     pub(crate) sync_active: AtomicBool,
     /// The last commit the subscribers heard of (its `seq`).
     published: AtomicI64,
-    /// Seconds added to the clock actions are stamped with, for tests of time passing.
-    clock_offset: AtomicI64,
     /// A connection kept to notice other processes' commits (its
     /// `data_version`, and the value last seen), once [`Self::catch_up`] runs.
     watch: Mutex<Option<(Connection, i64)>>,
@@ -118,7 +116,6 @@ impl Hub {
             subscribers: Mutex::new(Vec::new()),
             sync_active: AtomicBool::new(false),
             published: AtomicI64::new(published),
-            clock_offset: AtomicI64::new(0),
             watch: Mutex::new(None),
         })
     }
@@ -148,7 +145,6 @@ impl Hub {
             subscribers: Mutex::new(Vec::new()),
             sync_active: AtomicBool::new(false),
             published: AtomicI64::new(0),
-            clock_offset: AtomicI64::new(0),
             watch: Mutex::new(None),
         })
     }
@@ -164,7 +160,11 @@ impl Hub {
     /// Runs `action` for `actor`: in one transaction, with its changes in the
     /// change log and its effects in the outbox; then tells the subscribers.
     pub fn apply(&self, actor: &Actor, action: &dyn Action) -> Result<Applied, Error> {
-        let milliseconds = now_ms() + self.clock_offset.load(Ordering::Relaxed) * 1000;
+        self.apply_at(actor, action, now_ms())
+    }
+
+    /// Runs an action at the given Unix time in milliseconds.
+    pub(crate) fn apply_at(&self, actor: &Actor, action: &dyn Action, milliseconds: i64) -> Result<Applied, Error> {
         let now = milliseconds / 1000;
         let applied = {
             let mut conn = self.writer();
@@ -284,15 +284,9 @@ impl Hub {
         Ok(commits.len())
     }
 
-    /// Moves the clock actions are stamped with `seconds` ahead, for tests.
-    #[cfg(test)]
-    pub(crate) fn advance(&self, seconds: i64) {
-        self.clock_offset.fetch_add(seconds, Ordering::Relaxed);
-    }
-
     /// The time as actions are stamped with it (Unix seconds).
     pub fn now(&self) -> i64 {
-        now_ms() / 1000 + self.clock_offset.load(Ordering::Relaxed)
+        now_ms() / 1000
     }
 
     /// Forgets old actions and their changes, so the log stays bounded: the
@@ -301,7 +295,11 @@ impl Hub {
     /// one the subscribers haven't been told of ([`Self::catch_up`] reads from
     /// there). Then gives the freed pages back. How many actions it forgot.
     pub fn prune(&self) -> Result<usize, Error> {
-        let now = self.now();
+        self.prune_at(self.now())
+    }
+
+    /// Prunes the log at the given Unix time in seconds.
+    pub(crate) fn prune_at(&self, now: i64) -> Result<usize, Error> {
         let floor = self.published.load(Ordering::Acquire);
         let pruned = {
             let mut conn = self.writer();

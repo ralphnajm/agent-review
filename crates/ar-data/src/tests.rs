@@ -332,19 +332,22 @@ fn log_size(hub: &Hub) -> (i64, i64) {
     .unwrap()
 }
 
+const LOG_START: i64 = 1_800_000_000;
+
 #[test]
 fn a_day_of_connector_writes_keeps_the_log_bounded_and_peoples_actions_a_month() {
     let hub = Hub::in_memory().unwrap();
     let connector = Actor::Connector { name: "git".into() };
-    hub.apply(&Actor::Operator, &Write(vec![note("mine", "kept")])).unwrap();
+    let mut now = LOG_START;
+    hub.apply_at(&Actor::Operator, &Write(vec![note("mine", "kept")]), now * 1000).unwrap();
     // Two days of a read a minute, pruned hourly as the app does daily (and at start).
     let mut most = 0;
     for _hour in 0..48 {
         for _minute in 0..60 {
-            hub.advance(60);
-            hub.apply(&connector, &Read("git")).unwrap();
+            now += 60;
+            hub.apply_at(&connector, &Read("git"), now * 1000).unwrap();
         }
-        hub.prune().unwrap();
+        hub.prune_at(now).unwrap();
         most = most.max(log_size(&hub).0);
     }
     // At most a day of reads (and the hour before a prune), and the operator's action.
@@ -353,11 +356,11 @@ fn a_day_of_connector_writes_keeps_the_log_bounded_and_peoples_actions_a_month()
     // The last day's reads (a day old included) and the operator's action.
     assert_eq!((actions, changes), (24 * 60 + 2, 24 * 60 + 2));
     // The operator's stays a month (two days have passed, 27 more), then goes too.
-    hub.advance(27 * 86_400);
-    hub.prune().unwrap();
+    now += 27 * 86_400;
+    hub.prune_at(now).unwrap();
     assert_eq!(log_size(&hub), (1, 1));
-    hub.advance(2 * 86_400);
-    hub.prune().unwrap();
+    now += 2 * 86_400;
+    hub.prune_at(now).unwrap();
     assert_eq!(log_size(&hub), (0, 0));
     // What was written stays: only the log of how is forgotten.
     assert!(hub.read(|read| read.get::<Note>("mine")).unwrap().is_some());
@@ -373,12 +376,12 @@ fn pruning_never_passes_what_the_subscribers_havent_heard() {
     assert_eq!(vacuum, 2);
     // Another process's commits, not caught up yet, however old they are.
     let other = Hub::open(&path).unwrap();
-    other.apply(&Actor::Connector { name: "git".into() }, &Read("elsewhere")).unwrap();
-    hub.advance(3 * 86_400);
-    assert_eq!(hub.prune().unwrap(), 0);
+    other.apply_at(&Actor::Connector { name: "git".into() }, &Read("elsewhere"), LOG_START * 1000).unwrap();
+    let now = LOG_START + 3 * 86_400;
+    assert_eq!(hub.prune_at(now).unwrap(), 0);
     let changes = hub.subscribe();
     assert_eq!(hub.catch_up().unwrap(), 1);
     assert_eq!(changes.try_recv().unwrap().changes[0].id, "elsewhere");
     // Heard, it can go.
-    assert_eq!(hub.prune().unwrap(), 1);
+    assert_eq!(hub.prune_at(now).unwrap(), 1);
 }
