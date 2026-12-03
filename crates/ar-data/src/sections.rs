@@ -177,6 +177,9 @@ mod tests {
         // The board columns setting, since removed, with columns hidden.
         let columns = json!({"columns": {"backlog": false, "done": false}});
         hub.apply(&Actor::App, &PutRow("tasks", columns)).unwrap();
+        // The projects' defaults for new threads, since removed.
+        let projects = json!({"/home/user/work/app": {"agent": "codex", "worktree": true}});
+        hub.apply(&Actor::App, &PutRow("project_defaults", projects)).unwrap();
         assert_eq!(hub.read(read::<Settings>).unwrap(), Settings::default());
         // Editing the settings still works beside it.
         let edited = edit(&hub, &Actor::App, "settings.update", |settings: &mut Settings| {

@@ -185,6 +185,7 @@ same on Linux, macOS and Windows.
   itself.
 - Check for Updates, until the new app has a menu.
 - The Board columns settings in Settings › Tasks and reviews: the task board always shows all six columns (Cancelled still follows the board's filter), including any you had hidden.
+- The New threads settings in Settings › Projects (agent, model, effort and starting in a worktree for each project): a new thread starts with the first enabled agent, with the model and effort set for it in Settings › Agents, and without a worktree unless you choose one for it.
 
 ## [1.0.0-alpha.9] - 2026-11-17
 

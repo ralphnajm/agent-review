@@ -164,24 +164,9 @@ pub struct Settings {
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
     /// The keys of the shortcuts the user changed, by shortcut id.
     pub shortcuts: BTreeMap<String, String>,
-    /// What a project's new threads start with, by project, where it differs.
-    pub project_defaults: BTreeMap<PathBuf, ProjectDefaults>,
     /// What new bots start with.
     pub bots: BotDefaults,
     pub reviews: ReviewDefaults,
-}
-
-/// What a project's new threads start with, instead of the agents' defaults.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ProjectDefaults {
-    /// The agent; the first enabled one when unset.
-    pub agent: Option<AgentKind>,
-    /// The model and effort, for that agent.
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    /// Whether new threads start in a worktree of their own.
-    pub worktree: bool,
 }
 
 /// What new bots start with.
@@ -233,7 +218,6 @@ impl Default for Settings {
             permission_mode: PermissionMode::default(),
             agent_defaults: AgentKind::ALL.into_iter().map(|kind| (kind, AgentDefaults::default())).collect(),
             shortcuts: BTreeMap::new(),
-            project_defaults: BTreeMap::new(),
             bots: BotDefaults::default(),
             reviews: ReviewDefaults::default(),
         }
@@ -375,7 +359,6 @@ mod tests {
         assert_eq!(settings, expected);
         assert_eq!(settings.appearance.text_scale, 120);
         assert_eq!(settings.channel, Some(Channel::Prerelease));
-        assert!(settings.project_defaults[Path::new("/home/user/work/app")].worktree);
         // One row per group.
         let groups = hub.read(|read| read.revision(&[KIND])).unwrap();
         assert!(groups > 0);

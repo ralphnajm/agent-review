@@ -230,12 +230,9 @@ impl ThreadRunner {
     ) -> Self {
         let SharedContext { agents, catalog, app_socket, store, policies, reviews } = app;
         let meta = thread.meta;
-        // A new thread starts with the agent its project's settings give, if it's there.
-        let project = crate::data::settings().read(|settings| settings.project_defaults.get(&cwd).cloned());
-        let project = project.unwrap_or_default();
-        let kind = meta.as_ref().map(|meta| meta.agent).or(project.agent);
+        // A thread keeps its own agent; a new one starts with the first enabled.
+        let kind = meta.as_ref().map(|meta| meta.agent);
         let active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
-        let in_worktree = meta.is_none() && project.worktree;
         let mut transcript = Transcript::restore_from(thread.offset, thread.items);
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
         transcript.checkpoint = meta.as_ref().and_then(|meta| meta.checkpoint.clone());
@@ -273,7 +270,7 @@ impl ThreadRunner {
             stopping: false,
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
             awaiting_review: false,
-            in_worktree,
+            in_worktree: false,
             unsaved_from: None,
             session: None,
             transcript,
@@ -372,21 +369,10 @@ impl ThreadRunner {
         self.agents.get(self.active).map(|agent| agent.kind)
     }
 
-    /// What the settings say new threads with the thread's agent start
-    /// with: the agent's defaults, with the project's model and effort when
-    /// they're for this agent.
+    /// What the settings say new threads with the thread's agent start with.
     fn defaults(&self) -> AgentDefaults {
         let Some(kind) = self.agent_kind() else { return AgentDefaults::default() };
-        crate::data::settings().read(|settings| {
-            let mut defaults = settings.agent_defaults(kind);
-            if let Some(project) =
-                settings.project_defaults.get(&self.cwd).filter(|project| project.agent == Some(kind))
-            {
-                defaults.model = project.model.clone().or(defaults.model);
-                defaults.effort = project.effort.clone().or(defaults.effort);
-            }
-            defaults
-        })
+        crate::data::settings().read(|settings| settings.agent_defaults(kind))
     }
 
     pub fn is_done(&self) -> bool {
