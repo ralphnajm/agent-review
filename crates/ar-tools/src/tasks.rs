@@ -57,7 +57,7 @@ impl ToolRole {
     }
 }
 
-const AGENT_TOOLS: [&str; 14] = [
+const AGENT_TOOLS: [&str; 15] = [
     "task_get",
     "task_list",
     "task_create",
@@ -72,6 +72,7 @@ const AGENT_TOOLS: [&str; 14] = [
     "thread_read",
     "thread_send",
     "thread_watch",
+    "task_assign",
 ];
 const BOT_TOOLS: [&str; 20] = [
     "task_get",
@@ -690,7 +691,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         json!({
             "name": "task_create",
             "description": match role {
-                ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
+                ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
                 ToolRole::Bot => "Makes a task: one piece of work for the operator, an agent or a bot, with what to do and why. Use it to plan: a goal as a parent task with subtasks, each saying what it waits for with blocked_by. Waiting never moves a task: when one is done you hear it, and move the next to in_development to start it.",
             },
             "inputSchema": {
@@ -711,7 +712,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task: its title, purpose, priority, outcome, parent or what it waits for, or moves it to another status with a comment saying why (blocked needs a reason, such as what you need from the operator). Moving a task assigned to an agent to in_development starts that agent on it, in a thread of its own (a worktree when its agent can make one); you hear when it's done, in review, blocked or failed. Use it to keep your task's status true as your work goes, and to start a task you made once it says everything its agent needs; finish your own with task_complete instead of setting done.",
+            "description": "Changes a task: its title, purpose, priority, outcome, parent or what it waits for, or moves it to another status with a comment saying why (blocked needs a reason, such as what you need from the operator). Moving a task assigned to an agent to in_development starts that agent on it, in a thread of its own (a worktree when its agent can make one); you hear when it's done, in review, blocked or failed. Use it to keep a task's status true as the work goes, and to start a task once it says everything its agent needs; finish your own with task_complete instead of setting done.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -766,7 +767,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     ];
     tools.push(json!({
         "name": "task_delete",
-        "description": "Removes a task you created from the task list and keeps its history. Use it when a task was filed by mistake, duplicates another task, or is no longer needed. Linked threads stay in place and keep running, and task_restore brings it back. Subtasks stay as separate tasks unless you explicitly include them and created them all. You can't delete a task while tasks you didn't create wait for it or are its subtasks; ask the operator instead. Tasks that waited for it never start by themselves.",
+        "description": "Removes a task from the task list and keeps its history. Use it when a task was filed by mistake, duplicates another task, or is no longer needed. Linked threads stay in place and keep running, and task_restore brings it back. Subtasks stay as separate tasks unless you explicitly include them. Tasks that waited for it no longer do, and never start by themselves.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -778,7 +779,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "task_restore",
-        "description": "Brings back a task you deleted, with its history and linked threads. Use it when a task was deleted by mistake. Its subtasks deleted with it come back too when you include them and created them all.",
+        "description": "Brings back a deleted task, with its history and linked threads. Use it when a task was deleted by mistake. Its subtasks deleted with it come back too when you include them.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -819,17 +820,17 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         },
     }));
     tools.extend(crate::threads::definitions());
+    tools.push(json!({
+        "name": "task_assign",
+        "description": "Gives a task to someone: the operator, a bot, or an agent with its model and effort. Use it when you decide who does a task, before moving it to in_development.",
+        "inputSchema": {
+            "type": "object",
+            "properties": { "id": id("The task's id."), "assignee": id(assignee) },
+            "required": ["id", "assignee"],
+        },
+    }));
     if role == ToolRole::Bot {
         tools.extend(automation_definitions());
-        tools.push(json!({
-            "name": "task_assign",
-            "description": "Gives a task to someone: the operator, a bot, or an agent with its model and effort. Use it when you decide who does a task, before moving it to in_development.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "id": id("The task's id."), "assignee": id(assignee) },
-                "required": ["id", "assignee"],
-            },
-        }));
     }
     tools
 }

@@ -13,7 +13,7 @@ use ar_store::reviewed::{Mark, ReviewedStore};
 use crate::data::{self, Counter, TaskAction};
 use crate::history::Change;
 use crate::model::{
-    Assignee, ReviewAnswer, ReviewItem, ReviewRequest, Status, Task, TaskId, TaskKind, ThreadRef, Verdict,
+    Assignee, Review, ReviewAnswer, ReviewItem, ReviewRequest, Status, Task, TaskId, TaskKind, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
 use crate::query::{AssigneeFilter, Filter};
@@ -74,7 +74,7 @@ fn actions_keep_the_tasks_their_history_and_the_next_number() {
 fn refusals_inside_the_action_write_nothing() {
     let hub = Hub::in_memory().unwrap();
     let heard = hub.subscribe();
-    let id = create(&hub, &Role::Operator, work("The operator's"));
+    let id = create(&hub, &Role::Operator, NewTask { review: Some(Review::Operator), ..work("The operator's") });
     let elsewhere = ThreadRef { project: "/home/user/projects/other".into(), id: "a".into() };
     let agent = Role::Agent { thread: thread("a") };
     let before = load(&hub);
@@ -82,11 +82,12 @@ fn refusals_inside_the_action_write_nothing() {
     let stranger = Role::Agent { thread: elsewhere };
     let edit = Op::Comment { id, text: "Hi".into() };
     assert!(matches!(apply(&hub, &stranger, edit), Err(Error::Refused(ar_data::Refused::NotFound(_)))));
-    // An agent doesn't assign, nor delete what it didn't make.
-    let assign = Op::Assign { id, assignee: Assignee::Operator };
-    assert!(matches!(apply(&hub, &agent, assign), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
+    // Nor does it delete it.
     let delete = Op::Delete { id, with_subtasks: false };
-    assert!(matches!(apply(&hub, &agent, delete), Err(Error::Refused(_))));
+    assert!(matches!(apply(&hub, &stranger, delete), Err(Error::Refused(ar_data::Refused::NotFound(_)))));
+    // Only the reviewer moves reviewed work to done.
+    let done = Op::SetStatus { id, status: Status::Done, comment: None };
+    assert!(matches!(apply(&hub, &agent, done), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
     // The rules: a task isn't blocked by hand without a reason.
     let blocked = Op::SetStatus { id, status: Status::Blocked, comment: None };
     assert!(matches!(apply(&hub, &Role::Operator, blocked), Err(Error::Refused(ar_data::Refused::Invalid(_)))));

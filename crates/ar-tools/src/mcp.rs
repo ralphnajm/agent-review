@@ -643,15 +643,19 @@ mod tests {
         assert!(!error);
         let tasks = hub.read(data::load).unwrap();
         assert_eq!(tasks.get(TaskId(1)).unwrap().status, Status::InReview);
-        // The rules hold: it can't delete what the operator made, and nothing changes.
+        // The rules hold: only the operator reviews the operator's task, and nothing changes.
         let before = hub.read(data::load).unwrap();
-        let (text, error) = call_on(&server, "task_delete", &json!({"id": "t2"}));
+        let (text, error) = call_on(&server, "task_update", &json!({"id": "t2", "status": "done"}));
         assert!(error, "{text}");
         assert_eq!(hub.read(data::load).unwrap(), before);
-        // What it made, it can delete and restore.
-        assert!(!call_on(&server, "task_delete", &json!({"id": "t3"})).1);
-        assert!(hub.read(data::load).unwrap().get(TaskId(3)).is_none());
-        assert!(!call_on(&server, "task_restore", &json!({"id": "t3"})).1);
+        // It assigns, deletes and restores any task in its project, not only what it made.
+        assert!(!call_on(&server, "task_assign", &json!({"id": "t2", "assignee": "operator"})).1);
+        for id in [TaskId(2), TaskId(3)] {
+            assert!(!call_on(&server, "task_delete", &json!({"id": id.to_string()})).1);
+            assert!(hub.read(data::load).unwrap().get(id).is_none());
+            assert!(!call_on(&server, "task_restore", &json!({"id": id.to_string()})).1);
+            assert!(hub.read(data::load).unwrap().get(id).is_some());
+        }
         // Every change was the agent's own action in the log.
         let history = hub.read(|read| data::history(read, TaskId(1))).unwrap();
         assert!(history.iter().any(|entry| entry.actor == ar_tasks::Actor::Agent { thread: session.clone() }));

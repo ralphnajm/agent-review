@@ -194,15 +194,15 @@ reads and writes one JSON-RPC message per line over stdio.
 | `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
 | `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
 | `task_get`, `task_list` | Read tasks visible to the caller. |
-| `task_create`, `task_update`, `task_comment`, `task_complete`, `task_attach` | Create or change a task, comment, report an outcome for review, or link a thread, subject to task permissions. |
-| `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Agents and bots act only on tasks they created, and can't delete a task that tasks they didn't create wait for or are subtasks of. |
+| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, change or assign a task, comment, report an outcome for review, or link a thread, subject to task permissions: agents and bots may change any task they see (a bot, those of its projects; an agent, its project's), and only a task's reviewer or the operator moves reviewed work to done. |
+| `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
 | `thread_list`, `thread_read` | List the other threads the caller may reach (its project's; a bot's, those of its projects) with their state and task, and read a thread's last messages. |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
 | `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
 
-[`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines `task_assign` and the
+[`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the
 `automation_*` tools (create, list, update, pause, delete) for its bot role. A bot's
 thread (its runner has a `BotLink`) starts its sessions with `--role bot` and the
 bot's instructions and memory index in the system prompt; other threads use the
