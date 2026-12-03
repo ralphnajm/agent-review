@@ -188,6 +188,36 @@ process. Shutdown closes agent input and then stops remaining process groups on 
 or process trees on Windows. Crash recovery checks recorded PIDs against their
 programs on Linux before reaping them.
 
+### A bot's fresh sessions
+
+A bot's thread is one conversation over many sessions. When its session's context is 80% full
+or the session is a week old (`ar_store::bots::needs_rollover`), the runner has the bot hand
+over to a fresh one (`ThreadRunner::hand_over_if_due`), out of sight:
+
+1. It starts only while the thread is quiet, as the agent says how full its context is after a
+   turn: no turn or background work runs, nothing waits, and no failed or stopped turn holds
+   the queue (`Delivery::is_free`).
+2. The runner reserves the session (`Delivery::reserve`) and sends `HANDOFF_REQUEST` itself: the
+   bot brings its memory files up to date and replies with the first message of its next
+   session. That turn is followed in a transcript of its own (`Handoff`), so neither the request
+   nor the reply joins the conversation, is saved with it or reaches the thread's task and
+   watchers; what the turn asks permission for is refused. The thread shows as working
+   (`Activity::HandingOver`), its saved state stays idle, and what's delivered meanwhile (the
+   user's messages, task notices, automations) waits in the queue without being held.
+3. When the turn ends, the runner ends the session, forgets its id, keeps the handoff as the
+   bot's `checkpoint.md`, marks the place with an `Item::FreshSession` (the bot's name and the
+   handoff, which the chat shows as one line that opens) and starts the fresh session at once
+   with the handoff as its first message (`handoff_prompt`, an `Origin::Handoff` message the
+   conversation doesn't show), ahead of what waited. Such a session doesn't get the handoff in
+   its system prompt as well.
+4. Stop, or the agent's usage limit refusing the turn, puts the handoff off: the session stays,
+   what waited goes to it, and it hands over after a later turn. Any other failure falls back to
+   a fresh session that starts with the next message, from the bot's memory and its last
+   handoff (in the system prompt).
+
+A runner follows one session at a time by a count (`listening`): the events of a session it
+ended, its exit included, are never heard, even those already waiting when it ended.
+
 ### Participants and notifications
 
 A thread has its agent on one end and its participants on the other
@@ -412,7 +442,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/<project-hash>.jsonl` | Reviewed marks (which versions of each project's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/blobs/` | The contents of each file version reviewed or asked to be reviewed, by git blob id, to show what changed since | Content-addressed |
-| `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md`. Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread's project is the bot's folder | 3 |
+| `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread's project is the bot's folder | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there) and no longer written | 1 |
 | `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, git state and profiles; other domains move in one at a time | `PRAGMA user_version` 4 |

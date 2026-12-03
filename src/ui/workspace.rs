@@ -21,7 +21,7 @@ use crate::clock::now_millis;
 use crate::data::{self, Live};
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{
-    ItemsChanged, MoveWorkspace, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit, ThreadRunner,
+    BotLink, ItemsChanged, MoveWorkspace, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit, ThreadRunner,
 };
 use crate::tasks::TaskBook;
 use crate::ui::automations::SeenChanges;
@@ -632,16 +632,23 @@ impl WorkspaceView {
             ms = started.elapsed().as_secs_f64() * 1000.,
             "Opened the thread"
         );
-        Some(self.add_runner(project, ThreadInit { id: id.to_owned(), meta: Some(meta), items, offset }, cx))
+        let init = ThreadInit { id: id.to_owned(), meta: Some(meta), items, offset, bot: None };
+        Some(self.add_runner(project, init, cx))
     }
 
     /// Starts following a thread: its session, saving it, and its folder.
     pub(crate) fn add_runner(
         &mut self,
         project: &Path,
-        init: ThreadInit,
+        mut init: ThreadInit,
         cx: &mut Context<Self>,
     ) -> Entity<ThreadRunner> {
+        // A bot's thread runs as the bot from the start, however it came to be loaded:
+        // a message that waited for it may start its session right away.
+        if init.bot.is_none() {
+            let bot = self.bots.iter().find(|bot| bot.thread == init.id);
+            init.bot = bot.map(|bot| BotLink { store: self.bot_store.clone(), id: bot.id.clone() });
+        }
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
         let folder = self.folder(workspace.as_deref().unwrap_or(project), cx);
         // A thread on an agent the user turned off stays on it, readable; it takes no messages.

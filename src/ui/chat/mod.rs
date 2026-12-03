@@ -658,8 +658,8 @@ impl Render for ChatView {
                         Some(item) => render_item(&item, index, &cwd, cx, &view),
                         None if view.read(cx).runner.read(cx).is_interrupted() => render_carry_on(&view, cx),
                         None => {
-                            let bot = view.read(cx).runner.read(cx).waiting_on_bot();
-                            render_activity(transcript.activity(), bot, cx)
+                            let runner = view.read(cx).runner.read(cx);
+                            render_activity(runner.activity(), runner.waiting_on_bot(), cx)
                         }
                     }
                 })

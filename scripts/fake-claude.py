@@ -19,7 +19,16 @@ each user message plays a recorded turn picked by a word in it:
     slow               a reply streamed a word every 0.4 s, for Stop and the queue
     busy               a Bash call of 20 s, then one of 4 s, then "Done.", and
                        "Noted: <…>" with the messages it took in meanwhile
+    fills              the reply "OK: <the message>", and from then on the session
+                       says its context is 90% full (a bot's session then hands over
+                       to a fresh one); with `gradually`, it writes its handoff a word
+                       every 1.5 s; with `badly`, its handoff fails (error.jsonl)
+    whoami             the reply "I am <name>.", the bot its system prompt says it is,
+                       or "I am nobody's bot."
     anything else      the reply "OK: <the message>"
+
+Asked to hand over to a fresh session (a bot whose session is full), it replies
+"Carry on: watch the index.", which the fresh session gets as its first message.
 
 A worker's request forwarded to its bot gets the reply "Noted.", whatever it
 holds, unless it holds "escalate": then the bot asks the user (question.jsonl).
@@ -39,6 +48,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import select
 import sys
 import time
@@ -56,6 +66,8 @@ QUESTIONS = [
     {"question": "Which platforms should it run on?", "header": "Platforms", "multiSelect": True,
      "options": [{"label": "Linux"}, {"label": "macOS"}, {"label": "Windows"}]},
 ]
+# How Agent Hub's request to a bot to hand over to a fresh session begins (ar_store::bots::HANDOFF_REQUEST).
+HANDOFF_REQUEST = "Agent Hub: your session is about to give way to a fresh one"
 TURNS = {"permission": "tool", "tool": "tool", "question": "question", "thinking": "thinking",
          "subagent": "subagent", "error": "error", "limit": "limit", "edit": "mcp-edit"}
 
@@ -80,6 +92,10 @@ class Session:
         self.resumed = "--resume" in args
         self.id = args[args.index("--resume") + 1] if self.resumed else str(uuid.uuid4())
         self.cwd = os.getcwd()
+        # The bot the session's system prompt says it is (ar_store::bots::bot_prompt), if any.
+        prompt = args[args.index("--append-system-prompt") + 1] if "--append-system-prompt" in args else ""
+        named = re.search(r"You are (.+?), a bot in Agent Hub", prompt)
+        self.bot = named.group(1) if named else None
         self.answers = answers()
         state = os.environ.get("XDG_STATE_HOME")
         self.limit_file = Path(state) / "fake-claude-limit" if state else None
@@ -87,6 +103,12 @@ class Session:
         self.pending = []
         # Messages sent during the turn with a uuid, until taken in.
         self.queued = []
+        # Set by a message with `fills`: the context is 90% full from then on.
+        self.full = False
+        # Seconds between the words of the handoff; long after a message with `gradually`.
+        self.handoff_pause = 0.01
+        # Set by a message with `fills` and `badly`: the handoff ends in an error.
+        self.handoff_fails = False
 
     def emit(self, line):
         sys.stdout.write(json.dumps(line) + "\n")
@@ -153,6 +175,11 @@ class Session:
                 limits["five_hour"]["utilization"] = 100
                 limits["five_hour"]["resets_at"] = datetime.fromtimestamp(reset, timezone.utc).isoformat()
                 limits["extra_usage"]["is_enabled"] = False
+        if key == "context" and self.full:
+            usage = dict(recorded["response"])
+            usage["totalTokens"] = usage["maxTokens"] * 9 // 10
+            usage["percentage"] = 90
+            recorded = {**recorded, "response": usage}
         self.emit({"type": "control_response", "response": {**recorded, "request_id": request_id}})
         return subtype == "interrupt"
 
@@ -335,6 +362,17 @@ class Session:
         # What a bot's worker asks it: noted, unless the bot is to bring it to the user.
         if text.startswith(FORWARDED):
             return self.replay("question") if "escalate" in lowered else self.reply(["Noted."], 0.01)
+        if text.startswith(HANDOFF_REQUEST):
+            if self.handoff_fails:
+                return self.replay("error")
+            return self.reply(["Carry", "on:", "watch", "the", "index."], self.handoff_pause)
+        if "fills" in lowered:
+            self.full = True
+            self.handoff_fails = "badly" in lowered
+            if "gradually" in lowered:
+                self.handoff_pause = 1.5
+        if "whoami" in lowered:
+            return self.reply(f"I am {self.bot}.".split() if self.bot else ["I", "am", "nobody's", "bot."], 0.01)
         if text.startswith("Agent Hub restarted while you were working.") and self.resumed:
             if "Reissue these unanswered requests" in text:
                 if "AskUserQuestion:" in text and QUESTIONS[1]["question"] in text:

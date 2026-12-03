@@ -194,6 +194,11 @@ impl ChatView {
                     }
                     Item::User { text, .. } | Item::Notice { text } => add(Part::Text, text),
                     Item::Thinking { text, .. } => add(Part::Text, text.trim()),
+                    Item::FreshSession { handoff, .. } => {
+                        if let Some(handoff) = handoff {
+                            add(Part::Text, handoff.trim());
+                        }
+                    }
                     Item::Error { text, hint } => {
                         add(Part::Text, text);
                         if let Some(hint) = hint {

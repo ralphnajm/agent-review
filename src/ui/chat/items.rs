@@ -3,7 +3,7 @@
 use super::find::{self, Part};
 use super::fold;
 use super::links::{self, link_markdown, parse_url};
-use super::marks::{render_compacted, render_thinking};
+use super::marks::{render_compacted, render_fresh_session, render_thinking};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::ThreadRunner;
@@ -323,6 +323,13 @@ pub(super) fn render_item(
         Item::Compacted { manual, tokens_before, tokens_after } => {
             row.py_3().child(render_compacted(*manual, *tokens_before, *tokens_after, cx)).into_any_element()
         }
+        Item::FreshSession { bot, handoff } => {
+            row.child(render_fresh_session(bot, handoff.as_deref(), index, cx, view)).into_any_element()
+        }
+        // As threads from before the handoff was kept out of sight marked it.
+        Item::Notice { text } if text == "New session, from memory" => {
+            row.child(render_fresh_session("", None, index, cx, view)).into_any_element()
+        }
         Item::Notice { text } => row
             .child(
                 h_flex()
@@ -429,6 +436,7 @@ pub fn activity_orb(activity: Activity) -> (OrbState, &'static str) {
         Activity::Thinking => (OrbState::Solving, "Thinking"),
         Activity::Writing => (OrbState::Composing, "Writing"),
         Activity::Waiting => (OrbState::Breathing, "Waiting for you"),
+        Activity::HandingOver => (OrbState::Composing, "Starting a fresh session"),
         Activity::Tool(ToolKind::Read) => (OrbState::Searching, "Reading"),
         Activity::Tool(ToolKind::Search) => (OrbState::Searching, "Searching"),
         Activity::Tool(ToolKind::Edit) => (OrbState::Shaping, "Editing"),

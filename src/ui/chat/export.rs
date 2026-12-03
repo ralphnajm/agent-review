@@ -39,6 +39,10 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
             Item::Notice { text } => {
                 let _ = writeln!(out, "\n_{text}_");
             }
+            // The handoff was the bot's note to itself.
+            Item::FreshSession { bot, .. } => {
+                let _ = writeln!(out, "\n_{}_", super::marks::fresh_session_label(bot));
+            }
             Item::Error { text, .. } => {
                 let _ = writeln!(out, "\nError: {text}");
             }

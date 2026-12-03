@@ -10,7 +10,9 @@
 //! session (it ended, or the app restarted) the session is started, resuming
 //! the conversation, first. A turn that fails or is stopped pauses the queue
 //! until [`Delivery::release`], so nothing is sent on top of a problem the
-//! user hasn't seen.
+//! user hasn't seen. The caller can also take the session for a turn of its
+//! own that isn't the conversation's ([`Delivery::reserve`]): what's
+//! delivered meanwhile waits until it gives the session back, or ends it.
 //!
 //! Until the agent takes it in, the user's message can be taken back, to
 //! edit or remove it, and the user's further messages join it, to go as one.
@@ -73,8 +75,11 @@ pub enum Origin {
     /// Another thread's agent: a message it sent, or what a thread it
     /// watches did.
     Thread,
-    /// Agent Hub itself, such as asking a bot to save its memory.
+    /// Agent Hub itself, such as an automation's message to its bot.
     App,
+    /// What a bot's last session wrote for its next one, which starts with
+    /// it: the conversation doesn't show it as a message.
+    Handoff,
 }
 
 impl Origin {
@@ -160,6 +165,8 @@ pub struct Delivery {
     paused: bool,
     /// The agent refused a message during this turn: the rest waits for the turn to finish.
     refused: bool,
+    /// The caller has the session for a turn of its own: nothing is sent until it gives it back.
+    reserved: bool,
 }
 
 impl Default for Delivery {
@@ -171,6 +178,7 @@ impl Default for Delivery {
             sent: Vec::new(),
             paused: false,
             refused: false,
+            reserved: false,
         }
     }
 }
@@ -245,10 +253,11 @@ impl Delivery {
     }
 
     /// The caller ended the session itself (stopped it, or the app quits):
-    /// what it hadn't taken in waits again.
+    /// what it hadn't taken in waits again. A reservation ends with it.
     pub fn ended(&mut self) {
         self.session = Session::None;
         self.refused = false;
+        self.reserved = false;
         for sent in std::mem::take(&mut self.sent).into_iter().rev() {
             if sent.recall != Some(Recall::Drop) {
                 self.put_back(sent.message);
@@ -267,6 +276,31 @@ impl Delivery {
     /// Sends what waits again, after a pause; returns what to do now.
     pub fn release(&mut self) -> Vec<Step> {
         self.paused = false;
+        self.flush()
+    }
+
+    /// Whether a message delivered now would go at once, in a turn of its
+    /// own: no turn runs, and nothing waits, is held or keeps the session.
+    pub fn is_free(&self) -> bool {
+        matches!(self.session, Session::None | Session::Idle)
+            && self.queue.is_empty()
+            && self.sent.is_empty()
+            && !self.paused
+            && !self.reserved
+    }
+
+    /// The caller takes the session for a turn of its own, which isn't the
+    /// conversation's (a bot writing its handoff to its next session): what's
+    /// delivered meanwhile waits, without being held, until
+    /// [`Self::unreserve`] or the session's end ([`Self::ended`]).
+    pub fn reserve(&mut self) {
+        self.reserved = true;
+    }
+
+    /// The caller is done with the session, or ended it; returns what to do
+    /// now for what waited.
+    pub fn unreserve(&mut self) -> Vec<Step> {
+        self.reserved = false;
         self.flush()
     }
 
@@ -422,7 +456,7 @@ impl Delivery {
     /// turn, what waits, into it, where the agent takes messages so.
     fn flush(&mut self) -> Vec<Step> {
         let mut steps = Vec::new();
-        if self.paused {
+        if self.paused || self.reserved {
             return steps;
         }
         if matches!(self.session, Session::None | Session::Idle) {
@@ -662,5 +696,53 @@ mod tests {
         assert_eq!(delivery.observe(&Event::Exited { error: Some("killed".into()) }), []);
         assert_eq!(ids(&delivery), ["b", "t"]);
         assert_eq!(delivery.release(), [Step::Start, Step::Send(message("b")), Step::Steer(from("t", Origin::Task))]);
+    }
+
+    #[test]
+    fn a_reserved_session_keeps_what_is_delivered_for_the_next_one() {
+        let mut delivery = Delivery::default();
+        delivery.set_steering(Steering::NextPoint);
+        delivery.deliver(message("a"));
+        // Not free while a turn runs, nor after one that failed.
+        assert!(!delivery.is_free());
+        delivery.observe(&finished(Some("boom")));
+        assert!(!delivery.is_free());
+        delivery.release();
+        assert!(delivery.is_free());
+
+        // The caller's own turn: nothing is sent or steered into it, and nothing is held.
+        delivery.reserve();
+        assert!(!delivery.is_free());
+        assert_eq!(delivery.deliver(message("b")), []);
+        assert_eq!(delivery.deliver(from("t", Origin::Task)), []);
+        assert_eq!(delivery.deliver_first(message("c")), []);
+        assert_eq!(delivery.release(), []);
+        assert!(!delivery.is_paused());
+        assert_eq!(ids(&delivery), ["c", "b", "t"]);
+
+        // The session ended for a fresh one: the handoff starts it, and what waited follows.
+        delivery.ended();
+        delivery.wait_first(from("handoff", Origin::Handoff));
+        assert_eq!(
+            delivery.unreserve(),
+            [
+                Step::Start,
+                Step::Send(from("handoff", Origin::Handoff)),
+                Step::Steer(message("c")),
+                Step::Steer(message("b")),
+                Step::Steer(from("t", Origin::Task)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_given_back_takes_what_waited() {
+        let mut delivery = Delivery::default();
+        delivery.deliver(message("a"));
+        delivery.observe(&finished(None));
+        delivery.reserve();
+        assert_eq!(delivery.deliver(message("b")), []);
+        assert_eq!(delivery.unreserve(), [Step::Send(message("b"))]);
+        assert!(!delivery.is_free());
     }
 }
