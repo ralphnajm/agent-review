@@ -1,6 +1,6 @@
 //! Quiet marks in the conversation: the agent's thinking (folded, opens to
 //! its text when the agent shares it) and where the conversation was
-//! compacted.
+//! compacted, or where a chat used to receive a task status prompt.
 
 use super::ChatView;
 use super::find::{self, Part};
@@ -13,7 +13,9 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::transcript::tokens_label;
+use ar_agents::delivery::Origin;
+use ar_agents::transcript::{Item, tokens_label};
+use ar_tasks::TaskId;
 
 /// "Thought for 8s", folded; the whole row opens it when there's text.
 pub(super) fn render_thinking(
@@ -69,19 +71,56 @@ pub(super) fn render_thinking(
 
 /// A line across the conversation where it was compacted.
 pub(super) fn render_compacted(manual: bool, before: Option<u64>, after: Option<u64>, cx: &App) -> gpui::AnyElement {
-    let theme = cx.theme();
     let what = if manual { "Compacted" } else { "Compacted automatically" };
     let label = match (before, after) {
         (Some(before), Some(after)) => format!("{what} · {} → {} tokens", tokens_label(before), tokens_label(after)),
         _ => what.to_owned(),
     };
+    render_mark(IconName::FoldVertical, label, cx)
+}
+
+/// Older task status prompts can be recognized by their origin and generated
+/// wording. An App message needs a matching task card as well.
+pub(super) fn old_task_status(item: &Item) -> Option<String> {
+    let Item::User { text, origin, cards, attachments, images, .. } = item else { return None };
+    if !attachments.is_empty() || !images.is_empty() {
+        return None;
+    }
+    let (id, rest) = text.split_once(" (")?;
+    let id: TaskId = TaskId(id.strip_prefix('t')?.parse().ok()?);
+    let status = match (origin, cards.as_slice()) {
+        (Origin::Task, []) => rest.rsplit_once(") ")?.1,
+        (Origin::Task | Origin::App, [card]) if card.text == *text => {
+            let (card_id, title) = card.title.split_once(" · ")?;
+            if card_id != id.to_string() {
+                return None;
+            }
+            rest.strip_prefix(title)?.strip_prefix(") ")?
+        }
+        _ => return None,
+    };
+    let label = match status.split_once(": ").map_or(status, |(label, _)| label) {
+        "was cancelled" => "was cancelled",
+        "is in review" => "is in review",
+        "is done" => "is done",
+        _ => return None,
+    };
+    Some(format!("{id} {label}"))
+}
+
+pub(super) fn render_old_task_status(label: String, cx: &App) -> gpui::AnyElement {
+    render_mark(IconName::ListChecks, label, cx)
+}
+
+fn render_mark(mark: IconName, label: String, cx: &App) -> gpui::AnyElement {
+    let theme = cx.theme();
     let rule = || div().flex_1().h(gpui::px(1.)).bg(theme.border);
     h_flex()
         .gap_2()
         .text(Text::Xs, cx)
         .text_color(theme.muted_foreground)
         .child(rule())
-        .child(icon(IconName::FoldVertical, IconSize::Sm))
+        .child(icon(mark, IconSize::Sm))
         .child(SharedString::from(label))
         .child(rule())
         .into_any_element()
@@ -98,10 +137,35 @@ fn duration(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{Item, Origin, old_task_status};
+
     #[test]
     fn durations_read_short() {
         assert_eq!(super::duration(8), "8s");
         assert_eq!(super::duration(120), "2m");
         assert_eq!(super::duration(80), "1m 20s");
+    }
+
+    #[test]
+    fn old_task_statuses_need_a_task_origin_or_a_matching_card() {
+        let text = "t31 (Queued messages) was cancelled";
+        let message = |origin, cards| Item::User {
+            text: text.into(),
+            attachments: vec![],
+            images: vec![],
+            rewind: None,
+            origin,
+            cards,
+            at: None,
+        };
+        let expected = Some("t31 was cancelled".to_owned());
+        assert_eq!(old_task_status(&message(Origin::Task, vec![])), expected);
+        assert_eq!(old_task_status(&message(Origin::User, vec![])), None);
+        assert_eq!(old_task_status(&message(Origin::App, vec![])), None);
+        let card =
+            ar_agents::delivery::MessageCard {
+                title: "t31 · Queued messages".into(), text: text.into(), source: None
+            };
+        assert_eq!(old_task_status(&message(Origin::App, vec![card])), expected);
     }
 }

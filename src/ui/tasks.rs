@@ -34,6 +34,14 @@ impl WorkspaceView {
     /// Moving an agent's task into development is refused here, before it
     /// changes anything, when its agent couldn't start on it.
     pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, TaskError> {
+        let starts_watching =
+            matches!(&op, Op::Create(new) if new.watch) || matches!(op, Op::SetWatch { watch: true, .. });
+        if starts_watching
+            && let Role::Agent { thread } = role
+            && self.is_user_chat(thread, cx)
+        {
+            return Err(TaskError::Refused("Task watching is available in task threads and bots".into()));
+        }
         if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
             self.check_start(*id).map_err(TaskError::Refused)?;
         }
@@ -136,8 +144,11 @@ impl WorkspaceView {
                     Some(runner) => runner.update(cx, ThreadRunner::mark_done),
                     None => self.mark_meta_done(&thread.project, &thread.id),
                 },
-                Effect::Deliver { task, thread, text } | Effect::Notify { task, to: Actor::Agent { thread }, text } => {
-                    self.deliver(&thread, task, text, cx);
+                Effect::Deliver { task, thread, text } => self.deliver(&thread, task, text, cx),
+                Effect::Notify { task, to: Actor::Agent { thread }, text } => {
+                    if !self.is_user_chat(&thread, cx) {
+                        self.deliver(&thread, task, text, cx);
+                    }
                 }
                 Effect::Notify { task, to: Actor::Bot { id }, text } => self.queue_bot_notice(&id, task, text, cx),
                 Effect::Notify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
@@ -157,6 +168,15 @@ impl WorkspaceView {
                 }
             }
         }
+    }
+
+    pub(super) fn is_user_chat(&self, thread: &ThreadRef, cx: &gpui::App) -> bool {
+        let participants = self
+            .runners
+            .get(&thread.id)
+            .map(|runner| runner.read(cx).participants())
+            .or_else(|| self.workspace.thread(&thread.project, &thread.id).map(|meta| &meta.participants));
+        participants.is_some_and(|participants| self.user_chats().contains(&thread.id, participants))
     }
 
     /// The first notice opens a two-second window for this bot. Send what

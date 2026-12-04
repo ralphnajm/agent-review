@@ -1,14 +1,15 @@
-# A task created by a deleted bot can still change, without waking its old home.
+# A task watched by a deleted bot can still change, without waking its old home.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
 text Search conversations
 click 140 135
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"project\": \"$PROJECT\", \"assignee\": \"claude\", \"watch\": true}"
 mark
 rclick 140 135
 changed 155 173 110 35

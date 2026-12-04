@@ -86,6 +86,12 @@ pub const STEPS: &[&str] = &[
     "-- outside a transaction
     PRAGMA auto_vacuum = INCREMENTAL;
     VACUUM;",
+    // 6: keep existing bot creators subscribed as new tasks move to opt-in watching.
+    "UPDATE entities
+     SET body = json_set(body, '$.watchers', json_array(json_extract(body, '$.created_by')))
+     WHERE kind = 'task'
+       AND json_extract(body, '$.created_by.type') = 'bot'
+       AND json_type(body, '$.watchers') IS NULL;",
 ];
 
 /// Marks a step that can't run in a transaction, such as one that vacuums.

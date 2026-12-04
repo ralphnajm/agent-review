@@ -181,6 +181,16 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 }
                 if let Some(text) = status_notice(task, *to) {
                     let mut recipients = recipients();
+                    // A requester needs to know that the answer they asked for won't come.
+                    if *to == Status::Cancelled
+                        && task.is_review()
+                        && let Some(thread) = tasks.requester(task.id)
+                    {
+                        let requester = Actor::Agent { thread };
+                        if requester != entry.actor && !recipients.contains(&requester) {
+                            recipients.push(requester);
+                        }
+                    }
                     if *to == Status::InReview
                         && let Review::Bot { id } = &task.review
                     {
@@ -238,23 +248,24 @@ fn status_notice(task: &Task, status: Status) -> Option<String> {
     }
 }
 
-/// Who hears about a task: the responsible bot, and agents coordinating the
-/// work through the task or its parent. The operator's notices are shown in the app.
+/// Who hears about a task: its subscribers, the responsible bot and the
+/// agent coordinating the work through its parent.
 fn watchers(tasks: &Tasks, task: &Task, actor: &Actor) -> Vec<Actor> {
-    let mut watchers = Vec::new();
-    if matches!(task.created_by, Actor::Agent { .. }) {
-        watchers.push(task.created_by.clone());
-    }
+    let mut watchers = task.watchers.clone();
     if let Some(thread) = task.parent.and_then(|parent| tasks.get(parent)).and_then(|p| p.threads.executing.clone()) {
-        watchers.push(Actor::Agent { thread });
+        let parent = Actor::Agent { thread };
+        if !watchers.contains(&parent) {
+            watchers.push(parent);
+        }
     }
-    if let Some(bot @ Actor::Bot { .. }) = task.assignee.actor() {
+    if let Some(bot @ Actor::Bot { .. }) = task.assignee.actor()
+        && !watchers.contains(&bot)
+    {
         watchers.push(bot);
     }
     // The executing agent knows what happened in its own thread.
     let executor = task.threads.executing.clone().map(|thread| Actor::Agent { thread });
     watchers.retain(|watcher| watcher != actor && Some(watcher) != executor.as_ref());
-    watchers.dedup();
     watchers
 }
 
@@ -359,6 +370,79 @@ mod tests {
 
     fn effects_of(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
         effects(tasks, applied)
+    }
+
+    #[test]
+    fn a_chat_that_files_a_task_is_not_subscribed() {
+        let mut tasks = Tasks::default();
+        let chat = Role::Agent { thread: thread("chat") };
+        let task = tasks.apply(&chat, Op::Create(new("A bug")), 1).unwrap().created.unwrap();
+        let cancelled = tasks
+            .apply(&Role::Operator, Op::SetStatus { id: task, status: Status::Cancelled, comment: None }, 2)
+            .unwrap();
+        assert_eq!(effects(&tasks, &cancelled), []);
+        let comment = tasks.apply(&Role::Operator, Op::Comment { id: task, text: "Duplicate".into() }, 3).unwrap();
+        assert_eq!(effects(&tasks, &comment), []);
+    }
+
+    #[test]
+    fn a_bot_can_watch_on_creation_and_stop_and_start_again() {
+        let mut tasks = Tasks::default();
+        let bot = Role::Bot { id: "planner".into(), projects: vec!["/p".into()] };
+        let task = NewTask { watch: true, agent: None, ..new("A bug") };
+        let task = tasks.apply(&bot, Op::Create(task), 1).unwrap().created.unwrap();
+        let blocked = Op::SetStatus { id: task, status: Status::Blocked, comment: Some("Needs access".into()) };
+        let applied = tasks.apply(&Role::Operator, blocked, 2).unwrap();
+        assert_eq!(
+            effects(&tasks, &applied),
+            [Effect::Notify { task, to: bot.actor(), text: "t1 (A bug) is blocked: Needs access".into() }]
+        );
+        tasks.apply(&bot, Op::SetWatch { id: task, watch: false }, 3).unwrap();
+        let comment = Op::Comment { id: task, text: "Access granted".into() };
+        let applied = tasks.apply(&Role::Operator, comment.clone(), 4).unwrap();
+        assert_eq!(effects(&tasks, &applied), []);
+        tasks.apply(&bot, Op::SetWatch { id: task, watch: true }, 5).unwrap();
+        let repeated = tasks.apply(&bot, Op::SetWatch { id: task, watch: true }, 6).unwrap();
+        assert_eq!(repeated.entries, []);
+        let applied = tasks.apply(&Role::Operator, comment, 7).unwrap();
+        assert_eq!(
+            effects(&tasks, &applied),
+            [Effect::Notify { task, to: bot.actor(), text: "Comment on t1 from the operator: Access granted".into() }]
+        );
+    }
+
+    #[test]
+    fn task_roles_hear_without_a_subscription() {
+        let mut tasks = Tasks::default();
+        let lead = Role::Agent { thread: thread("lead") };
+        let operator = Role::Operator;
+        let parent = started(&mut tasks, &operator, new("Parent"), "lead");
+        let assignee = Assignee::Bot { id: "planner".into() };
+        let review = Some(Review::Bot { id: "reviewer".into() });
+        let child = NewTask { assignee, review, parent: Some(parent), ..new("Child") };
+        let child = started(&mut tasks, &operator, child, "worker");
+        let comment = tasks.apply(&operator, Op::Comment { id: child, text: "Check access".into() }, 3).unwrap();
+        let text = "Comment on t2 from the operator: Check access".to_owned();
+        assert_eq!(
+            effects(&tasks, &comment),
+            [
+                Effect::Deliver { task: child, thread: thread("worker"), text: text.clone() },
+                Effect::Notify { task: child, to: lead.actor(), text: text.clone() },
+                Effect::Notify { task: child, to: Actor::Bot { id: "planner".into() }, text },
+            ]
+        );
+        let worker = Role::Agent { thread: thread("worker") };
+        let complete = Op::Complete { id: child, outcome: "Checked".into() };
+        let completed = tasks.apply(&worker, complete, 4).unwrap();
+        let text = "t2 (Child) is in review: Checked".to_owned();
+        assert_eq!(
+            effects(&tasks, &completed),
+            [
+                Effect::Notify { task: child, to: lead.actor(), text: text.clone() },
+                Effect::Notify { task: child, to: Actor::Bot { id: "planner".into() }, text: text.clone() },
+                Effect::Notify { task: child, to: Actor::Bot { id: "reviewer".into() }, text },
+            ]
+        );
     }
 
     fn started(tasks: &mut Tasks, role: &Role, task: NewTask, in_thread: &str) -> TaskId {
@@ -610,7 +694,7 @@ mod tests {
     fn the_operators_comments_reach_the_agents_on_the_task_and_agents_comments_reach_no_agent() {
         let mut tasks = Tasks::default();
         let lead = Role::Agent { thread: thread("lead") };
-        let id = tasks.apply(&lead, Op::Create(new("Fix")), 1).unwrap().created.unwrap();
+        let id = tasks.apply(&lead, Op::Create(NewTask { watch: true, ..new("Fix") }), 1).unwrap().created.unwrap();
         tasks.apply(&Role::App, Op::Start { id, thread: thread("a") }, 2).unwrap();
         let applied = tasks.apply(&Role::Operator, Op::Comment { id, text: "Use the new API".into() }, 3).unwrap();
         let text = "Comment on t1 from the operator: Use the new API".to_owned();
@@ -621,7 +705,7 @@ mod tests {
                 Effect::Notify { task: id, to: Actor::Agent { thread: thread("lead") }, text }
             ]
         );
-        // The agent that made it, the agent on it, a bot: none hears another's comment.
+        // The watcher, the agent on it, a bot: none hears another agent's comment.
         for role in [lead, Role::Agent { thread: thread("a") }, Role::Bot { id: "planner".into(), projects: vec![] }] {
             let applied = tasks.apply(&role, Op::Comment { id, text: "For the operator".into() }, 4);
             if let Ok(applied) = applied {

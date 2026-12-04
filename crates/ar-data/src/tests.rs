@@ -147,6 +147,30 @@ fn an_older_file_is_backed_up_with_its_data_before_it_moves_on() {
 }
 
 #[test]
+fn older_tasks_keep_only_bot_creators_as_watchers() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate::migrate_with(&mut conn, None, &migrate::STEPS[..5]).unwrap();
+    for (id, body) in [
+        ("t1", r#"{"created_by":{"type":"bot","id":"hubie"}}"#),
+        ("t2", r#"{"created_by":{"type":"agent","thread":{"project":"/p","id":"chat"}}}"#),
+        ("t3", r#"{"created_by":{"type":"bot","id":"hubie"},"watchers":[]}"#),
+    ] {
+        conn.execute("INSERT INTO entities VALUES ('task', ?1, ?2, 0)", [id, body]).unwrap();
+    }
+    migrate::migrate(&mut conn, None).unwrap();
+    migrate::migrate(&mut conn, None).unwrap();
+    let watchers = |id| {
+        conn.query_row("SELECT json_extract(body, '$.watchers') FROM entities WHERE id = ?1", [id], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(watchers("t1").as_deref(), Some(r#"[{"type":"bot","id":"hubie"}]"#));
+    assert_eq!(watchers("t2"), None);
+    assert_eq!(watchers("t3").as_deref(), Some("[]"));
+}
+
+#[test]
 fn a_newer_file_isnt_opened() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hub.db");

@@ -195,6 +195,7 @@ pub enum Change {
         thread: Option<String>,
     },
     Comment(String),
+    Watch(bool),
     Complete(String),
 }
 
@@ -218,6 +219,7 @@ impl Change {
             Self::Attach { thread: linked, executing } => Op::Attach { id, thread: thread(linked)?, executing },
             Self::Detach { thread: linked } => Op::Detach { id, thread: thread(linked)? },
             Self::Comment(text) => Op::Comment { id, text },
+            Self::Watch(watch) => Op::SetWatch { id, watch },
             Self::Complete(outcome) => Op::Complete { id, outcome },
         })
     }
@@ -385,6 +387,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 blocked_by: args.tasks("blocked_by")?,
                 review: args.text("review").map(review).transpose()?,
                 ready: args.flag("ready").unwrap_or(true),
+                watch: args.watch()?.unwrap_or(false),
                 ..NewTask::default()
             })
         }
@@ -405,6 +408,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             }
             changes.extend(args.tasks("add_blocked_by")?.into_iter().map(Change::Block));
             changes.extend(args.tasks("remove_blocked_by")?.into_iter().map(Change::Unblock));
+            changes.extend(args.watch()?.map(Change::Watch));
             let comment = args.text("comment").map(str::to_owned);
             match arguments.get("status") {
                 Some(value) => changes.push(Change::Status { status: status(value)?, comment }),
@@ -504,6 +508,10 @@ impl Args<'_> {
 
     fn flag(&self, key: &str) -> Option<bool> {
         self.0.get(key).and_then(Value::as_bool)
+    }
+
+    fn watch(&self) -> Result<Option<bool>> {
+        self.0.get("watch").map(|value| value.as_bool().context("watch must be true or false")).transpose()
     }
 
     fn task(&self, key: &str) -> Result<Option<TaskId>> {
@@ -761,6 +769,9 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry]) -> String {
     let mut text = line(task);
     let project = task.project.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
     let _ = write!(text, "\nProject: {project}\nCreated by: {}", actor_name(&task.created_by));
+    if !task.watchers.is_empty() {
+        let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(actor_name).collect::<Vec<_>>().join(", "));
+    }
     if task.review != Review::None {
         let _ = write!(text, "\nReviewed by: {}", review_name(&task.review));
     }
@@ -821,6 +832,8 @@ fn entry_line(entry: &Entry) -> Option<String> {
         Changed::Restored => "restored it".to_owned(),
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
         Changed::Comment { text } => format!("commented: {text}"),
+        Changed::Watching { watch: true } => "started watching it".to_owned(),
+        Changed::Watching { watch: false } => "stopped watching it".to_owned(),
         Changed::Started { thread } => format!("started it in thread {}", thread.id),
         Changed::Set { field, to, .. } => {
             format!("set {} to {to}", serde_json::to_string(field).ok()?.trim_matches('"'))
@@ -906,7 +919,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "name": "task_create",
             "description": match role {
                 ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
-                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, optionally with an agent, with what to do and why. Use it to plan: a goal as a parent task with subtasks, each saying what it waits for with blocked_by. Waiting never moves a task: when one is done you hear it, and move the next to in_development to start it.",
+                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, optionally with an agent, with what to do and why. Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
             },
             "inputSchema": {
                 "type": "object",
@@ -921,6 +934,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "parent": id("The task it's part of."),
                     "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks that must be done first, such as [\"t3\"]." },
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
+                    "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and operator comments." },
                     "project": id("The project's folder; your own project by default."),
                     "review": id("Who reviews the result: operator, none or bot:<name>; by default the assignee if an agent does the work."),
                 },
@@ -929,7 +943,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task: its title, purpose, priority, outcome, parent or what it waits for, or moves it to another status with a comment saying why (blocked needs a reason, such as what you need from the operator). Moving a task with an agent to in_development starts that agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one); you hear when it's done, in review, blocked or failed. Use it to keep a task's status true as the work goes, and to start a task once it says everything its agent needs; finish your own with task_complete instead of setting done.",
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent to in_development starts that agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Give a reason when blocking a task. Finish your own work with task_complete.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -943,6 +957,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "parent": id("The task it's part of."),
                     "add_blocked_by": { "type": "array", "items": { "type": "string" } },
                     "remove_blocked_by": { "type": "array", "items": { "type": "string" } },
+                    "watch": { "type": "boolean", "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe or false to unsubscribe. Notices you receive as the assigned bot, reviewer or coordinating thread follow your role." },
                 },
             },
         }),

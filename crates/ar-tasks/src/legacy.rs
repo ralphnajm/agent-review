@@ -179,7 +179,7 @@ fn record_id(value: &Value) -> Option<TaskId> {
     split_assignment(value.clone(), &[]).ok().map(|task| task.id)
 }
 
-/// Splits the assignment written before tasks had a separate owner and agent.
+/// Reads an old task, upgrading its assignment and subscriptions.
 pub(crate) fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Result<Task> {
     if value["assignee"]["type"] == "agent" {
         let agent: AgentSpec = serde_json::from_value(value["assignee"].take())?;
@@ -192,7 +192,12 @@ pub(crate) fn split_assignment(mut value: Value, history: &[Entry]) -> serde_jso
         value["assignee"] = serde_json::to_value(Assignee::from_actor(starter.unwrap_or(&creator)))?;
         value["agent"] = serde_json::to_value(agent)?;
     }
-    serde_json::from_value(value)
+    let has_watchers = value.get("watchers").is_some();
+    let mut task: Task = serde_json::from_value(value)?;
+    if !has_watchers && matches!(task.created_by, TaskActor::Bot { .. }) {
+        task.watchers.push(task.created_by.clone());
+    }
+    Ok(task)
 }
 
 /// Puts the tasks of a folder in the data, once.

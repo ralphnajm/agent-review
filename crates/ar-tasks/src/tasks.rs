@@ -39,6 +39,8 @@ pub struct NewTask {
     pub review: Option<Review>,
     /// To do rather than backlog.
     pub ready: bool,
+    /// Subscribe the creating bot or thread to task notices.
+    pub watch: bool,
 }
 
 /// Changes to a task's own fields; `None` leaves a field as it is.
@@ -125,6 +127,11 @@ pub enum Op {
         id: TaskId,
         text: String,
     },
+    /// Start or stop the acting bot or thread's subscription.
+    SetWatch {
+        id: TaskId,
+        watch: bool,
+    },
     /// The work is finished: done, or in review when someone else reviews it.
     Complete {
         id: TaskId,
@@ -160,6 +167,7 @@ impl Op {
             | Self::Detach { id, .. }
             | Self::Start { id, .. }
             | Self::Comment { id, .. }
+            | Self::SetWatch { id, .. }
             | Self::Complete { id, .. }
             | Self::Answer { id, .. }
             | Self::SetIdle { id, .. } => Some(*id),
@@ -512,6 +520,7 @@ impl Run<'_> {
                 self.record(id, Change::Comment { text });
                 Ok(())
             }
+            Op::SetWatch { id, watch } => self.set_watch(id, watch),
             Op::Complete { id, outcome } => self.complete(id, &outcome),
             Op::Answer { id, answer } => self.answer(id, answer),
             // A mark the board shows, not a change worth a history entry.
@@ -650,6 +659,7 @@ impl Run<'_> {
 
     fn create(&mut self, mut new: NewTask) -> Result<(), Refused> {
         let title = non_empty(&new.title, "A task needs a title")?;
+        let watchers = if new.watch { vec![self.watcher()?] } else { Vec::new() };
         if let Some(parent) = new.parent {
             self.task(parent)?;
         }
@@ -689,6 +699,7 @@ impl Run<'_> {
             status: if new.ready { Status::ToDo } else { Status::Backlog },
             priority: new.priority,
             created_by: self.actor.clone(),
+            watchers,
             parent: new.parent,
             blocked_by,
             threads: TaskThreads::default(),
@@ -705,6 +716,9 @@ impl Run<'_> {
         self.tasks.tasks.insert(id, task);
         self.applied.created = Some(id);
         self.record(id, Change::Created);
+        if new.watch {
+            self.record(id, Change::Watching { watch: true });
+        }
         if !matches!(self.tasks.tasks[&id].kind, TaskKind::Review(_)) {
             return Ok(());
         }
@@ -738,6 +752,7 @@ impl Run<'_> {
             status: Status::ToDo,
             priority: new.priority,
             created_by: self.actor.clone(),
+            watchers: Vec::new(),
             parent: None,
             blocked_by: Vec::new(),
             threads: TaskThreads::default(),
@@ -785,6 +800,28 @@ impl Run<'_> {
             })
             .collect();
         Ok(Some(previous))
+    }
+
+    fn watcher(&self) -> Result<Actor, Refused> {
+        match &self.actor {
+            Actor::Bot { .. } | Actor::Agent { .. } => Ok(self.actor.clone()),
+            _ => Err(Refused::NotAllowed("Only a bot or thread can watch a task".into())),
+        }
+    }
+
+    fn set_watch(&mut self, id: TaskId, watch: bool) -> Result<(), Refused> {
+        let watcher = self.watcher()?;
+        let watchers = &mut self.task_mut_checked(id)?.watchers;
+        if watch == watchers.contains(&watcher) {
+            return Ok(());
+        }
+        if watch {
+            watchers.push(watcher);
+        } else {
+            watchers.retain(|actor| *actor != watcher);
+        }
+        self.record(id, Change::Watching { watch });
+        Ok(())
     }
 
     fn edit(&mut self, id: TaskId, edit: Edit) -> Result<(), Refused> {

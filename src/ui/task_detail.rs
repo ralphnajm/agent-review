@@ -1196,6 +1196,8 @@ pub fn describe(change: &Change) -> String {
         },
         Change::Status { to, .. } => format!("moved it to {}", to.label()),
         Change::Comment { .. } => "commented".into(),
+        Change::Watching { watch: true } => "started watching it".into(),
+        Change::Watching { watch: false } => "stopped watching it".into(),
         Change::Linked { executing: true, .. } => "gave it a thread".into(),
         Change::Linked { .. } => "attached a thread".into(),
         Change::Unlinked { .. } => "detached a thread".into(),

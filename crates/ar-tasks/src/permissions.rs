@@ -220,6 +220,7 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         }
         Op::Assign { .. }
         | Op::Comment { .. }
+        | Op::SetWatch { .. }
         | Op::SetParent { .. }
         | Op::Block { .. }
         | Op::Unblock { .. }

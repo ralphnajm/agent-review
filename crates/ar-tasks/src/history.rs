@@ -38,6 +38,9 @@ pub enum Change {
     Comment {
         text: String,
     },
+    Watching {
+        watch: bool,
+    },
     Linked {
         thread: ThreadRef,
         executing: bool,

@@ -3,7 +3,7 @@
 use super::find::{self, Part};
 use super::fold;
 use super::links::{self, chat_links, link_markdown};
-use super::marks::{render_compacted, render_thinking};
+use super::marks::{old_task_status, render_compacted, render_old_task_status, render_thinking};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::ThreadRunner;
@@ -183,6 +183,14 @@ pub(super) fn render_item(
     // The space after each item is its own, so a folded one takes none; less of it when compact.
     let after = if crate::ui::settings::prefs(cx).compact() { 20. } else { 38. };
     let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().pt_1p5().pb(px(after)).text(Text::Base, cx);
+    if let Some(label) = old_task_status(item)
+        && let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade)
+        && workspace
+            .read(cx)
+            .is_user_chat(&ar_tasks::ThreadRef { project: cwd.to_path_buf(), id: view.read(cx).id.clone() }, cx)
+    {
+        return row.py_3().child(render_old_task_status(label, cx)).into_any_element();
+    }
     match item {
         Item::User { text, origin, cards, .. } if super::updates::is_update(*origin) => {
             row.pb_2().child(super::updates::render(cards, text, *origin, index, view, cx)).into_any_element()

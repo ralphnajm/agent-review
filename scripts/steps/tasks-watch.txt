@@ -1,0 +1,40 @@
+# A bot cancels a task filed in a personal chat. The chat gets no message and
+# stays idle. A bot can subscribe to other work and stop watching it later.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Search conversations
+click 140 135
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+within 15 item OK: hello watcher
+click 350 60
+text New chat
+click 296 92
+text Message Claude Code
+click 835 444
+type a personal chat
+key Return
+within 15 item OK: a personal chat
+entity thread "title=a personal chat" state=idle
+sh python3 scripts/mcp-call.py "a personal chat" task_create '{"title": "A duplicate"}'
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "cancelled"}'
+entity task "title=A duplicate" status=cancelled watchers=[]
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"project\": \"$PROJECT\", \"watch\": true}"
+sql SELECT json_extract(body, '$.watchers[0].id') FROM entities WHERE kind = 'task' AND id = 't2' => watcher
+sh python3 scripts/mcp-call.py "a personal chat" task_update '{"id": "t2", "status": "blocked", "comment": "Needs access"}'
+# Wait for the positive case before checking that the cancellation didn't
+# write to the personal chat or start a turn.
+within 15 item OK: t2 (Check access) is blocked: Needs access
+entity thread "title=a personal chat" state=idle
+notext t1 was cancelled
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'a personal chat') AND json_extract(body, '$.type') IN ('user', 'agent') => 2
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "watch": false}'
+entity task "title=Check access" watchers=[]
+sh python3 scripts/mcp-call.py "a personal chat" task_update '{"id": "t2", "status": "cancelled"}'
+entity task "title=Check access" status=cancelled
+# Let the bot's notice batching window elapse to verify there is no delivery.
+wait 2300
+noitem t2 (Check access) was cancelled

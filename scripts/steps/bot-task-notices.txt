@@ -4,6 +4,7 @@
 click 25 65
 text Search conversations
 click 140 135
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444
 type hello watcher
@@ -20,10 +21,10 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '1
 text t1 · Review the index
 text Show more
 shot worker-completed
-# Each task is both made and started by Watcher, so the creator and participant
+# Watcher subscribes to both tasks it starts, so the subscription and assignment
 # must result in only one notice. Finish one task and block the other in a burst.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Finish the schema\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\", \"review\": \"none\"}"
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Finish the schema\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\", \"review\": \"none\", \"watch\": true}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\", \"watch\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 entity thread "title=Task t2: Finish the schema" state=running

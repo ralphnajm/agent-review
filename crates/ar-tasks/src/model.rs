@@ -63,6 +63,9 @@ pub struct Task {
     #[serde(default)]
     pub priority: Priority,
     pub created_by: Actor,
+    /// Agents and bots who asked to hear about this task.
+    #[serde(default)]
+    pub watchers: Vec<Actor>,
     /// The task this one is part of; subtasks are found through it.
     #[serde(default)]
     pub parent: Option<TaskId>,

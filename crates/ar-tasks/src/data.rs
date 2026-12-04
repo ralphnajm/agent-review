@@ -236,6 +236,7 @@ impl Action for TaskAction {
             Op::Detach { .. } => "task.detach",
             Op::Start { .. } => "task.start",
             Op::Comment { .. } => "task.comment",
+            Op::SetWatch { .. } => "task.set_watch",
             Op::Complete { .. } => "task.complete",
             Op::Answer { .. } => "task.answer",
             Op::SetIdle { .. } => "task.set_idle",
@@ -398,6 +399,8 @@ mod migration_tests {
         assert_eq!(owner(3), Assignee::Operator);
         assert!(tasks.get(TaskId(2)).is_none());
         let task = tasks.get(TaskId(1)).unwrap();
+        assert_eq!(task.watchers, [Actor::Bot { id: "creator".into() }]);
+        assert_eq!(tasks.get(TaskId(3)).unwrap().watchers, []);
         let spec = task.agent.as_ref().unwrap();
         assert_eq!(
             (spec.kind, spec.model.as_deref(), spec.effort.as_deref()),
