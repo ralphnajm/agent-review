@@ -2461,7 +2461,7 @@ mod tests {
 /// session say its context is 90% full, so it hands over to a fresh one.
 #[cfg(all(test, unix))]
 mod handoff_tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use gpui::TestAppContext;
 
@@ -2548,16 +2548,31 @@ mod handoff_tests {
         /// Follows the session until `done`, which `what` names.
         #[track_caller]
         fn wait(&mut self, what: &str, done: impl Fn(&ThreadRunner) -> bool) {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
-                self.cx.run_until_parked();
-                if self.read(&done) {
-                    return;
+            let (send, receive) = async_channel::bounded(1);
+            let _changes = self.cx.update(|cx| {
+                let send = send.clone();
+                cx.observe(&self.runner, move |_, _| {
+                    let _ = send.try_send(());
+                })
+            });
+            let executor = self.cx.executor();
+            let deadline = executor.timer(Duration::from_secs(30));
+            let _timeout = executor.spawn(async move {
+                deadline.await;
+                send.close();
+            });
+            // The fake CLI runs outside GPUI's executor and wakes it with its next event.
+            executor.allow_parking();
+            let reached = self.cx.foreground_executor().block_test(async {
+                while !self.read(&done) {
+                    if receive.recv().await.is_err() {
+                        return false;
+                    }
                 }
-                let items = self.read(|runner| runner.transcript.items.clone());
-                assert!(Instant::now() < deadline, "waited too long for {what}: {items:#?}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
+                true
+            });
+            executor.forbid_parking();
+            assert!(reached, "waited too long for {what}: {:#?}", self.read(|runner| runner.transcript.items.clone()));
         }
 
         /// The conversation, a line an item: who, and what they said.
@@ -2786,27 +2801,28 @@ mod handoff_tests {
     #[test]
     fn stopping_a_handoff_keeps_the_session_without_a_notice() {
         let mut bench = Bench::new();
-        bench.send("the cache fills gradually");
+        bench.send("the cache fills until stopped");
         bench.wait("the handoff to start", |runner| runner.activity() == Some(Activity::HandingOver));
-        let session = bench.session_id();
+        let session = bench.session_id().expect("the first session said its id");
         bench.update(|runner, cx| {
             runner.queue_user("never mind".into(), Vec::new(), Vec::new(), cx);
             runner.stop(cx);
         });
+        // The reply can be followed immediately by the next handoff, which waits for Stop too.
+        bench.wait("the next handoff after the queued reply", |runner| {
+            runner.activity() == Some(Activity::HandingOver) && runner.transcript.last_reply() == Some("OK: never mind")
+        });
         // What waited goes to the session that stays; nothing says a turn was stopped.
-        bench.wait("the reply in the same session", |runner| answered(runner, "OK: never mind"));
-        assert_eq!(bench.session_id(), session);
+        assert_eq!(bench.session_id(), Some(session));
         assert_eq!(
             bench.lines(),
             [
-                "User: the cache fills gradually",
-                "Agent: OK: the cache fills gradually",
+                "User: the cache fills until stopped",
+                "Agent: OK: the cache fills until stopped",
                 "User: never mind",
                 "Agent: OK: never mind"
             ]
         );
-        // It hands over after that turn instead.
-        bench.wait("the next handoff", |runner| runner.activity() == Some(Activity::HandingOver));
     }
 }
 

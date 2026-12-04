@@ -23,7 +23,8 @@ each user message plays a recorded turn picked by a word in it:
     fills              the reply "OK: <the message>", and from then on the session
                        says its context is 90% full (a bot's session then hands over
                        to a fresh one); with `gradually`, it writes its handoff a word
-                       every 1.5 s; with `badly`, its handoff fails (error.jsonl)
+                       every 1.5 s; with `badly`, its handoff fails (error.jsonl);
+                       with `until stopped`, its handoff waits for an interrupt
     whoami             the reply "I am <name>.", the bot its system prompt says it is,
                        or "I am nobody's bot."
     whereami           the reply "I am in <folder>.", the folder the session runs in
@@ -119,7 +120,7 @@ class Session:
         self.queued = []
         # Set by a message with `fills`: the context is 90% full from then on.
         self.full = False
-        # Seconds between the words of the handoff; long after a message with `gradually`.
+        # Seconds between the words of the handoff, or None to wait for an interrupt.
         self.handoff_pause = 0.01
         # Set by a message with `fills` and `badly`: the handoff ends in an error.
         self.handoff_fails = False
@@ -129,15 +130,16 @@ class Session:
         sys.stdout.flush()
 
     def read_line(self, timeout, pending=True):
-        """The next line from the app, or None after `timeout` seconds; EOF ends the session.
+        """The next line from the app, or None after `timeout` seconds (None waits until a line arrives).
+        EOF ends the session.
         Without `pending`, as during a turn, only what the app sends next: what arrived
         earlier in the turn (`self.pending`) waits for the turn to end."""
         if pending and self.pending:
             return self.pending.pop(0)
-        deadline = time.time() + timeout
+        deadline = None if timeout is None else time.time() + timeout
         while b"\n" not in self.buffer:
-            left = deadline - time.time()
-            if left <= 0:
+            left = None if deadline is None else deadline - time.time()
+            if left is not None and left <= 0:
                 return None
             ready, _, _ = select.select([sys.stdin], [], [], left)
             if not ready:
@@ -214,10 +216,11 @@ class Session:
                 self.arrived(line)
 
     def interrupted(self, pause):
-        """Waits `pause` seconds, answering what the app sends meanwhile; True if it asked to stop."""
-        deadline = time.time() + pause
+        """Waits for an interrupt, for up to `pause` seconds if given, answering other requests."""
+        deadline = None if pause is None else time.time() + pause
         while True:
-            line = self.read_line(max(0, deadline - time.time()), pending=False)
+            left = None if deadline is None else max(0, deadline - time.time())
+            line = self.read_line(left, pending=False)
             if line is None:
                 return False
             if line.get("type") == "control_request":
@@ -395,7 +398,9 @@ class Session:
         if "fills" in lowered:
             self.full = True
             self.handoff_fails = "badly" in lowered
-            if "gradually" in lowered:
+            if "until stopped" in lowered:
+                self.handoff_pause = None
+            elif "gradually" in lowered:
                 self.handoff_pause = 1.5
         if "whereami" in lowered:
             return self.reply(["I", "am", "in", self.cwd + "."], 0.01)
