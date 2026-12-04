@@ -12,6 +12,8 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- Filing a task no longer subscribes its creator to updates or wakes the agent in a personal chat. Bots and task threads can opt in with `watch: true` in `task_create` or `task_update` and unsubscribe with `watch: false` in `task_update`. Existing bot-created tasks keep their creator subscribed.
+- Recognizable older task completion, cancellation and review updates in personal chats appear as quiet lines.
 - The title bar leaves out the agent name and keeps the file panel and window controls.
 - The message box opens in place when you open or switch chats, and still moves down when you send the first message in an open chat.
 - Usage refreshes quietly in the background on a schedule and after each turn. The last reading stays visible while Agent Hub reads again, and the refresh button is gone.

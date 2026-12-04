@@ -676,6 +676,10 @@ pub fn bot_prompt(
          context they need to decide, then pass on their answer to the thread.",
     );
     text.push_str(
+        "\n\nYou hear about tasks assigned to you and work ready for your review. \
+         Watch other tasks only when you need to act on their updates.",
+    );
+    text.push_str(
         "\n\nYour memory is the folder memory/ in your home. MEMORY.md is its index, one short line per memory \
          linking to a file beside it; keep it short. Write down what you'll need in a later session, since your \
          sessions start fresh from time to time. To look up something from earlier in your conversation, also \
@@ -775,6 +779,7 @@ mod tests {
         );
         assert!(prompt.contains("wait on you, not on the user") && prompt.contains("only real decisions"));
         assert!(prompt.contains("use thread_read without a thread"));
+        assert!(prompt.contains("Watch other tasks only when you need to act"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
         // A session that gets the handoff as its first message doesn't get it twice.
