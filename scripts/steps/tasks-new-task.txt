@@ -1,6 +1,6 @@
 # The new task dialog (the + in the Tasks title bar): a title, a description and
 # a priority, created with Ctrl+Enter, land as a task on disk.
-click 25 146
+click 25 105
 text Search tasks
 click 1103 19                 # + in the title bar
 text Task title

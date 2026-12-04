@@ -1,6 +1,6 @@
 # Deleting a task asks first; confirmed, it moves to Recently deleted (marked
 # deleted on disk), and Restore brings it back.
-click 25 146
+click 25 105
 text Search tasks
 click 1103 19                 # + in the title bar
 text Task title

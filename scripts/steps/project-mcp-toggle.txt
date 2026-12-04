@@ -4,7 +4,9 @@
 # own .claude/settings.local.json changes.
 # setup: printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json" && mkdir -p "$PROJECT/.claude" && printf '%s' '{"enabledMcpjsonServers":["docs"]}' > "$PROJECT/.claude/settings.local.json"
 # The fixture has one server, docs, on the default 1300x900 display.
-click 298 123
+click 563 484                 # the repo chip in the message box
+text Repo settings
+click 590 420
 within 30 sql SELECT json_array_length(body, '$.config.mcp_servers') = 1 AND json_extract(body, '$.config.mcp_servers[0].name') = 'docs' AND json_extract(body, '$.config.mcp_servers[0].enabled') = 1 FROM entities WHERE kind = 'project_setup' => 1
 shot before
 click 1168 128

@@ -1,7 +1,10 @@
-# The x on the project row removes the project from the app (no confirmation);
-# the settings no longer list it and its folder is left alone.
+# Remove repo, in the message box's repo menu, removes the repo from the app (no
+# confirmation); the settings no longer list it and its folder is left alone.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
 sql select count(*) from entities where kind='settings' and id='projects' and body like '%/demo"%' => 1
-click 351 123
+click 563 484
+text Remove repo
+click 590 448
 sql select json_extract(body, '$.value') from entities where kind='settings' and id='projects' => []
 sh test -f "$PROJECT/README.md" && test -d "$PROJECT/.git"
 shot removed

@@ -107,14 +107,17 @@ impl WorkspaceView {
     }
 
     pub(super) fn visible_chat(&self) -> Option<&gpui::Entity<super::chat::ChatView>> {
-        match self.rail() {
-            Rail::Threads if self.project_settings.is_none() => self.active_chat(),
-            Rail::Bots if self.bot_form.is_none() && self.bot_settings.is_none() => {
-                let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id))?;
-                self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id))
-            }
-            _ => None,
+        if self.rail() != Rail::Conversations {
+            return None;
         }
+        if !self.bot_side() {
+            return self.project_settings.is_none().then(|| self.active_chat()).flatten();
+        }
+        if self.bot_form.is_some() || self.bot_settings.is_some() {
+            return None;
+        }
+        let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id))?;
+        self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id))
     }
 
     fn visible_thread<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadRunner> {
@@ -295,7 +298,8 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.rail() == Rail::Bots
+        if self.rail() == Rail::Conversations
+            && self.bot_side()
             && let Some(bot) = self.bot_starting(&thread.project, &thread.id)
         {
             let id = bot.id.clone();
@@ -304,11 +308,9 @@ impl WorkspaceView {
             let id = bot.id.clone();
             self.open_bot(&id, window, cx);
         } else if self.workspace.projects().contains(&thread.project) {
-            self.show_rail(Rail::Threads, cx);
             self.open_thread(&thread.project, &thread.id, window, cx);
         } else if let Some(bot) = self.bot_starting(&thread.project, &thread.id) {
             let id = bot.id.clone();
-            self.show_rail(Rail::Bots, cx);
             self.open_bot_worker(&id, thread, window, cx);
         } else {
             return false;

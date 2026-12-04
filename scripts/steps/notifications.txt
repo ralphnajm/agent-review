@@ -5,7 +5,7 @@
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # The user talks to the bot in its thread: they're its participant.
 click 25 65
-text Search bots
+text Search conversations
 click 140 135
 text Message Claude Code
 click 835 444
@@ -23,14 +23,17 @@ wait 500
 nolog Desktop notification
 shot worker
 # The user's own chats.
-click 25 105
-text Search threads
+click 350 60
+text New chat
+click 296 92
 click 835 444
 type first thread
 key Return
 item OK: first thread
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'first thread' => ["operator"]
-click 324 123
+click 350 60
+text New chat
+click 296 92
 click 835 444
 type second thread
 key Return

@@ -1,6 +1,6 @@
 # A task's agent ending its turn without completing it leaves the task In
 # development, its outcome unset, marked "Agent idle" on its page and card.
-click 25 146
+click 25 105
 text Search tasks
 click 1103 19                 # + in the title bar
 text Task title

@@ -6,7 +6,9 @@ click 835 444
 type first thread
 key Return
 item OK: first thread
-click 324 123
+click 350 60
+text New chat
+click 296 92
 click 835 444
 type second thread
 key Return

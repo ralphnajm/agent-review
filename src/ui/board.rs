@@ -417,7 +417,7 @@ impl WorkspaceView {
     /// thread instead, on its first item.
     pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         if self.tasks.tasks().get(id).is_some_and(|task| matches!(task.kind, TaskKind::Review(_))) {
-            self.show_rail(Rail::Threads, cx);
+            self.show_rail(Rail::Conversations, cx);
             self.open_review(id, crate::ui::settings::open_reviews_on_first_file(), window, cx);
             return;
         }

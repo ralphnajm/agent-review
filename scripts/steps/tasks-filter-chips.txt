@@ -2,7 +2,7 @@
 # as a chip under the header, filters the board and is saved (hub.db, kind
 # ui_state); clicking "is" flips it to "is not"; × removes it. Last, F opens
 # the menu too, right after coming to the Tasks side.
-click 25 146
+click 25 105
 text Search tasks
 click 1103 19                 # + : one task, To do
 text Task title
@@ -35,9 +35,9 @@ click 558 64                  # × on the chip
 sql select coalesce(json_array_length(body, '$.value."tasks.board".clauses'), 0) from entities where kind = 'ui_state' and id = 'filters' => 0
 changed 680 100 260 70        # no chips row: the card is back under To do
 shot removed
-click 25 106                  # Threads, and back to Tasks
-text Search threads
-click 25 146
+click 25 65                   # Conversations, and back to Tasks
+text Search conversations
+click 25 105
 text Search tasks
 mark
 key f                         # F opens the filter menu

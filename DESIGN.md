@@ -135,7 +135,7 @@ never for large fills.
 ## Interaction
 
 - **The whole thing is the target.** A card, row or chip responds across its whole area: clicking
-  an agent's card toggles its checkbox, clicking a project row opens it. Controls inside it
+  an agent's card toggles its checkbox, clicking a bot's row opens its conversation. Controls inside it
   stop the click from reaching the card.
 - Every interactive element has hover, pressed, focus-visible and disabled states. The pointer
   becomes a hand over anything clickable that isn't a button.
@@ -145,11 +145,11 @@ never for large fills.
 - Direct manipulation over dialogs: drop and paste files where they're used, remove with one
   click. Undo instead of confirming; confirm only what can't be undone.
 - A disabled control says why on hover, unless the reason is in plain sight.
-- The thread list shows state at a glance. In a chat, a bar above the composer shows when the thread is done, and the composer holds the model picker.
+- The conversations list shows state at a glance. In a chat, a bar above the composer shows when the thread is done, and the composer holds the model picker.
 
 ## Copy
 
-- Name, don't explain. A label is a noun or a verb: "Agents", "Add project", "Send".
+- Name, don't explain. A label is a noun or a verb: "Agents", "Add repo", "Send".
 - Helper text only when it changes a decision, in one line. No step counters, no welcome prose.
 - Errors say what happened and what to do: "Claude Code isn't signed in. Run `claude` to sign
   in."
@@ -169,8 +169,17 @@ never for large fills.
 - **Title bar** (Surface, 40px): thread and workspace on the left; panel toggle and window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is
   the only bar.
 - **Message box** (Raised, radius 10): attachments as chips, the text, then a row with
-  **+** on the left and a round accent **Send** on the right. The project's folder and branch
-  sit below it in muted 12px text.
+  **+** on the left and a round accent **Send** on the right. Beside **+**, a regular chat's repo
+  chip: before the first message it picks the repo, then the branch or a new worktree; after, one
+  chip shows "repo · branch" and opens the folder. A bot's conversation has none.
+- **Navigation rail** (Surface, 52px): Conversations and Tasks at the top, profile and Settings at
+  the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
+  **+** for what the section makes) and the list below.
+- **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is
+  its avatar, name, an orb while it works and a "Needs you" badge; its task threads fold under it,
+  closed by default. A chat row is its state mark (an orb while running), title, the repo (and
+  the branch or worktree when it isn't the default) in muted 12px, and its time. No grouping by
+  repo; done chats fold into a **Done** group at the end. Secondary actions live in context menus.
 - **Questions** take the message box's place while the agent waits on them (Raised, radius 10,
   a warning edge): the question's header and progress dots, the question, then its options as
   rows (number key, radio or checkbox, label, muted description; selected rows in the accent at

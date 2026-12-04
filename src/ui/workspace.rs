@@ -1,5 +1,5 @@
-//! The main window once set up: the projects and their threads in a sidebar,
-//! and the open thread beside it.
+//! The main window once set up: the conversations (the bots and the
+//! operator's chats in every repo) in a sidebar, and the open one beside it.
 //!
 //! Every thread opened keeps its own chat, and with it its agent's session,
 //! so switching threads or projects never stops or mixes conversations.
@@ -54,8 +54,8 @@ use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
 use ar_store::thread_data::{self, StoredThread, ThreadAction, TranscriptAction};
-use ar_store::threads::{ThreadState, ThreadStore, Workspace, new_thread_id};
-use ar_store::ui_state::{SidebarGroup, SidebarState};
+use ar_store::threads::{Draft, ThreadState, ThreadStore, Workspace, new_thread_id};
+use ar_store::ui_state::SidebarState;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
 
@@ -232,6 +232,11 @@ impl WorkspaceView {
         let mut workspace = Workspace::new(settings.projects.clone(), settings.start_project());
         if let Some(project) = project {
             workspace.add_project(project);
+        } else if let Some((project, _)) = places::store().read(|state| state.chat.clone())
+            && workspace.projects().contains(&project)
+        {
+            // The chat open last, in whichever repo.
+            workspace.select(&project);
         }
         let catalog = Catalog::follow(cx);
         let reviews = cx.new(Reviews::new);
@@ -336,14 +341,6 @@ impl WorkspaceView {
         this.ask_models(cx);
         this.listen(cx);
         this.purge_deleted_bots(cx);
-        if let Some(id) = places::store().read(|state| state.bot.clone()) {
-            this.restore_bot(&id, window, cx);
-            if this.open_bot_id.is_some()
-                && let Some((project, id)) = this.sidebar.bot_worker.clone()
-            {
-                this.restore_worker(ar_tasks::ThreadRef { project, id }, window, cx);
-            }
-        }
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
             this.show_project(&active, window, cx);
             this.restore_places(window, cx);
@@ -365,6 +362,15 @@ impl WorkspaceView {
             this.test_task_filters(window, cx);
             #[cfg(debug_assertions)]
             this.test_task_page(window, cx);
+        }
+        // The bot shown in the chat's place, if one was.
+        if let Some(id) = places::store().read(|state| state.bot.clone()) {
+            this.restore_bot(&id, window, cx);
+            if this.open_bot_id.is_some()
+                && let Some((project, id)) = this.sidebar.bot_worker.clone()
+            {
+                this.restore_worker(ar_tasks::ThreadRef { project, id }, window, cx);
+            }
         }
         #[cfg(debug_assertions)]
         this.test_bot_delete(window, cx);
@@ -428,7 +434,8 @@ impl WorkspaceView {
             let Some(project) = project.filter(|project| project.is_dir()) else { return };
             let _ = this.update(cx, |this, cx| {
                 this.workspace.add_project(project.clone());
-                this.show_rail(Rail::Threads, cx);
+                this.leave_bots(cx);
+                this.show_rail(Rail::Conversations, cx);
                 this.show_project(&project, window, cx);
             });
         });
@@ -493,10 +500,10 @@ impl WorkspaceView {
         if !self.open.contains_key(project) {
             // The thread open when the app last closed, or a new one.
             if let Some(id) = self.saved_thread(project) {
-                self.open_thread(project, &id, window, cx);
+                self.place_thread(project, &id, window, cx);
             }
             if !self.open.contains_key(project) {
-                self.new_thread(project, window, cx);
+                self.place_new_thread(project, window, cx);
             }
             self.restore_files(project, cx);
         }
@@ -504,8 +511,92 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Opens a new thread in `project`, unless the open one hasn't started yet.
+    /// Opens a new chat in the repo of the last one, unless the open one
+    /// hasn't started yet; with no repo, asks for one.
+    pub(super) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project =
+            self.workspace.active().map(Path::to_path_buf).or_else(|| self.workspace.projects().first().cloned());
+        if let Some(project) = project {
+            self.new_thread(&project, window, cx);
+        } else {
+            self.leave_bots(cx);
+            self.show_rail(Rail::Conversations, cx);
+            Self::add_project(window, cx);
+        }
+        if let Some(chat) = self.active_chat().cloned() {
+            chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+        }
+    }
+
+    /// Opens a new thread in `project` in Conversations, unless the open one hasn't started yet.
     pub(super) fn new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_bots(cx);
+        self.show_rail(Rail::Conversations, cx);
+        self.place_new_thread(project, window, cx);
+    }
+
+    /// The open chat of `project`, while it's a new one: nothing sent, nor kept.
+    pub(super) fn unsent_chat(&self, project: &Path, cx: &App) -> Option<&Entity<ChatView>> {
+        self.open_chat(project).filter(|chat| {
+            let runner = chat.read(cx).runner().read(cx);
+            runner.meta(cx).is_none() && self.workspace.thread(project, runner.id()).is_none()
+        })
+    }
+
+    /// Moves the new chat being written to the repo `to`: what's written in
+    /// it, its agent and model, and whether it's to work in a worktree come
+    /// along. Nothing was sent, so its thread in the old repo goes.
+    pub(super) fn move_new_chat(&mut self, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.workspace.active().map(Path::to_path_buf);
+        let Some((from, chat)) = from.and_then(|from| Some((from.clone(), self.unsent_chat(&from, cx)?.clone())))
+        else {
+            self.new_thread(to, window, cx);
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let draft = chat.update(cx, ChatView::take_draft);
+        let (choice, in_worktree) = {
+            let runner = chat.read(cx).runner().read(cx);
+            (runner.choice(), runner.in_worktree)
+        };
+        // The new chat's draft is kept by repo: it moves from one to the other.
+        for (project, draft) in [(to.to_path_buf(), draft), (from.clone(), Draft::default())] {
+            let action = ThreadAction::SaveDraft { project, thread: None, draft };
+            if let Err(err) = data::database().apply(&Actor::Operator, &action) {
+                tracing::error!("Could not move the message being written: {err}");
+            }
+        }
+        self.forget_new_chat(&from);
+        // One open in `to` already gives way too, so the new one reads the draft.
+        if self.unsent_chat(to, cx).is_some() {
+            self.forget_new_chat(to);
+        }
+        self.new_thread(to, window, cx);
+        if let Some(runner) = self.open_chat(to).map(|chat| chat.read(cx).runner().clone()) {
+            runner.update(cx, |runner, cx| {
+                if let (Some(kind), model, effort) = choice {
+                    runner.choose(kind, model, effort);
+                }
+                runner.in_worktree = in_worktree;
+                cx.notify();
+            });
+        }
+    }
+
+    /// Drops `project`'s open chat, a new one not sent.
+    fn forget_new_chat(&mut self, project: &Path) {
+        if let Some(id) = self.open.remove(project) {
+            self.chats.remove(&id);
+            self.runners.remove(&id);
+            self.subscriptions.remove(&id);
+        }
+    }
+
+    /// Opens a new thread in `project`, unless the open one hasn't started
+    /// yet, where Conversations shows it (behind a bot, if one is shown).
+    fn place_new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.project_settings = None;
         self.workspace.select(project);
         if let Some(chat) = self.open_chat(project)
@@ -522,44 +613,30 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// The open project's threads, as the sidebar lists them (done ones last, if shown).
-    fn thread_order(&self, cx: &App) -> Vec<String> {
-        self.workspace.active().map_or_else(Vec::new, |project| self.project_thread_order(project, cx))
-    }
-
-    /// Opens the thread `step` places after the open one (before, when negative).
+    /// Opens the chat `step` places after the open one in the list (before, when negative).
     fn step_thread(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let order = self.thread_order(cx);
-        let Some(project) = self.workspace.active().map(Path::to_path_buf) else { return };
+        let order = self.chat_order(cx);
         if order.is_empty() {
             return;
         }
-        let current = self.open.get(&project).and_then(|open| order.iter().position(|id| id == open));
+        let open = self.workspace.active().and_then(|project| Some((project, self.open.get(project)?)));
+        let current = open
+            .filter(|_| !self.bot_side())
+            .and_then(|(project, id)| order.iter().position(|(p, open)| p == project && open == id));
         let len = order.len().cast_signed();
         let next = match current {
             Some(at) => (at.cast_signed() + step).rem_euclid(len),
             None if step > 0 => 0,
             None => len - 1,
         };
-        let id = order[next.cast_unsigned()].clone();
-        self.show_rail(Rail::Threads, cx);
+        let (project, id) = order[next.cast_unsigned()].clone();
         self.open_thread(&project, &id, window, cx);
     }
 
-    /// Opens the open project's thread at `index`, as the sidebar lists them.
+    /// Opens the chat at `index`, as the list shows them.
     fn open_nth_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.workspace.active().map(Path::to_path_buf) else { return };
-        if let Some(id) = self.thread_order(cx).get(index).cloned() {
-            self.show_rail(Rail::Threads, cx);
+        if let Some((project, id)) = self.chat_order(cx).get(index).cloned() {
             self.open_thread(&project, &id, window, cx);
-        }
-    }
-
-    /// Starts a new thread in the open project, if there is one.
-    fn new_thread_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.workspace.active().map(Path::to_path_buf) {
-            self.show_rail(Rail::Threads, cx);
-            self.new_thread(&project, window, cx);
         }
     }
 
@@ -583,15 +660,23 @@ impl WorkspaceView {
                 .find(|t| t.state != ThreadState::Done && t.id != id && user_chats.contains(&t.id, &t.participants))
                 .map(|t| t.id.clone());
             match next {
-                Some(next) => self.open_thread(project, &next, window, cx),
-                None => self.new_thread(project, window, cx),
+                Some(next) => self.place_thread(project, &next, window, cx),
+                None => self.place_new_thread(project, window, cx),
             }
         }
         cx.notify();
     }
 
-    /// Opens the thread `id` of `project`, from where it was left.
+    /// Opens the thread `id` of `project` in Conversations, from where it was left.
     pub(super) fn open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_bots(cx);
+        self.show_rail(Rail::Conversations, cx);
+        self.place_thread(project, id, window, cx);
+    }
+
+    /// Opens the thread `id` of `project` where Conversations shows the
+    /// operator's chat (behind a bot, if one is shown).
+    fn place_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.project_settings = None;
         self.workspace.select(project);
         if !self.chats.contains_key(id) {
@@ -859,7 +944,17 @@ impl WorkspaceView {
         }
     }
 
+    /// Asks for a folder to add as a repo, and opens it.
     pub(super) fn add_project(window: &mut Window, cx: &mut Context<Self>) {
+        Self::pick_project(false, window, cx);
+    }
+
+    /// Asks for a folder to add as a repo, and moves the new chat to it.
+    pub(super) fn add_repo_to_new_chat(window: &mut Window, cx: &mut Context<Self>) {
+        Self::pick_project(true, window, cx);
+    }
+
+    fn pick_project(move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -871,9 +966,17 @@ impl WorkspaceView {
             let Some(path) = paths.into_iter().next() else { return };
             let path = path.canonicalize().unwrap_or(path);
             let _ = this.update_in(cx, |this, window, cx| {
+                let from = this.workspace.active().map(Path::to_path_buf);
                 this.workspace.add_project(path.clone());
-                this.show_rail(Rail::Threads, cx);
-                this.show_project(&path, window, cx);
+                if let Some(from) = from.filter(|_| move_new_chat) {
+                    // Back to where the chat is before it moves.
+                    this.workspace.select(&from);
+                    this.move_new_chat(&path, window, cx);
+                } else {
+                    this.leave_bots(cx);
+                    this.show_rail(Rail::Conversations, cx);
+                    this.show_project(&path, window, cx);
+                }
             });
         })
         .detach();
@@ -883,10 +986,6 @@ impl WorkspaceView {
     pub(super) fn remove_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.remove_project(project);
         self.open.remove(project);
-        self.sidebar.collapsed.retain(|group| match group {
-            SidebarGroup::Project(path) | SidebarGroup::Workspace { project: path, .. } => path != project,
-            SidebarGroup::Bot(_) => true,
-        });
         // Filters on its tasks would find nothing.
         let path = project.display().to_string();
         if self.board.filters.has("project", &path) {
@@ -1047,6 +1146,8 @@ impl WorkspaceView {
     /// Opens the settings of `project` in place of its thread, or closes them.
     pub(super) fn toggle_settings(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() == project);
+        self.leave_bots(cx);
+        self.show_rail(Rail::Conversations, cx);
         self.show_project(project, window, cx);
         // The settings of the agent the project's thread works with.
         let kind = self.open_chat(project).and_then(|chat| chat.read(cx).runner().read(cx).agent_kind());
@@ -1088,8 +1189,8 @@ impl Render for WorkspaceView {
         let app_settings = self.app_settings.clone();
         let section = self.rail();
         let tasks = section == Rail::Tasks;
-        let bots = section == Rail::Bots;
-        let threads = section == Rail::Threads;
+        let bots = section == Rail::Conversations && self.bot_side();
+        let threads = section == Rail::Conversations && !bots;
         let settings = if threads { self.shown_settings(cx) } else { None };
         let chat = if threads && settings.is_none() { self.active_chat().cloned() } else { None };
         let header = match &settings {
@@ -1131,11 +1232,11 @@ impl Render for WorkspaceView {
                 .justify_center()
                 .gap_3()
                 .child(icon(IconName::FolderOpen, IconSize::Xl).text_color(theme.muted_foreground))
-                .child(div().text_color(theme.muted_foreground).child("No projects"))
+                .child(div().text_color(theme.muted_foreground).child("No repos"))
                 .child(
                     Button::new("add-first-project")
                         .icon(icon(IconName::Plus, IconSize::Sm))
-                        .label("Add project")
+                        .label("Add repo")
                         .primary()
                         .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
                 )
@@ -1147,7 +1248,7 @@ impl Render for WorkspaceView {
             .size_full()
             .relative()
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_thread_here(window, cx)))
+            .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
                 if let Some(chat) = this.active_chat().cloned() {
                     chat.update(cx, |chat, cx| chat.focus_input(window, cx));

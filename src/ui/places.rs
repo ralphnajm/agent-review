@@ -39,20 +39,22 @@ impl WorkspaceView {
         let opened: Vec<_> = self
             .open
             .iter()
-            .map(|(project, id)| {
-                // A new thread not sent yet isn't kept; its draft is.
-                let started = self.runners.get(id).is_some_and(|runner| runner.read(cx).meta(cx).is_some());
-                let files = self.chats.get(id).and_then(|chat| chat.read(cx).files_place(cx));
-                (project.clone(), started.then(|| id.clone()), files)
-            })
+            .map(|(project, id)| (project.clone(), self.chats.get(id).and_then(|chat| chat.read(cx).files_place(cx))))
             .collect();
+        // The chat open, in whichever repo; a new one not sent yet isn't kept, its draft is.
+        let chat = self.workspace.active().and_then(|project| {
+            let id = self.open.get(project)?;
+            let started = self.runners.get(id).is_some_and(|runner| runner.read(cx).meta(cx).is_some());
+            started.then(|| (project.to_path_buf(), id.clone()))
+        });
         let new_task = self.board.new_task.as_ref().and_then(|form| form.draft(cx));
         let mut sidebar = self.sidebar.clone();
         sidebar.bot_worker = self.open_worker.as_ref().map(|thread| (thread.project.clone(), thread.id.clone()));
         store().update_debounced(|state| {
-            for (project, thread, files) in opened {
+            state.chat = chat;
+            for (project, files) in opened {
                 let entry = state.projects.entry(project.clone()).or_default();
-                entry.thread = thread;
+                entry.thread = None;
                 entry.files = files;
                 entry.settings_open = settings_open.as_deref() == Some(project.as_path());
             }
@@ -79,9 +81,14 @@ impl WorkspaceView {
         }
     }
 
-    /// The thread to open in `project`: the one open when the app last closed, if it's still there.
+    /// The thread to open in `project`: the chat open when the app last
+    /// closed, if it's of `project` and still there. Before the open chat
+    /// was kept for all repos, each kept its own.
     pub(super) fn saved_thread(&self, project: &Path) -> Option<String> {
-        let id = store().read(|state| state.projects.get(project)?.thread.clone())?;
+        let id = store().read(|state| match &state.chat {
+            Some((chat_project, id)) => (chat_project == project).then(|| id.clone()),
+            None => state.projects.get(project)?.thread.clone(),
+        })?;
         self.workspace.thread(project, &id).map(|thread| thread.id.clone())
     }
 

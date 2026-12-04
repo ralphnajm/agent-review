@@ -9,10 +9,13 @@ within 25 sql SELECT json_extract(body, '$.runs') FROM entities WHERE kind = 'au
 sql SELECT count(*) FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' => 1
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK: Automation a1 (Check in): Time to check in%' => 1
 click 25 65
-text Search bots
+text Search conversations
 shot fired
-# The automation can still be paused and resumed from the bot's own settings.
-click 354 135
+# The automation can still be paused and resumed from the bot's own settings,
+# from its row's context menu.
+rclick 150 128
+text Delete
+click 200 146
 shot settings
 click 1138 294
 entity automation name="Check in" enabled=false

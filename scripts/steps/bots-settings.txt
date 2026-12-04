@@ -1,10 +1,10 @@
-# Make a bot from the Bots view, then rename it and limit it to the demo
+# Make a bot from the New menu in Conversations, then rename it and limit it to the demo
 # project in its settings; both are saved in the data (its bot entity).
 # setup: sed -i 's/"setup_done": true,/"setup_done": true, "bots": {"agent": "claude", "model": "legacy-model", "max_workers": 1},/' "$XDG/config/agent-hub/settings.json"
-click 25 66
-# No bots yet: the empty view's New bot.
+click 350 60
+# The New menu offers a bot.
 text New bot
-click 835 492
+click 293 120
 text Name
 shot new-bot-form
 type Helper
@@ -12,8 +12,11 @@ click 572 464
 sql SELECT count(*) > 0 FROM entities WHERE kind = 'bot' AND body LIKE '%"name":"Helper"%' => 1
 entity bot name=Helper agent=claude
 sql SELECT count(*) FROM entities WHERE kind = 'bot' AND (json_extract(body, '$.model') IS NOT NULL OR json_type(body, '$.max_workers') IS NOT NULL) => 0
-# The gear on the bot's row opens its settings.
-click 354 134
+# The bot row's context menu opens its settings.
+rclick 150 128
+text Delete
+shot bot-menu
+click 200 146
 shot settings
 # Rename: the name saves on Enter.
 click 800 91

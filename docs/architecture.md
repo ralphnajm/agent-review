@@ -9,7 +9,7 @@ The app is stateful and local first (the owner's standing principle, 2026-12-01)
 
 - **The local store is the source of truth.** The UI reads only local data and never waits on the
   network or on an agent CLI to show something it has seen before.
-- **App state persists and restores fully**: open projects, the thread open in each, the rail and
+- **App state persists and restores fully**: open repos, the conversation open, the rail and
   its panels with their sizes, selected files, scroll positions, unsent drafts, filters and the
   window. Quitting and reopening comes back to the same place.
 - **Integrations sync in the background** (GitHub, Linear, Sentry and later others): one sync
@@ -393,11 +393,26 @@ Where the user left the app (`ar_data::ui_state::UiState`) is kept the same way,
 noted on each draw, scrolling, dragging a pane's edge) change the window's copy at once and
 are coalesced into one action once they settle for 500 ms (`update_debounced`, `scrolled`),
 and on quit. The store follows other instances' commits through a `Live` query, keeping its
-own changes still settling.
+own changes still settling. Rows an earlier version wrote are brought up to date as they're
+read (`Snapshot::upgrade`), and the next change writes them back: the Threads and Bots sections,
+for one, became Conversations this way (`ui_state::one_conversations_section`).
+
+### Conversations
+
+The rail's Conversations section (`src/ui/conversations.rs`) lists the bots first, then the
+operator's own chats (`UserChats`: not the threads tasks run in, nor bots' homes) from every
+repo as one list, most recent first, with the done ones in a Done group at the end; one search
+covers both, and finds task threads too. A bot's row opens its home thread, and its task
+threads open under it while it's opened (`SidebarGroup::Bot`, kept in the sidebar's
+`expanded`). Chats keep their repo (the thread's project) in their records; only the list
+doesn't group by it. The main area shows the open chat (`UiState::chat`, one for every repo)
+or, in its place, the bot shown (`UiState::bot`, `WorkspaceView::bot_side`). A new chat picks
+its repo in the message box, which moves its draft to the other repo
+(`WorkspaceView::move_new_chat`); once sent, the repo is fixed.
 
 The first start with these in the hub imports `settings.json` and `ui-state.json` once, after
 copying each to `backup-<date>/` in the data folder, migrating them from any version (settings
-up to 3, UI state up to 8); an `imported` entity marks each as done. The files are left in
+up to 3, UI state up to 9); an `imported` entity marks each as done. The files are left in
 place and no longer read or written.
 
 What the page shows is declared in `ar_store::settings::schema`: each setting's id (its path
@@ -448,7 +463,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |
-| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each project's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 8 |
+| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each project's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
 | `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |

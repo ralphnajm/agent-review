@@ -1,13 +1,16 @@
-# The add-folder button at the top of Projects asks the desktop portal for a
-# folder. Headless there is no chooser to answer it, so this checks only that
-# asking leaves the app working: a later message still gets its reply.
+# Add repo…, in a new chat's repo menu in the message box, asks the desktop
+# portal for a folder. Headless there is no chooser to answer it, so this checks
+# only that asking leaves the app working: a later message still gets its reply.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # env: HEADLESS_PORTALS=1
-click 350 91
+click 563 484
+text Add repo…
+click 583 392
 # The private desktop portal gives the test no observable chooser state.
 wait 1500
 shot picker
 key Escape
-# The project list is as it was.
+# The repo list is as it was.
 sql select count(*) from entities where kind='settings' and id='projects' and body like '%/demo"%' => 1
 click 835 444
 type still here

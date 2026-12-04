@@ -327,7 +327,7 @@ impl WorkspaceView {
     }
 
     fn open_task_thread(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_rail(Rail::Threads, cx);
+        self.show_rail(Rail::Conversations, cx);
         self.open_thread(&thread.project, &thread.id, window, cx);
     }
 
@@ -439,7 +439,7 @@ impl WorkspaceView {
                     .primary()
                     .small()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_rail(Rail::Threads, cx);
+                        this.show_rail(Rail::Conversations, cx);
                         this.open_review(id, true, window, cx);
                     })),
             ),
