@@ -4,13 +4,15 @@ use std::path::PathBuf;
 
 use ar_agents::AgentKind;
 
+use crate::AgentSpec;
+
 use crate::history::Change;
 use crate::model::{
     Actor, Assignee, Priority, Review, ReviewAnswer, ReviewRequest, Status, TaskId, TaskKind, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
 use crate::query::{AssigneeFilter, BOARD_KEEPS_CLOSED, Filter};
-use crate::tasks::{Edit, NewTask, Op, Refused, Tasks};
+use crate::tasks::{AgentChange, Edit, NewTask, Op, Refused, Tasks};
 
 fn project() -> PathBuf {
     PathBuf::from("/work/app")
@@ -20,8 +22,8 @@ fn thread(id: &str) -> ThreadRef {
     ThreadRef { project: project(), id: id.into() }
 }
 
-fn agent() -> Assignee {
-    Assignee::Agent { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }
+fn agent() -> AgentSpec {
+    AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }
 }
 
 fn bot() -> Role {
@@ -48,7 +50,7 @@ fn set(tasks: &mut Tasks, role: &Role, id: TaskId, to: Status) -> Result<(), Ref
 fn deleted_tasks_leave_queries_keep_their_links_and_can_be_restored() {
     let mut tasks = Tasks::default();
     let role = Role::Operator;
-    let id = create(&mut tasks, &role, NewTask { assignee: Assignee::Operator, ..new("Running") });
+    let id = create(&mut tasks, &role, NewTask { agent: Some(agent()), ..new("Running") });
     let child = create(&mut tasks, &role, NewTask { parent: Some(id), ..new("Follow-up") });
     let dependent = create(&mut tasks, &role, NewTask { blocked_by: vec![id], ..new("Next") });
     let running = thread("running");
@@ -74,9 +76,7 @@ fn deleted_tasks_leave_queries_keep_their_links_and_can_be_restored() {
     assert!(deletion.entries.iter().all(|(_, entry)| !matches!(entry.change, Change::Unlinked { .. })));
     assert_eq!(deletion.start, Vec::<TaskId>::new());
     assert!(
-        !crate::sync::effects(&tasks, &deletion, |_| None)
-            .iter()
-            .any(|effect| matches!(effect, crate::sync::Effect::Start(_)))
+        !crate::sync::effects(&tasks, &deletion).iter().any(|effect| matches!(effect, crate::sync::Effect::Start(_)))
     );
     // What waited for it no longer does, in its history; its status stays.
     assert_eq!(tasks.get(dependent).unwrap().blocked_by, Vec::<TaskId>::new());
@@ -128,8 +128,8 @@ fn restoring_a_task_whose_thread_moved_on_is_refused_until_it_is_free() {
     let mut tasks = Tasks::default();
     let role = Role::Operator;
     let runner = thread("runner");
-    let first = create(&mut tasks, &role, new("First"));
-    let second = create(&mut tasks, &role, new("Second"));
+    let first = create(&mut tasks, &role, NewTask { agent: Some(agent()), ..new("First") });
+    let second = create(&mut tasks, &role, NewTask { agent: Some(agent()), ..new("Second") });
     tasks.apply(&role, Op::Start { id: first, thread: runner.clone() }, 101).unwrap();
     tasks.apply(&role, Op::Delete { id: first, with_subtasks: false }, 102).unwrap();
     tasks.apply(&role, Op::Start { id: second, thread: runner }, 103).unwrap();
@@ -234,7 +234,7 @@ fn deleting_a_blocker_never_moves_or_starts_dependents() {
     let bot = bot();
     let blocker = create(&mut tasks, &bot, new("Blocker"));
     let dependent =
-        create(&mut tasks, &bot, NewTask { blocked_by: vec![blocker], assignee: agent(), ..new("Pipeline step") });
+        create(&mut tasks, &bot, NewTask { blocked_by: vec![blocker], agent: Some(agent()), ..new("Pipeline step") });
     let applied = tasks.apply(&operator, Op::Delete { id: blocker, with_subtasks: false }, 101).unwrap();
     assert_eq!(applied.start, Vec::<TaskId>::new());
     assert_eq!(status(&tasks, dependent), Status::ToDo);
@@ -242,10 +242,10 @@ fn deleting_a_blocker_never_moves_or_starts_dependents() {
 }
 
 #[test]
-fn new_tasks_are_numbered_and_reviewed_by_who_asked_for_them() {
+fn new_tasks_are_numbered_and_agent_work_defaults_to_review_by_its_assignee() {
     let mut tasks = Tasks::default();
-    let by_operator = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("A") });
-    let by_bot = create(&mut tasks, &bot(), NewTask { assignee: agent(), ..new("B") });
+    let by_operator = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("A") });
+    let by_bot = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("B") });
     let for_operator = create(&mut tasks, &bot(), NewTask { assignee: Assignee::Operator, ..new("C") });
     assert_eq!((by_operator, by_bot, for_operator), (TaskId(1), TaskId(2), TaskId(3)));
     assert_eq!(tasks.get(by_operator).unwrap().review, Review::Operator);
@@ -338,7 +338,7 @@ fn a_plan_finishes_with_its_subtasks_and_cancelling_it_cancels_them() {
 #[test]
 fn a_parent_worked_on_in_a_thread_doesnt_finish_by_itself() {
     let mut tasks = Tasks::default();
-    let parent = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Refactor") });
+    let parent = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Refactor") });
     tasks.apply(&Role::Operator, Op::Start { id: parent, thread: thread("a") }, 1).unwrap();
     let child = create(&mut tasks, &Role::Agent { thread: thread("a") }, new("Part"));
     tasks.apply(&Role::Operator, Op::Complete { id: child, outcome: String::new() }, 1).unwrap();
@@ -348,8 +348,8 @@ fn a_parent_worked_on_in_a_thread_doesnt_finish_by_itself() {
 #[test]
 fn starting_links_the_thread_and_one_thread_works_on_one_task() {
     let mut tasks = Tasks::default();
-    let first = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("A") });
-    let second = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("B") });
+    let first = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("A") });
+    let second = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("B") });
     let applied = tasks.apply(&Role::Operator, Op::Start { id: first, thread: thread("a") }, 1).unwrap();
     assert!(applied.entries.iter().any(|(_, e)| e.change == Change::Started { thread: thread("a") }));
     assert_eq!(status(&tasks, first), Status::InDevelopment);
@@ -370,7 +370,7 @@ fn starting_links_the_thread_and_one_thread_works_on_one_task() {
 fn whoever_plans_the_work_starts_a_task_that_still_waits() {
     let mut tasks = Tasks::default();
     let first = create(&mut tasks, &bot(), new("A"));
-    let second = create(&mut tasks, &bot(), NewTask { assignee: agent(), blocked_by: vec![first], ..new("B") });
+    let second = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), blocked_by: vec![first], ..new("B") });
     let develop = Op::SetStatus { id: second, status: Status::InDevelopment, comment: None };
     assert_eq!(tasks.apply(&bot(), develop, 1).unwrap().start, [second]);
     tasks.apply(&bot(), Op::Start { id: second, thread: thread("a") }, 1).unwrap();
@@ -381,7 +381,7 @@ fn whoever_plans_the_work_starts_a_task_that_still_waits() {
 fn completing_reviewed_work_puts_it_in_review_for_its_reviewer() {
     let mut tasks = Tasks::default();
     let agent_role = Role::Agent { thread: thread("a") };
-    let id = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Fix login") });
+    let id = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix login") });
     tasks.apply(&Role::Operator, Op::Start { id, thread: thread("a") }, 1).unwrap();
 
     // The agent can't skip its review.
@@ -393,7 +393,7 @@ fn completing_reviewed_work_puts_it_in_review_for_its_reviewer() {
     assert_eq!(status(&tasks, id), Status::Done);
 
     // A bot reviews the work it asked for.
-    let by_bot = create(&mut tasks, &bot(), NewTask { assignee: agent(), ..new("Add search") });
+    let by_bot = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("Add search") });
     tasks.apply(&bot(), Op::Start { id: by_bot, thread: thread("b") }, 1).unwrap();
     let worker = Role::Agent { thread: thread("b") };
     tasks.apply(&worker, Op::Complete { id: by_bot, outcome: "Added".into() }, 2).unwrap();
@@ -406,7 +406,7 @@ fn completing_reviewed_work_puts_it_in_review_for_its_reviewer() {
 fn answering_a_review_of_finished_work_moves_the_work() {
     let mut tasks = Tasks::default();
     let agent_role = Role::Agent { thread: thread("a") };
-    let work = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Fix login") });
+    let work = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix login") });
     tasks.apply(&Role::Operator, Op::Start { id: work, thread: thread("a") }, 1).unwrap();
     tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Fixed".into() }, 2).unwrap();
     let request = ReviewRequest { summary: "Fixed".into(), completes_parent: true, ..ReviewRequest::default() };
@@ -450,7 +450,7 @@ fn a_question_is_answered_with_one_of_its_choices() {
 #[test]
 fn agents_make_subtasks_of_their_own_task_by_default_and_file_the_rest_for_triage() {
     let mut tasks = Tasks::default();
-    let own = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Refactor") });
+    let own = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Refactor") });
     tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
     let agent_role = Role::Agent { thread: thread("a") };
     let sub = create(&mut tasks, &agent_role, NewTask { project: None, ..new("Split the module") });
@@ -478,8 +478,8 @@ fn agents_make_subtasks_of_their_own_task_by_default_and_file_the_rest_for_triag
 #[test]
 fn agents_change_any_task_in_their_project() {
     let mut tasks = Tasks::default();
-    let own = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Mine") });
-    let other = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Someone else's") });
+    let own = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Mine") });
+    let other = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Someone else's") });
     let before = create(&mut tasks, &Role::Operator, new("Before"));
     tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
     let agent_role = Role::Agent { thread: thread("a") };
@@ -487,7 +487,9 @@ fn agents_change_any_task_in_their_project() {
 
     let title = Edit { title: Some("Renamed".into()), ..Edit::default() };
     tasks.apply(&agent_role, Op::Edit { id: other, edit: title }, 1).unwrap();
-    tasks.apply(&agent_role, Op::Assign { id: other, assignee: Assignee::Operator }, 1).unwrap();
+    tasks
+        .apply(&agent_role, Op::Assign { id: other, assignee: Some(Assignee::Operator), agent: AgentChange::Keep }, 1)
+        .unwrap();
     tasks.apply(&agent_role, Op::SetParent { id: other, parent: Some(before) }, 1).unwrap();
     tasks.apply(&agent_role, Op::Block { id: other, by: before }, 1).unwrap();
     tasks.apply(&agent_role, Op::Unblock { id: other, by: before }, 1).unwrap();
@@ -499,7 +501,9 @@ fn agents_change_any_task_in_their_project() {
         ("Renamed", &Assignee::Operator, Some(before))
     );
     // It starts any task by moving it into development.
-    tasks.apply(&agent_role, Op::Assign { id: other, assignee: agent() }, 1).unwrap();
+    tasks
+        .apply(&agent_role, Op::Assign { id: other, assignee: None, agent: AgentChange::Set(Some(agent())) }, 1)
+        .unwrap();
     let develop = Op::SetStatus { id: other, status: Status::InDevelopment, comment: None };
     assert_eq!(tasks.apply(&agent_role, develop, 1).unwrap().start, [other]);
     tasks.apply(&agent_role, Op::Complete { id: before, outcome: String::new() }, 1).unwrap();
@@ -519,7 +523,7 @@ fn bots_change_any_task_in_their_projects() {
     let theirs = create(&mut tasks, &Role::Operator, NewTask { project: None, ..new("No project") });
     let edit = Edit { title: Some("Scheduled".into()), priority: Some(Priority::High), ..Edit::default() };
     tasks.apply(&bot(), Op::Edit { id: filed, edit }, 1).unwrap();
-    tasks.apply(&bot(), Op::Assign { id: filed, assignee: agent() }, 1).unwrap();
+    tasks.apply(&bot(), Op::Assign { id: filed, assignee: None, agent: AgentChange::Set(Some(agent())) }, 1).unwrap();
     tasks.apply(&bot(), Op::SetParent { id: filed, parent: Some(theirs) }, 1).unwrap();
     tasks.apply(&bot(), Op::Start { id: filed, thread: thread("b") }, 1).unwrap();
     assert_eq!(status(&tasks, filed), Status::InDevelopment);
@@ -553,7 +557,7 @@ fn roles_only_see_their_projects() {
 fn only_the_operator_reopens() {
     let mut tasks = Tasks::default();
     let own =
-        create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), review: Some(Review::None), ..new("C") });
+        create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), review: Some(Review::None), ..new("C") });
     tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
     let agent_role = Role::Agent { thread: thread("a") };
     tasks.apply(&agent_role, Op::Complete { id: own, outcome: "Done".into() }, 1).unwrap();
@@ -568,22 +572,22 @@ fn what_waits_on_the_operator() {
     let theirs = create(&mut tasks, &bot(), NewTask { assignee: Assignee::Operator, ..new("Sign the release") });
     let later =
         create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::Operator, ready: false, ..new("Someday") });
-    let review = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Fix") });
+    let review = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix") });
     tasks.apply(&Role::Operator, Op::Start { id: review, thread: thread("a") }, 1).unwrap();
     tasks.apply(&Role::Agent { thread: thread("a") }, Op::Complete { id: review, outcome: String::new() }, 1).unwrap();
-    let bots_review = create(&mut tasks, &bot(), NewTask { assignee: agent(), ..new("Bot's") });
+    let bots_review = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("Bot's") });
     tasks.apply(&bot(), Op::Start { id: bots_review, thread: thread("b") }, 1).unwrap();
     tasks
         .apply(&Role::Agent { thread: thread("b") }, Op::Complete { id: bots_review, outcome: String::new() }, 1)
         .unwrap();
-    let failed = create(&mut tasks, &bot(), NewTask { assignee: agent(), ..new("Crashed") });
+    let failed = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("Crashed") });
     tasks.apply(&bot(), Op::Start { id: failed, thread: thread("c") }, 1).unwrap();
     let stuck = create(&mut tasks, &Role::Operator, new("Stuck"));
     let block = Op::SetStatus { id: stuck, status: Status::Blocked, comment: Some("No key".into()) };
     tasks.apply(&Role::Operator, block, 1).unwrap();
 
     let waiting: Vec<TaskId> = tasks.waiting_on_operator(|t| *t == thread("c")).iter().map(|t| t.id).collect();
-    assert!(waiting.contains(&theirs) && waiting.contains(&review) && waiting.contains(&failed));
+    assert!(waiting.contains(&theirs) && waiting.contains(&review) && !waiting.contains(&failed));
     assert!(waiting.contains(&stuck));
     assert!(!waiting.contains(&later) && !waiting.contains(&bots_review));
 }
@@ -591,7 +595,7 @@ fn what_waits_on_the_operator() {
 #[test]
 fn lists_filter_and_sort_by_priority_then_change() {
     let mut tasks = Tasks::default();
-    let old = create(&mut tasks, &Role::Operator, NewTask { assignee: agent(), ..new("Fix the login page") });
+    let old = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix the login page") });
     let urgent = create(
         &mut tasks,
         &Role::Operator,
@@ -628,7 +632,7 @@ fn history_says_who_changed_what() {
     let id = create(&mut tasks, &Role::Operator, new("Title"));
     let edit = Edit { title: Some("Better title".into()), purpose: Some(String::new()), ..Edit::default() };
     let outsider = Role::Bot { id: "outsider".into(), projects: Vec::new() };
-    let applied = tasks.apply(&outsider, Op::Assign { id, assignee: agent() }, 7);
+    let applied = tasks.apply(&outsider, Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(agent())) }, 7);
     assert!(applied.is_err(), "not one of the bot's projects");
     let applied = tasks.apply(&Role::Operator, Op::Edit { id, edit }, 7).unwrap();
     // An unchanged field isn't recorded.
@@ -668,4 +672,43 @@ fn a_deleted_bots_open_tasks_become_unassigned_with_a_history_entry() {
     assert_eq!(tasks.get(done).unwrap().assignee, planner());
     assert_eq!(tasks.get(other).unwrap().assignee, Assignee::Bot { id: "other".into() });
     assert_eq!(tasks.unassigning_bot("planner"), []);
+}
+
+#[test]
+fn configuring_an_agent_sets_the_party_and_preserves_a_separate_reviewer() {
+    let mut tasks = Tasks::default();
+    let planner = Assignee::Bot { id: "planner".into() };
+    let other = Assignee::Bot { id: "other".into() };
+    let plain = create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::Operator, ..new("Plain") });
+    assert!(set(&mut tasks, &Role::Operator, plain, Status::InDevelopment).is_err());
+    let assign_agent = |id| Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(agent())) };
+    let reassign = |id, assignee| Op::Assign { id, assignee: Some(assignee), agent: AgentChange::Keep };
+
+    // Giving an agent to a ticket already held by the operator leaves it with them.
+    tasks.apply(&bot(), assign_agent(plain), 2).unwrap();
+    let task = tasks.get(plain).unwrap();
+    assert_eq!(task.assignee, Assignee::Operator);
+    assert_eq!(task.agent, Some(agent()));
+    assert_eq!(task.review, Review::Operator);
+
+    let ticket = create(
+        &mut tasks,
+        &Role::Operator,
+        NewTask { assignee: other.clone(), review: Some(Review::Operator), ..new("Delegated") },
+    );
+    tasks.apply(&bot(), assign_agent(ticket), 3).unwrap();
+    assert_eq!(tasks.get(ticket).unwrap().assignee, planner);
+    assert_eq!(tasks.get(ticket).unwrap().review, Review::Operator);
+    tasks.apply(&Role::Operator, reassign(ticket, other.clone()), 4).unwrap();
+    tasks.apply(&Role::Operator, assign_agent(ticket), 5).unwrap();
+    assert_eq!(tasks.get(ticket).unwrap().assignee, other);
+    let start = Op::SetStatus { id: ticket, status: Status::InDevelopment, comment: None };
+    assert_eq!(tasks.apply(&bot(), start, 6).unwrap().start, [ticket]);
+    assert_eq!(tasks.get(ticket).unwrap().assignee, other, "starting leaves the existing party in place");
+
+    let new_ticket = create(&mut tasks, &Role::Operator, new("Unowned"));
+    tasks.apply(&Role::Operator, assign_agent(new_ticket), 7).unwrap();
+    assert_eq!(tasks.get(new_ticket).unwrap().assignee, Assignee::Operator);
+    tasks.apply(&Role::Operator, reassign(new_ticket, Assignee::Unassigned), 8).unwrap();
+    assert_eq!(tasks.get(new_ticket).unwrap().agent, None);
 }

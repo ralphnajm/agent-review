@@ -63,6 +63,7 @@ pub enum Field {
     Purpose,
     Project,
     Assignee,
+    Agent,
     Priority,
     Parent,
     BlockedBy,

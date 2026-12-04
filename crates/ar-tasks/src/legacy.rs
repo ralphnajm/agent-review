@@ -26,8 +26,8 @@ use ar_data::{Action, Actor, Hub, Refused, Tx};
 use ar_store::durable::{self, Migration};
 
 use crate::data::{Counter, HistoryEntry};
-use crate::history::Entry;
-use crate::model::{Task, TaskId};
+use crate::history::{Change, Entry};
+use crate::model::{Actor as TaskActor, AgentSpec, Assignee, Status, Task, TaskId};
 
 /// The versions of the index and of task logs this build reads.
 const INDEX_VERSION: u64 = 2;
@@ -53,7 +53,7 @@ struct Index {
     #[serde(default)]
     next: u64,
     #[serde(default)]
-    tasks: Vec<Task>,
+    tasks: Vec<Value>,
 }
 
 /// One line of a task's log.
@@ -64,7 +64,7 @@ struct Line {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     entry: Option<Entry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    task: Option<Task>,
+    task: Option<Value>,
 }
 
 /// Every task in a tasks folder, deleted ones included, with its history.
@@ -100,19 +100,27 @@ pub fn read(dir: &Path) -> io::Result<Folder> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err),
     }
-    let mut tasks: BTreeMap<TaskId, Task> = index.tasks.into_iter().map(|task| (task.id, task)).collect();
+    let mut tasks: BTreeMap<TaskId, Value> =
+        index.tasks.into_iter().filter_map(|task| Some((record_id(&task)?, task))).collect();
     let mut history = BTreeMap::new();
     for (log, id) in logs(dir) {
         let (task, entries) = read_log(&log, LOG_MIGRATIONS)?;
         if let Some(task) = task {
-            tasks.insert(task.id, task);
+            tasks.insert(id, task);
         }
         if !entries.is_empty() {
             history.insert(id, entries);
         }
     }
     let past_highest = tasks.keys().next_back().map_or(1, |id| id.0 + 1);
-    Ok(Folder { tasks: tasks.into_values().collect(), next: index.next.max(past_highest), history })
+    let tasks = tasks
+        .into_iter()
+        .map(|(id, body)| {
+            split_assignment(body, history.get(&id).map_or(&[], Vec::as_slice))
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("Could not read {id}: {err}")))
+        })
+        .collect::<io::Result<_>>()?;
+    Ok(Folder { tasks, next: index.next.max(past_highest), history })
 }
 
 fn newer(path: &Path, found: u64, supported: u64) -> io::Error {
@@ -141,7 +149,7 @@ fn logs(dir: &Path) -> Vec<(PathBuf, TaskId)> {
 /// A log's latest record and its history. Each line is migrated from the
 /// log's version; lines that can't be read, such as one cut off by a crash,
 /// are skipped.
-fn read_log(path: &Path, migrations: &[Migration]) -> io::Result<(Option<Task>, Vec<Entry>)> {
+fn read_log(path: &Path, migrations: &[Migration]) -> io::Result<(Option<Value>, Vec<Entry>)> {
     let text = std::fs::read_to_string(path)?;
     let (mut task, mut history, mut version) = (None, Vec::new(), 0);
     for (number, line) in text.lines().filter(|line| !line.trim().is_empty()).enumerate() {
@@ -160,11 +168,31 @@ fn read_log(path: &Path, migrations: &[Migration]) -> io::Result<(Option<Task>, 
         if let Some(entry) = line.entry {
             history.push(entry);
         }
-        if line.task.is_some() {
+        if line.task.as_ref().and_then(record_id).is_some() {
             task = line.task;
         }
     }
     Ok((task, history))
+}
+
+fn record_id(value: &Value) -> Option<TaskId> {
+    split_assignment(value.clone(), &[]).ok().map(|task| task.id)
+}
+
+/// Splits the assignment written before tasks had a separate owner and agent.
+pub(crate) fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Result<Task> {
+    if value["assignee"]["type"] == "agent" {
+        let agent: AgentSpec = serde_json::from_value(value["assignee"].take())?;
+        let creator: TaskActor = serde_json::from_value(value["created_by"].clone())?;
+        // App-driven resume entries can follow the move that started the work.
+        let starter = history.iter().rev().find_map(|entry| match (&entry.change, &entry.actor) {
+            (Change::Status { to: Status::InDevelopment, .. }, TaskActor::Bot { .. }) => Some(&entry.actor),
+            _ => None,
+        });
+        value["assignee"] = serde_json::to_value(Assignee::from_actor(starter.unwrap_or(&creator)))?;
+        value["agent"] = serde_json::to_value(agent)?;
+    }
+    serde_json::from_value(value)
 }
 
 /// Puts the tasks of a folder in the data, once.

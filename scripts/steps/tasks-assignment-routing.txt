@@ -1,0 +1,24 @@
+# A bot gets the worker's question until the ticket is reassigned to the operator.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Search bots
+click 140 135
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Choose a colour\", \"purpose\": \"Ask a question.\", \"project\": \"$PROJECT\", \"assignee\": \"bot:watcher\", \"agent\": \"claude\", \"model\": \"opus\"}"
+entity task "title=Choose a colour" assignee.type=bot assignee.id=watcher agent.kind=claude agent.model=opus
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+item A thread working for you waits on you.
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Choose a colour' => [{"bot":"watcher"}]
+nolog Desktop notification
+sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t1", "assignee": "operator"}'
+entity task "title=Choose a colour" assignee.type=operator agent.kind=claude agent.model=opus
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Choose a colour' => ["operator"]
+log Desktop notification: Task t1: Choose a colour: The agent has a question
+sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task t1: Choose a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 2>&1 | grep -q "doesn't work for you"
+click 25 146
+text Search tasks
+shot reassigned

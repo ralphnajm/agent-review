@@ -195,6 +195,7 @@ pub struct ThreadRunner {
     saved_queue: (Vec<Queued>, bool),
     /// Who its agent works with: who started it, and the operator once they write in it or answer it.
     participants: Participants,
+    task_party: Option<Participant>,
     /// The requests its agent waits on that went to its bot rather than the
     /// operator, by request id, with the bot's name. The operator may still
     /// answer them; any other waits on the operator.
@@ -349,6 +350,7 @@ impl ThreadRunner {
             saved_queue,
             title: meta.as_ref().map(|meta| meta.title.clone()),
             participants: meta.as_ref().map_or_default(|meta| meta.participants.clone()),
+            task_party: None,
             routed: HashMap::new(),
         };
         if held || this.restart_message.is_some() {
@@ -499,9 +501,28 @@ impl ThreadRunner {
 
     /// Adds `who` to the thread's participants, saving it when they're new.
     pub fn join(&mut self, who: Participant, cx: &mut Context<Self>) {
-        if self.participants.join(who) {
+        if self.task_party.is_none() && self.participants.join(who) {
             cx.emit(SaveThread);
         }
+    }
+
+    /// Replaces the task's participant and returns any requests the new assignee needs.
+    pub fn set_task_party(
+        &mut self,
+        party: Option<Participant>,
+        cx: &mut Context<Self>,
+    ) -> Vec<ar_agents::PermissionRequest> {
+        self.task_party.clone_from(&party);
+        let Some(party) = party else { return Vec::new() };
+        let participants = Participants::started_by(party);
+        if self.participants == participants {
+            return Vec::new();
+        }
+        self.participants = participants;
+        self.routed.clear();
+        cx.emit(SaveThread);
+        cx.notify();
+        self.transcript.requests().cloned().collect()
     }
 
     /// Where the thread stands.
@@ -753,7 +774,7 @@ impl ThreadRunner {
         images: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.participants.join(Participant::Operator);
+        self.join(Participant::Operator, cx);
         // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
         self.end_pause();
@@ -767,7 +788,7 @@ impl ThreadRunner {
     /// agent can take it in, joined with the user's message still waiting,
     /// if any. It goes at once when nothing runs.
     pub fn queue_user(&mut self, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.participants.join(Participant::Operator);
+        self.join(Participant::Operator, cx);
         self.finished_at = None;
         let message =
             Queued { id: message_id(), text, attachments: files, images, origin: Origin::User, cards: Vec::new() };

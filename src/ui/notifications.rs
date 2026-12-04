@@ -1,8 +1,6 @@
-//! Unseen thread activity, and the desktop notifications for what newly
-//! needs the operator: a question, plan or permission asked in a thread
-//! they're a participant of, and a task that newly waits on them. Anything
-//! else (a turn ending, failing or stopping, a thread working for a bot)
-//! only marks its thread unread.
+//! Unseen thread activity and desktop notifications. Requests and task
+//! updates notify the operator when they need to hear about them. Ordinary
+//! turns and bot requests only mark the thread unread.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -36,7 +34,7 @@ enum Opens {
 /// to them, in review with them as reviewer, or blocked asking them. Not
 /// those whose thread failed or stopped, which don't notify.
 pub(super) fn operator_requests(tasks: &Tasks) -> BTreeSet<TaskId> {
-    tasks.waiting_on_operator(|_| false).iter().map(|task| task.id).collect()
+    tasks.waiting_on_operator(|_| false).iter().filter(|task| !task.idle).map(|task| task.id).collect()
 }
 
 /// The tasks among `now` that weren't among `before`, and so newly wait on the
@@ -159,17 +157,24 @@ impl WorkspaceView {
         }
         requests.insert(index, request.id.clone());
         let request = request.clone();
-        let reason = prompt_reason(request.prompt.as_ref());
         let thread = ThreadRef { project: runner.cwd().into(), id: runner.id().into() };
-        // A bot's worker asks its bot, which it wakes; the operator only where
-        // they're a participant, or when the bot can't take it.
-        let bot_thread = self.route_request(entity, &thread, &request, cx);
-        if self.mark_unread(&thread, cx) && bot_thread.is_none() {
-            let title = self.thread_title(&thread);
+        self.tell_request(entity, &thread, &request, cx);
+    }
+
+    pub(super) fn tell_request(
+        &mut self,
+        runner: &gpui::Entity<ThreadRunner>,
+        thread: &ThreadRef,
+        request: &ar_agents::PermissionRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let reason = prompt_reason(request.prompt.as_ref());
+        let bot_thread = self.route_request(runner, thread, request, cx);
+        if self.mark_unread(thread, cx) && bot_thread.is_none() {
+            let title = self.thread_title(thread);
             self.desktop_notify(title, reason, Opens::Thread(thread.clone()), cx);
         }
-        // The bot has it already; other threads watching it hear of it.
-        self.thread_asking(&thread, bot_thread.as_deref(), cx);
+        self.thread_asking(thread, bot_thread.as_deref(), cx);
     }
 
     /// Marks `thread` unread when its turn ended, failed or stopped
@@ -193,9 +198,14 @@ impl WorkspaceView {
     pub(super) fn notify_stalled(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
         self.mark_unread(thread, cx);
         let Some(task) = self.tasks.tasks().executed_by(thread) else { return };
-        let (id, title) = (task.id, format!("{}: {}", task.id, task.title));
-        if !self.task_visible(id) {
-            self.desktop_notify(title, "The agent stopped without completing it", Opens::Task(id), cx);
+        self.notify_task(task.id, "The agent stopped without completing it", cx);
+    }
+
+    pub(super) fn notify_task(&mut self, id: TaskId, reason: &'static str, cx: &mut Context<Self>) {
+        if let Some(task) = self.tasks.tasks().get(id)
+            && !self.task_visible(id)
+        {
+            self.desktop_notify(format!("{id}: {}", task.title), reason, Opens::Task(id), cx);
         }
     }
 
@@ -409,8 +419,13 @@ mod tests {
     fn a_task_notifies_once_when_it_newly_waits_on_the_operator() {
         let mut tasks = Tasks::default();
         let bot = Role::Bot { id: "hubie".into(), projects: vec![worker().project] };
-        let agent = Assignee::Agent { kind: AgentKind::Claude, model: None, effort: None };
-        let work = create(&mut tasks, &Role::Operator, "Work", agent);
+        let new = NewTask {
+            title: "Work".into(),
+            project: Some(worker().project),
+            agent: Some(ar_tasks::AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
+            ..NewTask::default()
+        };
+        let work = tasks.apply(&Role::Operator, Op::Create(new), 1).unwrap().created.unwrap();
         tasks.apply(&Role::App, Op::Start { id: work, thread: worker() }, 2).unwrap();
         let before = operator_requests(&tasks);
         assert!(before.is_empty());

@@ -1,39 +1,43 @@
 //! Who a thread's agent works with: its participants (`ar_store::threads::Participants`).
 //!
-//! A chat the user starts has the operator; a bot's home thread has the
-//! operator, talking to the bot; a thread working on a task has whoever
-//! started the task: the bot that moved it into development, else the
-//! operator. The operator joins any thread they write in or answer. Threads
-//! kept from before participants get them by the same rules ([`migrate`]).
-//!
+//! A chat the operator starts and a bot's home thread include the operator.
+//! A task's executing thread works for the task's assignee. In other threads,
+//! the operator joins by writing or answering.
 //! What a thread's agent asks (questions, a plan, a tool to run) goes to its
 //! participants: the operator if they're one, else its bot ([`asked_of`]).
 //! Who may decide it from another thread: that bot, or the agent that
 //! started the thread's task ([`may_decide`]).
 
-use ar_data::{Actor as DataActor, Error, Hub};
-use ar_store::bots::Bot;
-use ar_store::thread_data::{self, StoredThread, ThreadAction};
+use std::collections::{BTreeMap, BTreeSet};
+
+use ar_data::{Action, Actor as DataActor, Error, Hub, Refused, Tx};
+use ar_store::thread_data::{self, StoredThread};
 use ar_store::threads::{Participant, Participants};
 
 use crate::history::{Change, Entry};
-use crate::model::{Actor, Status, ThreadRef};
+use crate::model::{Actor, Assignee, Status, ThreadRef};
 use crate::permissions::Role;
-use crate::tasks::Tasks;
 
-/// Who started the work `actor` moved into development: the bot, if it was
-/// one; else the operator, on whose behalf the app and agents work.
-pub fn starter(actor: &Actor) -> Participant {
-    match actor {
-        Actor::Bot { id } => Participant::Bot(id.clone()),
-        Actor::Operator | Actor::Agent { .. } | Actor::App => Participant::Operator,
+/// The participant a task's agent works for. An unowned task's existing thread
+/// can still be operated by the operator.
+pub fn task_party(assignee: &Assignee) -> Participant {
+    match assignee {
+        Assignee::Bot { id } => Participant::Bot(id.clone()),
+        Assignee::Operator | Assignee::Unassigned => Participant::Operator,
     }
 }
 
-/// Who started a task, from its history: whoever last moved it into
-/// development; the operator when nobody did.
-pub fn started_by(history: &[Entry]) -> Participant {
-    mover(history).map_or(Participant::Operator, starter)
+pub(crate) fn write_task_party(tx: &mut Tx<'_>, thread: &ThreadRef, assignee: &Assignee) -> Result<(), Refused> {
+    if let Some(mut stored) = tx.read().get::<StoredThread>(&thread.id).map_err(crate::data::invalid)?
+        && stored.project_key == thread_data::project_key(&thread.project)
+    {
+        let participants = Participants::started_by(task_party(assignee));
+        if stored.meta.participants != participants {
+            stored.meta.participants = participants;
+            tx.put(&stored);
+        }
+    }
+    Ok(())
 }
 
 /// Who last moved a task into development, from its history, if anyone did.
@@ -73,53 +77,65 @@ pub fn asked_of(participants: &Participants, can_take: impl Fn(&str) -> bool) ->
 pub fn may_decide(role: &Role, participants: &Participants, history: &[Entry]) -> bool {
     match role {
         Role::Bot { id, .. } => participants.iter().any(|who| *who == Participant::Bot(id.clone())),
-        Role::Agent { thread } => matches!(mover(history), Some(Actor::Agent { thread: by }) if by == thread),
+        Role::Agent { thread } => {
+            participants.bot().is_none() && matches!(mover(history), Some(Actor::Agent { thread: by }) if by == thread)
+        }
         Role::Operator | Role::App => false,
     }
 }
 
-/// The participants of `thread`, kept from before participants were: the
-/// operator for a bot's home thread (one of `bots`, deleted ones too) or a
-/// user's chat, and for a task's thread the bot that made the task, if a
-/// bot did.
-pub fn derived(thread: &ThreadRef, bots: &[Bot], tasks: &Tasks) -> Participants {
-    if bots.iter().any(|bot| bot.thread == thread.id) {
-        return Participants::started_by(Participant::Operator);
+#[derive(Debug)]
+struct MigrateParticipants;
+
+impl Action for MigrateParticipants {
+    fn name(&self) -> &'static str {
+        "task.reconcile_participants"
     }
-    let made_by = tasks.all().find(|task| task.threads.executing.as_ref() == Some(thread)).map(|task| &task.created_by);
-    match made_by {
-        Some(Actor::Bot { id }) => Participants::started_by(Participant::Bot(id.clone())),
-        _ => Participants::started_by(Participant::Operator),
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        for (mut thread, participants) in pending(&tx.read()).map_err(crate::data::invalid)? {
+            thread.meta.participants = participants;
+            tx.put(&thread);
+        }
+        Ok(())
     }
 }
 
-/// Gives the threads kept from before participants theirs ([`derived`]), in
-/// one action; how many it gave. Threads that have them are left alone, so
-/// it's safe at every start.
-pub fn migrate(hub: &Hub) -> Result<usize, Error> {
-    let threads = hub.read(thread_data::all)?;
-    let missing: Vec<&StoredThread> = threads.iter().filter(|thread| thread.meta.participants.is_empty()).collect();
-    if missing.is_empty() {
-        return Ok(0);
+fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Participants)>, Error> {
+    let homes: BTreeSet<_> = ar_store::bots::all(read)?.into_iter().map(|bot| bot.thread).collect();
+    let tasks = crate::data::load(read)?;
+    // An open task takes precedence if the same thread was used by an earlier ticket.
+    let mut tickets = BTreeMap::<_, &crate::Task>::new();
+    for task in tasks.all() {
+        let Some(executing) = &task.threads.executing else { continue };
+        let key = (executing.id.as_str(), thread_data::project_key(&executing.project));
+        let rank = |task: &crate::Task| (task.is_open(), task.updated, task.id);
+        let owner = tickets.entry(key).or_insert(task);
+        if rank(task) > rank(owner) {
+            *owner = task;
+        }
     }
-    let (bots, tasks) = hub.read(|read| Ok((ar_store::bots::all(read)?, crate::data::load(read)?)))?;
-    // Tasks name a thread by its project's path, threads keep the path hashed.
-    let filled: Vec<(String, Participants)> = missing
-        .iter()
-        .map(|thread| {
-            let project = tasks
-                .all()
-                .filter_map(|task| task.threads.executing.as_ref())
-                .find(|executing| {
-                    executing.id == thread.meta.id && thread_data::project_key(&executing.project) == thread.project_key
-                })
-                .map_or_default(|executing| executing.project.clone());
-            let thread_ref = ThreadRef { project, id: thread.meta.id.clone() };
-            (thread.meta.id.clone(), derived(&thread_ref, &bots, &tasks))
+    Ok(thread_data::all(read)?
+        .into_iter()
+        .filter_map(|thread| {
+            let party = tickets
+                .get(&(thread.meta.id.as_str(), thread.project_key.clone()))
+                .filter(|_| !homes.contains(&thread.meta.id))
+                .map(|task| task_party(&task.assignee))
+                .or_else(|| thread.meta.participants.is_empty().then_some(Participant::Operator));
+            let participants = Participants::started_by(party?);
+            (thread.meta.participants != participants).then_some((thread, participants))
         })
-        .collect();
-    let count = filled.len();
-    hub.apply(&DataActor::App, &ThreadAction::FillParticipants { threads: filled })?;
+        .collect())
+}
+
+/// Fills pre-participant threads and brings ticket threads in step with
+/// migrated assignments. Safe to run again after an interrupted upgrade.
+pub fn migrate(hub: &Hub) -> Result<usize, Error> {
+    let count = hub.read(pending)?.len();
+    if count > 0 {
+        hub.apply(&DataActor::App, &MigrateParticipants)?;
+    }
     Ok(count)
 }
 
@@ -128,10 +144,12 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use ar_agents::AgentKind;
+    use ar_store::bots::Bot;
+    use ar_store::thread_data::ThreadAction;
     use ar_store::threads::ThreadMeta;
 
     use super::*;
-    use crate::{Assignee, NewTask, Op, Role, TaskAction};
+    use crate::{AgentChange, AgentSpec, NewTask, Op, Role, TaskAction};
 
     const PROJECT: &str = "/home/user/projects/demo";
 
@@ -161,7 +179,7 @@ mod tests {
         NewTask {
             title: title.into(),
             project: Some(project()),
-            assignee: Assignee::Agent { kind: AgentKind::Claude, model: None, effort: None },
+            agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
             ready: true,
             ..NewTask::default()
         }
@@ -181,14 +199,22 @@ mod tests {
     }
 
     #[test]
-    fn a_task_is_started_by_the_bot_that_moved_it_into_development() {
+    fn reassigning_a_running_ticket_replaces_its_participant_and_request_recipient() {
         let hub = Hub::in_memory().unwrap();
         let hubie = Role::Bot { id: "hubie".into(), projects: vec![project()] };
-        assert_eq!(started_by(&task_in(&hub, &hubie, "Bot's", "b")), Participant::Bot("hubie".into()));
-        assert_eq!(started_by(&task_in(&hub, &Role::Operator, "Mine", "o")), Participant::Operator);
-        assert_eq!(started_by(&[]), Participant::Operator);
-        let agent = Actor::Agent { thread: thread("x") };
-        assert_eq!((starter(&agent), starter(&Actor::App)), (Participant::Operator, Participant::Operator));
+        let reassigned =
+            |assignee| Op::Assign { id: crate::TaskId(1), assignee: Some(assignee), agent: AgentChange::Keep };
+        hub.apply(&DataActor::App, &ThreadAction::Create { project: project(), meta: meta("worker") }).unwrap();
+        task_in(&hub, &hubie, "Owned by Hubie", "worker");
+        let participants = || hub.read(|read| read.get::<StoredThread>("worker")).unwrap().unwrap().meta.participants;
+        assert_eq!(asked_of(&participants(), |_| true), AskedOf::Bot("hubie".into()));
+        let manager = Assignee::Bot { id: "manager".into() };
+        hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, reassigned(manager))).unwrap();
+        assert_eq!(asked_of(&participants(), |_| true), AskedOf::Bot("manager".into()));
+        assert!(!may_decide(&hubie, &participants(), &[]));
+        hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, reassigned(Assignee::Operator))).unwrap();
+        assert_eq!(participants(), Participants::started_by(Participant::Operator));
+        assert_eq!(asked_of(&participants(), |_| true), AskedOf::Operator);
     }
 
     #[test]

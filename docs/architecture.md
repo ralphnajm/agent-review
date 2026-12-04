@@ -221,22 +221,21 @@ ended, its exit included, are never heard, even those already waiting when it en
 ### Participants and notifications
 
 A thread has its agent on one end and its participants on the other
-(`ar_store::threads::Participants`, kept on the thread's record): the operator or bots, the
-one who started it first. A chat the user starts and a bot's home thread have the operator;
-a task's thread has whoever started the task ([`ar_tasks::participants`](../crates/ar-tasks/src/participants.rs):
-the bot that moved it into In development, else the operator). The operator joins any thread
-they write in or answer a prompt in (`ThreadRunner::join`). Records from before participants
-get them by the same rules as the app opens `hub.db` (`participants::migrate`, the task's
-maker standing in for who started it), and only those that have none.
+(`ar_store::threads::Participants`, kept on the thread's record). A chat the operator starts
+and a bot's home thread include the operator. The operator can also join a chat by writing
+in it or answering a prompt. A ticket's executing thread has the ticket's assignee as its
+participant ([`ar_tasks::participants`](../crates/ar-tasks/src/participants.rs)). Reassignment
+updates the stored participant in the task transaction. The live runner takes that party and
+forwards any outstanding requests to the new assignee. The operator can still answer directly
+in a worker thread. The ticket keeps its assignee when they do.
 
-A desktop notification ([`ui::notifications`](../src/ui/notifications.rs)) fires only for a
-new request that needs the operator and that they aren't looking at: a question, plan
-approval or permission request in a thread whose participants include the operator, or a
-task newly among those waiting on the operator for a request of its own (assigned to them,
-in review with them as reviewer, blocked asking them; not a failed or stopped thread, and
-not a change the operator made). Those waiting as the app starts count as told, so a restart
-doesn't repeat them. Everything else a thread does (a turn ending, failing, stopping) only
-marks it unread.
+Desktop notifications ([`ui::notifications`](../src/ui/notifications.rs)) cover questions,
+plans and permission requests that go to the operator, and tickets that newly need their
+attention. The operator also hears when their ticket's agent stops without completing it or
+completes it without a separate review. For a bot assignee, a direct reply from the worker
+takes the place of the stop notice when the reply reached that bot's thread. A notification
+opens the thread or ticket. Restoring
+where the app left off does not repeat existing notifications.
 
 ### Requests a thread waits on
 
@@ -253,13 +252,13 @@ threads watching the worker hear of it as usual, but for the bot. When the bot c
 the operator and notifies them.
 
 The bot decides with `thread_answer`, `thread_permit` or `thread_plan`, or asks the operator in
-its own thread first and passes their answer on. Only the thread's bot participant, or the
-agent that last moved the thread's task into In development, may decide
+its own thread first and passes their answer on. The thread's bot participant may decide.
+For operator-owned work, the coordinating agent that last moved the task into In development
+may also decide
 (`participants::may_decide`); the decision is checked against the request
 (`ar_agents::decision`: its kind, an answer per question, labels among its options or text of
 its own) and refused
-once nothing waits on that request. Deciding doesn't make the decider a participant; the
-operator answering in the worker's thread does, as any answer of theirs.
+once nothing waits on that request.
 
 ## App MCP tools and IPC
 
@@ -514,6 +513,21 @@ actions. Reviewed marks (`reviewed_mark`, by project) and review drafts (`review
 through `ReviewAction`s ([`ar_tasks::reviews`](../crates/ar-tasks/src/reviews.rs)), and
 answering a review is one action that moves the review and forgets its draft. The versions'
 contents stay in `reviewed/blobs/`.
+
+A ticket's `assignee` is the operator, a bot, or unassigned. Its optional `agent` holds
+the agent kind, model and effort. Setting an agent fills any missing party from the caller.
+A bot configuring an agent takes ownership unless the operator holds the ticket. An agent is
+required to start work in In development. The default reviewer for agent work follows the
+assignee. An explicit reviewer remains independent. The board can filter by party and by
+agent or model, and Waiting on me follows the party and the separate reviewer where applicable.
+
+`task_create` and `task_assign` accept `assignee` (`operator`, `bot:<name>` or
+`unassigned`) separately from `agent` (`claude` or `codex`), with optional `model`
+and `effort`. The old combined assignment, such as `assignee: "claude:opus"`, gives the
+agent to the caller's party. At startup, combined rows are split through a data action.
+The migration uses the bot that moved the ticket into development or the bot that created
+it, with the operator as fallback. The same conversion runs when importing legacy files.
+The participant migration brings old executing threads in step with the converted tickets.
 
 The first start with tasks in the hub imports the `tasks` folder (index and logs of every
 version, deleted tasks and their restore data included, a log's latest record winning over the

@@ -141,7 +141,7 @@ impl WorkspaceView {
         })
         .detach();
         let mut props = draft
-            .and_then(|draft| serde_json::from_value::<Props>(draft.properties.clone()).ok())
+            .and_then(|draft| Props::from_draft(draft.properties.clone()).ok())
             .unwrap_or_else(|| Props { project: self.default_project(), ..Props::default() });
         // Blockers deleted since don't come back.
         props.blocked_by.retain(|id| self.tasks.tasks().get(*id).is_some());
@@ -197,7 +197,8 @@ impl WorkspaceView {
             title,
             purpose,
             project: props.project.clone(),
-            assignee: props.assignee.clone(),
+            assignee: props.assignee,
+            agent: props.agent,
             priority: props.priority,
             parent: props.parent,
             blocked_by: props.blocked_by.clone(),
@@ -332,9 +333,17 @@ impl WorkspaceView {
                 if props.assignee == Assignee::Unassigned {
                     "Assignee".to_owned()
                 } else {
-                    self.assignee_name(&props.assignee, cx)
+                    self.assignee_name(&props.assignee)
                 },
                 props.assignee == Assignee::Unassigned,
+                cx,
+            ),
+            chip(
+                self,
+                Field::Agent,
+                Self::agent_avatar(props.agent.as_ref(), IconSize::Sm, cx),
+                props.agent.as_ref().map_or_else(|| "Agent".to_owned(), |spec| self.agent_spec_name(spec, cx)),
+                props.agent.is_none(),
                 cx,
             ),
             chip(

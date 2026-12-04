@@ -331,14 +331,14 @@ impl WorkspaceView {
         self.open_thread(&thread.project, &thread.id, window, cx);
     }
 
-    /// The task page's keys: S, P and A open the status, priority and
-    /// assignee pickers; Escape goes back to the board.
+    /// The task page's keys open its pickers or go back to the board.
     pub(super) fn task_page_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.task_page_open() else { return false };
         let field = match key {
             "s" => Field::Status,
             "p" => Field::Priority,
             "a" => Field::Assignee,
+            "g" if self.tasks.tasks().get(id).is_some_and(|task| task.kind == TaskKind::Work) => Field::Agent,
             "escape" if self.board.picker.is_none() => {
                 self.close_task_page(window, cx);
                 return true;
@@ -449,13 +449,18 @@ impl WorkspaceView {
                     this.task_op(op, cx);
                 }),
             )),
-            (Assignee::Operator, status) if status.is_open() && status != Status::Blocked => Some(
-                Button::new("done").icon(icon(IconName::Check, IconSize::Sm)).label("Done").primary().small().on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.task_op(Op::Complete { id, outcome: String::new() }, cx);
-                    }),
-                ),
-            ),
+            (Assignee::Operator, status) if status.is_open() && status != Status::Blocked && task.agent.is_none() => {
+                Some(
+                    Button::new("done")
+                        .icon(icon(IconName::Check, IconSize::Sm))
+                        .label("Done")
+                        .primary()
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.task_op(Op::Complete { id, outcome: String::new() }, cx);
+                        })),
+                )
+            }
             _ => None,
         }
     }
@@ -851,13 +856,18 @@ impl WorkspaceView {
 
     /// What a history entry did, in words, naming who it was assigned to.
     fn describe_change(&self, change: &Change, cx: &App) -> String {
+        if let Change::Set { field: ar_tasks::history::Field::Agent, to, .. } = change
+            && let Ok(spec) = serde_json::from_value::<ar_tasks::AgentSpec>(to.clone())
+        {
+            return format!("set the agent to {}", self.agent_spec_name(&spec, cx));
+        }
         if let Change::Set { field: ar_tasks::history::Field::Assignee, to, .. } = change
             && let Ok(assignee) = serde_json::from_value::<Assignee>(to.clone())
         {
             return match assignee {
                 Assignee::Unassigned => "removed the assignee".into(),
                 Assignee::Operator => "assigned it to you".into(),
-                assignee => format!("assigned it to {}", self.assignee_name(&assignee, cx)),
+                Assignee::Bot { id } => format!("assigned it to {}", self.bot_name(&id)),
             };
         }
         describe(change)
@@ -894,8 +904,16 @@ impl WorkspaceView {
             self,
             Field::Assignee,
             self.assignee_avatar(&task.assignee, IconSize::Md, cx),
-            self.assignee_name(&task.assignee, cx),
+            self.assignee_name(&task.assignee),
             task.assignee == Assignee::Unassigned,
+            cx,
+        );
+        let agent = chip(
+            self,
+            Field::Agent,
+            Self::agent_avatar(task.agent.as_ref(), IconSize::Md, cx),
+            task.agent.as_ref().map_or_else(|| "No agent".to_owned(), |spec| self.agent_spec_name(spec, cx)),
+            task.agent.is_none(),
             cx,
         );
         let project = chip(
@@ -977,6 +995,7 @@ impl WorkspaceView {
                     .child(status)
                     .child(priority)
                     .child(assignee)
+                    .when(task.kind == TaskKind::Work, |this| this.child(agent))
                     .child(project),
             )
             .child(
@@ -1022,19 +1041,20 @@ impl WorkspaceView {
         let Ok(scene) = std::env::var("AR_TEST_TASK_PAGE") else { return };
         let project = self.workspace.active().map(std::path::Path::to_path_buf);
         let agent = self.agents.first().map_or(ar_agents::AgentKind::Claude, |agent| agent.kind);
-        let mut make = |this: &mut Self, title: &str, purpose: &str, assignee: Assignee, parent| {
+        let mut make = |this: &mut Self, title: &str, purpose: &str, assignee: Assignee, worker, parent| {
             let new = NewTask {
                 title: title.into(),
                 purpose: purpose.into(),
                 project: project.clone(),
                 assignee,
+                agent: worker,
                 parent,
                 ready: true,
                 ..NewTask::default()
             };
             this.task_op(Op::Create(new), cx).and_then(|applied| applied.created)
         };
-        let Some(schema) = make(self, "Agree on the export schema", "", Assignee::Operator, None) else { return };
+        let Some(schema) = make(self, "Agree on the export schema", "", Assignee::Operator, None, None) else { return };
         let Some(id) = make(
             self,
             "Export the board as CSV",
@@ -1042,14 +1062,22 @@ impl WorkspaceView {
              the tasks shown, with their status, assignee and project, as CSV.\n\n- One row per task, \
              subtasks after their parent\n- Dates in ISO 8601\n\nDone when the file opens in a spreadsheet \
              with the same tasks as the board.",
-            Assignee::Agent { kind: agent, model: None, effort: Some("high".into()) },
+            Assignee::Operator,
+            Some(ar_tasks::AgentSpec { kind: agent, model: None, effort: Some("high".into()) }),
             None,
         ) else {
             return;
         };
-        make(self, "Write the CSV writer", "", Assignee::Agent { kind: agent, model: None, effort: None }, Some(id));
-        make(self, "Add Export to the board's menu", "", Assignee::Operator, Some(id));
-        let docs = make(self, "Document the export", "", Assignee::Unassigned, None);
+        make(
+            self,
+            "Write the CSV writer",
+            "",
+            Assignee::Operator,
+            Some(ar_tasks::AgentSpec { kind: agent, model: None, effort: None }),
+            Some(id),
+        );
+        make(self, "Add Export to the board's menu", "", Assignee::Operator, None, Some(id));
+        let docs = make(self, "Document the export", "", Assignee::Unassigned, None, None);
         self.task_op(Op::Block { id, by: schema }, cx);
         if let Some(docs) = docs {
             self.task_op(Op::Block { id: docs, by: id }, cx);
@@ -1132,6 +1160,8 @@ pub fn describe(change: &Change) -> String {
                     _ => "changed its blockers".into(),
                 }
             }
+            (Field::Agent, Value::Null) => "removed the agent".into(),
+            (Field::Agent, _) => "changed the agent".into(),
             (Field::Review, _) => "changed the reviewer".into(),
             (Field::StartWhenUnblocked, _) => "changed when it starts".into(),
             (Field::Outcome, _) => "recorded the outcome".into(),

@@ -696,6 +696,7 @@ impl WorkspaceView {
         ];
         self.subscriptions.insert(id.clone(), subscriptions);
         self.runners.insert(id, runner.clone());
+        self.follow_task_party(&runner, cx);
         runner
     }
 

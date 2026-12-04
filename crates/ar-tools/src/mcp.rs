@@ -572,7 +572,7 @@ mod tests {
         use std::sync::Arc;
 
         use ar_data::Hub;
-        use ar_tasks::{Assignee, NewTask, Op, Role, Status, TaskAction, TaskId, ThreadRef, data};
+        use ar_tasks::{AgentSpec, NewTask, Op, Role, Status, TaskAction, TaskId, ThreadRef, data};
 
         use crate::ipc::{self, Request, Response};
         use crate::tasks::{self as task_tools, HubTasks};
@@ -583,11 +583,11 @@ mod tests {
         let hub = Arc::new(Hub::open(&dir.path().join("hub.db")).unwrap());
         let session = ThreadRef { project: project.clone(), id: "session-1".into() };
         // The operator's task, which the session works on.
-        let agent = Assignee::Agent { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
+        let agent = AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
         let new = NewTask {
             title: "Fix the parser".into(),
             project: Some(project.clone()),
-            assignee: agent,
+            agent: Some(agent),
             ready: true,
             ..NewTask::default()
         };
