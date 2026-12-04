@@ -231,9 +231,9 @@ impl Connector for AgentConnector {
         let asked: catalog::SetupChange = serde_json::from_value(effect.payload.clone())
             .map_err(|err| SyncError::Failed(format!("Unreadable change: {err}")))?;
         let (agent, project) = (&self.agent, asked.project.as_path());
+        let home = std::env::home_dir().unwrap_or_default();
         let done = match &asked.change {
             ConfigChange::SetEnabled { server, enabled } => {
-                let home = std::env::home_dir().unwrap_or_default();
                 self.adapter.set_mcp_enabled(project, &home, server, *enabled)
             }
             ConfigChange::Add { server } => self.adapter.add_mcp_server(agent, project, server),
@@ -241,11 +241,13 @@ impl Connector for AgentConnector {
         };
         let result = done.map_err(|err| format!("{err:#}"));
         let failed = result.as_ref().err().cloned();
+        let config = self.adapter.project_config(project, &home);
         let finished = ProjectConfigAction::Finished {
             agent: agent.kind,
-            project: asked.project.clone(),
+            project: asked.project,
             change: asked.change,
             result,
+            config: Box::new(config),
         };
         ctx.apply(&finished)?;
         Ok(failed.map_or(Outcome::Done, |message| Outcome::Rejected { message }))

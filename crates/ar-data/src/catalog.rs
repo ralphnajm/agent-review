@@ -177,15 +177,18 @@ impl Action for CatalogAction {
                 answered(tx, *agent, project, Asked::Offer, *asked_at);
             }
             Self::SetUp { agent, project, asked_at, config } => {
-                let setup = ProjectSetup { agent: *agent, project: project.clone(), config: config.clone() };
-                let id = setup.id();
-                if tx.read().get::<ProjectSetup>(&id).ok().flatten().as_ref() != Some(&setup) {
-                    tx.put(&setup);
-                }
+                store_setup(tx, *agent, project, config);
                 answered(tx, *agent, project, Asked::Setup, *asked_at);
             }
         }
         Ok(())
+    }
+}
+
+fn store_setup(tx: &mut Tx<'_>, agent: AgentKind, project: &Path, config: &ProjectConfig) {
+    let setup = ProjectSetup { agent, project: project.to_path_buf(), config: config.clone() };
+    if tx.read().get::<ProjectSetup>(&setup.id()).ok().flatten().as_ref() != Some(&setup) {
+        tx.put(&setup);
     }
 }
 
@@ -279,9 +282,14 @@ pub fn setup_changes(read: &Reader<'_>, agent: AgentKind, project: &Path) -> Res
 pub enum ProjectConfigAction {
     /// Asks `agent`'s connector to make `change` in `project`.
     Change { agent: AgentKind, project: PathBuf, change: ConfigChange },
-    /// What the connector did with it: done or failed. The views that show the
-    /// setup ask for it again (a request the connector's own commit wouldn't wake it for).
-    Finished { agent: AgentKind, project: PathBuf, change: ConfigChange, result: Result<(), String> },
+    /// What the connector did with it and the setup it read afterwards.
+    Finished {
+        agent: AgentKind,
+        project: PathBuf,
+        change: ConfigChange,
+        result: Result<(), String>,
+        config: Box<ProjectConfig>,
+    },
 }
 
 impl Action for ProjectConfigAction {
@@ -309,7 +317,7 @@ impl Action for ProjectConfigAction {
                 let payload = serde_json::to_value(&entry).map_err(|err| Refused::Invalid(err.to_string()))?;
                 tx.effect(&key(*agent), SETUP_CHANGE, payload);
             }
-            Self::Finished { agent, project, change, result } => {
+            Self::Finished { agent, project, change, result, config } => {
                 if !matches!(tx.actor(), crate::Actor::Connector { name } if *name == key(*agent)) {
                     return Err(Refused::NotAllowed("Only the agent's connector says what it changed".into()));
                 }
@@ -319,6 +327,7 @@ impl Action for ProjectConfigAction {
                 };
                 let at = tx.now();
                 tx.put(&SetupChange { agent: *agent, project: project.clone(), change: change.clone(), status, at });
+                store_setup(tx, *agent, project, config);
             }
         }
         Ok(())
@@ -380,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn a_setup_change_is_queued_for_the_connector_and_its_outcome_kept() {
+    fn a_setup_change_is_queued_for_the_connector_and_its_outcome_and_setup_kept_together() {
         let hub = Hub::in_memory().unwrap();
         let project = PathBuf::from("/p");
         let change = ConfigChange::SignIn { name: "docs".into() };
@@ -390,15 +399,23 @@ mod tests {
         assert_eq!((applied.effects[0].connector.as_str(), applied.effects[0].kind.as_str()), ("claude", SETUP_CHANGE));
         let read = |hub: &Hub| hub.read(|read| setup_changes(read, AgentKind::Claude, &project)).unwrap();
         assert_eq!(read(&hub)[0].status, ChangeStatus::Pending);
+        let config =
+            ProjectConfig { model: Some(("opus".into(), ar_agents::config::Scope::Project)), ..Default::default() };
         let failed = ProjectConfigAction::Finished {
             agent: AgentKind::Claude,
             project: project.clone(),
             change,
             result: Err("No browser".into()),
+            config: Box::new(config.clone()),
         };
         // Only Claude's connector says what came of it.
         assert!(hub.apply(&Actor::Connector { name: "codex".into() }, &failed).is_err());
-        hub.apply(&Actor::Connector { name: "claude".into() }, &failed).unwrap();
+        let applied = hub.apply(&Actor::Connector { name: "claude".into() }, &failed).unwrap();
+        assert!(applied.changes.touches(SetupChange::KIND));
+        assert!(applied.changes.touches(ProjectSetup::KIND));
         assert_eq!(read(&hub)[0].status, ChangeStatus::Failed { message: "No browser".into() });
+        let setup =
+            hub.read(|read| read.get::<ProjectSetup>(&project_id(AgentKind::Claude, &project))).unwrap().unwrap();
+        assert_eq!(setup.config, config);
     }
 }
