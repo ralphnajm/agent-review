@@ -121,6 +121,52 @@ pub fn changes(info: &WorkspaceInfo) -> Result<Changes> {
     Ok(Changes { base: "HEAD".to_owned(), files, diffs: snapshot.diffs, commits })
 }
 
+/// What a branch or worktree changed, as a pull request shows it.
+#[derive(Debug, Clone, Default)]
+pub struct BranchChanges {
+    /// The commit the changes are measured from: where the branch left its
+    /// base branch, or `HEAD` on the base branch itself.
+    pub base: String,
+    /// Whether that's where the branch left its base branch.
+    pub forked: bool,
+    pub files: Vec<FileChange>,
+    /// Every changed file's diff, with the whole file as context, as `git diff` writes it.
+    pub patch: String,
+    /// The commits since the base, newest first.
+    pub commits: Vec<Commit>,
+}
+
+/// What the branch checked out in `info`'s folder changed since it left its
+/// base branch, with what isn't committed yet; on the base branch itself,
+/// or detached, only what isn't committed. Empty outside a repository.
+pub fn branch_changes(info: &WorkspaceInfo) -> Result<BranchChanges> {
+    let Some(root) = &info.root else { return Ok(BranchChanges::default()) };
+    let repo = Repo::discover(root)?;
+    let head = repo.head();
+    let on_base = info.branch.is_none() || info.branch == info.base_branch;
+    let fork = match (&info.base_branch, &head) {
+        (Some(base), Some(head)) if !on_base => repo.merge_base(base, head).ok(),
+        _ => None,
+    };
+    let base = fork.clone().or(head).unwrap_or_else(|| EMPTY_TREE.to_owned());
+    let (snapshot, patch) = repo.patch_since(&base)?;
+    let commits = fork.as_deref().map(|fork| repo.commits_since(fork, MAX_COMMITS)).transpose()?.unwrap_or_default();
+    let files = snapshot
+        .files
+        .iter()
+        .map(|ChangedFile { path, kind }| {
+            let diff = snapshot.diffs.get(path);
+            FileChange {
+                path: path.clone(),
+                kind: *kind,
+                additions: diff.map_or(0, |d| d.additions),
+                deletions: diff.map_or(0, |d| d.deletions),
+            }
+        })
+        .collect();
+    Ok(BranchChanges { base, forked: fork.is_some(), files, patch, commits })
+}
+
 /// An entry of a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -269,6 +315,7 @@ pub fn resolve(folder: &Path, relative: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::process::{Command, Stdio};
 
     use super::*;
@@ -334,6 +381,48 @@ mod tests {
         assert!(changes.diff("b.txt").is_none());
         let subjects: Vec<_> = changes.commits.iter().map(|commit| commit.subject.as_str()).collect();
         assert_eq!(subjects, ["Add b"]);
+    }
+
+    #[test]
+    fn a_branch_changed_its_commits_and_what_isnt_committed_since_it_left_main() {
+        let (_dir, root) = repo();
+        let lines = (1..=30).fold(String::new(), |mut lines, n| {
+            let _ = writeln!(lines, "line {n}");
+            lines
+        });
+        std::fs::write(root.join("long.txt"), &lines).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "Long"]);
+        git(&root, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(root.join("b.txt"), "b\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "Add b"]);
+        std::fs::write(root.join("long.txt"), lines.replace("line 15\n", "fifteen\n")).unwrap();
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        let info = WorkspaceInfo::of(&root);
+        let changes = branch_changes(&info).unwrap();
+        assert!(changes.forked);
+        let paths: Vec<_> = changes.files.iter().map(|file| (file.path.as_str(), file.kind)).collect();
+        assert_eq!(
+            paths,
+            [("b.txt", ChangeKind::Added), ("long.txt", ChangeKind::Modified), ("new.txt", ChangeKind::Added)]
+        );
+        assert_eq!(changes.commits.len(), 1);
+        // The whole file is there around its change, the untracked file too.
+        let files = crate::diff::parse(&changes.patch);
+        let long = files.iter().find(|file| file.path() == "long.txt").unwrap();
+        assert_eq!(long.lines().count(), 31);
+        assert_eq!((long.additions, long.deletions), (1, 1));
+        let new = files.iter().find(|file| file.path() == "new.txt").unwrap();
+        assert!(new.is_new && new.additions == 1);
+
+        // On main, only what isn't committed.
+        git(&root, &["checkout", "-q", "-f", "main"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        let changes = branch_changes(&WorkspaceInfo::of(&root)).unwrap();
+        assert!(!changes.forked && changes.commits.is_empty());
+        let paths: Vec<_> = changes.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "new.txt"]);
     }
 
     #[test]

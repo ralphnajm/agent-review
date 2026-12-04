@@ -1,11 +1,19 @@
 //! Review requests at work: an agent's `request_review` call becomes a
-//! review task for the operator, its thread waits for the answer, and the
-//! operator's answer goes to the agent as its next message.
+//! review task for the operator, on the ticket the asking thread works on
+//! (or one made for it), its thread waits for the answer, and the
+//! operator's answer goes to the agent as its next message. The review is
+//! answered on its own screen ([`screen`]), reached from its ticket.
 
-use std::path::Path;
+mod screen;
 
-use gpui::{App, Context, Entity, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, Window};
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
+};
 use gpui_component::{ActiveTheme as _, h_flex};
+
+pub use screen::{ReviewScreen, ScreenEvent};
 
 use super::workspace::WorkspaceView;
 use crate::reviews::ReviewEvent;
@@ -48,10 +56,13 @@ impl WorkspaceView {
         mut new: NewTask,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
-        let folder = self
-            .runners
-            .get(&caller.id)
-            .map_or_else(|| caller.project.clone(), |runner| runner.read(cx).folder().read(cx).path().to_path_buf());
+        let folder = self.thread_folder(caller, cx);
+        // A review from a thread that executes a task is on that task; the
+        // tasks make a ticket for one from a plain chat.
+        let executed = self.tasks.tasks().executed_by(caller).map(|task| task.id);
+        if new.parent.is_none() && !matches!(role, Role::Agent { .. }) {
+            new.parent = executed;
+        }
         if let TaskKind::Review(request) = &mut new.kind {
             for item in &mut request.items {
                 if let ReviewItem::File { path, version, .. } = item {
@@ -67,7 +78,32 @@ impl WorkspaceView {
         if let Err(err) = self.apply_task(&Role::App, attach, cx) {
             tracing::warn!("Couldn't attach thread {} to review {id}: {err}", caller.id);
         }
-        Ok(format!("Review {id} is open for the operator. End your turn now: their answer comes as your next message."))
+        let ticket = self.tasks.tasks().get(id).and_then(|review| review.parent);
+        // A ticket made for the review: the thread now works on it.
+        if let Some(ticket) = ticket.filter(|_| executed.is_none())
+            && self.tasks.tasks().get(ticket).is_some_and(|ticket| ticket.threads.executing.is_none())
+        {
+            let attach = Op::Attach { id: ticket, thread: caller.clone(), executing: true };
+            if let Err(err) = self.apply_task(&Role::App, attach, cx) {
+                tracing::warn!("Couldn't attach thread {} to ticket {ticket}: {err}", caller.id);
+            }
+        }
+        let on = ticket.map_or_default(|ticket| format!(" on {ticket}"));
+        Ok(format!(
+            "Review {id} is open for the operator{on}. End your turn now: their answer comes as your next message."
+        ))
+    }
+
+    /// The folder `thread` works in: its worktree, or its project's.
+    fn thread_folder(&self, thread: &ThreadRef, cx: &App) -> PathBuf {
+        if let Some(runner) = self.runners.get(&thread.id) {
+            return runner.read(cx).folder().read(cx).path().to_path_buf();
+        }
+        self.workspace
+            .thread(&thread.project, &thread.id)
+            .and_then(|meta| meta.workspace.clone())
+            .filter(|folder| folder.is_dir())
+            .unwrap_or_else(|| thread.project.clone())
     }
 
     /// The operator answered a review in a chat.
@@ -78,14 +114,63 @@ impl WorkspaceView {
         }
     }
 
-    /// Opens review `id`: the thread that asked for it, with the review in
-    /// its file viewer, on its first item when `first_item` (as the Tasks
-    /// view opens it).
-    pub(crate) fn open_review(&mut self, id: TaskId, first_item: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.tasks.tasks().requester(id) else { return };
-        self.open_thread(&thread.project, &thread.id, window, cx);
-        if let Some(chat) = self.chats.get(&thread.id).cloned() {
-            chat.update(cx, |chat, cx| chat.open_review(id, first_item, cx));
+    /// Opens review `id` on its own screen, in the main area, over what's
+    /// shown; Back returns to it.
+    pub(crate) fn open_review(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let tasks = self.tasks.tasks();
+        let Some(review) = tasks.get(id).filter(|task| task.is_review()) else { return };
+        let ticket = review.parent;
+        let thread = tasks.requester(id);
+        let project = review.project.clone();
+        let title = thread
+            .as_ref()
+            .and_then(|thread| self.workspace.thread(&thread.project, &thread.id))
+            .map(|meta| meta.title.clone());
+        let folder = match (&thread, project) {
+            (Some(thread), _) => self.thread_folder(thread, cx),
+            (None, Some(project)) => project,
+            (None, None) => return,
+        };
+        let folder = self.folder(&folder, cx);
+        let thread = thread.map(|thread| (thread, title.unwrap_or_else(|| "The thread".to_owned())));
+        let reviews = self.reviews.clone();
+        let screen = cx.new(|cx| ReviewScreen::new(id, ticket, thread, reviews, &folder, window, cx));
+        self.review_events =
+            Some(cx.subscribe_in(&screen, window, |this, _, event: &ScreenEvent, window, cx| match event {
+                ScreenEvent::Close => this.close_review(window, cx),
+                ScreenEvent::OpenThread(thread) => {
+                    this.close_review(window, cx);
+                    this.show_rail(super::board::Rail::Conversations, cx);
+                    this.open_thread(&thread.project, &thread.id, window, cx);
+                }
+                ScreenEvent::OpenTask(task) => {
+                    this.close_review(window, cx);
+                    this.select_task(*task, window, cx);
+                }
+            }));
+        screen.update(cx, |screen, cx| screen.focus(window, cx));
+        self.review_screen = Some(screen);
+        cx.notify();
+    }
+
+    /// Closes the review screen, back to what it covered.
+    pub(crate) fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review_screen.take().is_some() {
+            self.review_events = None;
+            if self.rail() == super::board::Rail::Tasks && self.task_page_open().is_some() {
+                self.focus_board(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The open review that waits on task `id`, if any: its own, or its subtask's.
+    pub(crate) fn open_review_of(&self, id: TaskId) -> Option<TaskId> {
+        let tasks = self.tasks.tasks();
+        match tasks.get(id) {
+            Some(task) if task.is_review() => task.is_open().then_some(id),
+            Some(_) => tasks.open_review_of(id).map(|review| review.id),
+            None => None,
         }
     }
 }
@@ -97,8 +182,6 @@ impl WorkspaceView {
     /// opens it. With `AR_TEST_FOLLOW_UP=1` the operator first answers one
     /// with changes requested and a comment on the first file's line, and
     /// marks the second file reviewed; the review then follows up on it.
-    /// `AR_TEST_REVIEW_FILE=1` opens its first file, `AR_TEST_PICK=1` with
-    /// the comment box on its line.
     pub(crate) fn test_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ar_tasks::model::{LineComment, ReviewAnswer, ReviewRequest};
         let Ok(spec) = std::env::var("AR_TEST_REVIEW") else { return };
@@ -145,6 +228,7 @@ impl WorkspaceView {
                 ReviewItem::File { path, line, .. } => Some(LineComment {
                     path: path.clone(),
                     line: line.or(Some(1)),
+                    end_line: None,
                     old_side: false,
                     text: "Handle the empty list here too.".to_owned(),
                     from: None,
@@ -163,13 +247,14 @@ impl WorkspaceView {
             Ok(text) => {
                 Self::push_test_review(&runner, &text, cx);
                 if let Some(id) = crate::reviews::review_id(&text) {
-                    self.open_review(id, std::env::var("AR_TEST_REVIEW_FILE").is_ok(), window, cx);
+                    self.open_review(id, window, cx);
                 }
             }
             Err(err) => tracing::warn!("The test review wasn't made: {err}"),
         }
-        // `AR_TEST_TASKS=1`: the Tasks view instead, with the review on the board.
+        // `AR_TEST_TASKS=1`: the Tasks view instead, with the ticket and its review marker on the board.
         if std::env::var_os("AR_TEST_TASKS").is_some() {
+            self.close_review(window, cx);
             self.show_rail(super::board::Rail::Tasks, cx);
         }
     }

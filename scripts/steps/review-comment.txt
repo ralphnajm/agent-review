@@ -1,24 +1,24 @@
-# A review the agent asked for: comment on a line of one of its files, then
-# request changes; the comment is kept as a draft until then, and the answer
-# with it reaches the agent's thread.
+# A review the agent asked for: comment on a line of one of its files and
+# on the review as a whole, then request changes; the comments are kept as
+# a draft until then, and the answer with them reaches the agent's thread.
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
-# The review's first file, then its line 3: the comment box opens below.
-click 952 228
-text Mark reviewed
-click 600 177
-text Comment
+text Approve
+# README.md's line 3: the comment box opens below it.
+click 373 173
+text Add
 shot picked
 type Say what the checks cover.
-click 820 838
+key ctrl+Return
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%Say what the checks cover%' AND body LIKE '%"line":3%' => 1
+text Request changes · 1
 shot added
-# The comment is listed in the review, which moves its answer box down.
-text Comment on the review
-click 1090 418
+# A comment on the whole counts too, and Ctrl+Enter answers.
+click 991 19
 type Nearly there.
-click 1112 471
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t1: changes requested\n\nNearly there.\n\n- README.md:3: Say what the checks cover.%' => 1
+text Request changes · 2
+shot overall
+key ctrl+Return
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: changes requested\n\nNearly there.\n\n- README.md:3: Say what the checks cover.%' => 1
 # Answered: the draft is gone.
-nofile data/agent-hub/reviewed/drafts/t1.json
 sql select count(*) from entities where kind = 'review_draft' => 0
 shot answered

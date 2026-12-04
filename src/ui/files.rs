@@ -1,8 +1,7 @@
 //! A thread's file viewer: beside the chat, what changed in the thread's
-//! workspace, its files and the review open in it; in the chat's place, the
-//! file opened from them, as its diff (unified or side by side) or its whole
-//! contents with the changes in place. A review's files take comments on any
-//! line and reviewed marks.
+//! workspace and its files; in the chat's place, the file opened from them,
+//! as its diff (unified or side by side) or its whole contents with the
+//! changes in place. Reviews have their own screen (`ui::review`).
 //!
 //! A [`Folder`] follows one workspace folder (shared by the threads working
 //! in it) and refreshes when files change; each thread has its own
@@ -21,18 +20,17 @@ use gpui::{
 };
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::text::TextView;
+
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 
 use crate::data::Live;
-use crate::reviews::{Baseline, Reviews, SincePrevious, text_of};
+
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::Split;
-use crate::ui::review::status_chip;
+
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::{Actor, Entity as _};
 use ar_repo::changes::ChangeKind;
@@ -41,9 +39,6 @@ use ar_repo::files::{self, Changes, Contents, Entry, WorkspaceInfo};
 use ar_repo::git::Repo;
 use ar_repo::watcher::{self, WatchHandle};
 use ar_store::git_data::{self, GitAction, GitState};
-use ar_store::threads::relative_time;
-use ar_tasks::TaskId;
-use ar_tasks::model::{LineComment, ReviewItem};
 
 /// A workspace folder, its branch and what changed there, kept up to date:
 /// as the git connector last read them (`ar_store::git_data`), read again when
@@ -184,8 +179,6 @@ impl Folder {
 enum Tab {
     Changes,
     Files,
-    /// The review open in the viewer.
-    Review,
 }
 
 /// How an open file shows.
@@ -195,8 +188,6 @@ enum Mode {
     Diff,
     /// The whole file, its changes in place.
     File,
-    /// The whole file, with what changed since an earlier version.
-    Since(Baseline),
 }
 
 /// A line of the file view.
@@ -212,21 +203,6 @@ enum Row {
     },
     /// Why there's nothing to show.
     Note(&'static str),
-}
-
-impl Row {
-    /// Where a comment on the row goes: its line in the file as it is, or
-    /// a removed line by its number before.
-    fn place(&self, mode: &Mode) -> Option<Place> {
-        match self {
-            Self::Line { kind: LineKind::Removed, old, .. } if !matches!(mode, Mode::Since(_)) => {
-                Some(Place { line: *old, old_side: true })
-            }
-            Self::Line { kind: LineKind::Removed, .. } => None,
-            Self::Line { new, .. } => Some(Place { line: *new, old_side: false }),
-            _ => None,
-        }
-    }
 }
 
 /// How a file's changes lay out.
@@ -269,8 +245,6 @@ struct Half {
     /// Its number in the file now, if it's still there.
     new: Option<u32>,
     text: String,
-    /// Where a comment on it goes.
-    place: Option<Place>,
 }
 
 /// A line of the side-by-side view.
@@ -294,19 +268,17 @@ impl SplitRow {
 
 /// Lays `rows` out side by side: unchanged lines beside themselves, and each
 /// run of removed lines beside the added lines that follow it.
-fn split_rows(rows: &[Row], mode: &Mode) -> Vec<SplitRow> {
-    fn flush(run: &mut Vec<DiffLine>, mode: &Mode, out: &mut Vec<SplitRow>) {
+fn split_rows(rows: &[Row]) -> Vec<SplitRow> {
+    fn flush(run: &mut Vec<DiffLine>, out: &mut Vec<SplitRow>) {
         for (old, new) in ar_repo::split::pairs(run) {
             let half = |index: Option<usize>, left: bool| {
                 index.map(|index| {
                     let line = &run[index];
-                    let row = Row::Line { kind: line.kind, old: line.old_no, new: line.new_no, text: String::new() };
                     Half {
                         kind: line.kind,
                         number: if left { line.old_no.or(line.new_no) } else { line.new_no },
                         new: line.new_no,
                         text: line.text.clone(),
-                        place: row.place(mode),
                     }
                 })
             };
@@ -322,40 +294,17 @@ fn split_rows(rows: &[Row], mode: &Mode) -> Vec<SplitRow> {
                 run.push(DiffLine { kind: *kind, old_no: *old, new_no: *new, text: text.clone() });
             }
             Row::Hunk(header) => {
-                flush(&mut run, mode, &mut out);
+                flush(&mut run, &mut out);
                 out.push(SplitRow::Hunk(header.clone()));
             }
             Row::Note(note) => {
-                flush(&mut run, mode, &mut out);
+                flush(&mut run, &mut out);
                 out.push(SplitRow::Note(note));
             }
         }
     }
-    flush(&mut run, mode, &mut out);
+    flush(&mut run, &mut out);
     out
-}
-
-/// Where a comment being written goes: a line, or the whole file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Place {
-    line: Option<u32>,
-    old_side: bool,
-}
-
-impl Place {
-    const FILE: Self = Self { line: None, old_side: false };
-
-    fn of(comment: &LineComment) -> Self {
-        Self { line: comment.line, old_side: comment.old_side }
-    }
-
-    fn label(self) -> String {
-        match (self.line, self.old_side) {
-            (Some(line), false) => format!("Line {line}"),
-            (Some(line), true) => format!("Removed line {line}"),
-            (None, _) => "File".to_owned(),
-        }
-    }
 }
 
 struct OpenFile {
@@ -370,18 +319,13 @@ struct OpenFile {
     has_changes: bool,
     /// The line to bring into view once shown.
     line: Option<u32>,
-    /// Where the comment being written goes, while one is.
-    place: Option<Place>,
 }
 
 /// A thread's file viewer.
 pub struct FilesPanel {
     folder: Entity<Folder>,
-    /// The project the thread belongs to, which reviewed marks are kept for.
+    /// The project the thread belongs to, which commit authors are looked up in.
     project: PathBuf,
-    reviews: Entity<Reviews>,
-    /// The review open in the viewer: its items, and comments on its files.
-    review: Option<TaskId>,
     tab: Tab,
     expanded: BTreeSet<String>,
     listings: HashMap<String, Vec<Entry>>,
@@ -396,25 +340,17 @@ pub struct FilesPanel {
     /// The open file's view, for its keys; focused when a file opens.
     focus: FocusHandle,
     want_focus: bool,
-    /// The comment being written on a line or file, and the one on the review
-    /// as a whole; made once the panel is drawn, which needs the window.
-    comment_input: Option<Entity<InputState>>,
-    answer_input: Option<Entity<TextareaState>>,
     subscription: Subscription,
-    subscriptions: Vec<Subscription>,
     /// The commits whose authors were asked for last.
     authors_of: Vec<String>,
 }
 
 impl FilesPanel {
-    pub fn new(folder: Entity<Folder>, project: PathBuf, reviews: Entity<Reviews>, cx: &mut Context<Self>) -> Self {
+    pub fn new(folder: Entity<Folder>, project: PathBuf, cx: &mut Context<Self>) -> Self {
         let subscription = Self::follow(&folder, cx);
-        let observing = cx.observe(&reviews, |_, _, cx| cx.notify());
         let mut this = Self {
             folder,
             project,
-            reviews,
-            review: None,
             tab: Tab::Changes,
             expanded: BTreeSet::new(),
             listings: HashMap::new(),
@@ -425,10 +361,7 @@ impl FilesPanel {
             view_width: Pixels::ZERO,
             focus: cx.focus_handle(),
             want_focus: false,
-            comment_input: None,
-            answer_input: None,
             subscription,
-            subscriptions: vec![observing],
             authors_of: Vec::new(),
         };
         this.look_up_authors(cx);
@@ -441,12 +374,9 @@ impl FilesPanel {
             this.listings.clear();
             this.look_up_authors(cx);
             if let Some(open) = &this.open {
-                let (path, line, place) = (open.path.clone(), open.line, open.place);
+                let (path, line) = (open.path.clone(), open.line);
                 let requested = open.requested.clone();
                 this.show(path, requested, line, cx);
-                if let Some(open) = &mut this.open {
-                    open.place = place;
-                }
             }
             cx.notify();
         })
@@ -481,7 +411,7 @@ impl FilesPanel {
             path: self.open.as_ref().map(|open| open.path.clone()),
             mode: match self.open.as_ref().map(|open| &open.mode) {
                 Some(Mode::Diff) | None => "diff",
-                Some(Mode::File | Mode::Since(_)) => "file",
+                Some(Mode::File) => "file",
             }
             .to_owned(),
             top: if self.open.is_some() {
@@ -517,42 +447,10 @@ impl FilesPanel {
         self.show(path, None, line, cx);
     }
 
-    /// Opens review `id`: its first file, at its line, when `first_item`;
-    /// else the review itself.
-    pub fn open_review(&mut self, id: TaskId, first_item: bool, cx: &mut Context<Self>) {
-        self.review = Some(id);
-        self.tab = Tab::Review;
-        self.open = None;
-        let first = self.reviews.read(cx).request(id).and_then(|request| {
-            request.items.iter().find_map(|item| match item {
-                ReviewItem::File { path, line, diff, .. } => Some((path.clone(), *line, *diff)),
-                _ => None,
-            })
-        });
-        if let Some((path, line, diff)) = first.filter(|_| first_item) {
-            self.show_item(path, line, diff, cx);
-            // A test hook for screenshots, which can't click: the comment box on that line.
-            #[cfg(debug_assertions)]
-            if std::env::var_os("AR_TEST_PICK").is_some()
-                && let Some(open) = &mut self.open
-            {
-                open.place = Some(Place { line, old_side: false });
-            }
-        }
-        cx.notify();
-    }
-
-    /// Opens a review's file: on its diff when the agent asked for the
-    /// diff, else the whole file with its changes in place.
-    fn show_item(&mut self, path: String, line: Option<u32>, diff: bool, cx: &mut Context<Self>) {
-        self.show(path, Some(if diff { Mode::Diff } else { Mode::File }), line, cx);
-    }
-
     fn show(&mut self, path: String, requested: Option<Mode>, line: Option<u32>, cx: &mut Context<Self>) {
         let folder = self.folder.read(cx);
         let diff = folder.changes.diff(&path);
         let mode = match &requested {
-            Some(Mode::Since(baseline)) => Mode::Since(baseline.clone()),
             Some(Mode::File) => Mode::File,
             _ if diff.is_some() => Mode::Diff,
             _ => Mode::File,
@@ -560,13 +458,6 @@ impl FilesPanel {
         let rows = match &mode {
             Mode::Diff => diff.map_or_else(|| whole_rows(folder.path(), &path, None), diff_rows),
             Mode::File => whole_rows(folder.path(), &path, diff),
-            Mode::Since(baseline) => {
-                let before = self.reviews.read(cx).contents(&baseline.blob).unwrap_or_default();
-                match text_of(folder.path(), &path) {
-                    Some(now) => lines_rows(ar_repo::diff::between(&before, &now)),
-                    None => vec![Row::Note("Not in the workspace")],
-                }
-            }
         };
         // Opening another file takes the keys, for Esc and [ ].
         if self.open.as_ref().is_none_or(|open| open.path != path) {
@@ -578,9 +469,8 @@ impl FilesPanel {
         self.scroll_to = line.map(|line| (line, ScrollStrategy::Center));
         let has_changes =
             rows.iter().any(|row| matches!(row, Row::Line { kind: LineKind::Added | LineKind::Removed, .. }));
-        let split = Rc::new(split_rows(&rows, &mode));
-        self.open =
-            Some(OpenFile { path, mode, requested, rows: Rc::new(rows), split, has_changes, line, place: None });
+        let split = Rc::new(split_rows(&rows));
+        self.open = Some(OpenFile { path, mode, requested, rows: Rc::new(rows), split, has_changes, line });
         cx.notify();
     }
 
@@ -669,106 +559,6 @@ impl FilesPanel {
     /// The open file's path.
     fn open_path(&self) -> Option<&str> {
         self.open.as_ref().map(|open| open.path.as_str())
-    }
-
-    /// The review open in the viewer, while it still waits for its answer.
-    fn answerable(&self, cx: &App) -> Option<TaskId> {
-        self.review.filter(|id| self.reviews.read(cx).get(*id).is_some_and(ar_tasks::Task::is_open))
-    }
-
-    /// Picks where the next comment goes in the open file, or puts the
-    /// comment box away when it's picked again.
-    fn pick(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        if self.answerable(cx).is_none() {
-            return;
-        }
-        let Some(open) = &mut self.open else { return };
-        open.place = if open.place == Some(place) { None } else { Some(place) };
-        if open.place.is_some()
-            && let Some(input) = &self.comment_input
-        {
-            input.update(cx, |input, cx| input.focus(window, cx));
-        }
-        cx.notify();
-    }
-
-    /// Adds the comment written to where it was picked.
-    fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(id), Some(open), Some(input)) = (self.answerable(cx), &self.open, self.comment_input.clone()) else {
-            return;
-        };
-        let Some(place) = open.place else { return };
-        let text = input.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        let comment =
-            LineComment { path: open.path.clone(), line: place.line, old_side: place.old_side, text, from: None };
-        self.reviews.update(cx, |reviews, cx| reviews.add_comment(id, comment, cx));
-        input.update(cx, |input, cx| input.clean(window, cx));
-        cx.notify();
-    }
-
-    fn remove_comment(&mut self, comment: &LineComment, cx: &mut Context<Self>) {
-        if let Some(id) = self.answerable(cx) {
-            self.reviews.update(cx, |reviews, cx| reviews.remove_comment(id, comment, cx));
-        }
-    }
-
-    /// Answers the open review, with what's written on it as a whole.
-    fn answer(&mut self, approve: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.answerable(cx) else { return };
-        let comment = self.answer_input.as_ref().map(|input| input.read(cx).value().to_string());
-        self.reviews.update(cx, |reviews, cx| reviews.answer(id, approve, comment, cx));
-        if let Some(input) = &self.answer_input {
-            input.update(cx, |input, cx| input.clean(window, cx));
-        }
-    }
-
-    /// Marks the open file's version reviewed in the open review, or takes the mark back.
-    fn toggle_reviewed(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(id) = self.review else { return };
-        let folder = self.folder.read(cx).path().to_path_buf();
-        let reviewed = self.reviews.read(cx).reviewed(&self.project, &folder, path).is_some();
-        self.reviews.update(cx, |reviews, cx| reviews.set_reviewed(id, &folder, path, !reviewed, cx));
-        // A file just marked reviewed folds away: on to the next one left, or back to the review.
-        if !reviewed && self.open.as_ref().is_some_and(|open| open.path == path) {
-            let reviews = self.reviews.read(cx);
-            let next = reviews.request(id).and_then(|request| {
-                request.items.iter().find_map(|item| match item {
-                    ReviewItem::File { path, line, diff, .. }
-                        if reviews.reviewed(&self.project, &folder, path).is_none() =>
-                    {
-                        Some((path.clone(), *line, *diff))
-                    }
-                    _ => None,
-                })
-            });
-            self.tab = Tab::Review;
-            match next {
-                Some((path, line, diff)) => self.show_item(path, line, diff, cx),
-                None => self.close(cx),
-            }
-        }
-        cx.notify();
-    }
-
-    /// Makes the text boxes, which need the window, once.
-    fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.comment_input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Comment"));
-            self.subscriptions.push(cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.add_comment(window, cx);
-                }
-            }));
-            self.comment_input = Some(input);
-        }
-        if self.answer_input.is_none() {
-            let input =
-                cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).placeholder("Comment on the review"));
-            self.answer_input = Some(input);
-        }
     }
 
     /// Asks who made the commits since the base branch: their GitHub
@@ -945,309 +735,8 @@ impl FilesPanel {
         v_flex().id("tree").size_full().overflow_y_scroll().children(items.collect::<Vec<_>>()).into_any_element()
     }
 
-    /// The review open in the viewer: what it asks to look at, how far the
-    /// operator got, the comments so far and the answer.
-    fn render_review(&self, id: TaskId, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let reviews = self.reviews.read(cx);
-        let (Some(task), Some(request)) = (reviews.get(id), reviews.request(id)) else {
-            return empty_state(IconName::Eye, "No review", "The review isn't there anymore.", None, cx)
-                .into_any_element();
-        };
-        let folder = self.folder.read(cx).path().to_path_buf();
-        let changes = self.folder.read(cx).changes.clone();
-        let (reviewed, total) = reviews.progress(id, &folder);
-        let open = task.is_open();
-        let comments = reviews.open_comments(id);
-        let previous = reviews.previous(id).map(|previous| (previous.id, previous.title.clone()));
-        let opened = self.open_path();
-        let previous_answer = reviews
-            .previous(id)
-            .and_then(|previous| reviews.request(previous.id))
-            .and_then(|request| request.answer.as_ref())
-            .and_then(|answer| answer.comment.clone());
-
-        let mut body = v_flex().gap_4();
-        // The header: title, state, follow-up, progress.
-        body = body.child(
-            v_flex()
-                .gap_1p5()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text(Text::Base, cx)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(SharedString::from(task.title.clone())),
-                        )
-                        .child(status_chip(task, cx)),
-                )
-                .when_some(previous, |this, (previous, title)| {
-                    this.child(
-                        h_flex()
-                            .id("follow-up")
-                            .gap_1p5()
-                            .min_w_0()
-                            .cursor_pointer()
-                            .text_color(theme.muted_foreground)
-                            .hover(|style| style.text_color(theme.foreground))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_review(previous, false, cx)))
-                            .child(icon(IconName::CornerDownRight, IconSize::Sm))
-                            .child(div().flex_none().child("Follow-up of"))
-                            .child(div().min_w_0().truncate().text_color(theme.link).child(SharedString::from(title))),
-                    )
-                })
-                .when(total > 0, |this| {
-                    this.child(
-                        div()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(format!("{reviewed} of {total} files reviewed"))),
-                    )
-                }),
-        );
-        if !request.summary.trim().is_empty() {
-            body = body.child(
-                div()
-                    .text(Text::Sm, cx)
-                    .child(TextView::markdown("review-summary", request.summary.clone()).selectable(true)),
-            );
-        }
-        if let Some(comment) = previous_answer {
-            body = body.child(
-                section("Asked before", cx)
-                    .child(div().text_color(theme.muted_foreground).child(SharedString::from(comment))),
-            );
-        }
-
-        // What to look at: files (reviewed ones folded), links, text, output.
-        let mut items = v_flex().gap_0p5();
-        for (index, item) in request.items.iter().enumerate() {
-            items = items.child(match item {
-                ReviewItem::File { path, line, diff, .. } => {
-                    let marked = reviews.reviewed(&self.project, &folder, path).is_some();
-                    let shown = opened == Some(path.as_str());
-                    let since = reviews.since_previous(id, path);
-                    let count = comments.iter().filter(|comment| comment.path == *path).count();
-                    let change = changes.files.iter().find(|file| file.path == *path);
-                    let (dir, name) = split_path(path);
-                    let (path, line, diff) = (path.clone(), *line, *diff);
-                    h_flex()
-                        .id(("review-file", index))
-                        .px_2()
-                        .h_8()
-                        .gap_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.accent))
-                        .when(shown, |row| row.bg(theme.sidebar_accent))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_item(path.clone(), line, diff, cx)))
-                        .child(
-                            icon(if marked { IconName::CircleCheck } else { IconName::File }, IconSize::Sm)
-                                .text_color(if marked { theme.success } else { theme.muted_foreground }),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .when(marked, |this| this.text_color(theme.muted_foreground))
-                                        .child(SharedString::from(name)),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(theme.muted_foreground)
-                                        .child(SharedString::from(dir)),
-                                ),
-                        )
-                        .when(marked, |this| this.child(badge("Reviewed", theme.success, cx)))
-                        .when(!marked, |this| {
-                            this.when(count > 0, |this| {
-                                this.child(
-                                    h_flex()
-                                        .gap_1()
-                                        .text(Text::Xs, cx)
-                                        .text_color(theme.muted_foreground)
-                                        .child(icon(IconName::MessageSquare, IconSize::Sm))
-                                        .child(SharedString::from(count.to_string())),
-                                )
-                            })
-                            .when_some(since, |this, since| {
-                                let (label, color) = match since {
-                                    SincePrevious::New => ("New", theme.info),
-                                    SincePrevious::Changed => ("Changed", theme.warning),
-                                    SincePrevious::Unchanged => ("Unchanged", theme.muted_foreground),
-                                };
-                                this.child(badge(label, color, cx))
-                            })
-                            .when_some(change, |this, change| {
-                                this.child(line_counts(change.additions, change.deletions, cx))
-                            })
-                        })
-                        .into_any_element()
-                }
-                ReviewItem::Link { url } => {
-                    let link = url.clone();
-                    h_flex()
-                        .id(("review-link", index))
-                        .px_2()
-                        .h_8()
-                        .gap_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.accent))
-                        .on_click(move |_, _, cx| cx.open_url(&link))
-                        .child(icon(IconName::ExternalLink, IconSize::Sm).text_color(theme.muted_foreground))
-                        .child(div().min_w_0().truncate().text_color(theme.link).child(SharedString::from(url.clone())))
-                        .into_any_element()
-                }
-                ReviewItem::Text { text } => h_flex()
-                    .px_2()
-                    .py_1p5()
-                    .gap_2()
-                    .items_start()
-                    .child(
-                        div()
-                            .pt_0p5()
-                            .child(icon(IconName::TextQuote, IconSize::Sm).text_color(theme.muted_foreground)),
-                    )
-                    .child(div().min_w_0().child(SharedString::from(text.clone())))
-                    .into_any_element(),
-                ReviewItem::Output { command, output } => v_flex()
-                    .px_2()
-                    .py_1p5()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(icon(IconName::Terminal, IconSize::Sm).text_color(theme.muted_foreground))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .child(SharedString::from(command.clone())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded_md()
-                            .bg(theme.background)
-                            .border_1()
-                            .border_color(theme.border)
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(tail(output, 12))),
-                    )
-                    .into_any_element(),
-            });
-        }
-        if !request.items.is_empty() {
-            body = body.child(section("Items", cx).child(items));
-        }
-
-        // The comments so far, each opening its file at its line.
-        if !comments.is_empty() {
-            let mut list = v_flex().gap_0p5();
-            for (index, comment) in comments.iter().enumerate() {
-                let (path, line) = (comment.path.clone(), comment.line);
-                let removable = comment.clone();
-                list = list.child(
-                    h_flex()
-                        .id(("review-comment", index))
-                        .group("review-comment")
-                        .px_2()
-                        .py_1p5()
-                        .gap_2()
-                        .items_start()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.accent))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_item(path.clone(), line, false, cx)))
-                        .child(
-                            div()
-                                .pt_0p5()
-                                .child(icon(IconName::MessageSquare, IconSize::Sm).text_color(theme.muted_foreground)),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    h_flex()
-                                        .gap_1p5()
-                                        .text(Text::Xs, cx)
-                                        .text_color(theme.muted_foreground)
-                                        .child(div().min_w_0().truncate().child(SharedString::from(comment.place())))
-                                        .when_some(comment.from, |this, from| {
-                                            this.child(
-                                                div().flex_none().child(SharedString::from(format!("from {from}"))),
-                                            )
-                                        }),
-                                )
-                                .child(SharedString::from(comment.text.clone())),
-                        )
-                        .when(open, |this| {
-                            this.child(
-                                Button::new(("remove-comment", index))
-                                    .icon(icon(IconName::X, IconSize::Sm))
-                                    .ghost()
-                                    .small()
-                                    .tooltip(if comment.from.is_some() { "Resolve" } else { "Remove" })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.remove_comment(&removable, cx);
-                                    })),
-                            )
-                        }),
-                );
-            }
-            body = body.child(section("Comments", cx).child(list));
-        }
-
-        // The answer: to give, or as given.
-        if open {
-            if let Some(input) = &self.answer_input {
-                body = body.child(
-                    v_flex().gap_2().child(Textarea::new(input)).child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                Button::new("request-changes")
-                                    .label("Request changes")
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _, window, cx| this.answer(false, window, cx))),
-                            )
-                            .child(
-                                Button::new("approve")
-                                    .icon(icon(IconName::Check, IconSize::Sm))
-                                    .label("Approve")
-                                    .primary()
-                                    .on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx))),
-                            ),
-                    ),
-                );
-            }
-        } else if let Some(comment) = request.answer.as_ref().and_then(|answer| answer.comment.clone()) {
-            body = body.child(section("Answer", cx).child(SharedString::from(comment)));
-        }
-        div().id("review").size_full().overflow_y_scroll().child(body.p_1()).into_any_element()
-    }
-
     /// The open file, in the chat's place: a header with the way back, the
-    /// file's place among the changes, how it shows and its review mark; its
+    /// file's place among the changes, and how it shows; its
     /// lines; and the comment box while one is being written. `pill` tells
     /// what happens in the chat meanwhile. `None` with no file open.
     pub fn render_file(
@@ -1256,9 +745,6 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.review.is_some() {
-            self.ensure_inputs(window, cx);
-        }
         if std::mem::take(&mut self.want_focus) && !window.has_focused_input(cx) {
             self.focus.focus(window, cx);
         }
@@ -1277,22 +763,10 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let folder = self.folder.read(cx).path().to_path_buf();
         let changed = self.folder.read(cx).changes.diff(&open.path).is_some();
         let (at, count) = self.changed_position(Some(&open.path), cx);
         let (dir, name) = split_path(&open.path);
         let layout = self.layout_of(open);
-        let reviews = self.reviews.read(cx);
-        // In a review, its files take comments and reviewed marks.
-        let in_review = self
-            .review
-            .filter(|id| reviews.request(*id).is_some_and(|request| request.files().contains(&open.path.as_str())));
-        let answerable = self.answerable(cx).is_some();
-        let marked = in_review.and_then(|_| reviews.reviewed(&self.project, &folder, &open.path)).cloned();
-        let progress = in_review.map(|id| reviews.progress(id, &folder)).filter(|(_, total)| *total > 0);
-        let baselines = in_review.map_or_default(|id| reviews.baselines(id, &folder, &open.path));
-        let comments = self.review.map_or_default(|id| reviews.comments_on(id, &open.path));
-        let commented: Rc<HashSet<Place>> = Rc::new(comments.iter().map(Place::of).collect());
 
         // The line asked for, brought into view now that the layout is known.
         if let Some((line, strategy)) = self.scroll_to.take() {
@@ -1324,10 +798,7 @@ impl FilesPanel {
                 cx,
             ));
         }
-        for (index, baseline) in baselines.into_iter().take(2).enumerate() {
-            let id: &'static str = if index == 0 { "mode-since-0" } else { "mode-since-1" };
-            modes = modes.child(mode_button(id, baseline.label.clone().into(), Mode::Since(baseline), cx));
-        }
+
         let layout_button =
             |id: &'static str, glyph: IconName, tip: &'static str, pick: Layout, cx: &mut Context<Self>| {
                 Button::new(id)
@@ -1409,54 +880,9 @@ impl FilesPanel {
                         div().min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(dir)),
                     ),
             )
-            .when_some(progress, |this, (reviewed, total)| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!("{reviewed} of {total} reviewed"))),
-                )
-            })
             .children(pill);
-        let review_controls = in_review.map(|_| {
-            let path = open.path.clone();
-            let tooltip = marked.as_ref().map_or_else(
-                || "Mark this version reviewed".to_owned(),
-                |mark| match &mark.by {
-                    Some(by) => format!("Reviewed by {by}, {}", relative_time(crate::clock::now(), mark.at)),
-                    None => format!("Reviewed {}", relative_time(crate::clock::now(), mark.at)),
-                },
-            );
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .when(answerable, |this| {
-                    this.child(
-                        Button::new("comment-file")
-                            .icon(icon(IconName::MessageSquarePlus, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Comment on the file")
-                            .on_click(cx.listener(|this, _, window, cx| this.pick(Place::FILE, window, cx))),
-                    )
-                })
-                .child(
-                    Button::new("reviewed")
-                        .icon(icon(
-                            if marked.is_some() { IconName::CircleCheck } else { IconName::Circle },
-                            IconSize::Sm,
-                        ))
-                        .label(if marked.is_some() { "Reviewed" } else { "Mark reviewed" })
-                        .ghost()
-                        .small()
-                        .selected(marked.is_some())
-                        .tooltip(tooltip)
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_reviewed(&path, cx))),
-                )
-        });
         let show_modes = changed || open.mode != Mode::File;
-        let toolbar = (show_modes || layouts.is_some() || steps.is_some() || review_controls.is_some()).then(|| {
+        let toolbar = (show_modes || layouts.is_some() || steps.is_some()).then(|| {
             h_flex()
                 .h(px(36.))
                 .px_2()
@@ -1465,33 +891,17 @@ impl FilesPanel {
                 .children(layouts)
                 .child(div().flex_1())
                 .children(steps)
-                .children(review_controls)
         });
         let header = v_flex().flex_none().pb_1().border_b_1().border_color(theme.border).child(title).children(toolbar);
 
         let line = open.line;
-        let place = open.place;
-        let view = cx.entity();
-        let clickable = answerable && in_review.is_some();
         let (list, split) = match layout {
             Layout::Unified => {
-                let (rows, mode) = (open.rows.clone(), open.mode.clone());
+                let rows = open.rows.clone();
                 // A file without changes has only its lines' numbers now.
                 let old_numbers = open.has_changes || open.mode != Mode::File;
                 let list = uniform_list("file-lines", rows.len(), move |range, _, cx| {
-                    range
-                        .map(|index| {
-                            let row = &rows[index];
-                            let at = row.place(&mode);
-                            let marks = RowMarks {
-                                highlight: line,
-                                commented: at.is_some_and(|at| commented.contains(&at)),
-                                picked: at.is_some() && at == place,
-                            };
-                            let element = render_row(row, &marks, old_numbers, index, cx);
-                            clickable_line(element, at.filter(|_| clickable), ("line", index), &view, cx)
-                        })
-                        .collect()
+                    range.map(|index| render_row(&rows[index], line, old_numbers, index, cx)).collect()
                 });
                 (list, None)
             }
@@ -1502,21 +912,11 @@ impl FilesPanel {
                 let list = uniform_list("file-pairs", rows.len(), move |range, _, cx| {
                     range
                         .map(|index| match &rows[index] {
-                            SplitRow::Hunk(header) => {
-                                render_row(&Row::Hunk(header.clone()), &RowMarks::NONE, true, index, cx)
-                            }
-                            SplitRow::Note(note) => render_row(&Row::Note(note), &RowMarks::NONE, true, index, cx),
+                            SplitRow::Hunk(header) => render_row(&Row::Hunk(header.clone()), None, true, index, cx),
+                            SplitRow::Note(note) => render_row(&Row::Note(note), None, true, index, cx),
                             SplitRow::Pair(old, new) => {
-                                let side = |half: Option<&Half>, id: &'static str| {
-                                    let at = half.and_then(|half| half.place);
-                                    let marks = RowMarks {
-                                        highlight: line,
-                                        commented: at.is_some_and(|at| commented.contains(&at)),
-                                        picked: at.is_some() && at == place,
-                                    };
-                                    let element = render_half(half, &marks, (id, index), cx);
-                                    clickable_line(element, at.filter(|_| clickable), (id, index), &view, cx)
-                                };
+                                let side =
+                                    |half: Option<&Half>, id: &'static str| render_half(half, line, (id, index), cx);
                                 h_flex()
                                     .w_full()
                                     .h(px(ROW_HEIGHT))
@@ -1566,7 +966,7 @@ impl FilesPanel {
         )
         .absolute()
         .size_full();
-        let dock = place.filter(|_| answerable).map(|place| self.render_comment_box(open, place, &comments, cx));
+
         v_flex()
             .id("file-view")
             .size_full()
@@ -1598,82 +998,13 @@ impl FilesPanel {
                     .child(list)
                     .when_some(split, |body, split| body.child(split.handle(window, cx, None))),
             )
-            .children(dock.map(|dock| div().flex_none().p_2().border_t_1().border_color(theme.border).child(dock)))
-            .into_any_element()
-    }
-
-    /// The comments on the picked line (or file), and the box to add one.
-    fn render_comment_box(
-        &self,
-        open: &OpenFile,
-        place: Place,
-        comments: &[LineComment],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let here: Vec<&LineComment> = comments.iter().filter(|comment| Place::of(comment) == place).collect();
-        let label = if place.line.is_none() { open.path.clone() } else { place.label() };
-        v_flex()
-            .gap_1p5()
-            .p_2()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(label)),
-                    )
-                    .child(
-                        Button::new("close-comment")
-                            .icon(icon(IconName::X, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Close")
-                            .on_click(cx.listener(move |this, _, window, cx| this.pick(place, window, cx))),
-                    ),
-            )
-            .children(here.into_iter().enumerate().map(|(index, comment)| {
-                let removable = comment.clone();
-                h_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().child(SharedString::from(comment.text.clone())))
-                    .child(
-                        Button::new(("remove-line-comment", index))
-                            .icon(icon(IconName::X, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip(if comment.from.is_some() { "Resolve" } else { "Remove" })
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_comment(&removable, cx))),
-                    )
-            }))
-            .children(self.comment_input.as_ref().map(|input| {
-                h_flex().gap_2().child(div().flex_1().child(Input::new(input))).child(
-                    Button::new("add-comment")
-                        .label("Comment")
-                        .small()
-                        .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
-                )
-            }))
             .into_any_element()
     }
 }
 
 impl Render for FilesPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        if self.review.is_some() {
-            self.ensure_inputs(window, cx);
-        }
         let count = self.folder.read(cx).changes.files.len();
         let badge = (count > 0).then(|| {
             div()
@@ -1709,25 +1040,10 @@ impl Render for FilesPanel {
                         this.tab = Tab::Files;
                         cx.notify();
                     })),
-            )
-            .when(self.review.is_some(), |this| {
-                this.child(
-                    Button::new("tab-review")
-                        .ghost()
-                        .small()
-                        .selected(self.tab == Tab::Review)
-                        .tooltip("Review")
-                        .child(icon(IconName::Eye, IconSize::Md))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.tab = Tab::Review;
-                            cx.notify();
-                        })),
-                )
-            });
-        let content = match (self.tab, self.review) {
-            (Tab::Review, Some(id)) => self.render_review(id, cx),
-            (Tab::Files, _) => self.render_files(cx).into_any_element(),
-            _ => self.render_changes(cx).into_any_element(),
+            );
+        let content = match self.tab {
+            Tab::Files => self.render_files(cx).into_any_element(),
+            Tab::Changes => self.render_changes(cx).into_any_element(),
         };
         v_flex()
             .size_full()
@@ -1742,54 +1058,9 @@ impl Render for FilesPanel {
     }
 }
 
-/// How a row of the file view stands out.
-struct RowMarks {
-    /// The line the view was opened at.
-    highlight: Option<u32>,
-    /// The row has comments.
-    commented: bool,
-    /// The row is where the comment being written goes.
-    picked: bool,
-}
-
-impl RowMarks {
-    const NONE: Self = Self { highlight: None, commented: false, picked: false };
-}
-
-/// A line of the file view, which picks where a comment goes when clicked, if it can.
-fn clickable_line(
-    element: AnyElement,
-    at: Option<Place>,
-    id: (&'static str, usize),
-    view: &Entity<FilesPanel>,
-    cx: &App,
-) -> AnyElement {
-    match at {
-        Some(at) => {
-            let view = view.clone();
-            div()
-                .id(id)
-                .w_full()
-                .cursor_pointer()
-                .hover(|style| style.bg(cx.theme().accent.opacity(0.5)))
-                .on_click(move |event, window, cx| {
-                    if let gpui::ClickEvent::Mouse(event) = event {
-                        let moved = event.up.position - event.down.position;
-                        if moved.x.abs() > px(3.) || moved.y.abs() > px(3.) || event.down.click_count > 1 {
-                            return;
-                        }
-                    }
-                    view.update(cx, |this, cx| this.pick(at, window, cx));
-                })
-                .child(element)
-                .into_any_element()
-        }
-        None => element,
-    }
-}
-
-/// One side of a side-by-side row: blank where that side has no line.
-fn render_half(half: Option<&Half>, marks: &RowMarks, id: (&'static str, usize), cx: &App) -> AnyElement {
+/// One side of a side-by-side row: blank where that side has no line; `highlight` is the line the view
+/// was opened at.
+fn render_half(half: Option<&Half>, highlight: Option<u32>, id: (&'static str, usize), cx: &App) -> AnyElement {
     let theme = cx.theme();
     let Some(half) = half else {
         return div().size_full().bg(theme.muted.opacity(0.4)).into_any_element();
@@ -1799,16 +1070,13 @@ fn render_half(half: Option<&Half>, marks: &RowMarks, id: (&'static str, usize),
         LineKind::Removed => ("-", Some(theme.danger.opacity(0.14))),
         LineKind::Context => (" ", None),
     };
-    let highlighted = marks.highlight.is_some() && half.new == marks.highlight;
+    let highlighted = highlight.is_some() && half.new == highlight;
     h_flex()
         .w_full()
         .h(px(ROW_HEIGHT))
         .when_some(background, gpui::Styled::bg)
         .when(highlighted, |this| this.bg(theme.primary.opacity(0.18)))
-        .when(marks.picked, |this| this.bg(theme.primary.opacity(0.28)))
-        .child(div().w(px(18.)).flex_none().flex().justify_center().when(marks.commented, |this| {
-            this.child(icon(IconName::MessageSquare, IconSize::Sm).text_color(theme.primary))
-        }))
+        .pl(px(18.))
         .child(
             div()
                 .w(px(40.))
@@ -1823,8 +1091,9 @@ fn render_half(half: Option<&Half>, marks: &RowMarks, id: (&'static str, usize),
         .into_any_element()
 }
 
-/// A row of the unified view; `old_numbers` shows the lines' numbers before beside those now.
-fn render_row(row: &Row, marks: &RowMarks, old_numbers: bool, index: usize, cx: &App) -> AnyElement {
+/// A row of the unified view; `old_numbers` shows the lines' numbers before beside those now, and
+/// `highlight` is the line the view was opened at.
+fn render_row(row: &Row, highlight: Option<u32>, old_numbers: bool, index: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let number = |n: Option<u32>| {
         div()
@@ -1850,16 +1119,13 @@ fn render_row(row: &Row, marks: &RowMarks, old_numbers: bool, index: usize, cx: 
                 LineKind::Removed => ("-", Some(theme.danger.opacity(0.14))),
                 LineKind::Context => (" ", None),
             };
-            let highlighted = marks.highlight.is_some() && *new == marks.highlight;
+            let highlighted = highlight.is_some() && *new == highlight;
             h_flex()
                 .w_full()
                 .h(px(ROW_HEIGHT))
                 .when_some(background, gpui::Styled::bg)
                 .when(highlighted, |this| this.bg(theme.primary.opacity(0.18)))
-                .when(marks.picked, |this| this.bg(theme.primary.opacity(0.28)))
-                .child(div().w(px(18.)).flex_none().flex().justify_center().when(marks.commented, |this| {
-                    this.child(icon(IconName::MessageSquare, IconSize::Sm).text_color(theme.primary))
-                }))
+                .pl(px(18.))
                 .when(old_numbers, |this| this.child(number(*old)))
                 .child(number(*new))
                 .child(div().w(px(14.)).flex_none().text_color(theme.muted_foreground).child(sign))
@@ -1928,45 +1194,14 @@ fn lines_rows(lines: Vec<DiffLine>) -> Vec<Row> {
         .collect()
 }
 
-/// The last `count` lines of `text`.
-fn tail(text: &str, count: usize) -> String {
-    let lines: Vec<&str> = text.trim_end().lines().collect();
-    lines[lines.len().saturating_sub(count)..].join("\n")
-}
-
-/// A titled part of the review.
-fn section(title: &'static str, cx: &App) -> gpui::Div {
-    v_flex().gap_1().child(
-        div()
-            .px_2()
-            .text(Text::Xs, cx)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(cx.theme().muted_foreground)
-            .child(title),
-    )
-}
-
-/// A small label in `color`.
-fn badge(label: &'static str, color: Hsla, cx: &App) -> impl IntoElement {
-    div()
-        .flex_none()
-        .px_1p5()
-        .rounded_md()
-        .border_1()
-        .border_color(color.opacity(0.5))
-        .text_color(color)
-        .text(Text::Xs, cx)
-        .child(label)
-}
-
-fn split_path(path: &str) -> (String, String) {
+pub(crate) fn split_path(path: &str) -> (String, String) {
     match path.rsplit_once('/') {
         Some((dir, name)) => (dir.to_owned(), name.to_owned()),
         None => (String::new(), path.to_owned()),
     }
 }
 
-fn kind_color(kind: ChangeKind, cx: &App) -> Hsla {
+pub(crate) fn kind_color(kind: ChangeKind, cx: &App) -> Hsla {
     let theme = cx.theme();
     match kind {
         ChangeKind::Added => theme.success,
@@ -1977,7 +1212,7 @@ fn kind_color(kind: ChangeKind, cx: &App) -> Hsla {
 }
 
 /// The letter of a change, in its color.
-fn kind_badge(kind: ChangeKind, cx: &App) -> impl IntoElement {
+pub(crate) fn kind_badge(kind: ChangeKind, cx: &App) -> impl IntoElement {
     div()
         .w(px(16.))
         .flex_none()
@@ -1987,7 +1222,7 @@ fn kind_badge(kind: ChangeKind, cx: &App) -> impl IntoElement {
         .child(kind.letter())
 }
 
-fn line_counts(additions: u32, deletions: u32, cx: &App) -> impl IntoElement {
+pub(crate) fn line_counts(additions: u32, deletions: u32, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
         .flex_none()
@@ -2011,14 +1246,11 @@ mod tests {
             line(LineKind::Added, None, Some(2), "B"),
             line(LineKind::Added, None, Some(3), "C"),
         ];
-        let split = split_rows(&rows, &Mode::Diff);
+        let split = split_rows(&rows);
         assert_eq!(split.len(), 4);
         assert!(matches!(&split[0], SplitRow::Hunk(_)));
         let SplitRow::Pair(Some(old), Some(new)) = &split[2] else { panic!("{:?}", split[2]) };
         assert_eq!((old.text.as_str(), old.number, new.text.as_str(), new.number), ("b", Some(2), "B", Some(2)));
-        // A removed line takes comments by its number before; an added one by its number now.
-        assert_eq!(old.place, Some(Place { line: Some(2), old_side: true }));
-        assert_eq!(new.place, Some(Place { line: Some(2), old_side: false }));
         assert!(matches!(&split[3], SplitRow::Pair(None, Some(new)) if new.text == "C"));
         assert_eq!(split[3].line(), Some(3));
     }

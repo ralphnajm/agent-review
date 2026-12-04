@@ -333,7 +333,7 @@ impl WorkspaceView {
         let task = self.tasks.tasks().get(id)?.clone();
         let theme = cx.theme().clone();
         let project = task.project.as_deref().map(path_name);
-        let action = Self::task_action(&task, cx);
+        let action = Self::task_action(&task, self.open_review_of(id), cx);
         let cancel = task.is_open().then(|| {
             Button::new("cancel-task").label("Cancel task").ghost().small().on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -406,21 +406,21 @@ impl WorkspaceView {
     }
 
     /// The one action that moves the task on.
-    fn task_action(task: &Task, cx: &mut Context<Self>) -> Option<Button> {
+    fn task_action(task: &Task, open_review: Option<TaskId>, cx: &mut Context<Self>) -> Option<Button> {
         let id = task.id;
         match (&task.assignee, task.status) {
-            // A review is answered where its files are: in its thread's file viewer.
-            _ if matches!(task.kind, TaskKind::Review(_)) => Some(
-                Button::new("open-review")
-                    .icon(icon(IconName::Eye, IconSize::Sm))
-                    .label("Open review")
-                    .primary()
-                    .small()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_rail(Rail::Conversations, cx);
-                        this.open_review(id, true, window, cx);
-                    })),
-            ),
+            // A review requested is answered on its own screen.
+            _ if open_review.is_some() || task.is_review() => {
+                let review = open_review.unwrap_or(id);
+                Some(
+                    Button::new("open-review")
+                        .icon(icon(IconName::Eye, IconSize::Sm))
+                        .label("Open review")
+                        .primary()
+                        .small()
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_review(review, window, cx))),
+                )
+            }
             (_, Status::InReview) => Some(Button::new("approve").label("Approve").primary().small().on_click(
                 cx.listener(move |this, _, _, cx| {
                     let op = Op::SetStatus { id, status: Status::Done, comment: Some("Approved".into()) };
@@ -489,7 +489,7 @@ impl WorkspaceView {
         };
 
         let parent = task.parent.and_then(|parent| self.tasks.tasks().get(parent).cloned());
-        let children: Vec<Task> = self.tasks.tasks().children(id).cloned().collect();
+        let children: Vec<Task> = self.tasks.tasks().children(id).filter(|child| !child.is_review()).cloned().collect();
         let (done, total) = self.tasks.tasks().progress(id);
         let subtasks: Vec<AnyElement> = children.iter().map(|child| self.task_row(child, "sub", cx)).collect();
         let subtask_box = self.board.subtask.as_ref().map(|input| {
@@ -615,45 +615,85 @@ impl WorkspaceView {
         )
     }
 
-    /// What to review of work in review: the review its agent asked for, with
-    /// its files, or else, completed without one, its outcome and changes.
+    /// The ticket's reviews: the open one prominent, each with where it
+    /// stands, its round and when it was asked; or, completed without one,
+    /// a word to look at its outcome and changes.
     fn review_section(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if task.status != Status::InReview || task.kind != TaskKind::Work {
+        if task.is_review() {
             return None;
         }
         let theme = cx.theme().clone();
-        let requests: Vec<Task> = self
-            .tasks
-            .tasks()
-            .children(task.id)
-            .filter(|child| child.is_open() && matches!(child.kind, TaskKind::Review(_)))
-            .cloned()
-            .collect();
+        let tasks = self.tasks.tasks();
+        let reviews: Vec<Task> = tasks.reviews_of(task.id).into_iter().cloned().collect();
         let section = v_flex().gap_1().text(Text::Sm, cx);
-        if requests.is_empty() {
-            return Some(
+        if reviews.is_empty() {
+            return (task.status == Status::InReview).then(|| {
                 section
                     .child(section_heading("Completed".into(), cx))
                     .child(div().text_color(theme.muted_foreground).child("Review the outcome and changes"))
+                    .into_any_element()
+            });
+        }
+        let now = now();
+        let open = tasks.open_review_of(task.id).map(|review| review.id);
+        let mut rows = Vec::new();
+        for review in reviews.iter().rev() {
+            let id = review.id;
+            let facts = format!("Round {} · {}", tasks.review_round(id), relative_time(now, review.created));
+            let prominent = open == Some(id);
+            rows.push(
+                h_flex()
+                    .id(SharedString::from(format!("review-{id}")))
+                    .gap_2()
+                    .px_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(prominent, |this| {
+                        this.py_2()
+                            .border_1()
+                            .border_color(theme.primary.opacity(0.5))
+                            .bg(theme.primary.opacity(0.08))
+                            .hover(|style| style.bg(theme.primary.opacity(0.14)))
+                    })
+                    .when(!prominent, |this| this.h_8().hover(|style| style.bg(theme.secondary)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_review(id, window, cx)))
+                    .child(icon(IconName::Eye, IconSize::Sm).text_color(if prominent {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    }))
+                    .when(prominent, |this| {
+                        this.child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Review requested"))
+                    })
+                    .child(
+                        div()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(id.to_string())),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(review.title.clone())))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(facts)),
+                    )
+                    .child(crate::ui::review::status_chip(review, cx))
+                    .when(prominent, |this| {
+                        this.child(
+                            h_flex()
+                                .flex_none()
+                                .gap_1()
+                                .text_color(theme.primary)
+                                .child("Open review")
+                                .child(icon(IconName::ArrowRight, IconSize::Sm)),
+                        )
+                    })
                     .into_any_element(),
             );
         }
-        let mut rows = Vec::new();
-        for request in &requests {
-            rows.push(self.task_row(request, "review", cx));
-            if let TaskKind::Review(asked) = &request.kind {
-                rows.extend(asked.files().into_iter().map(|path| {
-                    h_flex()
-                        .pl_8()
-                        .gap_1p5()
-                        .text_color(theme.muted_foreground)
-                        .child(icon(IconName::File, IconSize::Sm))
-                        .child(div().min_w_0().truncate().child(SharedString::from(path.to_owned())))
-                        .into_any_element()
-                }));
-            }
-        }
-        Some(section.child(section_heading("Review requested".into(), cx)).children(rows).into_any_element())
+        Some(section.child(section_heading("Reviews".into(), cx)).children(rows).into_any_element())
     }
 
     /// A task as a row that opens it.

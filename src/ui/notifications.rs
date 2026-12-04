@@ -250,7 +250,8 @@ impl WorkspaceView {
             }
             let Some(task) = self.tasks.tasks().get(id) else { continue };
             let title = format!("{id}: {}", task.title);
-            self.desktop_notify(title, task_reason(task), Opens::Task(id), cx);
+            let reason = if self.open_review_of(id).is_some() { "Review requested" } else { task_reason(task) };
+            self.desktop_notify(title, reason, Opens::Task(id), cx);
         }
     }
 
@@ -274,6 +275,8 @@ impl WorkspaceView {
                     let _ = this.update(cx, |this, cx| match opens {
                         Opens::Thread(thread) => this.open_notification(thread, window, cx),
                         Opens::Task(id) => {
+                            // A ticket with a review requested opens on the review.
+                            let id = this.open_review_of(id).unwrap_or(id);
                             this.select_task(id, window, cx);
                             cx.activate(true);
                             window.activate_window();

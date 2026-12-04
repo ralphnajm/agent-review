@@ -418,8 +418,8 @@ fn build() -> Vec<Def> {
         );
     }
     defs.push(
-        Def::new("reviews.open_first_file", Tasks, "Open reviews on their first file", Kind::Toggle)
-            .describe("Opening a review shows the first file it asks about, rather than the review's overview")
+        Def::new("reviews.open_first_file", Tasks, "Open reviews on their files", Kind::Toggle)
+            .describe("Opening a review shows its files and their changes, rather than its overview")
             .group("Reviews"),
     );
     defs.push(

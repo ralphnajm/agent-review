@@ -35,7 +35,7 @@ use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::TASKS_BOARD;
 use ar_tasks::query::Filter;
-use ar_tasks::{Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, TaskKind, ThreadRef};
+use ar_tasks::{Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, ThreadRef};
 use serde::{Deserialize, Serialize};
 
 /// The board's columns, in order; Cancelled shows only when asked for.
@@ -298,6 +298,8 @@ impl WorkspaceView {
             .into_iter()
             .filter_map(|id| tasks.get(id))
             .filter(|task| cancelled || task.status != Status::Cancelled)
+            // A review shows as its ticket's marker.
+            .filter(|task| !task.is_review())
             .filter(|task| filter::matches(set, &FIELDS, &facts.item(task), clock))
             .collect()
     }
@@ -413,16 +415,20 @@ impl WorkspaceView {
         }
     }
 
-    /// Opens task `id`'s detail beside the board; a review opens in its
-    /// thread instead, on its first item.
+    /// Opens task `id`'s page; a review opens on its own screen, over its ticket's page.
     pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tasks.tasks().get(id).is_some_and(|task| matches!(task.kind, TaskKind::Review(_))) {
-            self.show_rail(Rail::Conversations, cx);
-            self.open_review(id, crate::ui::settings::open_reviews_on_first_file(), window, cx);
-            return;
-        }
+        self.close_review(window, cx);
+        let review = self.tasks.tasks().get(id).filter(|task| task.is_review()).map(|task| task.parent);
         self.show_rail(Rail::Tasks, cx);
-        self.open_task_detail(id, window, cx);
+        match review {
+            Some(ticket) => {
+                if let Some(ticket) = ticket {
+                    self.open_task_detail(ticket, window, cx);
+                }
+                self.open_review(id, window, cx);
+            }
+            None => self.open_task_detail(id, window, cx),
+        }
     }
 
     /// Opens task `id`'s page in the main area.
@@ -866,7 +872,7 @@ impl WorkspaceView {
                     .gap_2()
                     .pl(indent)
                     .child(icon(glyph, IconSize::Sm).text_color(color).flex_none())
-                    .when(matches!(task.kind, TaskKind::Review(_)), |this| this.child(review_mark(cx)))
+                    .when(task.is_review(), |this| this.child(review_label(cx)))
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when(task.idle, |this| this.child(idle_mark(cx))),
             )
@@ -1122,7 +1128,7 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|thread| self.runners.get(&thread.id))
             .is_some_and(|runner| runner.read(cx).is_busy());
-        let is_review = matches!(task.kind, TaskKind::Review(_));
+        let review = self.tasks.tasks().open_review_of(id).map(|review| review.id);
         let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
@@ -1164,7 +1170,7 @@ impl WorkspaceView {
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(id.to_string()))
-                    .when(is_review, |this| this.child(review_mark(cx)))
+                    .when_some(review, |this, review| this.child(review_mark(review, cx)))
                     .when(task.idle, |this| this.child(idle_mark(cx)))
                     .children(
                         priority_icon(task.priority, cx)
@@ -1251,6 +1257,7 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let id = task.id;
         let selected = self.board.selected == Some(id);
+        let review = self.tasks.tasks().open_review_of(id).map(|review| review.id);
         h_flex()
             .id(SharedString::from(format!("row-{id}")))
             .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
@@ -1275,8 +1282,8 @@ impl WorkspaceView {
                     .flex_1()
                     .min_w_0()
                     .gap_2()
-                    .when(matches!(task.kind, TaskKind::Review(_)), |this| this.child(review_mark(cx)))
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
+                    .when_some(review, |this, review| this.child(review_mark(review, cx)))
                     .when(task.idle, |this| this.child(idle_mark(cx))),
             )
             .child(
@@ -1370,8 +1377,30 @@ impl WorkspaceView {
     }
 }
 
-/// Marks a review task: an eye and the word.
-fn review_mark(cx: &App) -> impl IntoElement + use<> {
+/// Marks a ticket with review `review` requested: an eye and the words,
+/// which open the review.
+fn review_mark(review: TaskId, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    h_flex()
+        .id(SharedString::from(format!("review-mark-{review}")))
+        .flex_none()
+        .gap_1()
+        .px_1()
+        .rounded_sm()
+        .text(Text::Xs, cx)
+        .text_color(theme.primary)
+        .hover(|style| style.bg(theme.primary.opacity(0.14)))
+        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Open the review").build(window, cx))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_review(review, window, cx);
+        }))
+        .child(icon(IconName::Eye, IconSize::Sm))
+        .child("Review requested")
+}
+
+/// Marks a review in the trash: an eye and the word.
+fn review_label(cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .flex_none()
         .gap_1()

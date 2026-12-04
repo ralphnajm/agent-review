@@ -108,6 +108,12 @@ impl Task {
     pub fn has_thread(&self, thread: &ThreadRef) -> bool {
         self.threads.executing.as_ref() == Some(thread) || self.threads.attached.contains(thread)
     }
+
+    /// Whether it's a review request rather than work: a review is reached
+    /// through the ticket it belongs to, not on its own.
+    pub fn is_review(&self) -> bool {
+        matches!(self.kind, TaskKind::Review(_))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +380,9 @@ pub struct LineComment {
     /// was); none for a comment on the whole file.
     #[serde(default)]
     pub line: Option<u32>,
+    /// The last line, when it's on a range of lines from `line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
     /// Whether it's on the old side of a diff: a removed line.
     #[serde(default)]
     pub old_side: bool,
@@ -384,13 +393,21 @@ pub struct LineComment {
 }
 
 impl LineComment {
-    /// Where it is: `path:line`, `path (removed line n)`, or the path.
+    /// Where it is: `path:line`, `path:first-last`, `path (removed line n)`,
+    /// `path (removed lines n-m)`, or the path.
     pub fn place(&self) -> String {
-        match (self.line, self.old_side) {
-            (Some(line), false) => format!("{}:{line}", self.path),
-            (Some(line), true) => format!("{} (removed line {line})", self.path),
-            (None, _) => self.path.clone(),
+        let (Some(line), old_side) = (self.line, self.old_side) else { return self.path.clone() };
+        match (self.end_line.filter(|end| *end != line), old_side) {
+            (None, false) => format!("{}:{line}", self.path),
+            (Some(end), false) => format!("{}:{line}-{end}", self.path),
+            (None, true) => format!("{} (removed line {line})", self.path),
+            (Some(end), true) => format!("{} (removed lines {line}-{end})", self.path),
         }
+    }
+
+    /// The last line it's on: `end_line`, or else `line`.
+    pub fn last_line(&self) -> Option<u32> {
+        self.end_line.or(self.line)
     }
 }
 
@@ -431,6 +448,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(task.status, Status::InDevelopment);
+    }
+
+    #[test]
+    fn comments_say_where_they_are() {
+        let comment = |line, end_line, old_side| LineComment {
+            path: "src/a.rs".into(),
+            line,
+            end_line,
+            old_side,
+            text: "x".into(),
+            from: None,
+        };
+        assert_eq!(comment(Some(4), None, false).place(), "src/a.rs:4");
+        assert_eq!(comment(Some(67), Some(72), false).place(), "src/a.rs:67-72");
+        assert_eq!(comment(Some(4), Some(4), false).place(), "src/a.rs:4");
+        assert_eq!(comment(Some(3), None, true).place(), "src/a.rs (removed line 3)");
+        assert_eq!(comment(Some(3), Some(5), true).place(), "src/a.rs (removed lines 3-5)");
+        assert_eq!(comment(None, None, false).place(), "src/a.rs");
+        // Written before ranges, a comment is on one line.
+        let old: LineComment = serde_json::from_str(r#"{"path":"a","line":2,"text":"x"}"#).unwrap();
+        assert_eq!(old.end_line, None);
     }
 
     #[test]

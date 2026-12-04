@@ -171,7 +171,7 @@ pub struct Settings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReviewDefaults {
-    /// Whether opening a review shows its first file, rather than the review's overview.
+    /// Whether opening a review shows its files, rather than its overview.
     pub open_first_file: bool,
 }
 

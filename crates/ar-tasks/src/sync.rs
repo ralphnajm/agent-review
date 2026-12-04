@@ -718,7 +718,7 @@ mod tests {
     }
 
     fn comment(path: &str, line: Option<u32>, text: &str) -> LineComment {
-        LineComment { path: path.into(), line, old_side: false, text: text.into(), from: None }
+        LineComment { path: path.into(), line, end_line: None, old_side: false, text: text.into(), from: None }
     }
 
     #[test]
@@ -734,9 +734,9 @@ mod tests {
         assert_eq!((task.status, task.parent), (Status::ToDo, Some(work)));
         assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
         assert_eq!(tasks.requester(id), Some(thread("a")));
-        // What waits on the operator is the review, not the work it's about.
+        // What waits on the operator is the work, its review requested; the review is reached through it.
         let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| false).iter().map(|t| t.id).collect();
-        assert_eq!(waiting, [id]);
+        assert_eq!(waiting, [work]);
         // Its turn ending doesn't move its task on.
         follow(
             &mut tasks,

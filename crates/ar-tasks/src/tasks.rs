@@ -2,7 +2,8 @@
 //! status rules: moving an agent's task into development starts its agent,
 //! closing a parent's last subtask finishes it, cancelling a parent cancels
 //! its subtasks, completing asks for review when there's a reviewer, and
-//! answering a review moves the work it reviewed. What a task waits for is
+//! answering a review moves the work it reviewed, and a review always
+//! belongs to a ticket (one is made for it when the work has none). What a task waits for is
 //! for whoever plans the work to read: it never moves a task by itself.
 //!
 //! An op is checked whole before anything changes ([`crate::permissions`],
@@ -334,6 +335,31 @@ impl Tasks {
         self.all().find(|task| matches!(&task.kind, TaskKind::Review(r) if r.previous == Some(id)))
     }
 
+    /// The reviews asked for on ticket `id`, oldest first.
+    pub fn reviews_of(&self, id: TaskId) -> Vec<&Task> {
+        self.children(id).filter(|task| task.is_review()).collect()
+    }
+
+    /// The review of ticket `id` that waits for its answer, the latest if
+    /// there are several.
+    pub fn open_review_of(&self, id: TaskId) -> Option<&Task> {
+        self.children(id).filter(|task| task.is_review() && task.is_open()).last()
+    }
+
+    /// Which round review `id` is: 1, or one more than the review it follows up on.
+    pub fn review_round(&self, id: TaskId) -> usize {
+        let mut round = 1;
+        let mut at = self.get_including_deleted(id);
+        while let Some(TaskKind::Review(request)) = at.map(|task| &task.kind)
+            && let Some(previous) = request.previous
+            && round < 1000
+        {
+            round += 1;
+            at = self.get_including_deleted(previous);
+        }
+        round
+    }
+
     /// The thread whose agent asked for review `id`, which gets the answer:
     /// the thread attached to it, or else the one working on the task it reviews.
     pub fn requester(&self, id: TaskId) -> Option<ThreadRef> {
@@ -363,6 +389,57 @@ impl Tasks {
     /// The tasks `thread` is attached to for context.
     pub fn attached_to<'a>(&'a self, thread: &'a ThreadRef) -> impl Iterator<Item = &'a Task> {
         self.all().filter(move |task| task.threads.attached.contains(thread))
+    }
+
+    /// Gives each review kept from before reviews belonged to tickets one:
+    /// work the operator owns, named after the review, as old as it, in
+    /// review while the review is open and closed as it is otherwise, with the
+    /// thread that asked for it attached. What it changed, at `now`.
+    pub fn ticket_reviews(&mut self, now: i64) -> Applied {
+        let orphans: Vec<Task> = self.all().filter(|task| task.is_review() && task.parent.is_none()).cloned().collect();
+        let mut applied = Applied::default();
+        for review in orphans {
+            let new = NewTask {
+                title: review.title.clone(),
+                project: review.project.clone(),
+                assignee: Assignee::Operator,
+                priority: review.priority,
+                ready: true,
+                ..NewTask::default()
+            };
+            let Ok(made) = self.apply(&Role::App, Op::Create(new), now) else { continue };
+            let Some(ticket) = made.created else { continue };
+            let mut ops = vec![Op::SetParent { id: review.id, parent: Some(ticket) }];
+            let status = match review.status {
+                status if status.is_open() => Status::InReview,
+                status => status,
+            };
+            ops.push(Op::SetStatus { id: ticket, status, comment: None });
+            if let Some(thread) = self.requester(review.id) {
+                ops.push(Op::Attach { id: ticket, thread, executing: false });
+            }
+            let mut entries = made.entries;
+            for op in ops {
+                match self.apply(&Role::App, op, now) {
+                    Ok(done) => entries.extend(done.entries),
+                    Err(err) => tracing::warn!("Couldn't put review {} on ticket {ticket}: {err}", review.id),
+                }
+            }
+            // Dated as the review, so it shows where the review did.
+            if let Some(task) = self.tasks.get_mut(&ticket) {
+                (task.created, task.updated) = (review.created, review.updated);
+            }
+            if let Some(task) = self.tasks.get_mut(&review.id) {
+                task.updated = review.updated;
+            }
+            for (id, entry) in &mut entries {
+                if *id == ticket {
+                    entry.at = review.created;
+                }
+            }
+            applied.entries.extend(entries);
+        }
+        applied
     }
 
     /// Applies `op` for `role` at `now` (Unix seconds), or changes nothing
@@ -580,6 +657,15 @@ impl Run<'_> {
             self.task(*by)?;
         }
         let previous = self.follow_up(&mut new)?;
+        // Every review belongs to a ticket: the one the review it follows up
+        // on belongs to, or else a new one for the work it reviews.
+        if matches!(new.kind, TaskKind::Review(_)) && new.parent.is_none() {
+            let earlier = previous.and_then(|previous| self.tasks.get(previous)).and_then(|review| review.parent);
+            new.parent = Some(match earlier.filter(|ticket| self.tasks.get(*ticket).is_some()) {
+                Some(ticket) => ticket,
+                None => self.ticket_for(&new),
+            });
+        }
         let id = TaskId(self.tasks.next);
         if new.agent.is_some() {
             if new.kind != TaskKind::Work {
@@ -633,6 +719,47 @@ impl Run<'_> {
             self.move_to(parent, Status::InReview, Some(Cause::ReviewRequested { review: id }));
         }
         Ok(())
+    }
+
+    /// Makes the ticket for review `new`, which is on none: work the operator
+    /// owns, named after the review, in development in the asking agent's
+    /// thread (when that thread works on nothing else).
+    fn ticket_for(&mut self, new: &NewTask) -> TaskId {
+        let id = TaskId(self.tasks.next);
+        self.tasks.next += 1;
+        let ticket = Task {
+            id,
+            title: new.title.trim().to_owned(),
+            purpose: String::new(),
+            project: new.project.clone(),
+            kind: TaskKind::Work,
+            assignee: Assignee::Operator,
+            agent: None,
+            status: Status::ToDo,
+            priority: new.priority,
+            created_by: self.actor.clone(),
+            parent: None,
+            blocked_by: Vec::new(),
+            threads: TaskThreads::default(),
+            review: Review::None,
+            review_follows_assignee: false,
+            outcome: None,
+            blocked_reason: None,
+            idle: false,
+            created: self.now,
+            updated: self.now,
+            deleted: false,
+            deletion_batch: None,
+        };
+        self.tasks.tasks.insert(id, ticket);
+        self.record(id, Change::Created);
+        if let Actor::Agent { thread } = self.actor.clone()
+            && self.tasks.executed_by(&thread).is_none()
+        {
+            self.link(id, thread, true);
+        }
+        self.move_to(id, Status::InDevelopment, None);
+        id
     }
 
     /// Checks the review `new` follows up on, if any, and carries over its

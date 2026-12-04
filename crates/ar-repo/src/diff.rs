@@ -245,6 +245,38 @@ impl FileDiff {
         let lines: Vec<String> = self.lines().skip(start).take(end - start + 1).map(DiffLine::prefixed).collect();
         Some(lines.join("\n"))
     }
+
+    /// The diff as `git diff` writes it, for one that didn't come from git,
+    /// such as an untracked file's.
+    pub fn to_patch(&self) -> String {
+        use std::fmt::Write as _;
+        let path = self.path();
+        let old = self.old_path.as_deref().unwrap_or(path);
+        let mut text = format!("diff --git a/{old} b/{path}\n");
+        let mode = self.new_mode.as_deref().or(self.old_mode.as_deref()).unwrap_or("100644");
+        if self.is_new {
+            let _ = writeln!(text, "new file mode {mode}");
+        } else if self.is_deleted {
+            let _ = writeln!(text, "deleted file mode {mode}");
+        }
+        let from = if self.is_new { "/dev/null".to_owned() } else { format!("a/{old}") };
+        let to = if self.is_deleted { "/dev/null".to_owned() } else { format!("b/{path}") };
+        if self.is_binary {
+            let _ = writeln!(text, "Binary files {from} and {to} differ");
+            return text;
+        }
+        if self.hunks.is_empty() {
+            return text;
+        }
+        let _ = writeln!(text, "--- {from}\n+++ {to}");
+        for hunk in &self.hunks {
+            let _ = writeln!(text, "{}", hunk.header);
+            for line in &hunk.lines {
+                let _ = writeln!(text, "{}", line.prefixed());
+            }
+        }
+        text
+    }
 }
 
 impl DiffLine {
