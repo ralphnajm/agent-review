@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use ar_data::usage::Imported;
 use ar_data::{Actor as DataActor, Error, Hub};
 use ar_store::reviewed::{Mark, ReviewedStore};
+use ar_store::thread_data::ThreadAction;
+use ar_store::threads::{ThreadMeta, ThreadState};
 
 use crate::data::{self, Counter, TaskAction};
 use crate::history::Change;
@@ -49,6 +51,52 @@ fn work(title: &str) -> NewTask {
 
 fn load(hub: &Hub) -> Tasks {
     hub.read(data::load).unwrap()
+}
+
+#[test]
+fn pickup_checks_the_caller_and_running_worker_before_changing_the_ticket() {
+    let hub = Hub::in_memory().unwrap();
+    let worker = thread("worker");
+    let caller = thread("caller");
+    let role = Role::Agent { thread: caller.clone() };
+    for (thread, state) in [(&worker, ThreadState::Running), (&caller, ThreadState::Idle)] {
+        let meta: ThreadMeta = serde_json::from_value(serde_json::json!({
+            "id": thread.id, "agent": "codex", "model": "gpt", "effort": "high",
+            "title": thread.id, "state": state, "created": 1, "updated": 1
+        }))
+        .unwrap();
+        hub.apply(&DataActor::App, &ThreadAction::Create { project: thread.project.clone(), meta }).unwrap();
+    }
+    let party = Assignee::Bot { id: "planner".into() };
+    let old_agent = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
+    let task = NewTask { assignee: party.clone(), agent: Some(old_agent), ..work("Pick up") };
+    let id = create(&hub, &Role::Operator, task);
+    apply(&hub, &Role::App, Op::Start { id, thread: worker.clone() }).unwrap();
+    let pick_up = |thread: &ThreadRef| Op::PickUp { id, thread: thread.clone(), reported_model: None };
+
+    let before = load(&hub);
+    let history = hub.read(|read| data::history(read, id)).unwrap();
+    let denied = apply(&hub, &role, pick_up(&worker)).unwrap_err();
+    assert!(matches!(denied, Error::Refused(ar_data::Refused::NotAllowed(_))));
+    let conflict = apply(&hub, &role, pick_up(&caller)).unwrap_err();
+    assert!(conflict.to_string().contains("still working"), "{conflict}");
+    assert_eq!(load(&hub), before);
+    assert_eq!(hub.read(|read| data::history(read, id)).unwrap(), history);
+
+    let stop = ThreadAction::SetState { id: worker.id.clone(), state: ThreadState::Idle, at: 2 };
+    hub.apply(&DataActor::App, &stop).unwrap();
+    apply(&hub, &Role::App, Op::SetIdle { id, idle: true }).unwrap();
+    let (applied, tasks) = apply(&hub, &role, pick_up(&caller)).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert_eq!((task.status, task.idle, &task.assignee), (Status::InDevelopment, false, &party));
+    assert_eq!(task.review, Review::Bot { id: "planner".into() });
+    let spec = task.agent.as_ref().unwrap();
+    assert_eq!(spec.kind, ar_agents::AgentKind::Codex);
+    assert_eq!((spec.model.as_deref(), spec.effort.as_deref()), (Some("gpt"), Some("high")));
+    assert_eq!(task.threads.executing.as_ref(), Some(&caller));
+    assert_eq!(task.threads.attached, [worker]);
+    assert!(applied.start.is_empty());
+    assert!(apply(&hub, &role, pick_up(&caller)).unwrap().0.entries.is_empty());
 }
 
 #[test]

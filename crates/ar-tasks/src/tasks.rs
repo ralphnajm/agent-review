@@ -16,6 +16,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::Value;
 
+use ar_store::threads::{ThreadMeta, ThreadState};
+
 use crate::history::{Cause, Change, Entry, Field};
 use crate::model::{
     Actor, AgentSpec, Assignee, Priority, Review, ReviewAnswer, Status, Task, TaskFile, TaskId, TaskKind, TaskThreads,
@@ -117,6 +119,13 @@ pub enum Op {
         thread: ThreadRef,
         executing: bool,
     },
+    /// Starts work in the caller's existing thread, using its agent.
+    PickUp {
+        id: TaskId,
+        thread: ThreadRef,
+        /// The live agent's reported model if the thread has no explicit choice.
+        reported_model: Option<String>,
+    },
     Detach {
         id: TaskId,
         thread: ThreadRef,
@@ -189,6 +198,7 @@ impl Op {
             | Self::Block { id, .. }
             | Self::Unblock { id, .. }
             | Self::Attach { id, .. }
+            | Self::PickUp { id, .. }
             | Self::Detach { id, .. }
             | Self::Start { id, .. }
             | Self::Comment { id, .. }
@@ -481,9 +491,19 @@ impl Tasks {
     /// Applies `op` for `role` at `now` (Unix seconds), or changes nothing
     /// and says why.
     pub fn apply(&mut self, role: &Role, op: Op, now: i64) -> Result<Applied, Refused> {
+        self.apply_with_threads(role, op, now, |_| Ok(None))
+    }
+
+    pub(crate) fn apply_with_threads(
+        &mut self,
+        role: &Role,
+        op: Op,
+        now: i64,
+        thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
+    ) -> Result<Applied, Refused> {
         let op = permissions::admit(self, role, op)?;
         let mut run = Run { tasks: self, actor: role.actor(), now, applied: Applied::default() };
-        run.op(op)?;
+        run.op(op, thread_meta)?;
         Ok(run.applied)
     }
 }
@@ -506,7 +526,11 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    fn op(&mut self, op: Op) -> Result<(), Refused> {
+    fn op(
+        &mut self,
+        op: Op,
+        thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
+    ) -> Result<(), Refused> {
         match op {
             Op::Create(new) => self.create(new),
             Op::Delete { id, with_subtasks } => {
@@ -528,6 +552,7 @@ impl Run<'_> {
                 self.link(id, thread, executing);
                 Ok(())
             }
+            Op::PickUp { id, thread, reported_model } => self.pick_up(id, thread, reported_model, thread_meta),
             Op::Detach { id, thread } => {
                 let task = self.task_mut_checked(id)?;
                 let was_executing = task.threads.executing.as_ref() == Some(&thread);
@@ -672,16 +697,14 @@ impl Run<'_> {
 
     fn assign(&mut self, id: TaskId, assignee: Option<Assignee>, agent: AgentChange) -> Result<(), Refused> {
         let task = self.task(id)?;
-        let from_party = task.assignee.clone();
-        let from_agent = task.agent.clone();
-        let mut party = assignee.unwrap_or_else(|| from_party.clone());
+        let mut party = assignee.unwrap_or_else(|| task.assignee.clone());
         let setting_agent = matches!(agent, AgentChange::Set(Some(_)));
         let mut agent = match agent {
-            AgentChange::Keep => from_agent.clone(),
+            AgentChange::Keep => task.agent.clone(),
             AgentChange::Set(agent) => agent,
         };
         if setting_agent {
-            if matches!(self.actor, Actor::Bot { .. }) && from_party == Assignee::Operator {
+            if matches!(self.actor, Actor::Bot { .. }) && task.assignee == Assignee::Operator {
                 party = Assignee::Operator;
             }
             party = self.party_for_agent(party);
@@ -691,17 +714,21 @@ impl Run<'_> {
         if agent.is_some() && task.kind != TaskKind::Work {
             return Err(Refused::Invalid(format!("{id} is a review")));
         }
+        self.set_assignment(id, &party, agent.as_ref());
+        Ok(())
+    }
+
+    fn set_assignment(&mut self, id: TaskId, party: &Assignee, agent: Option<&AgentSpec>) {
         let task = self.task_mut(id);
-        task.assignee.clone_from(&party);
-        task.agent.clone_from(&agent);
-        let review = task.review_follows_assignee.then(|| default_review(&party, agent.as_ref()));
+        let from_party = std::mem::replace(&mut task.assignee, party.clone());
+        let from_agent = std::mem::replace(&mut task.agent, agent.cloned());
+        let review = task.review_follows_assignee.then(|| default_review(party, agent));
         let from_review = review.as_ref().map(|review| std::mem::replace(&mut task.review, review.clone()));
-        self.set_if_changed(id, Field::Assignee, &from_party, &party);
-        self.set_if_changed(id, Field::Agent, &from_agent, &agent);
+        self.set_if_changed(id, Field::Assignee, &from_party, party);
+        self.set_if_changed(id, Field::Agent, &from_agent.as_ref(), &agent);
         if let (Some(from), Some(to)) = (from_review, review) {
             self.set_if_changed(id, Field::Review, &from, &to);
         }
-        Ok(())
     }
 
     /// `kept` with `added` after it, each added by the actor now; a file
@@ -1032,7 +1059,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn start(&mut self, id: TaskId, thread: ThreadRef) -> Result<(), Refused> {
+    fn work_to_start(&self, id: TaskId) -> Result<&Task, Refused> {
         let task = self.task(id)?;
         if !task.is_open() {
             return Err(Refused::Invalid(format!("{id} is {}; reopen it first", task.status.label().to_lowercase())));
@@ -1040,6 +1067,11 @@ impl Run<'_> {
         if matches!(task.kind, TaskKind::Review(_)) {
             return Err(Refused::Invalid(format!("{id} is a review; answer it instead")));
         }
+        Ok(task)
+    }
+
+    fn start(&mut self, id: TaskId, thread: ThreadRef) -> Result<(), Refused> {
+        let task = self.work_to_start(id)?;
         if task.agent.is_none() {
             return Err(Refused::Invalid(format!("Assign {id} to an agent first")));
         }
@@ -1047,11 +1079,44 @@ impl Run<'_> {
         if task.assignee == Assignee::Unassigned {
             self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
         }
+        self.begin_work(id, thread);
+        Ok(())
+    }
+
+    fn pick_up(
+        &mut self,
+        id: TaskId,
+        thread: ThreadRef,
+        reported_model: Option<String>,
+        thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
+    ) -> Result<(), Refused> {
+        let task = self.work_to_start(id)?;
+        self.check_free(id, &thread)?;
+        if let Some(other) = task.threads.executing.as_ref().filter(|other| **other != thread)
+            && thread_meta(other)?.is_some_and(|meta| meta.state == ThreadState::Running)
+        {
+            return Err(Refused::Invalid(format!("Another thread is still working on {id}")));
+        }
+        let meta = thread_meta(&thread)?.ok_or_else(|| Refused::Invalid("This conversation isn't saved".into()))?;
+        let party = match &task.assignee {
+            Assignee::Unassigned => Assignee::Operator,
+            party => party.clone(),
+        };
+        let already_working =
+            task.threads.executing.as_ref() == Some(&thread) && task.status == Status::InDevelopment && !task.idle;
+        let agent = AgentSpec { kind: meta.agent, model: meta.model.or(reported_model), effort: meta.effort };
+        self.set_assignment(id, &party, Some(&agent));
+        if !already_working {
+            self.begin_work(id, thread);
+        }
+        Ok(())
+    }
+
+    fn begin_work(&mut self, id: TaskId, thread: ThreadRef) {
         self.link(id, thread.clone(), true);
         self.task_mut(id).idle = false;
         self.record(id, Change::Started { thread });
         self.move_to(id, Status::InDevelopment, None);
-        Ok(())
     }
 
     fn complete(&mut self, id: TaskId, outcome: &str) -> Result<(), Refused> {

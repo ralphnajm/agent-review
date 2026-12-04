@@ -33,7 +33,7 @@ impl WorkspaceView {
     /// Applies `op` to the tasks for `role`, then what follows on threads.
     /// Moving an agent's task into development is refused here, before it
     /// changes anything, when its agent couldn't start on it.
-    pub(crate) fn apply_task(&mut self, role: &Role, op: Op, cx: &mut Context<Self>) -> Result<Applied, TaskError> {
+    pub(crate) fn apply_task(&mut self, role: &Role, mut op: Op, cx: &mut Context<Self>) -> Result<Applied, TaskError> {
         let starts_watching =
             matches!(&op, Op::Create(new) if new.watch) || matches!(op, Op::SetWatch { watch: true, .. });
         if starts_watching
@@ -44,6 +44,9 @@ impl WorkspaceView {
         }
         if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
             self.check_start(*id).map_err(TaskError::Refused)?;
+        }
+        if let Op::PickUp { thread, reported_model, .. } = &mut op {
+            *reported_model = self.runners.get(&thread.id).and_then(|runner| runner.read(cx).reported_model());
         }
         let applied = self.tasks.apply(role, op)?;
         self.applied_task(&applied, cx);

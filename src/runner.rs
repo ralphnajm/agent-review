@@ -513,6 +513,11 @@ impl ThreadRunner {
         self.agents.get(self.active).map(|agent| agent.kind)
     }
 
+    /// The model the agent reported, using its picker id when known.
+    pub(crate) fn reported_model(&self) -> Option<String> {
+        self.transcript.current_model().map(|model| model.id.clone()).or_else(|| self.transcript.model.clone())
+    }
+
     /// What the settings say new threads with the thread's agent start with.
     fn defaults(&self) -> AgentDefaults {
         let Some(kind) = self.agent_kind() else { return AgentDefaults::default() };
