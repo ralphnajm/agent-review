@@ -3,10 +3,10 @@
 use super::find::{self, Part};
 use super::fold;
 use super::links::{self, chat_links, link_markdown};
-use super::marks::{old_task_status, render_compacted, render_old_task_status, render_thinking};
+use super::marks::{old_task_status, render_app_prompt, render_compacted, render_old_task_status, render_thinking};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
-use crate::runner::ThreadRunner;
+use crate::runner::{AppPrompt, ThreadRunner};
 use std::path::Path;
 
 use std::time::Duration;
@@ -192,6 +192,11 @@ pub(super) fn render_item(
         return row.py_3().child(render_old_task_status(label, cx)).into_any_element();
     }
     match item {
+        // What the app told the agent for the user, to go on: a line, not a message.
+        Item::User { text, origin, at, .. } if AppPrompt::of(text, *origin).is_some() => {
+            let prompt = AppPrompt::of(text, *origin).expect("matched above");
+            row.py_3().child(render_app_prompt(prompt, *at, cx)).into_any_element()
+        }
         Item::User { text, origin, cards, .. } if super::updates::is_update(*origin) => {
             row.pb_2().child(super::updates::render(cards, text, *origin, index, view, cx)).into_any_element()
         }

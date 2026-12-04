@@ -15,7 +15,8 @@ each user message plays a recorded turn picked by a word in it:
     question           an AskUserQuestion (question.jsonl)
     questions          the same asking two questions (QUESTIONS), its reply
                        "Answers: <question>=<answer>; …" with what the app answered
-    thinking, subagent, error, limit, edit   the fixture of that name
+    thinking, subagent, error, limit, edit   the fixture of that name; with
+                       `briefly`, the limit resets in 2 s rather than an hour
     slow               a reply streamed a word every 0.4 s, for Stop and the queue
     busy               a Bash call of 20 s, then one of 4 s, then "Done.", and
                        "Noted: <…>" with the messages it took in meanwhile
@@ -26,6 +27,8 @@ each user message plays a recorded turn picked by a word in it:
     whoami             the reply "I am <name>.", the bot its system prompt says it is,
                        or "I am nobody's bot."
     anything else      the reply "OK: <the message>"
+
+Told its usage limit has reset (LIMIT_RESET), it replies "Back at it."
 
 Asked to hand over to a fresh session (a bot whose session is full), it replies
 "Carry on: watch the index.", which the fresh session gets as its first message.
@@ -68,6 +71,8 @@ QUESTIONS = [
 ]
 # How Agent Hub's request to a bot to hand over to a fresh session begins (ar_store::bots::HANDOFF_REQUEST).
 HANDOFF_REQUEST = "Agent Hub: your session is about to give way to a fresh one"
+# What Agent Hub tells a thread a usage limit paused once the limit resets (LIMIT_RESET_MESSAGE in src/runner.rs).
+LIMIT_RESET = "Your usage limit has reset."
 TURNS = {"permission": "tool", "tool": "tool", "question": "question", "thinking": "thinking",
          "subagent": "subagent", "error": "error", "limit": "limit", "edit": "mcp-edit"}
 
@@ -99,6 +104,8 @@ class Session:
         self.answers = answers()
         state = os.environ.get("XDG_STATE_HOME")
         self.limit_file = Path(state) / "fake-claude-limit" if state else None
+        # Set by a message with `limit` and `briefly`: the limit resets in 2 s rather than an hour.
+        self.brief_limit = False
         self.buffer = b""
         self.pending = []
         # Messages sent during the turn with a uuid, until taken in.
@@ -114,9 +121,11 @@ class Session:
         sys.stdout.write(json.dumps(line) + "\n")
         sys.stdout.flush()
 
-    def read_line(self, timeout):
-        """The next line from the app, or None after `timeout` seconds; EOF ends the session."""
-        if self.pending:
+    def read_line(self, timeout, pending=True):
+        """The next line from the app, or None after `timeout` seconds; EOF ends the session.
+        Without `pending`, as during a turn, only what the app sends next: what arrived
+        earlier in the turn (`self.pending`) waits for the turn to end."""
+        if pending and self.pending:
             return self.pending.pop(0)
         deadline = time.time() + timeout
         while b"\n" not in self.buffer:
@@ -131,7 +140,7 @@ class Session:
                 sys.exit(0)
             self.buffer += chunk
         line, self.buffer = self.buffer.split(b"\n", 1)
-        return json.loads(line) if line.strip() else self.read_line(timeout)
+        return json.loads(line) if line.strip() else self.read_line(timeout, pending)
 
     def lifecycle(self, message, state):
         self.emit({"type": "command_lifecycle", "command_uuid": message["uuid"], "state": state,
@@ -186,7 +195,7 @@ class Session:
     def wait_for(self, request_id):
         """Waits for the app's answer to our control request `request_id`, answering its own meanwhile."""
         while True:
-            line = self.read_line(3600)
+            line = self.read_line(3600, pending=False)
             if line is None:
                 continue
             if line.get("type") == "control_response" and line.get("response", {}).get("request_id") == request_id:
@@ -201,7 +210,7 @@ class Session:
         """Waits `pause` seconds, answering what the app sends meanwhile; True if it asked to stop."""
         deadline = time.time() + pause
         while True:
-            line = self.read_line(max(0, deadline - time.time()))
+            line = self.read_line(max(0, deadline - time.time()), pending=False)
             if line is None:
                 return False
             if line.get("type") == "control_request":
@@ -232,7 +241,7 @@ class Session:
                         replacement = str(uuid.uuid4())
                         lines = [json.loads(json.dumps(entry).replace(previous, replacement)) for entry in lines]
         if name == "limit":
-            reset = int(time.time()) + 3600
+            reset = int(time.time()) + (2 if self.brief_limit else 3600)
             if self.limit_file:
                 self.limit_file.write_text(str(reset))
             lines = [json.loads(json.dumps(line).replace("1796144400", str(reset))) for line in lines]
@@ -390,12 +399,15 @@ class Session:
                 if "Bash:" in text:
                     return self.replay("tool", fresh_requests=True)
             return self.reply(["Resumed", "session", self.id], 0.01)
+        if text.startswith(LIMIT_RESET):
+            return self.reply(["Back", "at", "it."], 0.01)
         if "busy" in lowered:
             return self.reply(["Done."], 0.01, work=(20, 4))
         if "slow" in lowered:
             return self.reply(["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4)
         if "questions" in lowered:
             return self.questions()
+        self.brief_limit = "briefly" in lowered
         for word, name in TURNS.items():
             if word in lowered:
                 return self.replay(name)

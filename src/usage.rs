@@ -39,6 +39,18 @@ impl UsageBook {
     /// their connectors read it again now.
     pub fn init(agents: Vec<DetectedAgent>, cx: &mut App) -> Entity<Self> {
         import(&data::hub(cx), &settings::usage_file(), &settings::data_dir());
+        let book = Self::new_global(cx);
+        book.update(cx, |book, cx| book.set_agents(agents, cx));
+        book
+    }
+
+    /// The app's book, following the data layer, without the agents' connectors: for tests.
+    #[cfg(test)]
+    pub fn init_without_connectors(cx: &mut App) -> Entity<Self> {
+        Self::new_global(cx)
+    }
+
+    fn new_global(cx: &mut App) -> Entity<Self> {
         let usage = Live::new(&[<AgentUsage as ar_data::Entity>::KIND], stored::all, cx);
         let book = cx.new(|cx| {
             cx.observe(&usage, |this: &mut Self, usage, cx| {
@@ -56,7 +68,6 @@ impl UsageBook {
                 engine_started: false,
             }
         });
-        book.update(cx, |book, cx| book.set_agents(agents, cx));
         cx.set_global(GlobalBook(book.clone()));
         book
     }

@@ -187,6 +187,9 @@ same on Linux, macOS and Windows.
 ### Fixed
 - Project settings show the updated MCP server state as soon as the change completes, even when you toggle a server right after opening the page.
 - Escape closes a review as soon as it opens from a chat link, review card, ticket, or desktop notification.
+- Threads paused by a usage limit go on within a minute of the limit resetting, also when the computer slept through the reset; before, they could stay paused for hours. They also go on as soon as the agent's usage reads as no longer limited, when a message reaches them after the reset, and when they were paused when Agent Hub last quit.
+- When a paused thread goes on, the conversation shows a quiet line such as "Usage limit reset · went on at 13:00", instead of a message that looked like yours. Agent Hub's other prompts to keep an agent going, after a restart or a turn cut short, show the same way, in older threads too.
+- Bots and other agents can have a thread paused by a usage limit go on: messaging it with `thread_send`, or moving its task to In development again, sends it on as Resume now does once the agent's usage says the limit is gone. Until then, the tool's answer says when the limit resets.
 - Threads that were working when Agent Hub quit or crashed carry on automatically when you reopen the app. A message from Agent Hub marks where work resumed, and the agent can ask again for any answers or permissions it was waiting on.
 - When the tasks from before can't be brought into the new database (such as tasks a newer build wrote), the Tasks view says so and why, and tasks can't change until they're in, instead of showing an empty board.
 - When Agent Hub's data was written by a newer build, it says so, with the version and how to go back, and offers Quit, instead of opening as if for the first time.
