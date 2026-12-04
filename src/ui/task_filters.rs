@@ -114,20 +114,27 @@ impl Subject for TaskItem<'_> {
         match field {
             "waiting" if self.facts.waiting.contains(&task.id) => one(ON),
             "status" => one(status_key(task.status)),
-            "assignee" => match &task.assignee {
-                Assignee::Unassigned => one("none"),
-                Assignee::Operator => one("me"),
-                Assignee::Bot { id } => vec!["bots".into(), format!("bot:{id}")],
-                Assignee::Agent { .. } => one("agents"),
-            },
-            "agent" => match &task.assignee {
-                Assignee::Agent { kind, model, .. } => {
-                    let kind = agent_key(*kind);
-                    std::iter::once(kind.to_owned())
-                        .chain(model.iter().map(|model| format!("{kind}/{model}")))
+            "assignee" => {
+                let mut values = match &task.assignee {
+                    Assignee::Unassigned => one("none"),
+                    Assignee::Operator => one("me"),
+                    Assignee::Bot { id } => vec!["bots".into(), format!("bot:{id}")],
+                };
+                // Saved filters from before the split still match.
+                if task.agent.is_some() {
+                    values.push("agents".into());
+                }
+                values
+            }
+            "agent" => match &task.agent {
+                Some(spec) => {
+                    let kind = agent_key(spec.kind);
+                    ["any".to_owned(), kind.to_owned()]
+                        .into_iter()
+                        .chain(spec.model.iter().map(|model| format!("{kind}/{model}")))
                         .collect()
                 }
-                _ => Vec::new(),
+                None => one("none"),
             },
             "creator" => match &task.created_by {
                 Actor::Operator => one("me"),
@@ -246,28 +253,34 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
     let mut assignee = people("Me");
     assignee.insert(1, Choice::new("none", "Unassigned", icon(IconName::CircleDashed, Tone::Muted)));
     let mut creator = people("Me");
+    if let Some(old) = assignee.iter_mut().find(|choice| choice.value == "agents") {
+        old.label = "With an agent".into();
+    }
     creator.push(Choice::new("app", "Agent Hub", icon(IconName::Sparkles, Tone::Muted)));
 
     let mut kinds: BTreeSet<AgentKind> = known.agents.iter().copied().collect();
     let mut models: BTreeSet<(AgentKind, String)> = BTreeSet::new();
     for item in items {
-        if let Assignee::Agent { kind, model, .. } = &item.task.assignee {
-            kinds.insert(*kind);
-            models.extend(model.iter().map(|model| (*kind, model.clone())));
+        if let Some(spec) = &item.task.agent {
+            kinds.insert(spec.kind);
+            models.extend(spec.model.iter().map(|model| (spec.kind, model.clone())));
         }
     }
-    let agent = kinds
-        .iter()
-        .flat_map(|&kind| {
-            let key = agent_key(kind);
-            std::iter::once(Choice::new(key, kind.name(), Mark::Agent(kind))).chain(
-                models.iter().filter(move |(of, _)| *of == kind).map(move |(_, model)| Choice {
-                    nested: true,
-                    ..Choice::new(format!("{key}/{model}"), model.clone(), Mark::None)
-                }),
-            )
-        })
-        .collect();
+    let agent = [
+        Choice::new("any", "Any agent", icon(IconName::Sparkles, Tone::Muted)),
+        Choice::new("none", "No agent", icon(IconName::CircleDashed, Tone::Muted)),
+    ]
+    .into_iter()
+    .chain(kinds.iter().flat_map(|&kind| {
+        let key = agent_key(kind);
+        std::iter::once(Choice::new(key, kind.name(), Mark::Agent(kind))).chain(
+            models.iter().filter(move |(of, _)| *of == kind).map(move |(_, model)| Choice {
+                nested: true,
+                ..Choice::new(format!("{key}/{model}"), model.clone(), Mark::None)
+            }),
+        )
+    }))
+    .collect();
 
     let mut projects: BTreeSet<PathBuf> = known.projects.iter().cloned().collect();
     projects.extend(items.iter().filter_map(|item| item.task.project.clone()));
@@ -354,7 +367,7 @@ pub fn default_quick_filters() -> Vec<QuickFilter> {
         quick("mine", "Assigned to me", "assignee", "me"),
         quick("in_development", "In development", "status", "in_development"),
         quick("bots", "Bots", "assignee", "bots"),
-        quick("agents", "Agents", "assignee", "agents"),
+        quick("agents", "Agents", "agent", "any"),
         quick("blocked", "Blocked", "relations", "blocked"),
     ]
 }
@@ -467,7 +480,8 @@ mod tests {
         });
         create(NewTask {
             title: "Review the sync".into(),
-            assignee: Assignee::Agent { kind: AgentKind::Claude, model: Some("opus".into()), effort: None },
+            assignee: Assignee::Bot { id: "worker-owner".into() },
+            agent: Some(ar_tasks::AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }),
             priority: Priority::Urgent,
             parent: Some(mine),
             ..NewTask::default()
@@ -499,8 +513,9 @@ mod tests {
         let tasks = tasks();
         let facts = Facts::new(&tasks, HashSet::from([TaskId(1)]), HashMap::new());
         assert_eq!(found(&tasks, &facts, &set(&[("assignee", "me")])), [1]);
-        assert_eq!(found(&tasks, &facts, &set(&[("assignee", "bots")])), [3]);
+        assert_eq!(found(&tasks, &facts, &set(&[("assignee", "bots")])), [2, 3]);
         assert_eq!(found(&tasks, &facts, &set(&[("assignee", "bot:nightly"), ("assignee", "me")])), [1, 3]);
+        assert_eq!(found(&tasks, &facts, &set(&[("assignee", "bot:worker-owner"), ("agent", "any")])), [2]);
         assert_eq!(found(&tasks, &facts, &set(&[("agent", "claude/opus")])), [2]);
         assert_eq!(found(&tasks, &facts, &set(&[("agent", "claude")])), [2]);
         assert_eq!(found(&tasks, &facts, &set(&[("priority", "urgent")])), [2]);
@@ -548,7 +563,7 @@ mod tests {
             |field: &str, value: &str| choices[field].iter().find(|choice| choice.value == value).unwrap().count;
         assert_eq!(
             (count("assignee", "bot:nightly"), count("assignee", "bots"), count("branch", "feature/export")),
-            (1, 1, 1)
+            (1, 2, 1)
         );
         assert!(choices["agent"].iter().any(|choice| choice.value == "claude/opus" && choice.nested));
         // A bot no longer configured still shows, by its id.

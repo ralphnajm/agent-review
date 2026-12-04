@@ -52,6 +52,7 @@ pub fn open() -> Result<(), Error> {
     if let Err(err) = ar_data::ui_state::import(&hub, &file, &data_dir) {
         tracing::error!("Could not import {}: {err}", file.display());
     }
+    ar_tasks::data::migrate(&hub)?;
     let dir = settings::tasks_dir();
     if let Err(err) = ar_tasks::legacy::import(&hub, &dir, &data_dir) {
         tracing::error!("Could not import the tasks in {}: {err}", dir.display());

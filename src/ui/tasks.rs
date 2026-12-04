@@ -16,7 +16,7 @@ use crate::tasks::TaskError;
 use ar_agents::delivery::{MessageCard, Origin};
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, ThreadEvent};
-use ar_tasks::{Actor, Applied, Assignee, Op, Role, Status, TaskId, ThreadRef};
+use ar_tasks::{Actor, Applied, Op, Role, Status, TaskId, ThreadRef, participants::task_party};
 use ar_tools::tasks::{self as task_tools, Call};
 
 /// Where a task starts.
@@ -44,7 +44,7 @@ impl WorkspaceView {
 
     /// What follows a change to the tasks made here: the views, automations, and the threads.
     pub(crate) fn applied_task(&mut self, applied: &Applied, cx: &mut Context<Self>) {
-        let effects = sync::effects(self.tasks.tasks(), applied, |thread| self.task_thread_bot(thread, cx));
+        let effects = sync::effects(self.tasks.tasks(), applied);
         self.automation_events_from(applied, cx);
         self.tasks_followed(cx);
         self.run_effects(effects, cx);
@@ -57,6 +57,7 @@ impl WorkspaceView {
             self.board.comment = None;
             self.board.editing = None;
         }
+        self.follow_task_parties(cx);
         self.tasks_changed(cx);
         self.notify_task_requests(cx);
         cx.notify();
@@ -75,18 +76,14 @@ impl WorkspaceView {
     /// Moves the task of `thread` as `event` says.
     pub(crate) fn follow_thread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
         let replied_to = self.fire_watches(thread, event, cx);
-        let mut effects =
-            sync::thread_notices(self.tasks.tasks(), thread, event, self.task_thread_bot(thread, cx), |recipient| {
-                match recipient {
-                    Actor::Bot { id } => self.bots.iter().any(|bot| bot.id == *id && replied_to.contains(&bot.thread)),
-                    _ => false,
-                }
-            });
+        let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, |recipient| match recipient {
+            Actor::Bot { id } => self.bots.iter().any(|bot| bot.id == *id && replied_to.contains(&bot.thread)),
+            _ => false,
+        });
         for op in sync::on_thread(self.tasks.tasks(), thread, event) {
             match self.tasks.apply(&Role::App, op) {
                 Ok(applied) => {
-                    effects
-                        .extend(sync::effects(self.tasks.tasks(), &applied, |thread| self.task_thread_bot(thread, cx)));
+                    effects.extend(sync::effects(self.tasks.tasks(), &applied));
                     self.automation_events_from(&applied, cx);
                 }
                 Err(err) => tracing::warn!("Couldn't follow thread {} in its task: {err}", thread.id),
@@ -100,13 +97,22 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn task_thread_bot<'a>(&'a self, thread: &ThreadRef, cx: &'a gpui::App) -> Option<&'a str> {
-        let participants = if let Some(runner) = self.runners.get(&thread.id) {
-            runner.read(cx).participants()
-        } else {
-            &self.workspace.thread(&thread.project, &thread.id)?.participants
+    fn follow_task_parties(&mut self, cx: &mut Context<Self>) {
+        let runners: Vec<_> = self.runners.values().cloned().collect();
+        for runner in runners {
+            self.follow_task_party(&runner, cx);
+        }
+    }
+
+    pub(super) fn follow_task_party(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
+        let thread = {
+            let runner = runner.read(cx);
+            ThreadRef { project: runner.cwd().into(), id: runner.id().into() }
         };
-        participants.bot()
+        let party = self.tasks.tasks().executed_by(&thread).map(|task| task_party(&task.assignee));
+        for request in runner.update(cx, |runner, cx| runner.set_task_party(party, cx)) {
+            self.tell_request(runner, &thread, &request, cx);
+        }
     }
 
     fn run_effects(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
@@ -142,6 +148,7 @@ impl WorkspaceView {
                         self.notify_stalled(&thread, cx);
                     }
                 }
+                Effect::Finished(id) => self.notify_task(id, "The agent completed it", cx),
                 // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
                     if let Err(err) = self.start_task(&Role::App, id, &StartTask::default(), cx) {
@@ -207,7 +214,7 @@ impl WorkspaceView {
     /// moving it into development.
     fn check_start(&self, id: TaskId) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
-        let Assignee::Agent { kind, .. } = &task.assignee else { return Ok(()) };
+        let Some(ar_tasks::AgentSpec { kind, .. }) = &task.agent else { return Ok(()) };
         if task.status == Status::InDevelopment || task.kind != ar_tasks::TaskKind::Work {
             return Ok(());
         }
@@ -236,11 +243,8 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<ThreadRef, String> {
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
-        let (kind, model, effort) = match &task.assignee {
-            Assignee::Agent { kind, model, effort } => (*kind, model.clone(), effort.clone()),
-            Assignee::Operator | Assignee::Bot { .. } => return Err(format!("{id} isn't an agent's")),
-            Assignee::Unassigned => return Err(format!("Assign {id} to an agent first")),
-        };
+        let ar_tasks::AgentSpec { kind, model, effort } =
+            task.agent.ok_or_else(|| format!("Assign {id} to an agent first"))?;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
@@ -288,12 +292,8 @@ impl WorkspaceView {
             self.load_runner(&thread.project, &thread.id, cx)
                 .ok_or_else(|| format!("Thread {} isn't there", thread.id))?
         };
-        // The thread works with whoever started the task: the bot that moved it into development, else the operator.
-        let starter = ar_tasks::participants::started_by(&self.tasks.history(id));
-        runner.update(cx, |runner, cx| {
-            runner.join(starter, cx);
-            runner.deliver(message, Origin::Task, cx);
-        });
+        self.follow_task_party(&runner, cx);
+        runner.update(cx, |runner, cx| runner.deliver(message, Origin::Task, cx));
         Ok(thread)
     }
 
@@ -359,7 +359,7 @@ impl WorkspaceView {
             title: title.to_owned(),
             purpose: purpose.to_owned(),
             project: Some(project.clone()),
-            assignee: Assignee::Agent { kind: agent.kind, model: None, effort: None },
+            agent: Some(ar_tasks::AgentSpec { kind: agent.kind, model: None, effort: None }),
             ready: true,
             ..ar_tasks::NewTask::default()
         };

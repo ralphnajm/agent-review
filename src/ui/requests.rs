@@ -5,7 +5,7 @@
 //! (deleted, or its agent unavailable). The bot decides with the deciding
 //! thread tools (`thread_answer`, `thread_permit`, `thread_plan`), carried
 //! out here, or asks the operator in its own thread first. The operator may
-//! still answer in the worker's thread, which makes them its participant.
+//! still answer in the worker's thread. A ticket's assignee stays its participant.
 
 use gpui::{Context, Entity};
 
@@ -77,7 +77,7 @@ impl WorkspaceView {
         let history = self.tasks.tasks().executed_by(&target).map_or_default(|task| self.tasks.history(task.id));
         if !participants::may_decide(&role, runner.read(cx).participants(), &history) {
             return Err(format!(
-                "Thread {id} doesn't work for you: only its bot, or the agent that started its task, decides what it asks"
+                "Thread {id} doesn't work for you: only its bot, or the agent coordinating operator-owned work, decides what it asks"
             ));
         }
         runner.update(cx, |runner, cx| runner.decide(request, decision, cx))?;

@@ -19,7 +19,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::sizes::{SizeExt as _, Text};
 use ar_store::bots::{Bot, TRASH_DAYS};
-use ar_tasks::{Actor, Assignee, Role, Status, ThreadRef};
+use ar_tasks::{Assignee, Role, Status, ThreadRef};
 
 impl WorkspaceView {
     /// The bot the Bots side shows, unless one of its workers' chats is open.
@@ -30,12 +30,12 @@ impl WorkspaceView {
         self.open_bot_id.clone().filter(|id| self.bots.iter().any(|bot| bot.id == *id))
     }
 
-    /// The threads at work on the bot's tasks now: those it made or was given.
+    /// The threads at work on the bot's tasks now.
     pub(super) fn running_workers(&self, bot: &Bot) -> Vec<ThreadRef> {
-        let (actor, assignee) = (Actor::Bot { id: bot.id.clone() }, Assignee::Bot { id: bot.id.clone() });
+        let assignee = Assignee::Bot { id: bot.id.clone() };
         let mut threads: Vec<ThreadRef> = Vec::new();
         for task in self.tasks.tasks().all() {
-            if (task.created_by == actor || task.assignee == assignee)
+            if task.assignee == assignee
                 && task.status == Status::InDevelopment
                 && let Some(thread) = &task.threads.executing
                 && !threads.contains(thread)
@@ -103,8 +103,8 @@ impl WorkspaceView {
                                 .gap_1()
                                 .child(muted("The bot stops and its automations are removed.".into()))
                                 .child(muted(
-                                    "Its threads move to their projects' lists, marked bot deleted. \
-                                     Its open tasks become unassigned."
+                                    "Its threads stay in their projects. You take over its open tasks with an agent. \
+                                     Its other open tasks become unassigned."
                                         .into(),
                                 )),
                         )
@@ -144,7 +144,7 @@ impl WorkspaceView {
 
     /// Deletes the bot `id`: its home goes to the trash, its sessions and
     /// (unless `let_workers_finish`) its running workers stop, and its open
-    /// tasks become unassigned.
+    /// tasks go to the operator if they have an agent and become unassigned otherwise.
     pub(super) fn delete_bot(
         &mut self,
         id: &str,

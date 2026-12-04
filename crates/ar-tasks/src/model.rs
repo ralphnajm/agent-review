@@ -56,6 +56,8 @@ pub struct Task {
     pub kind: TaskKind,
     #[serde(default)]
     pub assignee: Assignee,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentSpec>,
     #[serde(default)]
     pub status: Status,
     #[serde(default)]
@@ -72,6 +74,9 @@ pub struct Task {
     /// Who looks at the result before it's done.
     #[serde(default)]
     pub review: Review,
+    /// Whether the reviewer follows the assignee when the agent or party changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) review_follows_assignee: bool,
     /// What the work ended with.
     #[serde(default)]
     pub outcome: Option<String>,
@@ -126,14 +131,33 @@ pub enum Assignee {
     Bot {
         id: String,
     },
-    /// An agent, run in a thread with this model and effort.
-    Agent {
-        kind: AgentKind,
-        #[serde(default)]
-        model: Option<String>,
-        #[serde(default)]
-        effort: Option<String>,
-    },
+}
+
+/// The agent working on behalf of the assignee, with its optional overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSpec {
+    pub kind: AgentKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+impl Assignee {
+    pub fn from_actor(actor: &Actor) -> Self {
+        match actor {
+            Actor::Bot { id } => Self::Bot { id: id.clone() },
+            _ => Self::Operator,
+        }
+    }
+
+    pub fn actor(&self) -> Option<Actor> {
+        match self {
+            Self::Operator => Some(Actor::Operator),
+            Self::Bot { id } => Some(Actor::Bot { id: id.clone() }),
+            Self::Unassigned => None,
+        }
+    }
 }
 
 /// Who did something to a task.

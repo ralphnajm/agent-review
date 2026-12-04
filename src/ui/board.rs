@@ -199,30 +199,18 @@ pub fn assignee_mark(assignee: &Assignee, project: Option<&Path>, cx: &App) -> O
             Some(crate::ui::avatar::avatar(crate::ui::avatar::operator(project, cx).as_ref(), IconSize::Md, cx))
         }
         Assignee::Bot { .. } => Some(icon(IconName::Bot, IconSize::Sm).into_any_element()),
-        Assignee::Agent { kind, .. } => Some(agent_icon(*kind).size(IconSize::Sm.px()).into_any_element()),
-    }
-}
-
-/// Who a task is for, in words.
-pub fn assignee_label(assignee: &Assignee) -> String {
-    match assignee {
-        Assignee::Unassigned => "Nobody".into(),
-        Assignee::Operator => "Me".into(),
-        Assignee::Bot { id } => id.clone(),
-        Assignee::Agent { kind, model, .. } => {
-            model.as_ref().map_or_else(|| kind.name().to_owned(), |model| format!("{} · {model}", kind.name()))
-        }
     }
 }
 
 impl WorkspaceView {
-    /// Whether `thread` needs the user: its agent failed or was cut off.
+    /// Whether the thread asks the user or has stopped and needs attention.
     fn thread_needs_user(&self, thread: &ThreadRef, cx: &App) -> bool {
         let state = self.runners.get(&thread.id).map_or_else(
             || self.workspace.thread(&thread.project, &thread.id).map(|meta| meta.state),
             |runner| Some(runner.read(cx).state()),
         );
         matches!(state, Some(ThreadState::Failed | ThreadState::Interrupted))
+            || self.runners.get(&thread.id).is_some_and(|runner| runner.read(cx).asks_operator())
     }
 
     /// The tasks waiting on the user, for the rail's badge and its view.
@@ -273,6 +261,13 @@ impl WorkspaceView {
         }
     }
 
+    fn assignment_label(&self, task: &Task, cx: &App) -> String {
+        let party = self.assignee_name(&task.assignee);
+        task.agent
+            .as_ref()
+            .map_or_else(|| party.clone(), |spec| format!("{party} · {}", self.agent_spec_name(spec, cx)))
+    }
+
     fn task_matches_search(task: &Task, query: &str) -> bool {
         matches_query(
             query,
@@ -281,7 +276,13 @@ impl WorkspaceView {
                 &task.purpose,
                 &task.id.to_string(),
                 task.status.label(),
-                &assignee_label(&task.assignee),
+                match &task.assignee {
+                    Assignee::Operator => "You",
+                    Assignee::Bot { id } => id,
+                    Assignee::Unassigned => "No assignee",
+                },
+                task.agent.as_ref().map_or("", |spec| spec.kind.name()),
+                task.agent.as_ref().and_then(|spec| spec.model.as_deref()).unwrap_or_default(),
                 &task.project.as_deref().map_or_else(String::new, path_name),
             ],
         )
@@ -514,24 +515,26 @@ impl WorkspaceView {
     pub(super) fn test_task_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(scene) = std::env::var("AR_TEST_TASK_FILTERS") else { return };
         let project = self.workspace.active().map(Path::to_path_buf);
-        let claude = Assignee::Agent { kind: ar_agents::AgentKind::Claude, model: Some("opus".into()), effort: None };
-        let codex = Assignee::Agent { kind: ar_agents::AgentKind::Codex, model: None, effort: None };
+        let claude =
+            ar_tasks::AgentSpec { kind: ar_agents::AgentKind::Claude, model: Some("opus".into()), effort: None };
+        let codex = ar_tasks::AgentSpec { kind: ar_agents::AgentKind::Codex, model: None, effort: None };
         let bot = Assignee::Bot { id: "nightly".into() };
         let fixtures = [
-            ("Write the export guide", Assignee::Operator, Priority::High, Status::InDevelopment),
-            ("Review the sync rewrite", Assignee::Operator, Priority::Urgent, Status::ToDo),
-            ("Fix the flaky watcher test", claude.clone(), Priority::Urgent, Status::InDevelopment),
-            ("Port the theme loader", claude, Priority::Normal, Status::InReview),
-            ("Speed up the diff view", codex, Priority::High, Status::ToDo),
-            ("Nightly dependency report", bot.clone(), Priority::Low, Status::Done),
-            ("Triage new issues", bot, Priority::Normal, Status::Backlog),
-            ("Plan the 2.0 release", Assignee::Unassigned, Priority::Normal, Status::Backlog),
+            ("Write the export guide", Assignee::Operator, None, Priority::High, Status::ToDo),
+            ("Review the sync rewrite", Assignee::Operator, None, Priority::Urgent, Status::ToDo),
+            ("Fix the flaky watcher test", bot.clone(), Some(claude.clone()), Priority::Urgent, Status::InDevelopment),
+            ("Port the theme loader", bot.clone(), Some(claude), Priority::Normal, Status::InReview),
+            ("Speed up the diff view", bot.clone(), Some(codex), Priority::High, Status::ToDo),
+            ("Nightly dependency report", bot.clone(), None, Priority::Low, Status::Done),
+            ("Triage new issues", bot, None, Priority::Normal, Status::Backlog),
+            ("Plan the 2.0 release", Assignee::Unassigned, None, Priority::Normal, Status::Backlog),
         ];
-        for (title, assignee, priority, status) in fixtures {
+        for (title, assignee, agent, priority, status) in fixtures {
             let new = NewTask {
                 title: title.into(),
                 project: project.clone(),
                 assignee,
+                agent,
                 priority,
                 ready: true,
                 ..NewTask::default()
@@ -1147,6 +1150,9 @@ impl WorkspaceView {
                                 .tint(theme.primary),
                         )
                     })
+                    .when_some(task.agent.as_ref(), |this, spec| {
+                        this.child(agent_icon(spec.kind).size(IconSize::Sm.px()))
+                    })
                     .children(
                         assignee_mark(&task.assignee, task.project.as_deref(), cx)
                             .map(|mark| div().flex_none().text_color(theme.muted_foreground).child(mark)),
@@ -1174,6 +1180,9 @@ impl WorkspaceView {
                                 .child(icon(IconName::ListChecks, IconSize::Sm))
                                 .child(SharedString::from(format!("{done}/{total}"))),
                         )
+                    })
+                    .when(task.assignee != Assignee::Unassigned, |this| {
+                        this.child(div().min_w_0().truncate().child(self.assignment_label(task, cx)))
                     })
                     .child(div().flex_1())
                     .children(
@@ -1277,7 +1286,7 @@ impl WorkspaceView {
                     .gap_1p5()
                     .text_color(theme.muted_foreground)
                     .children(assignee_mark(&task.assignee, task.project.as_deref(), cx))
-                    .child(div().truncate().child(SharedString::from(assignee_label(&task.assignee)))),
+                    .child(div().min_w_0().truncate().child(self.assignment_label(task, cx))),
             )
             .child(
                 div()

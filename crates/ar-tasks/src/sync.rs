@@ -15,8 +15,8 @@
 
 use std::fmt::Write as _;
 
-use crate::history::{Change, Entry};
-use crate::model::{Actor, ReviewAnswer, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
+use crate::history::{Cause, Change, Entry};
+use crate::model::{Actor, Review, ReviewAnswer, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
 use crate::tasks::{Applied, Op, Tasks};
 
 /// Where a thread stands, as the app follows it.
@@ -57,6 +57,8 @@ pub enum Effect {
     Stalled { task: TaskId, thread: ThreadRef, to: Actor, text: String },
     /// Start the task's agent on it: the task was moved into development.
     Start(TaskId),
+    /// A task finished on the operator's behalf.
+    Finished(TaskId),
 }
 
 /// The ops that follow from `event` in `thread`: none unless the thread
@@ -97,15 +99,6 @@ pub fn stalled<'a>(tasks: &'a Tasks, thread: &ThreadRef, event: &ThreadEvent) ->
     tasks.executed_by(thread).filter(|task| stalls(task, event))
 }
 
-/// Who runs `task`, and hears when its agent stops: the bot that made it,
-/// or else the operator.
-pub fn runner_of(task: &Task) -> Actor {
-    match &task.created_by {
-        Actor::Bot { id } => Actor::Bot { id: id.clone() },
-        _ => Actor::Operator,
-    }
-}
-
 /// The longest an agent's last reply is quoted in a notice, in characters.
 const QUOTED_REPLY: usize = 600;
 
@@ -116,7 +109,6 @@ pub fn thread_notices(
     tasks: &Tasks,
     thread: &ThreadRef,
     event: &ThreadEvent,
-    bot_participant: Option<&str>,
     already_replied_to: impl FnOnce(&Actor) -> bool,
 ) -> Vec<Effect> {
     let Some(task) = tasks.executed_by(thread) else { return Vec::new() };
@@ -124,7 +116,7 @@ pub fn thread_notices(
         if !stalls(task, event) {
             return Vec::new();
         }
-        let to = runner_of(task);
+        let to = task.assignee.actor().unwrap_or(Actor::Operator);
         if already_replied_to(&to) {
             return Vec::new();
         }
@@ -151,29 +143,23 @@ pub fn thread_notices(
         }
         _ => return Vec::new(),
     };
-    watchers(tasks, task, &Actor::App, bot_participant)
+    watchers(tasks, task, &Actor::App)
         .into_iter()
         .map(|to| Effect::Notify { task: task.id, to, text: text.clone() })
         .collect()
 }
 
-/// What follows on threads from `applied`, given the tasks after it and the
-/// bot participating in each executing thread, if there is one.
-pub fn effects<'a>(
-    tasks: &Tasks,
-    applied: &Applied,
-    bot_participant: impl Fn(&ThreadRef) -> Option<&'a str>,
-) -> Vec<Effect> {
+/// What follows on threads from `applied`, given the tasks after it.
+pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
     let mut effects = Vec::new();
     for (id, entry) in &applied.entries {
         let Some(task) = tasks.get(*id) else { continue };
         let executing = task.threads.executing.clone();
         let by_executor =
             executing.as_ref().is_some_and(|thread| entry.actor == Actor::Agent { thread: thread.clone() });
-        let recipients =
-            || watchers(tasks, task, &entry.actor, task.threads.executing.as_ref().and_then(&bot_participant));
+        let recipients = || watchers(tasks, task, &entry.actor);
         match &entry.change {
-            Change::Status { from, to, .. } => {
+            Change::Status { from, to, cause } => {
                 if let Some(thread) = executing.clone().filter(|_| !by_executor) {
                     if *from == Status::InDevelopment
                         && matches!(to, Status::Backlog | Status::ToDo | Status::Blocked | Status::Cancelled)
@@ -184,8 +170,26 @@ pub fn effects<'a>(
                         effects.push(Effect::MarkThreadDone(thread));
                     }
                 }
+                if by_executor
+                    && task.assignee == crate::Assignee::Operator
+                    && (*to == Status::Done
+                        || (*to == Status::InReview
+                            && matches!(cause, Some(Cause::Completed))
+                            && matches!(task.review, Review::Bot { .. })))
+                {
+                    effects.push(Effect::Finished(task.id));
+                }
                 if let Some(text) = status_notice(task, *to) {
-                    for to in recipients() {
+                    let mut recipients = recipients();
+                    if *to == Status::InReview
+                        && let Review::Bot { id } = &task.review
+                    {
+                        let reviewer = Actor::Bot { id: id.clone() };
+                        if reviewer != entry.actor && !recipients.contains(&reviewer) {
+                            recipients.push(reviewer);
+                        }
+                    }
+                    for to in recipients {
                         effects.push(Effect::Notify { task: task.id, to, text: text.clone() });
                     }
                 }
@@ -234,26 +238,23 @@ fn status_notice(task: &Task, status: Status) -> Option<String> {
     }
 }
 
-/// Who waits on `task`, apart from `actor`, who changed it: the agent or
-/// bot that created it, the bot in its executing thread, and the agent working on its parent.
-fn watchers(tasks: &Tasks, task: &Task, actor: &Actor, bot_participant: Option<&str>) -> Vec<Actor> {
+/// Who hears about a task: the responsible bot, and agents coordinating the
+/// work through the task or its parent. The operator's notices are shown in the app.
+fn watchers(tasks: &Tasks, task: &Task, actor: &Actor) -> Vec<Actor> {
     let mut watchers = Vec::new();
-    if matches!(task.created_by, Actor::Agent { .. } | Actor::Bot { .. }) {
+    if matches!(task.created_by, Actor::Agent { .. }) {
         watchers.push(task.created_by.clone());
     }
     if let Some(thread) = task.parent.and_then(|parent| tasks.get(parent)).and_then(|p| p.threads.executing.clone()) {
         watchers.push(Actor::Agent { thread });
     }
+    if let Some(bot @ Actor::Bot { .. }) = task.assignee.actor() {
+        watchers.push(bot);
+    }
     // The executing agent knows what happened in its own thread.
     let executor = task.threads.executing.clone().map(|thread| Actor::Agent { thread });
     watchers.retain(|watcher| watcher != actor && Some(watcher) != executor.as_ref());
     watchers.dedup();
-    if let Some(id) = bot_participant {
-        let bot = Actor::Bot { id: id.to_owned() };
-        if &bot != actor && !watchers.contains(&bot) {
-            watchers.push(bot);
-        }
-    }
     watchers
 }
 
@@ -333,22 +334,22 @@ mod tests {
     use ar_agents::AgentKind;
 
     use super::*;
-    use crate::model::{Assignee, LineComment, Review, ReviewRequest};
+    use crate::model::{AgentSpec, Assignee, LineComment, ReviewRequest};
     use crate::permissions::Role;
-    use crate::tasks::NewTask;
+    use crate::tasks::{AgentChange, NewTask};
 
     fn thread(id: &str) -> ThreadRef {
         ThreadRef { project: PathBuf::from("/p"), id: id.into() }
     }
 
     fn new(title: &str) -> NewTask {
-        let assignee = Assignee::Agent { kind: AgentKind::Claude, model: None, effort: None };
-        NewTask { title: title.into(), project: Some("/p".into()), assignee, ready: true, ..NewTask::default() }
+        let agent = Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None });
+        NewTask { title: title.into(), project: Some("/p".into()), agent, ready: true, ..NewTask::default() }
     }
 
     /// Applies what `event` in `thread` leads to, as the app does.
     fn follow(tasks: &mut Tasks, thread: &ThreadRef, event: &ThreadEvent) -> Vec<Effect> {
-        let mut effects = thread_notices(tasks, thread, event, None, |_| false);
+        let mut effects = thread_notices(tasks, thread, event, |_| false);
         for op in on_thread(tasks, thread, event) {
             let applied = tasks.apply(&Role::App, op, 50).unwrap();
             effects.extend(effects_of(tasks, &applied));
@@ -357,7 +358,7 @@ mod tests {
     }
 
     fn effects_of(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
-        effects(tasks, applied, |_| None)
+        effects(tasks, applied)
     }
 
     fn started(tasks: &mut Tasks, role: &Role, task: NewTask, in_thread: &str) -> TaskId {
@@ -395,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bot_that_made_a_task_hears_when_its_agent_stops() {
+    fn the_assigned_bot_hears_when_its_agent_stops() {
         let mut tasks = Tasks::default();
         let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
         let id = started(&mut tasks, &bot, new("Index"), "a");
@@ -417,17 +418,20 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_to_the_tasks_bot_does_not_also_send_a_stop_notice() {
+    fn only_a_reply_to_the_current_assignee_suppresses_its_stop_notice() {
         let mut tasks = Tasks::default();
         let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
         let worker = thread("worker");
         let id = started(&mut tasks, &bot, new("Index"), &worker.id);
         let turn = ended("Index checked. The task was already reviewed.", false, false);
-        let bot = Actor::Bot { id: "hubie".into() };
+        let former = Actor::Bot { id: "hubie".into() };
+        let assignee = Assignee::Bot { id: "manager".into() };
+        tasks.apply(&Role::Operator, Op::Assign { id, assignee: Some(assignee), agent: AgentChange::Keep }, 3).unwrap();
+        let bot = Actor::Bot { id: "manager".into() };
 
-        assert_eq!(thread_notices(&tasks, &worker, &turn, None, |to| *to == bot), []);
+        assert_eq!(thread_notices(&tasks, &worker, &turn, |to| *to == bot), []);
         assert!(matches!(
-            thread_notices(&tasks, &worker, &turn, None, |_| false).as_slice(),
+            thread_notices(&tasks, &worker, &turn, |to| *to == former).as_slice(),
             [Effect::Stalled { to, .. }] if *to == bot
         ));
         assert_eq!(on_thread(&tasks, &worker, &turn), [Op::SetIdle { id, idle: true }]);
@@ -436,9 +440,9 @@ mod tests {
         tasks.apply(&role, Op::Complete { id, outcome: "Checked".into() }, 3).unwrap();
         assert_eq!(tasks.get(id).unwrap().status, Status::InReview);
         assert_eq!(on_thread(&tasks, &worker, &ThreadEvent::Corresponding), []);
-        assert_eq!(thread_notices(&tasks, &worker, &turn, None, |_| false), []);
+        assert_eq!(thread_notices(&tasks, &worker, &turn, |_| false), []);
         tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Done, comment: None }, 4).unwrap();
-        assert_eq!(thread_notices(&tasks, &worker, &turn, None, |_| false), []);
+        assert_eq!(thread_notices(&tasks, &worker, &turn, |_| false), []);
     }
 
     #[test]
@@ -521,26 +525,21 @@ mod tests {
     }
 
     #[test]
-    fn status_and_failure_notices_reach_the_creator_and_the_bot_in_the_worker_thread_once() {
+    fn status_and_failure_notices_follow_the_assignee() {
         let creator = Role::Bot { id: "planner".into(), projects: vec!["/p".into()] };
         let worker = thread("worker");
         let agent = Role::Agent { thread: worker.clone() };
         let mut tasks = Tasks::default();
         let id = started(&mut tasks, &creator, new("Index"), &worker.id);
-        let notice = |bot: &str, text: &str| Effect::Notify {
-            task: id,
-            to: Actor::Bot { id: bot.into() },
-            text: format!("t1 (Index) {text}"),
-        };
-
-        // A bot can start a task made by someone else, or by itself.
         for bot in ["manager", "planner"] {
-            let expected = |text| {
-                let mut notices = vec![notice("planner", text)];
-                if bot != "planner" {
-                    notices.push(notice(bot, text));
-                }
-                notices
+            let party = Assignee::Bot { id: bot.into() };
+            tasks
+                .apply(&Role::Operator, Op::Assign { id, assignee: Some(party), agent: AgentChange::Keep }, 2)
+                .unwrap();
+            let notice = |text| Effect::Notify {
+                task: id,
+                to: Actor::Bot { id: bot.into() },
+                text: format!("t1 (Index) {text}"),
             };
             for (status, comment, text) in [
                 (Status::InReview, None, "is in review"),
@@ -551,15 +550,15 @@ mod tests {
                 let role = if status == Status::Done { &Role::Operator } else { &agent };
                 let applied = changed.apply(role, Op::SetStatus { id, status, comment }, 3).unwrap();
                 assert_eq!(
-                    effects(&changed, &applied, |thread| (thread == &worker).then_some(bot))
+                    effects(&changed, &applied)
                         .into_iter()
                         .filter(|effect| matches!(effect, Effect::Notify { .. }))
                         .collect::<Vec<_>>(),
-                    expected(text)
+                    [notice(text)]
                 );
             }
             let event = ThreadEvent::Failed { error: "Overloaded".into() };
-            assert_eq!(thread_notices(&tasks, &worker, &event, Some(bot), |_| false), expected("failed: Overloaded"));
+            assert_eq!(thread_notices(&tasks, &worker, &event, |_| false), [notice("failed: Overloaded")]);
         }
     }
 
@@ -577,11 +576,8 @@ mod tests {
         let event = ThreadEvent::Failed { error: "Overloaded".into() };
         let text = "t2 (Split) failed: Overloaded".to_owned();
         assert_eq!(
-            thread_notices(&tasks, &thread("b"), &event, Some("manager"), |_| false),
-            [
-                Effect::Notify { task: child, to: Actor::Agent { thread: thread("a") }, text: text.clone() },
-                Effect::Notify { task: child, to: Actor::Bot { id: "manager".into() }, text },
-            ]
+            thread_notices(&tasks, &thread("b"), &event, |_| false),
+            [Effect::Notify { task: child, to: Actor::Agent { thread: thread("a") }, text }]
         );
     }
 
@@ -607,7 +603,7 @@ mod tests {
         let blocked = Op::SetStatus { id, status: Status::Blocked, comment: Some("No key".into()) };
         assert_eq!(effects_of(&tasks, &tasks.clone().apply(&agent, blocked, 3).unwrap()), []);
         let applied = tasks.apply(&agent, Op::Complete { id, outcome: "Fixed".into() }, 4).unwrap();
-        assert_eq!(effects_of(&tasks, &applied), []);
+        assert_eq!(effects_of(&tasks, &applied), [Effect::Finished(id)]);
     }
 
     #[test]
@@ -676,13 +672,19 @@ mod tests {
         let agent = Role::Agent { thread: thread("a") };
         tasks.apply(&agent, Op::SetStatus { id, status: Status::Blocked, comment: Some("Key".into()) }, 6).unwrap();
         assert_eq!(tasks.apply(&agent, develop, 7).unwrap().start, []);
-        // Only work for an agent starts: an unassigned task is refused, the operator's own moves.
-        let mine = NewTask { assignee: Assignee::Unassigned, ..new("Decide") };
+        // A task needs an agent to start, whether it has a party or not.
+        let mine = NewTask { agent: None, ..new("Decide") };
         let mine = tasks.apply(&Role::Operator, Op::Create(mine), 8).unwrap().created.unwrap();
         let develop = |id| Op::SetStatus { id, status: Status::InDevelopment, comment: None };
         assert!(tasks.apply(&Role::Operator, develop(mine), 9).is_err());
-        tasks.apply(&Role::Operator, Op::Assign { id: mine, assignee: Assignee::Operator }, 9).unwrap();
-        assert_eq!(tasks.apply(&Role::Operator, develop(mine), 10).unwrap().start, []);
+        tasks
+            .apply(
+                &Role::Operator,
+                Op::Assign { id: mine, assignee: Some(Assignee::Operator), agent: AgentChange::Set(None) },
+                9,
+            )
+            .unwrap();
+        assert!(tasks.apply(&Role::Operator, develop(mine), 10).is_err());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# On a task's page, A, S and P open the assignee, status and priority pickers;
+# On a task's page, A, G, S and P open the assignee, agent, status and priority pickers;
 # each choice is saved with the task.
 click 25 146
 text Search tasks
@@ -18,6 +18,14 @@ key a
 changed 1015 245 110 25
 click 1061 259                # You
 entity task "title=Review the docs" assignee.type=operator
+key g
+text Choose agent…
+mark
+click 1095 283                # Claude Code, to its models
+changed 1040 348 120 34
+click 1095 303                # Default model
+key Escape
+entity task "title=Review the docs" assignee.type=operator agent.kind=claude
 mark
 key s
 changed 1015 223 110 25

@@ -32,6 +32,6 @@ mod data_tests;
 mod tests;
 
 pub use data::TaskAction;
-pub use model::{Actor, Assignee, Priority, Review, Status, Task, TaskId, TaskKind, ThreadRef};
+pub use model::{Actor, AgentSpec, Assignee, Priority, Review, Status, Task, TaskId, TaskKind, ThreadRef};
 pub use permissions::Role;
-pub use tasks::{Applied, Edit, NewTask, Op, Refused, Tasks};
+pub use tasks::{AgentChange, Applied, Edit, NewTask, Op, Refused, Tasks};

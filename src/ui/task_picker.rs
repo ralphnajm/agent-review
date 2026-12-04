@@ -1,6 +1,6 @@
 //! A task's properties as chips, each opening a searchable picker, as in
-//! Linear: status, priority, assignee (you, the agents with their models and
-//! effort, the bots), project, blockers and reviewer. The same chips set the
+//! Linear: status, priority, assignee, agent with model and effort, project,
+//! blockers and reviewer. The same chips set the
 //! properties of a task on its page and of a new task in its dialog.
 
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
-use ar_tasks::{Assignee, Edit, Op, Priority, Review, Status, Task, TaskId};
+use ar_tasks::{AgentChange, AgentSpec, Assignee, Edit, Op, Priority, Review, Status, Task, TaskId};
 
 /// A property a chip shows and its picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +31,7 @@ pub enum Field {
     Status,
     Priority,
     Assignee,
+    Agent,
     Project,
     BlockedBy,
     Blocking,
@@ -44,6 +45,7 @@ impl Field {
             Self::Status => "Change status…",
             Self::Priority => "Set priority…",
             Self::Assignee => "Assign to…",
+            Self::Agent => "Choose agent…",
             Self::Project => "Move to project…",
             Self::BlockedBy => "Blocked by…",
             Self::Blocking => "Blocking…",
@@ -57,6 +59,7 @@ impl Field {
             Self::Status => Some("S"),
             Self::Priority => Some("P"),
             Self::Assignee => Some("A"),
+            Self::Agent => Some("G"),
             _ => None,
         }
     }
@@ -92,6 +95,7 @@ pub struct Props {
     pub status: Status,
     pub priority: Priority,
     pub assignee: Assignee,
+    pub agent: Option<AgentSpec>,
     pub project: Option<PathBuf>,
     pub blocked_by: Vec<TaskId>,
     pub parent: Option<TaskId>,
@@ -103,6 +107,7 @@ impl Default for Props {
             status: Status::ToDo,
             priority: Priority::Normal,
             assignee: Assignee::Unassigned,
+            agent: None,
             project: None,
             blocked_by: Vec::new(),
             parent: None,
@@ -116,6 +121,7 @@ enum Pick {
     Status(Status),
     Priority(Priority),
     Assignee(Assignee),
+    NoAgent,
     /// Shows the agent's models and effort.
     Agent(AgentKind),
     /// Back from an agent's models to the assignees.
@@ -185,11 +191,13 @@ pub fn priority_mark(priority: Priority, cx: &App) -> (IconName, Hsla) {
     }
 }
 
-/// Whether two assignees are the same one, whatever model and effort.
-fn same_assignee(a: &Assignee, b: &Assignee) -> bool {
-    match (a, b) {
-        (Assignee::Agent { kind: a, .. }, Assignee::Agent { kind: b, .. }) => a == b,
-        (a, b) => a == b,
+impl Props {
+    pub fn from_draft(mut value: serde_json::Value) -> serde_json::Result<Self> {
+        if value["assignee"]["type"] == "agent" {
+            value["agent"] = value["assignee"].take();
+            value["assignee"] = serde_json::json!({"type": "operator"});
+        }
+        serde_json::from_value(value)
     }
 }
 
@@ -203,6 +211,7 @@ impl WorkspaceView {
                     status: task.status,
                     priority: task.priority,
                     assignee: task.assignee.clone(),
+                    agent: task.agent.clone(),
                     project: task.project.clone(),
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
@@ -213,25 +222,32 @@ impl WorkspaceView {
         }
     }
 
-    /// Who `assignee` is, in words: "You", the agent's name, the bot's.
-    pub(super) fn assignee_name(&self, assignee: &Assignee, cx: &App) -> String {
+    pub(super) fn assignee_name(&self, assignee: &Assignee) -> String {
         match assignee {
             Assignee::Unassigned => "No assignee".into(),
             Assignee::Operator => "You".into(),
             Assignee::Bot { id } => self.bot_name(id),
-            Assignee::Agent { kind, model, effort } => {
-                let mut name = kind.name().to_owned();
-                if let Some(model) = model {
-                    name.push_str(" · ");
-                    name.push_str(&self.model_name(*kind, model, cx));
-                }
-                if let Some(effort) = effort {
-                    name.push_str(" · ");
-                    name.push_str(&crate::ui::chat::effort_label(effort));
-                }
-                name
-            }
         }
+    }
+
+    pub(super) fn agent_spec_name(&self, spec: &AgentSpec, cx: &App) -> String {
+        let mut name = spec.kind.name().to_owned();
+        if let Some(model) = &spec.model {
+            name.push_str(" · ");
+            name.push_str(&self.model_name(spec.kind, model, cx));
+        }
+        if let Some(effort) = &spec.effort {
+            name.push_str(" · ");
+            name.push_str(&crate::ui::chat::effort_label(effort));
+        }
+        name
+    }
+
+    pub(super) fn agent_avatar(spec: Option<&AgentSpec>, size: IconSize, cx: &App) -> AnyElement {
+        spec.map_or_else(
+            || icon(IconName::Sparkles, size).text_color(cx.theme().muted_foreground).into_any_element(),
+            |spec| agent_icon(spec.kind).size(size.px()).into_any_element(),
+        )
     }
 
     pub(super) fn bot_name(&self, id: &str) -> String {
@@ -245,7 +261,7 @@ impl WorkspaceView {
             .map_or_else(|| id.to_owned(), |option| option.name)
     }
 
-    /// The mark of `assignee`: your avatar, the agent's logo or a bot.
+    /// The mark of `assignee`: your avatar or a bot.
     pub(super) fn assignee_avatar(&self, assignee: &Assignee, size: IconSize, cx: &App) -> AnyElement {
         let theme = cx.theme();
         match assignee {
@@ -254,7 +270,6 @@ impl WorkspaceView {
             }
             Assignee::Operator => self.operator_face(size, cx),
             Assignee::Bot { .. } => icon(IconName::Bot, size).text_color(theme.muted_foreground).into_any_element(),
-            Assignee::Agent { kind, .. } => agent_icon(*kind).size(size.px()).into_any_element(),
         }
     }
 
@@ -265,7 +280,7 @@ impl WorkspaceView {
 
     /// How many open tasks each assignee has.
     fn open_count(&self, assignee: &Assignee) -> usize {
-        self.tasks.tasks().all().filter(|task| task.is_open() && same_assignee(&task.assignee, assignee)).count()
+        self.tasks.tasks().all().filter(|task| task.is_open() && task.assignee == *assignee).count()
     }
 
     /// Opens the picker of `field` for `target`, with its search focused.
@@ -285,7 +300,10 @@ impl WorkspaceView {
             _ => {}
         })
         .detach();
-        search.update(cx, |search, cx| search.focus(window, cx));
+        let focus = search.downgrade();
+        window.defer(cx, move |window, cx| {
+            let _ = focus.update(cx, |search, cx| search.focus(window, cx));
+        });
         self.board.picker = Some(Picker { field, target, search, highlighted: 0, agent: None });
         cx.notify();
     }
@@ -343,9 +361,10 @@ impl WorkspaceView {
                     )
                 })
                 .collect(),
-            Field::Assignee => match picker.agent {
-                Some(kind) => self.agent_choices(kind, &props.assignee, cx),
-                None => self.assignee_choices(&props.assignee, cx),
+            Field::Assignee => self.assignee_choices(&props.assignee, cx),
+            Field::Agent => match picker.agent {
+                Some(kind) => self.agent_choices(kind, props.agent.as_ref(), cx),
+                None => self.agent_kinds(props.agent.as_ref(), cx),
             },
             Field::Project => std::iter::once(Choice::new(
                 "No project",
@@ -403,7 +422,7 @@ impl WorkspaceView {
         shown
     }
 
-    /// No assignee, you, the agents (each leading to its models) and the bots.
+    /// No assignee, you and the bots.
     fn assignee_choices(&self, current: &Assignee, cx: &App) -> Vec<Choice> {
         let theme = cx.theme();
         let mut choices = vec![
@@ -417,19 +436,6 @@ impl WorkspaceView {
             Choice::new("You", Mark::Operator, *current == Assignee::Operator, Pick::Assignee(Assignee::Operator))
                 .count(self.open_count(&Assignee::Operator)),
         ];
-        for agent in &self.agents {
-            let assignee = Assignee::Agent { kind: agent.kind, model: None, effort: None };
-            let mut choice = Choice::new(
-                agent.kind.name(),
-                Mark::Agent(agent.kind),
-                same_assignee(current, &assignee),
-                Pick::Agent(agent.kind),
-            )
-            .group("Agents")
-            .count(self.open_count(&assignee));
-            choice.more = true;
-            choices.push(choice);
-        }
         for bot in &self.bots {
             let assignee = Assignee::Bot { id: bot.id.clone() };
             choices.push(
@@ -446,14 +452,32 @@ impl WorkspaceView {
         choices
     }
 
+    fn agent_kinds(&self, current: Option<&AgentSpec>, cx: &App) -> Vec<Choice> {
+        let mut choices = vec![Choice::new(
+            "No agent",
+            Mark::Icon(IconName::CircleDashed, cx.theme().muted_foreground),
+            current.is_none(),
+            Pick::NoAgent,
+        )];
+        for agent in &self.agents {
+            let mut choice = Choice::new(
+                agent.kind.name(),
+                Mark::Agent(agent.kind),
+                current.is_some_and(|spec| spec.kind == agent.kind),
+                Pick::Agent(agent.kind),
+            );
+            choice.more = true;
+            choices.push(choice);
+        }
+        choices
+    }
+
     /// An agent's models and the chosen model's effort levels.
-    fn agent_choices(&self, kind: AgentKind, current: &Assignee, cx: &App) -> Vec<Choice> {
+    fn agent_choices(&self, kind: AgentKind, current: Option<&AgentSpec>, cx: &App) -> Vec<Choice> {
         let theme = cx.theme();
-        let (model, effort) = match current {
-            Assignee::Agent { kind: chosen, model, effort } if *chosen == kind => (model.clone(), effort.clone()),
-            _ => (None, None),
-        };
-        let is_agent = matches!(current, Assignee::Agent { kind: chosen, .. } if *chosen == kind);
+        let current = current.filter(|spec| spec.kind == kind);
+        let (model, effort) = current.map_or((None, None), |spec| (spec.model.clone(), spec.effort.clone()));
+        let is_agent = current.is_some();
         let models = self.catalog_models(kind, cx);
         let mut choices = vec![
             Choice::new(kind.name(), Mark::Icon(IconName::ChevronLeft, theme.muted_foreground), false, Pick::Back),
@@ -544,7 +568,7 @@ impl WorkspaceView {
                 picker.search.update(cx, |search, cx| search.set_value("", window, cx));
             }
         };
-        let assignee = match &pick {
+        let agent_change = match &pick {
             Pick::Agent(kind) => {
                 // Its models, asked now if they weren't yet (an agent not enabled, or still starting).
                 if self.catalog_models(*kind, cx).is_empty()
@@ -561,15 +585,13 @@ impl WorkspaceView {
                 cx.notify();
                 return;
             }
-            Pick::Assignee(assignee) => Some(assignee.clone()),
+            Pick::NoAgent => Some(None),
             Pick::Model(model) => {
                 stays = true;
                 agent.map(|kind| {
                     // An effort carries over when the new model takes it.
-                    let effort = match &props.assignee {
-                        Assignee::Agent { kind: chosen, effort, .. } if *chosen == kind => effort.clone(),
-                        _ => None,
-                    };
+                    let effort =
+                        props.agent.as_ref().filter(|spec| spec.kind == kind).and_then(|spec| spec.effort.clone());
                     let takes = |effort: &String| {
                         model.as_deref().is_none_or(|model| {
                             self.catalog_models(kind, cx)
@@ -578,17 +600,15 @@ impl WorkspaceView {
                                 .is_none_or(|option| option.efforts.contains(effort))
                         })
                     };
-                    Assignee::Agent { kind, model: model.clone(), effort: effort.filter(takes) }
+                    Some(AgentSpec { kind, model: model.clone(), effort: effort.filter(takes) })
                 })
             }
             Pick::Effort(effort) => {
                 stays = true;
                 agent.map(|kind| {
-                    let model = match &props.assignee {
-                        Assignee::Agent { kind: chosen, model, .. } if *chosen == kind => model.clone(),
-                        _ => None,
-                    };
-                    Assignee::Agent { kind, model, effort: effort.clone() }
+                    let model =
+                        props.agent.as_ref().filter(|spec| spec.kind == kind).and_then(|spec| spec.model.clone());
+                    Some(AgentSpec { kind, model, effort: effort.clone() })
                 })
             }
             _ => None,
@@ -615,9 +635,14 @@ impl WorkspaceView {
                         let blocks = self.tasks.tasks().get(other).is_some_and(|task| task.blocked_by.contains(&id));
                         Some(if blocks { Op::Unblock { id: other, by: id } } else { Op::Block { id: other, by: id } })
                     }
-                    _ => assignee
-                        .filter(|assignee| *assignee != props.assignee)
-                        .map(|assignee| Op::Assign { id, assignee }),
+                    Pick::Assignee(assignee) if assignee != props.assignee => {
+                        Some(Op::Assign { id, assignee: Some(assignee), agent: AgentChange::Keep })
+                    }
+                    _ => agent_change.filter(|agent| *agent != props.agent).map(|agent| Op::Assign {
+                        id,
+                        assignee: None,
+                        agent: AgentChange::Set(agent),
+                    }),
                 };
                 if let Some(op) = op {
                     self.task_op(op, cx);
@@ -636,9 +661,18 @@ impl WorkspaceView {
                                 form.props.blocked_by.push(by);
                             }
                         }
+                        Pick::Assignee(assignee) => {
+                            if assignee == Assignee::Unassigned {
+                                form.props.agent = None;
+                            }
+                            form.props.assignee = assignee;
+                        }
                         _ => {
-                            if let Some(assignee) = assignee {
-                                form.props.assignee = assignee;
+                            if let Some(agent) = agent_change {
+                                if agent.is_some() && form.props.assignee == Assignee::Unassigned {
+                                    form.props.assignee = Assignee::Operator;
+                                }
+                                form.props.agent = agent;
                             }
                         }
                     }
@@ -852,7 +886,8 @@ mod tests {
         let props = Props {
             status: Status::InDevelopment,
             priority: Priority::High,
-            assignee: Assignee::Agent { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) },
+            assignee: Assignee::Operator,
+            agent: Some(AgentSpec { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) }),
             project: Some("/work/demo".into()),
             blocked_by: vec![TaskId(3)],
             parent: Some(TaskId(1)),
@@ -863,10 +898,14 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_is_the_same_assignee_whatever_its_model() {
-        let plain = Assignee::Agent { kind: AgentKind::Claude, model: None, effort: None };
-        let tuned = Assignee::Agent { kind: AgentKind::Claude, model: Some("opus".into()), effort: None };
-        assert!(same_assignee(&plain, &tuned));
-        assert!(!same_assignee(&plain, &Assignee::Operator));
+    fn restores_a_draft_from_before_agent_and_assignee_were_separate() {
+        let props = Props::from_draft(serde_json::json!({
+            "assignee": {"type": "agent", "kind": "claude", "model": "opus"},
+            "status": "in_development",
+        }))
+        .unwrap();
+        assert_eq!(props.assignee, Assignee::Operator);
+        assert_eq!(props.agent.unwrap().model.as_deref(), Some("opus"));
+        assert_eq!(props.status, Status::InDevelopment);
     }
 }

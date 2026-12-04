@@ -19,8 +19,8 @@ use ar_tasks::history::{Change as Changed, Entry};
 use ar_tasks::model::{ReviewItem, ReviewRequest};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
-    Actor, Applied, Assignee, Edit, NewTask, Op, Priority, Review, Role, Status, Task, TaskId, TaskKind, Tasks,
-    ThreadRef,
+    Actor, AgentChange, AgentSpec, Applied, Assignee, Edit, NewTask, Op, Priority, Review, Role, Status, Task, TaskId,
+    TaskKind, Tasks, ThreadRef,
 };
 
 /// Who the tool server serves, for which tools it lists.
@@ -137,7 +137,10 @@ pub enum Change {
         status: Status,
         comment: Option<String>,
     },
-    Assign(Assignee),
+    Assign {
+        assignee: Option<Assignee>,
+        agent: AgentChange,
+    },
     Parent(Option<TaskId>),
     Block(TaskId),
     Unblock(TaskId),
@@ -166,7 +169,7 @@ impl Change {
         Ok(match self {
             Self::Edit(edit) => Op::Edit { id, edit },
             Self::Status { status, comment } => Op::SetStatus { id, status, comment },
-            Self::Assign(assignee) => Op::Assign { id, assignee },
+            Self::Assign { assignee, agent } => Op::Assign { id, assignee, agent },
             Self::Parent(parent) => Op::SetParent { id, parent },
             Self::Block(by) => Op::Block { id, by },
             Self::Unblock(by) => Op::Unblock { id, by },
@@ -307,6 +310,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             let filter = Filter {
                 project: args.text("project").map(|project| Some(PathBuf::from(project))),
                 assignee: args.text("assignee").map(assignee_filter).transpose()?,
+                agent: args.text("agent").map(agent_kind).transpose()?,
                 statuses,
                 parent: args.task("parent")?,
                 created_by: None,
@@ -314,18 +318,25 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             };
             Call::List { filter, mine: args.flag("mine").unwrap_or(false) }
         }
-        "task_create" => Call::Create(NewTask {
-            title: args.text("title").context("title is missing")?.to_owned(),
-            purpose: args.text("purpose").unwrap_or_default().to_owned(),
-            project: args.text("project").map(PathBuf::from),
-            assignee: args.text("assignee").map_or(Ok(Assignee::Unassigned), assignee)?,
-            priority: args.text("priority").map_or(Ok(Priority::Normal), priority)?,
-            parent: args.task("parent")?,
-            blocked_by: args.tasks("blocked_by")?,
-            review: args.text("review").map(review).transpose()?,
-            ready: args.flag("ready").unwrap_or(true),
-            ..NewTask::default()
-        }),
+        "task_create" => {
+            let (assignee, agent) = assignment(&args)?;
+            Call::Create(NewTask {
+                title: args.text("title").context("title is missing")?.to_owned(),
+                purpose: args.text("purpose").unwrap_or_default().to_owned(),
+                project: args.text("project").map(PathBuf::from),
+                assignee: assignee.unwrap_or_default(),
+                agent: match agent {
+                    AgentChange::Set(agent) => agent,
+                    AgentChange::Keep => None,
+                },
+                priority: args.text("priority").map_or(Ok(Priority::Normal), priority)?,
+                parent: args.task("parent")?,
+                blocked_by: args.tasks("blocked_by")?,
+                review: args.text("review").map(review).transpose()?,
+                ready: args.flag("ready").unwrap_or(true),
+                ..NewTask::default()
+            })
+        }
         "task_update" => {
             let mut changes = Vec::new();
             let edit = Edit {
@@ -354,8 +365,11 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             Call::Change { id, changes }
         }
         "task_assign" => {
-            let assignee = assignee(args.text("assignee").context("assignee is missing")?)?;
-            Call::Change { id: Some(id.context("id is missing")?), changes: vec![Change::Assign(assignee)] }
+            let (assignee, agent) = assignment(&args)?;
+            if assignee.is_none() && agent == AgentChange::Keep {
+                bail!("Give an assignee or an agent to change");
+            }
+            Call::Change { id: Some(id.context("id is missing")?), changes: vec![Change::Assign { assignee, agent }] }
         }
         "task_attach" => {
             let thread = args.text("thread").map(str::to_owned);
@@ -494,30 +508,58 @@ fn agent_kind(name: &str) -> Result<AgentKind> {
         .with_context(|| format!("{name} isn't an agent: use claude or codex"))
 }
 
-/// `operator`, `unassigned`, `bot:<name>`, or an agent: `claude`,
-/// `claude:<model>`, `claude:<model>:<effort>`.
-fn assignee(text: &str) -> Result<Assignee> {
-    Ok(match text {
-        "operator" => Assignee::Operator,
-        "unassigned" => Assignee::Unassigned,
-        _ => {
-            if let Some(bot) = text.strip_prefix("bot:") {
-                return Ok(Assignee::Bot { id: bot.to_owned() });
-            }
-            let mut parts = text.splitn(3, ':');
-            let kind = agent_kind(parts.next().unwrap_or_default())?;
-            let part = |part: Option<&str>| part.filter(|p| !p.is_empty()).map(str::to_owned);
-            Assignee::Agent { kind, model: part(parts.next()), effort: part(parts.next()) }
+fn party(text: &str) -> Option<Assignee> {
+    match text {
+        "operator" => Some(Assignee::Operator),
+        "unassigned" => Some(Assignee::Unassigned),
+        _ => text.strip_prefix("bot:").filter(|id| !id.is_empty()).map(|id| Assignee::Bot { id: id.into() }),
+    }
+}
+
+fn agent_spec(text: &str) -> Result<AgentSpec> {
+    let mut parts = text.splitn(3, ':');
+    let kind = agent_kind(parts.next().unwrap_or_default())?;
+    let part = |part: Option<&str>| part.filter(|text| !text.is_empty()).map(str::to_owned);
+    Ok(AgentSpec { kind, model: part(parts.next()), effort: part(parts.next()) })
+}
+
+/// Accepts the old agent-in-assignee spelling as an agent working for the caller.
+fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
+    let mut agent = match args.0.get("agent") {
+        None => AgentChange::Keep,
+        Some(Value::Null) => AgentChange::Set(None),
+        Some(value) => {
+            let text = value.as_str().context("agent is claude, codex or null")?;
+            AgentChange::Set(if text == "none" { None } else { Some(agent_spec(text)?) })
         }
-    })
+    };
+    let mut assignee = args.text("assignee").and_then(party);
+    if let Some(text) = args.text("assignee").filter(|_| assignee.is_none()) {
+        if agent != AgentChange::Keep {
+            bail!("Give a party as assignee when specifying agent");
+        }
+        agent = AgentChange::Set(Some(agent_spec(text)?));
+        assignee = Some(Assignee::Unassigned);
+    }
+    if let AgentChange::Set(Some(spec)) = &mut agent {
+        if let Some(model) = args.text("model") {
+            spec.model = Some(model.to_owned());
+        }
+        if let Some(effort) = args.text("effort") {
+            spec.effort = Some(effort.to_owned());
+        }
+    } else if args.text("model").is_some() || args.text("effort").is_some() {
+        bail!("Specify an agent with model or effort");
+    }
+    Ok((assignee, agent))
 }
 
 fn assignee_filter(text: &str) -> Result<AssigneeFilter> {
-    Ok(match assignee(text)? {
-        Assignee::Operator => AssigneeFilter::Operator,
-        Assignee::Unassigned => AssigneeFilter::Unassigned,
-        Assignee::Bot { id } => AssigneeFilter::Bot(id),
-        Assignee::Agent { kind, .. } => AssigneeFilter::Agent(kind),
+    Ok(match party(text) {
+        Some(Assignee::Operator) => AssigneeFilter::Operator,
+        Some(Assignee::Unassigned) => AssigneeFilter::Unassigned,
+        Some(Assignee::Bot { id }) => AssigneeFilter::Bot(id),
+        None => AssigneeFilter::Agent(agent_spec(text)?.kind),
     })
 }
 
@@ -539,13 +581,14 @@ pub fn line(task: &Task) -> String {
     };
     // Its agent stopped without completing it, with nothing running.
     let idle = if task.idle { ", agent idle" } else { "" };
-    format!(
-        "{} [{}{priority}{idle}] {} ({})",
-        task.id,
-        status_name(task.status),
-        task.title,
-        assignee_name(&task.assignee)
-    )
+    let mut assignment = assignee_name(&task.assignee);
+    if let Some(spec) = &task.agent {
+        let _ = write!(assignment, " · {}", spec.kind.name());
+        for part in [&spec.model, &spec.effort].into_iter().flatten() {
+            let _ = write!(assignment, ", {part}");
+        }
+    }
+    format!("{} [{}{priority}{idle}] {} ({assignment})", task.id, status_name(task.status), task.title)
 }
 
 /// Tasks, a line each.
@@ -646,13 +689,6 @@ fn assignee_name(assignee: &Assignee) -> String {
         Assignee::Unassigned => "unassigned".into(),
         Assignee::Operator => "the operator".into(),
         Assignee::Bot { id } => format!("bot:{id}"),
-        Assignee::Agent { kind, model, effort } => {
-            let mut name = kind.name().to_owned();
-            for part in [model, effort].into_iter().flatten() {
-                let _ = write!(name, ", {part}");
-            }
-            name
-        }
     }
 }
 
@@ -677,7 +713,13 @@ fn actor_name(actor: &Actor) -> String {
 pub fn definitions(role: ToolRole) -> Vec<Value> {
     let id = |what: &str| json!({ "type": "string", "description": what });
     let own = "The task's id, such as t42; your own task (the one this conversation works on) when left out.";
-    let assignee = "Who does it: operator (the person using Agent Hub), unassigned, bot:<name>, or an agent: claude or codex, optionally with its model and effort, such as codex:<model> or claude:<model>:<effort>.";
+    let assignee = "Who owns the task: operator (the person using Agent Hub), bot:<name> or unassigned.";
+    let agent = json!({
+        "type": ["string", "null"],
+        "description": "Agent working for the assignee: claude or codex. Set to null to remove it."
+    });
+    let model = id("Optional model for the agent.");
+    let effort = id("Optional effort for the agent.");
     let statuses = Status::ALL.map(status_name);
     let mut tools = vec![
         json!({
@@ -694,6 +736,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "properties": {
                     "status": { "type": "array", "items": { "type": "string", "enum": statuses }, "description": "Only these statuses." },
                     "assignee": id(assignee),
+                    "agent": id("Only tasks using this agent: claude or codex."),
                     "parent": id("Only the subtasks of this task."),
                     "text": id("Words that must all appear in the title or purpose."),
                     "project": id("Only this project's tasks, by its folder."),
@@ -706,7 +749,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "name": "task_create",
             "description": match role {
                 ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
-                ToolRole::Bot => "Makes a task: one piece of work for the operator, an agent or a bot, with what to do and why. Use it to plan: a goal as a parent task with subtasks, each saying what it waits for with blocked_by. Waiting never moves a task: when one is done you hear it, and move the next to in_development to start it.",
+                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, optionally with an agent, with what to do and why. Use it to plan: a goal as a parent task with subtasks, each saying what it waits for with blocked_by. Waiting never moves a task: when one is done you hear it, and move the next to in_development to start it.",
             },
             "inputSchema": {
                 "type": "object",
@@ -714,19 +757,22 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "title": id("What to do, in a few words."),
                     "purpose": id("What to do and why, and when it's done (markdown). The agent that does it reads only this, so say everything it needs."),
                     "assignee": id(assignee),
+                    "agent": agent,
+                    "model": model,
+                    "effort": effort,
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "parent": id("The task it's part of."),
                     "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks that must be done first, such as [\"t3\"]." },
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "project": id("The project's folder; your own project by default."),
-                    "review": id("Who reviews the result: operator, none or bot:<name>; by default whoever asked for an agent's work."),
+                    "review": id("Who reviews the result: operator, none or bot:<name>; by default the assignee if an agent does the work."),
                 },
                 "required": ["title"],
             },
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task: its title, purpose, priority, outcome, parent or what it waits for, or moves it to another status with a comment saying why (blocked needs a reason, such as what you need from the operator). Moving a task assigned to an agent to in_development starts that agent on it, in a thread of its own (a worktree when its agent can make one); you hear when it's done, in review, blocked or failed. Use it to keep a task's status true as the work goes, and to start a task once it says everything its agent needs; finish your own with task_complete instead of setting done.",
+            "description": "Changes a task: its title, purpose, priority, outcome, parent or what it waits for, or moves it to another status with a comment saying why (blocked needs a reason, such as what you need from the operator). Moving a task with an agent to in_development starts that agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one); you hear when it's done, in review, blocked or failed. Use it to keep a task's status true as the work goes, and to start a task once it says everything its agent needs; finish your own with task_complete instead of setting done.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -836,11 +882,12 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     tools.extend(crate::threads::definitions());
     tools.push(json!({
         "name": "task_assign",
-        "description": "Gives a task to someone: the operator, a bot, or an agent with its model and effort. Use it when you decide who does a task, before moving it to in_development.",
+        "description": "Changes the assignee or the agent working for them. Omit a field to keep its current value. Use it to give a task an agent before moving it to in_development.",
         "inputSchema": {
             "type": "object",
-            "properties": { "id": id("The task's id."), "assignee": id(assignee) },
-            "required": ["id", "assignee"],
+            "properties": { "id": id("The task's id."), "assignee": id(assignee), "agent": agent, "model": model, "effort": effort },
+            "required": ["id"],
+            "anyOf": [{ "required": ["assignee"] }, { "required": ["agent"] }],
         },
     }));
     if role == ToolRole::Bot {
@@ -921,7 +968,8 @@ mod tests {
         .unwrap();
         let Call::Create(new) = call else { panic!("a new task") };
         assert_eq!(new.title, "Split the module");
-        assert_eq!(new.assignee, Assignee::Agent { kind: AgentKind::Claude, model: Some("opus".into()), effort: None });
+        assert_eq!(new.assignee, Assignee::Unassigned);
+        assert_eq!(new.agent, Some(AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }));
         assert_eq!((new.blocked_by, new.priority, new.ready), (vec![TaskId(2)], Priority::High, true));
 
         let call = parse("task_update", &json!({"status": "blocked", "comment": "Needs a key"})).unwrap();
@@ -1007,6 +1055,27 @@ mod tests {
         assert_eq!(op, Op::Attach { id: TaskId(3), thread: caller.clone(), executing: false });
         let op = Change::Detach { thread: Some("b".into()) }.op(TaskId(3), Path::new("/p"), None).unwrap();
         assert_eq!(op, Op::Detach { id: TaskId(3), thread: ThreadRef { project: "/p".into(), id: "b".into() } });
+    }
+
+    #[test]
+    fn assignment_accepts_separate_fields_and_legacy_agents() {
+        let spec = AgentSpec { kind: AgentKind::Codex, model: Some("gpt".into()), effort: Some("high".into()) };
+        for (fields, party, agent) in [
+            (
+                json!({"assignee": "bot:planner", "agent": "codex", "model": "gpt", "effort": "high"}),
+                Some(Assignee::Bot { id: "planner".into() }),
+                AgentChange::Set(Some(spec.clone())),
+            ),
+            (json!({"assignee": "codex:gpt:high"}), Some(Assignee::Unassigned), AgentChange::Set(Some(spec))),
+            (json!({"agent": null}), None, AgentChange::Set(None)),
+        ] {
+            let mut fields = fields;
+            fields["id"] = json!("t1");
+            assert_eq!(
+                parse("task_assign", &fields).unwrap(),
+                Call::Change { id: Some(TaskId(1)), changes: vec![Change::Assign { assignee: party, agent }] }
+            );
+        }
     }
 
     #[test]

@@ -122,8 +122,8 @@ fn deleting_and_restoring_with_subtasks_goes_through_the_data() {
 #[test]
 fn the_boards_queries_answer_from_the_data() {
     let hub = Hub::in_memory().unwrap();
-    let agent = Assignee::Agent { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
-    let one = create(&hub, &Role::Operator, NewTask { assignee: agent.clone(), ..work("One") });
+    let agent = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
+    let one = create(&hub, &Role::Operator, NewTask { agent: Some(agent), ..work("One") });
     let two = create(&hub, &Role::Operator, NewTask { parent: Some(one), ..work("Two") });
     let other = create(&hub, &Role::Operator, NewTask { project: None, ..work("No project") });
     apply(&hub, &Role::Operator, Op::SetStatus { id: two, status: Status::Done, comment: None }).unwrap();
@@ -175,7 +175,7 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     let (applied, tasks) = action.take().unwrap();
     assert_eq!(tasks.get(review).unwrap().status, Status::Done);
     assert!(hub.read(reviews::drafts).unwrap().is_empty());
-    let delivered = sync::effects(&tasks, &applied, |_| None).into_iter().any(|effect| {
+    let delivered = sync::effects(&tasks, &applied).into_iter().any(|effect| {
         matches!(effect, Effect::Deliver { thread, text, .. } if thread == asker && text == sync::answer_message(review, &answer))
     });
     assert!(delivered);
@@ -305,6 +305,31 @@ fn a_v2_folder_brings_deleted_tasks_restore_data_and_the_latest_logs() {
     apply(&hub, &Role::Operator, Op::Restore { id: TaskId(3), with_subtasks: true }).unwrap();
     assert!(load(&hub).get(TaskId(4)).is_some());
     assert_eq!(create(&hub, &Role::Operator, work("New")), TaskId(7));
+}
+
+#[test]
+fn legacy_task_logs_split_combined_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let task_dir = dir.path().join("tasks");
+    std::fs::create_dir(&task_dir).unwrap();
+    let log = concat!(
+        r#"{"version":2}"#,
+        "\n",
+        r#"{"entry":{"at":2,"actor":{"type":"bot","id":"starter"},"change":{"type":"status","from":"to_do","to":"in_progress"}}}"#,
+        "\n",
+        r#"{"task":{"id":"t1","title":"Legacy worker","created_by":{"type":"operator"},"created":1,"updated":2,"assignee":{"type":"agent","kind":"claude","model":"opus"}}}"#,
+        "\n",
+        r#"{"task":{"id":"t1","created":3}}"#,
+        "\n",
+    );
+    std::fs::write(task_dir.join("t1.jsonl"), log).unwrap();
+    let hub = Hub::in_memory().unwrap();
+    legacy::import(&hub, &task_dir, dir.path()).unwrap();
+    let tasks = load(&hub);
+    let task = tasks.get(TaskId(1)).unwrap();
+    assert_eq!(task.title, "Legacy worker");
+    assert_eq!(task.assignee, Assignee::Bot { id: "starter".into() });
+    assert_eq!(task.agent.as_ref().and_then(|spec| spec.model.as_deref()), Some("opus"));
 }
 
 #[test]
