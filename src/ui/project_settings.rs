@@ -53,8 +53,6 @@ pub struct ProjectSettingsView {
     changes: Option<Entity<Live<Vec<SetupChange>>>>,
     /// When the view opened (Unix seconds): older failures aren't shown.
     opened: i64,
-    /// The last finished change the setup was read again after (Unix seconds).
-    reloaded: i64,
     /// Drawn inside another page, which scrolls it.
     embedded: bool,
 }
@@ -81,7 +79,6 @@ impl ProjectSettingsView {
             adding_server: None,
             changes: None,
             opened: crate::clock::now(),
-            reloaded: crate::clock::now(),
             embedded: false,
         };
         this.reload(cx);
@@ -115,17 +112,6 @@ impl ProjectSettingsView {
         cx.observe(&changes, |this: &mut Self, changes, cx| {
             let changes = changes.read(cx).get().clone();
             this.take_changes(&changes);
-            // A change finished: the setup as the agent's files say now.
-            let finished = changes
-                .iter()
-                .filter(|change| change.status != ChangeStatus::Pending)
-                .map(|change| change.at)
-                .max()
-                .unwrap_or(0);
-            if finished > this.reloaded {
-                this.reloaded = finished;
-                this.reload(cx);
-            }
             cx.notify();
         })
         .detach();
