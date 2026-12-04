@@ -4,7 +4,7 @@
 # each against a fresh fixture: a demo git project, and settings with only
 # Claude Code on, whose CLI is scripts/fake-claude.py (recorded sessions, no
 # model). Runs JOBS files at a time (default: half the CPUs, from 1 to 6), each
-# on its own display, session bus and runtime folder. Prints each file's result
+# on its own display, session bus, home and runtime folder. Prints each file's result
 # as it finishes, then a summary; fails if any step fails or the app panics.
 #
 #   scripts/check-ui.sh [steps file...]
@@ -32,6 +32,7 @@ if [ "${1:-}" = --run-case ]; then
     (
         set -e
         mkdir -p "$dir/xdg/config/agent-hub" "$dir/xdg/data" "$dir/xdg/state" "$dir/xdg/cache"
+        mkdir -p "$dir/home"
         project="$dir/demo"
         mkdir -p "$project/src"
         printf '# Demo\n\nA project for the UI checks.\n' > "$project/README.md"
@@ -63,7 +64,7 @@ JSON
         # Software rendering and screenshot encoding can otherwise each use
         # every CPU in every worker.
         export LP_NUM_THREADS=${LP_NUM_THREADS:-2} MAGICK_THREAD_LIMIT=${MAGICK_THREAD_LIMIT:-1}
-        env HEADLESS_PORTALS=0 "${env[@]}" OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" \
+        env HEADLESS_PORTALS=0 "${env[@]}" HOME="$dir/home" OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" \
             WAIT="${WAIT:-0}" "$root/scripts/screenshot.sh" "$name" "${args[@]}"
     ) > "$dir/run.txt" 2>&1
     status=$?

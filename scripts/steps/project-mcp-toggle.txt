@@ -3,13 +3,13 @@
 # is recorded done, and the setup read again shows it off. Only the project's
 # own .claude/settings.local.json changes.
 # setup: printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json" && mkdir -p "$PROJECT/.claude" && printf '%s' '{"enabledMcpjsonServers":["docs"]}' > "$PROJECT/.claude/settings.local.json"
-# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# The fixture has one server, docs, on the default 1300x900 display.
 click 298 123
-wait 2500
+within 30 sql SELECT json_array_length(body, '$.config.mcp_servers') = 1 AND json_extract(body, '$.config.mcp_servers[0].name') = 'docs' AND json_extract(body, '$.config.mcp_servers[0].enabled') = 1 FROM entities WHERE kind = 'project_setup' => 1
 shot before
-click 1168 173
-sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'setup_change' => done
+click 1168 128
+within 30 sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'setup_change' => done
 sql SELECT count(*) FROM outbox WHERE kind = 'setup_change' AND state = 'done' => 1
 sh python3 -c 'import json, os, sys; d = json.load(open(os.environ["PROJECT"] + "/.claude/settings.local.json")); sys.exit(d.get("disabledMcpjsonServers") != ["docs"])'
-wait 1000
+within 30 sql SELECT json_extract(body, '$.config.mcp_servers[0].enabled') FROM entities WHERE kind = 'project_setup' => 0
 shot off
