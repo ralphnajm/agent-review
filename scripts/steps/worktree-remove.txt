@@ -9,7 +9,7 @@
 text Show files: demo · wt
 sql SELECT json_extract(body, '$.removal.Safe.Merged') FROM entities WHERE kind = 'git_state' AND id LIKE '%/wt' => main
 shot before
-click 696 834
+click 665 834                 # remove worktree, after the "demo · wt" chip
 sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'worktree_removal' => done
 sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' AND state = 'done' => 1
 sh test ! -d "$(dirname "$PROJECT")/wt" && git -C "$PROJECT" rev-parse --verify -q wt-branch
