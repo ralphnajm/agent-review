@@ -138,8 +138,10 @@ pub fn thread_notices(
                 .map_or_else(|| "when it resets".to_owned(), |until| format!("at {until}"));
             format!(
                 "{} ({}) is paused: {agent}'s usage limit is reached. It goes on by itself {when}; to go on sooner, \
-                 assign the task to another agent and start it again (usage_status shows which has room).",
-                task.id, task.title
+                 continue it with an agent that has room: thread_continue_with, giving thread \"{}\" and the agent \
+                 (usage_status shows which has room). It carries on in the same thread and folder, and the task's \
+                 agent follows.",
+                task.id, task.title, thread.id
             )
         }
         _ => return Vec::new(),
@@ -665,7 +667,10 @@ mod tests {
         let paused = ThreadEvent::Paused { agent: "Codex".into(), until: Some(1_796_144_400) };
         let effects = follow(&mut tasks, &thread("b"), &paused);
         assert!(matches!(&effects[..], [Effect::Notify { text, .. }]
-            if text.starts_with("t2 (Split) is paused: Codex's usage limit is reached. It goes on by itself at 2026-12-01T17:00:00Z")));
+            if text.starts_with("t2 (Split) is paused: Codex's usage limit is reached. It goes on by itself at 2026-12-01T17:00:00Z")
+                // Whoever waits on it can move the work to an agent with room by itself.
+                && text.contains("thread_continue_with, giving thread \"b\" and the agent")
+                && text.contains("usage_status")));
         let event = ThreadEvent::Failed { error: "Overloaded".into() };
         let text = "t2 (Split) failed: Overloaded".to_owned();
         assert_eq!(

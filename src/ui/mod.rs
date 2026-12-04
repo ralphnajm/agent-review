@@ -9,6 +9,7 @@ mod bot_delete;
 mod bot_settings;
 mod bots;
 mod chat;
+mod continue_with;
 mod conversations;
 mod data_error;
 mod diff_view;

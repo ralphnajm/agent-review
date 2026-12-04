@@ -740,13 +740,19 @@ impl WorkspaceView {
                     }
                 } else if state != ThreadState::Running {
                     let (project, id, workspace) = (project.clone(), id.clone(), workspace.clone());
-                    return menu.item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
-                        workspace.update(cx, |this, cx| {
-                            if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
-                                this.mark_done(&project, &id, window, cx);
-                            }
-                        });
-                    }));
+                    let thread = ThreadRef { project: project.clone(), id: id.clone() };
+                    let picker = workspace.clone();
+                    return menu
+                        .item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
+                            workspace.update(cx, |this, cx| {
+                                if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
+                                    this.mark_done(&project, &id, window, cx);
+                                }
+                            });
+                        }))
+                        .item(PopupMenuItem::new("Continue with…").on_click(move |_, window, cx| {
+                            picker.update(cx, |this, cx| this.pick_continuation(&thread, None, window, cx));
+                        }));
                 }
                 menu
             })

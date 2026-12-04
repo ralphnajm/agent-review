@@ -175,7 +175,7 @@ impl Adapter for ClaudeAdapter {
             .iter()
             .any(|limit| error.contains(limit))
         {
-            "Your plan's limit is reached. The thread goes on by itself when it resets."
+            "Your plan's limit is reached. The thread goes on by itself when it resets, or continue it with another agent."
         } else if error.contains("overloaded") {
             "Claude is busy right now; send your message again in a moment."
         } else if error.contains("permission-mode") || error.contains("permission mode") {

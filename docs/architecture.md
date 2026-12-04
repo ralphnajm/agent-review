@@ -218,6 +218,48 @@ over to a fresh one (`ThreadRunner::hand_over_if_due`), out of sight:
 A runner follows one session at a time by a count (`listening`): the events of a session it
 ended, its exit included, are never heard, even those already waiting when it ended.
 
+### Continuing a thread with another agent
+
+A thread can go on with another agent, or with another model of the same one, in place
+(`ThreadRunner::continue_with`): from the banner of a thread paused by a usage limit, from
+"Continue with…" in the thread's menu (the picker in
+[`src/ui/continue_with.rs`](../src/ui/continue_with.rs), which shows what each agent can still
+take, from the usage book) or with the `thread_continue_with` tool. It's refused during a
+turn, before the thread's first message, on a thread marked done, and for an agent that isn't
+on or a model it doesn't have.
+
+1. The runner builds the handoff
+   ([`ar_agents::handoff::continuation_prompt`](../crates/ar-agents/src/handoff.rs)): that the
+   agent continues work another started, doesn't redo what's done and verifies the current
+   state first; what the thread's ticket asks (`ar_tasks::sync::task_message`), if it works on
+   one; the plan as last set; the conversation (the user's and the app's messages, each
+   agent's replies under its name, tool calls with their results trimmed); and the folder as
+   the git connector last read it (the branch, the files not committed with their line
+   counts, the commits since the base). It stays within `HANDOFF_CAP` characters: older
+   entries are shortened first, then tool calls go, then whole entries, counted in a note;
+   the thread's first message and the newest entries stay.
+2. The old session is ended and no longer heard (`listening`), and what would carry it on
+   later is forgotten: the usage limit's pause and its timer, a turn to pick up after a
+   restart, and the session's id, model and context (`Transcript::forget_session`). The paused
+   agent never resumes beside the new one.
+3. The thread's agent, model and effort become the new ones. The new session is started, not
+   resumed, in the folder the thread works in, which is kept on the thread's record
+   (`ThreadMeta::session_folder`) so its later sessions run there too. Launching there makes
+   that folder the workspace of the new agent's sandbox, so Claude Code writes in a worktree
+   Codex worked in (`.codex/worktrees/…`) and Codex in one of Claude Code's
+   (`.claude/worktrees/…`); no worktree is made and nothing is copied or patched.
+4. An `Item::FreshSession` marks the place with who went on and why (`Continued`: "Continued
+   with Claude Opus · Codex reached its usage limit") and keeps the handoff, which the line
+   opens to. The handoff goes to the new session as an `Origin::Handoff` message, as a bot's
+   does: its first message, ahead of what waited, not shown in the conversation.
+5. The ticket the thread works on follows (`WorkspaceView::continue_thread`): `Op::Continue`
+   sets its `agent` and records `Change::Continued` in its history, as whoever asked.
+
+The tool is for whoever the thread works for (`ar_tasks::participants::may_continue`): the
+operator, the bot among its participants (its ticket's assignee) and whoever moved its ticket
+into development. The notice a ticket's watchers get when its thread pauses names the tool
+and the thread.
+
 ### Participants and notifications
 
 A thread has its agent on one end and its participants on the other
@@ -284,6 +326,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
 | `thread_answer`, `thread_permit`, `thread_plan` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), allow or deny a tool (with a reason it gets as a message), approve its plan or have it keep planning (with a note). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
+| `thread_continue_with` | Carries another thread on with another agent, or another model of its agent, in place: same thread and folder, a new session started with the app's handoff, and the thread's ticket moves to that agent (see [Continuing a thread with another agent](#continuing-a-thread-with-another-agent)). Only for a thread that works for the caller: its participant bot, or whoever started its ticket. |
 | `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the
@@ -378,8 +421,10 @@ already). A message delivered to it goes on with it if the limit is gone by then
 when the agent's usage says it isn't limited, else answers with the reset time. The
 conversation shows the app's prompts ("carry on" after a limit, a restart or a turn cut
 short; `Origin::App` user items matched by their text, with the time they were sent) as a line, not a message. Tasks tell their
-watchers, so a bot can move the task to another agent; starting it then opens a new
-thread and the paused one stops waiting.
+watchers, naming `thread_continue_with`, so a bot can carry the thread on with an agent that
+has room; the operator does the same from the paused banner (see
+[Continuing a thread with another agent](#continuing-a-thread-with-another-agent)). Either
+way the pause is forgotten and the thread stops waiting for the limit.
 
 ## Settings
 

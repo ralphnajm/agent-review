@@ -48,6 +48,10 @@ impl WorkspaceView {
             Call::Decide { thread, request, decision, note } => {
                 self.decide_request(caller, &thread, &request, &decision, note.as_deref(), cx)
             }
+            Call::ContinueWith { thread, agent, model, effort, reason } => {
+                let to = crate::runner::ContinueWith { agent, model, effort, reason };
+                self.continue_thread_for(caller, &thread, &to, cx)
+            }
             Call::Watch { thread, events, stop } => {
                 let target = self.reachable_thread(caller, &thread)?;
                 if stop {
@@ -377,7 +381,10 @@ fn notice(name: &str, event: WatchEvent, reply: bool, said: Option<&str>) -> Str
         (false, WatchEvent::TurnEnd) => format!("{name} finished a turn{said}"),
         (false, WatchEvent::Question) => format!("{name} asks the user something and waits."),
         (false, WatchEvent::Error) => format!("{name}'s turn failed or stopped{said}"),
-        (false, WatchEvent::Paused) => format!("{name} is paused: its agent's usage limit is reached."),
+        (false, WatchEvent::Paused) => format!(
+            "{name} is paused: its agent's usage limit is reached. It goes on by itself when the limit resets; \
+             thread_continue_with carries it on now with an agent that has room (usage_status shows which)."
+        ),
         (false, WatchEvent::Done) => format!("{name} was marked done; watching it ends."),
     }
 }
@@ -415,6 +422,7 @@ mod tests {
             "thread b (Fix login) asks the user something and waits."
         );
         assert!(notice(name, WatchEvent::Error, true, Some("Overloaded")).ends_with("stopped:\n\nOverloaded"));
+        assert!(notice(name, WatchEvent::Paused, false, None).contains("thread_continue_with"));
         assert_eq!(shortened(&"x".repeat(MESSAGE_MOST + 5)).chars().count(), MESSAGE_MOST + 1);
     }
 }

@@ -38,6 +38,11 @@ pub struct ThreadMeta {
     /// worktree the agent moved to.
     #[serde(default)]
     pub workspace: Option<PathBuf>,
+    /// The folder its agent's session was started in, when that isn't the
+    /// project's: a session that carries the thread on from another agent's
+    /// starts in the folder the thread works in, and is resumed there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_folder: Option<PathBuf>,
     /// The branch it last worked on.
     #[serde(default)]
     pub branch: Option<String>,
@@ -494,6 +499,7 @@ mod tests {
             model: None,
             effort: None,
             workspace: None,
+            session_folder: None,
             branch: None,
             state: ThreadState::Idle,
             plan: Vec::new(),

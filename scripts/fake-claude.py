@@ -26,6 +26,7 @@ each user message plays a recorded turn picked by a word in it:
                        every 1.5 s; with `badly`, its handoff fails (error.jsonl)
     whoami             the reply "I am <name>.", the bot its system prompt says it is,
                        or "I am nobody's bot."
+    whereami           the reply "I am in <folder>.", the folder the session runs in
     anything else      the reply "OK: <the message>"
 
 Told its usage limit has reset (LIMIT_RESET), it replies "Back at it."
@@ -35,6 +36,10 @@ Asked to hand over to a fresh session (a bot whose session is full), it replies
 
 A worker's request forwarded to its bot gets the reply "Noted.", whatever it
 holds, unless it holds "escalate": then the bot asks the user (question.jsonl).
+
+Agent Hub's handoff of a thread another agent started (a thread continued
+with Claude) gets the reply "Carrying on after <that agent>. Already done, not
+redone: <what that agent said last>", whatever words it holds.
 
 A permission or a question waits for the app's answer before the turn goes
 on; a denied one ends with the tool's error and "Understood, I won't run it."
@@ -73,6 +78,8 @@ QUESTIONS = [
 HANDOFF_REQUEST = "Agent Hub: your session is about to give way to a fresh one"
 # What Agent Hub tells a thread a usage limit paused once the limit resets (LIMIT_RESET_MESSAGE in src/runner.rs).
 LIMIT_RESET = "Your usage limit has reset."
+# How Agent Hub's handoff to the agent that carries a thread on begins (ar_agents::handoff::CONTINUATION).
+CONTINUATION = "Agent Hub: you're continuing work that"
 TURNS = {"permission": "tool", "tool": "tool", "question": "question", "thinking": "thinking",
          "subagent": "subagent", "error": "error", "limit": "limit", "edit": "mcp-edit"}
 
@@ -368,6 +375,8 @@ class Session:
     def turn(self, message):
         text = text_of(message)
         lowered = text.lower()
+        if text.startswith(CONTINUATION):
+            return self.reply(carried_on(text).split(), 0.01)
         if text.startswith("Reply from thread ") and "**Checked:** the index is ready." in text:
             return self.reply(["Noted."], 0.01)
         if "status-for-bot" in lowered:
@@ -388,6 +397,8 @@ class Session:
             self.handoff_fails = "badly" in lowered
             if "gradually" in lowered:
                 self.handoff_pause = 1.5
+        if "whereami" in lowered:
+            return self.reply(["I", "am", "in", self.cwd + "."], 0.01)
         if "whoami" in lowered:
             return self.reply(f"I am {self.bot}.".split() if self.bot else ["I", "am", "nobody's", "bot."], 0.01)
         if text.startswith("Agent Hub restarted while you were working.") and self.resumed:
@@ -431,6 +442,15 @@ class Session:
                 first = self.queued[0]
                 texts = self.take_in()
                 self.turn({**first, "message": {"role": "user", "content": "\n".join(texts)}})
+
+
+def carried_on(text):
+    """The reply to the handoff of a thread another agent started: who it takes over from,
+    and the last thing that agent said, which stays as it is."""
+    named = re.search(r"continuing work that (.+?) started", text)
+    previous = named.group(1) if named else "another agent"
+    said = re.findall(rf"^{re.escape(previous)}: (.+)$", text, re.M)
+    return f"Carrying on after {previous}. Already done, not redone: {said[-1] if said else 'nothing yet'}"
 
 
 def text_of(message):

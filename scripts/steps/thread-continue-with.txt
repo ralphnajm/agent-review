@@ -1,0 +1,65 @@
+# A Codex thread paused at its usage limit goes on with Claude from the paused
+# banner: the same thread, a session of Claude's own started with the app's
+# handoff (which the conversation doesn't show), one quiet line where it
+# changed hands, and no pause left to go on by itself later. The thread's menu
+# then carries it on with another of the agent's models, from the picker.
+# Codex is scripts/fake-codex.py, whose turn fails at the limit for a message
+# with `limit`; both stand-ins answer the handoff with who they take over from
+# and what that agent said last, which they don't redo.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+text Message Claude Code
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+# The thread's agent: Codex, from the message box's picker.
+mark
+click 1085 484
+changed 830 180 320 280
+click 1010 202
+text Message Codex
+key Escape
+click 835 444
+type write the notes
+key Return
+item OK: write the notes
+entity thread "title=write the notes" agent=codex state=idle
+sh python3 -c "import os, sqlite3; print(sqlite3.connect('file:' + os.environ['HUB'] + '?mode=ro', uri=True).execute(\"SELECT json_extract(body, '$.session_id') FROM entities WHERE kind = 'thread'\").fetchone()[0])" > "$XDG/codex-session" && grep -q . "$XDG/codex-session"
+click 835 795
+type hit the limit
+key Return
+entity thread "title=write the notes" state=paused
+# Codex says until when it's out, and the banner offers the agent that has room.
+within 20 sql SELECT json_extract(body, '$.status.limited.until') > unixepoch() FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
+text Continue with Claude Haiku
+text Resume now
+shot paused
+click 950 742
+item Carrying on after Codex. Already done, not redone: OK: write the notes
+entity thread "title=write the notes" agent=claude state=idle
+notext Resume now
+# The pause is gone, so nothing of Codex's goes on by itself; the session is Claude's own.
+sql SELECT json_extract(body, '$.paused') IS NULL FROM entities WHERE kind = 'thread' => 1
+sh test "$(python3 -c "import os, sqlite3; print(sqlite3.connect('file:' + os.environ['HUB'] + '?mode=ro', uri=True).execute(\"SELECT json_extract(body, '$.session_id') FROM entities WHERE kind = 'thread'\").fetchone()[0])")" != "$(cat "$XDG/codex-session")"
+# One line marks where it changed hands and keeps the handoff; the handoff isn't a message.
+sql SELECT json_extract(body, '$.continued.with') || ' · ' || json_extract(body, '$.continued.reason') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => Claude Haiku · Codex reached its usage limit
+sql SELECT json_extract(body, '$.handoff') LIKE 'Agent Hub: you''re continuing work that Codex started; don''t redo what''s done; verify the current state first.%User: write the notes%Codex: OK: write the notes%User: hit the limit%The folder you work in%Carry on now.' FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%continuing work that%' => 0
+shot continued
+# It carries on as any thread: the next message goes to Claude.
+click 835 795
+type and the index
+key Return
+item OK: and the index
+# The thread's menu carries it on with another of the agent's models, from the picker:
+# the agents with what each can still take, the models and the effort.
+rclick 180 131
+text Mark done
+click 243 204
+text Continue with Claude Haiku
+shot picker
+click 475 222                 # Opus
+text Continue with Claude Opus
+click 573 393                 # High
+click 750 495
+item Carrying on after Claude Haiku. Already done, not redone: OK: and the index
+entity thread "title=write the notes" agent=claude effort=high state=idle
+sql SELECT json_extract(body, '$.continued.from') || ' to ' || json_extract(body, '$.continued.with') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' ORDER BY idx DESC => Claude Haiku to Claude Opus
+shot model

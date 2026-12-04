@@ -743,6 +743,7 @@ mod tests {
             model: None,
             effort: None,
             workspace: None,
+            session_folder: None,
             branch: None,
             state: ThreadState::Idle,
             plan: Vec::new(),

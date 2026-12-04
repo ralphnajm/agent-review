@@ -210,6 +210,8 @@ impl ChatView {
                             add(Part::Text, output.trim_end());
                         }
                     }
+                    // What the agent that went on was told, which its line opens to.
+                    Item::FreshSession { handoff: Some(handoff), .. } => add(Part::Text, handoff.trim()),
                     Item::Compacted { .. } | Item::FreshSession { .. } => {}
                 }
             }
