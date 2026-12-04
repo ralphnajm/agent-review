@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- Replies from other threads and task updates appear as compact Markdown cards with links to their source threads. Waiting updates appear as a single count above the message box, leaving the queue controls for your own messages. A worker's reply to the bot that runs its task no longer triggers a duplicate stop notice.
 - The Threads sidebar and its unread badge now show only chats you started. Open task threads from a task, from its bot, through an @-mention, or by searching for the thread.
 - Agent Hub keeps the agents' usage, what each agent offers (models, commands, skills, MCP servers) and each project's agent setup in its new local database (`hub.db` in its data folder), the first parts of its data to move there. The usage kept before is brought in once, after a copy of it is saved to a `backup-<date>` folder.
 - Removing a worktree and changing a project's MCP servers run in the background: the thread or the project's settings show them pending, then done or why they failed.

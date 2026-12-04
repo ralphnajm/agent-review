@@ -33,6 +33,8 @@ pub enum Item {
         /// Who it's from: the user, or the app for them (a task, a worker's report).
         #[serde(default, skip_serializing_if = "is_typed")]
         origin: crate::delivery::Origin,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cards: Vec<crate::delivery::MessageCard>,
     },
     Agent {
         text: String,
@@ -329,6 +331,7 @@ impl Transcript {
         attachments: Vec<String>,
         images: Vec<PathBuf>,
         origin: crate::delivery::Origin,
+        cards: Vec<crate::delivery::MessageCard>,
     ) {
         let replied = self.offset > 0 || self.items.iter().any(|item| !matches!(item, Item::User { .. }));
         let rewind = match &self.checkpoint {
@@ -337,7 +340,7 @@ impl Transcript {
             None if !replied && self.session_id.is_none() => Some(Rewind::Start),
             None => None,
         };
-        self.items.push(Item::User { text, attachments, images, rewind, origin });
+        self.items.push(Item::User { text, attachments, images, rewind, origin, cards });
         self.busy = true;
     }
 
@@ -350,9 +353,10 @@ impl Transcript {
         attachments: Vec<String>,
         images: Vec<PathBuf>,
         origin: crate::delivery::Origin,
+        cards: Vec<crate::delivery::MessageCard>,
     ) {
         self.end_thinking();
-        self.items.push(Item::User { text, attachments, images, rewind: None, origin });
+        self.items.push(Item::User { text, attachments, images, rewind: None, origin, cards });
         self.busy = true;
     }
 
@@ -791,7 +795,7 @@ mod tests {
     #[test]
     fn thinking_is_timed_and_ends_with_what_comes_next() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         assert_eq!(chat.apply(Event::ThinkingStarted), Some(1));
         assert_eq!(chat.apply(Event::ThinkingDelta("Let me see".into())), Some(1));
         assert_eq!(chat.activity(), Some(Activity::Thinking));
@@ -809,7 +813,7 @@ mod tests {
     #[test]
     fn a_subagents_calls_go_under_the_call_that_started_it() {
         let mut chat = Transcript::default();
-        chat.push_user("count".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("count".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         let call = |id: &str, name: &str| crate::ToolCall {
             id: id.into(),
             name: name.into(),
@@ -861,7 +865,7 @@ mod tests {
     #[test]
     fn a_stopped_turn_ends_with_a_notice() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         chat.apply(tool_call());
         let notice = chat.stopped();
         assert!(!chat.busy);
@@ -873,7 +877,7 @@ mod tests {
     #[test]
     fn restored_and_exited_turns_interrupt_running_tools() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         chat.apply(tool_call());
         let restored = Transcript::restore(chat.items.clone());
         assert!(!restored.busy);
@@ -906,7 +910,7 @@ mod tests {
     fn follows_what_the_agent_is_doing() {
         let mut chat = Transcript::default();
         assert_eq!(chat.activity(), None);
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         assert_eq!(chat.activity(), Some(Activity::Starting));
         chat.apply(tool_call());
         assert_eq!(chat.activity(), Some(Activity::Tool(ToolKind::Run)));
@@ -930,20 +934,20 @@ mod tests {
         transcript.prepend(vec![agent("b"), agent("c")]);
         assert_eq!((transcript.offset, transcript.items[0].clone()), (1, agent("b")));
         // Earlier items mean the agent has replied: a new message can't start over.
-        transcript.push_user("more".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        transcript.push_user("more".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         assert!(matches!(transcript.items.last(), Some(Item::User { rewind: None, .. })));
     }
 
     #[test]
     fn takes_a_message_back_to_the_agents_reply_before_it() {
         let mut chat = Transcript::default();
-        chat.push_user("first".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("first".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         chat.apply(Event::Started { id: "s1".into(), model: None, folder: None });
         chat.apply(Event::TextStarted);
         chat.apply(Event::TextDelta("OK".into()));
         chat.apply(Event::Checkpoint { id: "a1".into() });
         chat.apply(Event::TurnFinished { error: None });
-        chat.push_user("second".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("second".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         chat.apply(Event::Checkpoint { id: "a2".into() });
         assert_eq!(chat.rewind(2), Some(Rewind::After("a1".into())));
         assert_eq!(chat.items.len(), 2);
@@ -959,7 +963,7 @@ mod tests {
     #[test]
     fn a_message_from_before_a_fresh_session_stays() {
         let mut chat = Transcript::default();
-        chat.push_user("first".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("first".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         chat.apply(Event::TextDelta("OK".into()));
         chat.apply(Event::TurnFinished { error: None });
         assert_eq!(chat.last_reply(), Some("OK"));
@@ -982,7 +986,7 @@ mod tests {
     #[test]
     fn streams_text_into_one_reply_per_block() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         assert!(chat.busy);
         chat.apply(Event::TextStarted);
         chat.apply(Event::TextDelta("Hel".into()));
@@ -999,7 +1003,8 @@ mod tests {
                     attachments: Vec::new(),
                     images: Vec::new(),
                     rewind: Some(Rewind::Start),
-                    origin: crate::delivery::Origin::User
+                    origin: crate::delivery::Origin::User,
+                    cards: Vec::new(),
                 },
                 Item::Agent { text: "Hello".into() },
                 Item::Agent { text: "Again".into() }
@@ -1085,7 +1090,7 @@ mod tests {
     #[test]
     fn ends_with_the_reason_the_agent_stopped() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User);
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         chat.apply(Event::Exited { error: Some("Not logged in".into()) });
         assert!(!chat.busy);
         assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into(), hint: None }));

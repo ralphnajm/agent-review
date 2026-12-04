@@ -1,8 +1,5 @@
-//! The messages waiting for the agent, above the message box: sent while a
-//! turn runs and not taken in yet, or held after a turn failed or was
-//! stopped. Each shows on one line, the user's joined into one, and can be
-//! removed before it goes; Up in an empty message box takes the user's back
-//! to edit. Held ones can be resumed.
+//! The operator's queued messages and a count of the agent's waiting updates.
+//! Up takes back the operator's message for editing. A held queue can resume.
 
 use gpui::{
     Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -47,21 +44,37 @@ impl ChatView {
     /// The messages waiting for the agent, a line each, while there are any.
     pub(super) fn render_waiting(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let thread = self.thread(cx);
-        let waiting = thread.waiting();
-        if waiting.is_empty() {
+        let (waiting, updates): (Vec<_>, Vec<_>) =
+            thread.waiting().into_iter().partition(|message| message.origin.is_user());
+        if waiting.is_empty() && updates.is_empty() {
             return None;
         }
         let held = thread.is_held();
         let theme = cx.theme().clone();
+        let resume = |id| {
+            Button::new(id)
+                .icon(icon(IconName::Play, IconSize::Sm))
+                .label("Resume")
+                .ghost()
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::resume)))
+        };
+        let summary = (!updates.is_empty()).then(|| {
+            let count = updates.iter().map(|message| message.cards.len().max(1)).sum::<usize>();
+            let label = if count == 1 { "1 update waiting".into() } else { format!("{count} updates waiting") };
+            h_flex()
+                .id("waiting-updates")
+                .role(gpui::Role::Status)
+                .aria_label(label.clone())
+                .gap_2()
+                .pl_3()
+                .min_h(px(28.))
+                .text(Text::Sm, cx)
+                .text_color(theme.muted_foreground)
+                .child(label)
+                .when(held && waiting.is_empty(), |this| this.child(resume("resume-updates")))
+        });
         let rows = waiting.into_iter().enumerate().map(|(index, message)| {
-            let from = match message.origin {
-                Origin::User => None,
-                Origin::Review => Some("Review"),
-                Origin::Task => Some("Task"),
-                Origin::Worker => Some("Worker"),
-                Origin::Thread => Some("Another thread"),
-                Origin::App | Origin::Handoff => Some("Agent Hub"),
-            };
             let attached = message.attachments.len() + message.images.len();
             let user = message.origin == Origin::User;
             let id = message.id.clone();
@@ -77,7 +90,7 @@ impl ChatView {
                 .when(held && index == 0, |this| {
                     this.child(icon(IconName::Pause, IconSize::Sm).flex_none().text_color(theme.warning))
                 })
-                .when_some(from, |this, from| this.child(div().flex_none().font_weight(FontWeight::MEDIUM).child(from)))
+                .when(!user, |this| this.child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Review")))
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(one_line(&message.text))))
                 .when(attached > 0, |this| {
                     this.child(
@@ -88,21 +101,13 @@ impl ChatView {
                             .child(SharedString::from(attached.to_string())),
                     )
                 })
-                .when(held && index == 0, |this| {
-                    this.child(
-                        Button::new("resume")
-                            .icon(icon(IconName::Play, IconSize::Sm))
-                            .label("Resume")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::resume))),
-                    )
-                })
+                .when(held && index == 0, |this| this.child(resume("resume")))
                 .child(
                     Button::new(("remove-waiting", index))
                         .icon(icon(IconName::X, IconSize::Sm))
                         .ghost()
                         .small()
+                        .accessibility_label("Remove queued message")
                         .tooltip("Remove")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.runner.update(cx, |runner, cx| {
@@ -115,7 +120,7 @@ impl ChatView {
                         })),
                 )
         });
-        Some(v_flex().children(rows))
+        Some(v_flex().children(summary).children(rows))
     }
 }
 

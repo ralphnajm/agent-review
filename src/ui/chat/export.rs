@@ -99,6 +99,7 @@ mod tests {
                 images: vec![],
                 rewind: None,
                 origin: ar_agents::delivery::Origin::User,
+                cards: Vec::new(),
             },
             Item::Agent { text: "Done.".into() },
             Item::Notice { text: "Stopped".into() },

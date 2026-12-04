@@ -171,6 +171,9 @@ pub(super) fn render_item(
     let after = if crate::ui::settings::prefs(cx).compact() { 20. } else { 38. };
     let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().pt_1p5().pb(px(after)).text(Text::Base, cx);
     match item {
+        Item::User { text, origin, cards, .. } if super::updates::is_update(*origin) => {
+            row.pb_2().child(super::updates::render(cards, text, *origin, index, view, cx)).into_any_element()
+        }
         Item::User { text, attachments, images, origin, .. } => row
             .child(
                 v_flex()
@@ -189,12 +192,7 @@ pub(super) fn render_item(
                                 cx,
                             ))
                         } else {
-                            let from = if *origin == ar_agents::delivery::Origin::Thread {
-                                "Another thread"
-                            } else {
-                                "Agent Hub"
-                            };
-                            header.child(from).child(crate::ui::avatar::actor_mark(
+                            header.child("Agent Hub").child(crate::ui::avatar::actor_mark(
                                 &ar_tasks::Actor::App,
                                 Some(cwd),
                                 IconSize::Lg,

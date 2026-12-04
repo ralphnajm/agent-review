@@ -13,7 +13,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
 use crate::runner::{ThreadInit, ThreadRunner};
 use crate::tasks::TaskError;
-use ar_agents::delivery::Origin;
+use ar_agents::delivery::{MessageCard, Origin};
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, ThreadEvent};
 use ar_tasks::{Actor, Applied, Assignee, Op, Role, Status, TaskId, ThreadRef};
@@ -74,7 +74,14 @@ impl WorkspaceView {
 
     /// Moves the task of `thread` as `event` says.
     pub(crate) fn follow_thread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
-        let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, self.task_thread_bot(thread, cx));
+        let replied_to = self.fire_watches(thread, event, cx);
+        let mut effects =
+            sync::thread_notices(self.tasks.tasks(), thread, event, self.task_thread_bot(thread, cx), |recipient| {
+                match recipient {
+                    Actor::Bot { id } => self.bots.iter().any(|bot| bot.id == *id && replied_to.contains(&bot.thread)),
+                    _ => false,
+                }
+            });
         for op in sync::on_thread(self.tasks.tasks(), thread, event) {
             match self.tasks.apply(&Role::App, op) {
                 Ok(applied) => {
@@ -88,7 +95,6 @@ impl WorkspaceView {
         if matches!(event, ThreadEvent::TurnEnded { .. }) {
             self.worker_finished(thread, cx);
         }
-        self.fire_watches(thread, event, cx);
         self.tasks_changed(cx);
         self.run_effects(effects, cx);
         cx.notify();
@@ -124,12 +130,18 @@ impl WorkspaceView {
                     Some(runner) => runner.update(cx, ThreadRunner::mark_done),
                     None => self.mark_meta_done(&thread.project, &thread.id),
                 },
-                Effect::Deliver { thread, text } | Effect::Notify { to: Actor::Agent { thread }, text } => {
-                    self.deliver(&thread, text, cx);
+                Effect::Deliver { task, thread, text } | Effect::Notify { task, to: Actor::Agent { thread }, text } => {
+                    self.deliver(&thread, task, text, cx);
                 }
-                Effect::Notify { to: Actor::Bot { id }, text } => self.queue_bot_notice(&id, text, cx),
-                Effect::Notify { to, text } => tracing::info!("For {to:?}: {text}"),
-                Effect::Stalled { thread, to, text } => self.tell_stalled(&thread, &to, text, cx),
+                Effect::Notify { task, to: Actor::Bot { id }, text } => self.queue_bot_notice(&id, task, text, cx),
+                Effect::Notify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
+                Effect::Stalled { task, thread, to, text } => {
+                    if let Actor::Bot { id } = to {
+                        self.queue_bot_notice(&id, task, text, cx);
+                    } else {
+                        self.notify_stalled(&thread, cx);
+                    }
+                }
                 // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
                     if let Err(err) = self.start_task(&Role::App, id, &StartTask::default(), cx) {
@@ -140,23 +152,17 @@ impl WorkspaceView {
         }
     }
 
-    /// Tells `to` that the agent of `thread` stopped without completing its
-    /// task: a bot in its own thread, the operator as a notification.
-    fn tell_stalled(&mut self, thread: &ThreadRef, to: &Actor, text: String, cx: &mut Context<Self>) {
-        let Actor::Bot { id } = to else { return self.notify_stalled(thread, cx) };
-        self.queue_bot_notice(id, text, cx);
-    }
-
     /// The first notice opens a two-second window for this bot. Send what
     /// accumulated in that window together, even if more notices keep coming.
-    fn queue_bot_notice(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
+    fn queue_bot_notice(&mut self, id: &str, task: TaskId, text: String, cx: &mut Context<Self>) {
         if !self.bots.iter().any(|bot| bot.id == id) {
             tracing::info!("For the missing bot {id}: {text}");
             return;
         }
+        let card = self.task_card(task, text.clone());
         let notices = self.bot_notices.entry(id.to_owned()).or_default();
         let first = notices.is_empty();
-        notices.push(text);
+        notices.push((text, card));
         if first {
             let id = id.to_owned();
             cx.spawn(async move |this, cx| {
@@ -169,22 +175,32 @@ impl WorkspaceView {
 
     fn deliver_bot_notices(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(notices) = self.bot_notices.remove(id) else { return };
-        let text = notices.join("\n\n");
+        let (prompts, cards): (Vec<_>, Vec<_>) = notices.into_iter().unzip();
+        let text = prompts.join("\n\n");
         if let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() {
             let runner = self.bot_runner(&bot, cx);
-            runner.update(cx, |runner, cx| runner.deliver(text, Origin::Task, cx));
+            runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Task, cards, cx));
         } else {
             tracing::info!("For the missing bot {id}: {text}");
         }
     }
 
     /// Sends `text` to the agent of `thread`, as soon as it can take it.
-    fn deliver(&mut self, thread: &ThreadRef, text: String, cx: &mut Context<Self>) {
+    fn deliver(&mut self, thread: &ThreadRef, task: TaskId, text: String, cx: &mut Context<Self>) {
         if let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) {
-            runner.update(cx, |runner, cx| runner.deliver(text, Origin::Task, cx));
+            let card = self.task_card(task, text.clone());
+            runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Task, vec![card], cx));
         } else {
             tracing::warn!("Couldn't reach thread {}: it isn't there", thread.id);
         }
+    }
+
+    pub(super) fn task_card(&self, id: TaskId, text: String) -> MessageCard {
+        let task = self.tasks.tasks().get_including_deleted(id);
+        let title = task.map_or_else(|| id.to_string(), |task| format!("{} · {}", task.id, task.title));
+        let source =
+            task.and_then(|task| task.threads.executing.as_ref()).and_then(|thread| self.message_source(thread));
+        MessageCard { title, text, source }
     }
 
     /// Checks that a task's agent is enabled and its project is open before

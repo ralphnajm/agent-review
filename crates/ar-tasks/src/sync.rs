@@ -24,6 +24,8 @@ use crate::tasks::{Applied, Op, Tasks};
 pub enum ThreadEvent {
     /// A message went to the agent and it's working.
     Running,
+    /// Correspondence from another thread leaves a task in review.
+    Corresponding,
     /// The agent finished its turn; `more_waiting` when another message
     /// for it goes next, and `background` when work it started still runs
     /// (it goes on by itself when that ends): either way its work goes on.
@@ -47,12 +49,12 @@ pub enum Effect {
     /// Mark the thread done, if it isn't working.
     MarkThreadDone(ThreadRef),
     /// Send a message to the thread's agent, as soon as it can take it.
-    Deliver { thread: ThreadRef, text: String },
+    Deliver { task: TaskId, thread: ThreadRef, text: String },
     /// Tell `to` (the agent of a thread, or a bot) about a task.
-    Notify { to: Actor, text: String },
+    Notify { task: TaskId, to: Actor, text: String },
     /// Tell `to`, who runs the task `thread` executes (its bot, or the
     /// operator), that its agent stopped without completing it.
-    Stalled { thread: ThreadRef, to: Actor, text: String },
+    Stalled { task: TaskId, thread: ThreadRef, to: Actor, text: String },
     /// Start the task's agent on it: the task was moved into development.
     Start(TaskId),
 }
@@ -63,11 +65,16 @@ pub fn on_thread(tasks: &Tasks, thread: &ThreadRef, event: &ThreadEvent) -> Vec<
     let Some(task) = tasks.executed_by(thread) else { return Vec::new() };
     let id = task.id;
     match event {
-        ThreadEvent::Running if task.status != Status::InDevelopment => {
+        ThreadEvent::Running | ThreadEvent::Corresponding
+            if task.status != Status::InDevelopment
+                && !(matches!(event, ThreadEvent::Corresponding) && task.status == Status::InReview) =>
+        {
             vec![Op::SetStatus { id, status: Status::InDevelopment, comment: None }]
         }
         // Its agent goes on: no longer idle.
-        ThreadEvent::Running if task.idle => vec![Op::SetIdle { id, idle: false }],
+        ThreadEvent::Running | ThreadEvent::Corresponding if task.status == Status::InDevelopment && task.idle => {
+            vec![Op::SetIdle { id, idle: false }]
+        }
         // The agent stopped without completing its task: it stays in development, marked.
         ThreadEvent::TurnEnded { .. } if stalls(task, event) => vec![Op::SetIdle { id, idle: true }],
         ThreadEvent::MarkedDone => vec![Op::SetStatus { id, status: Status::Done, comment: None }],
@@ -110,10 +117,15 @@ pub fn thread_notices(
     thread: &ThreadRef,
     event: &ThreadEvent,
     bot_participant: Option<&str>,
+    already_replied_to: impl FnOnce(&Actor) -> bool,
 ) -> Vec<Effect> {
     let Some(task) = tasks.executed_by(thread) else { return Vec::new() };
     if let ThreadEvent::TurnEnded { last_reply, .. } = event {
         if !stalls(task, event) {
+            return Vec::new();
+        }
+        let to = runner_of(task);
+        if already_replied_to(&to) {
             return Vec::new();
         }
         let mut text = format!("The agent on {} ({}) stopped without completing it", task.id, task.title);
@@ -122,7 +134,7 @@ pub fn thread_notices(
             let more = if quoted.len() < reply.len() { "…" } else { "" };
             let _ = write!(text, ": {quoted}{more}");
         }
-        return vec![Effect::Stalled { thread: thread.clone(), to: runner_of(task), text }];
+        return vec![Effect::Stalled { task: task.id, thread: thread.clone(), to, text }];
     }
     let text = match event {
         ThreadEvent::Failed { error } => format!("{} ({}) failed: {error}", task.id, task.title),
@@ -141,7 +153,7 @@ pub fn thread_notices(
     };
     watchers(tasks, task, &Actor::App, bot_participant)
         .into_iter()
-        .map(|to| Effect::Notify { to, text: text.clone() })
+        .map(|to| Effect::Notify { task: task.id, to, text: text.clone() })
         .collect()
 }
 
@@ -174,7 +186,7 @@ pub fn effects<'a>(
                 }
                 if let Some(text) = status_notice(task, *to) {
                     for to in recipients() {
-                        effects.push(Effect::Notify { to, text: text.clone() });
+                        effects.push(Effect::Notify { task: task.id, to, text: text.clone() });
                     }
                 }
             }
@@ -182,7 +194,7 @@ pub fn effects<'a>(
                 if let (TaskKind::Review(request), Some(thread)) = (&task.kind, tasks.requester(task.id))
                     && let Some(answer) = &request.answer
                 {
-                    effects.push(Effect::Deliver { thread, text: answer_message(task.id, answer) });
+                    effects.push(Effect::Deliver { task: task.id, thread, text: answer_message(task.id, answer) });
                 }
             }
             // Comments are between people and agents: the operator's reach the agents on
@@ -190,10 +202,10 @@ pub fn effects<'a>(
             Change::Comment { text } if entry.actor == Actor::Operator => {
                 let text = format!("Comment on {} from {}: {text}", task.id, actor_name(&entry.actor));
                 if let Some(thread) = executing {
-                    effects.push(Effect::Deliver { thread, text: text.clone() });
+                    effects.push(Effect::Deliver { task: task.id, thread, text: text.clone() });
                 }
                 for to in recipients() {
-                    effects.push(Effect::Notify { to, text: text.clone() });
+                    effects.push(Effect::Notify { task: task.id, to, text: text.clone() });
                 }
             }
             _ => {}
@@ -336,7 +348,7 @@ mod tests {
 
     /// Applies what `event` in `thread` leads to, as the app does.
     fn follow(tasks: &mut Tasks, thread: &ThreadRef, event: &ThreadEvent) -> Vec<Effect> {
-        let mut effects = thread_notices(tasks, thread, event, None);
+        let mut effects = thread_notices(tasks, thread, event, None, |_| false);
         for op in on_thread(tasks, thread, event) {
             let applied = tasks.apply(&Role::App, op, 50).unwrap();
             effects.extend(effects_of(tasks, &applied));
@@ -369,6 +381,7 @@ mod tests {
         assert_eq!(
             effects,
             [Effect::Stalled {
+                task: id,
                 thread: thread("a"),
                 to: Actor::Operator,
                 text: "The agent on t1 (Fix) stopped without completing it: I'll wait for `make check`".into()
@@ -394,12 +407,38 @@ mod tests {
         assert_eq!(
             effects,
             [Effect::Stalled {
+                task: id,
                 thread: thread("a"),
                 to: Actor::Bot { id: "hubie".into() },
                 text: "The agent on t1 (Index) stopped without completing it".into()
             }]
         );
         assert!(tasks.get(id).unwrap().idle);
+    }
+
+    #[test]
+    fn a_reply_to_the_tasks_bot_does_not_also_send_a_stop_notice() {
+        let mut tasks = Tasks::default();
+        let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
+        let worker = thread("worker");
+        let id = started(&mut tasks, &bot, new("Index"), &worker.id);
+        let turn = ended("Index checked. The task was already reviewed.", false, false);
+        let bot = Actor::Bot { id: "hubie".into() };
+
+        assert_eq!(thread_notices(&tasks, &worker, &turn, None, |to| *to == bot), []);
+        assert!(matches!(
+            thread_notices(&tasks, &worker, &turn, None, |_| false).as_slice(),
+            [Effect::Stalled { to, .. }] if *to == bot
+        ));
+        assert_eq!(on_thread(&tasks, &worker, &turn), [Op::SetIdle { id, idle: true }]);
+
+        let role = Role::Agent { thread: worker.clone() };
+        tasks.apply(&role, Op::Complete { id, outcome: "Checked".into() }, 3).unwrap();
+        assert_eq!(tasks.get(id).unwrap().status, Status::InReview);
+        assert_eq!(on_thread(&tasks, &worker, &ThreadEvent::Corresponding), []);
+        assert_eq!(thread_notices(&tasks, &worker, &turn, None, |_| false), []);
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Done, comment: None }, 4).unwrap();
+        assert_eq!(thread_notices(&tasks, &worker, &turn, None, |_| false), []);
     }
 
     #[test]
@@ -472,12 +511,11 @@ mod tests {
         let id = started(&mut tasks, &bot, new("Index"), "a");
         let effects = follow(&mut tasks, &thread("a"), &ThreadEvent::MarkedDone);
         assert_eq!(tasks.get(id).unwrap().status, Status::Done);
-        assert!(
-            effects.contains(&Effect::Notify {
-                to: Actor::Bot { id: "planner".into() },
-                text: "t1 (Index) is done".into()
-            })
-        );
+        assert!(effects.contains(&Effect::Notify {
+            task: id,
+            to: Actor::Bot { id: "planner".into() },
+            text: "t1 (Index) is done".into()
+        }));
         // Done, it no longer drives anything.
         assert_eq!(follow(&mut tasks, &thread("a"), &ThreadEvent::Running), []);
     }
@@ -489,8 +527,9 @@ mod tests {
         let agent = Role::Agent { thread: worker.clone() };
         let mut tasks = Tasks::default();
         let id = started(&mut tasks, &creator, new("Index"), &worker.id);
-        let notice = |id: &str, text: &str| Effect::Notify {
-            to: Actor::Bot { id: id.into() },
+        let notice = |bot: &str, text: &str| Effect::Notify {
+            task: id,
+            to: Actor::Bot { id: bot.into() },
             text: format!("t1 (Index) {text}"),
         };
 
@@ -520,7 +559,7 @@ mod tests {
                 );
             }
             let event = ThreadEvent::Failed { error: "Overloaded".into() };
-            assert_eq!(thread_notices(&tasks, &worker, &event, Some(bot)), expected("failed: Overloaded"));
+            assert_eq!(thread_notices(&tasks, &worker, &event, Some(bot), |_| false), expected("failed: Overloaded"));
         }
     }
 
@@ -538,10 +577,10 @@ mod tests {
         let event = ThreadEvent::Failed { error: "Overloaded".into() };
         let text = "t2 (Split) failed: Overloaded".to_owned();
         assert_eq!(
-            thread_notices(&tasks, &thread("b"), &event, Some("manager")),
+            thread_notices(&tasks, &thread("b"), &event, Some("manager"), |_| false),
             [
-                Effect::Notify { to: Actor::Agent { thread: thread("a") }, text: text.clone() },
-                Effect::Notify { to: Actor::Bot { id: "manager".into() }, text },
+                Effect::Notify { task: child, to: Actor::Agent { thread: thread("a") }, text: text.clone() },
+                Effect::Notify { task: child, to: Actor::Bot { id: "manager".into() }, text },
             ]
         );
     }
@@ -582,8 +621,8 @@ mod tests {
         assert_eq!(
             effects_of(&tasks, &applied),
             [
-                Effect::Deliver { thread: thread("a"), text: text.clone() },
-                Effect::Notify { to: Actor::Agent { thread: thread("lead") }, text }
+                Effect::Deliver { task: id, thread: thread("a"), text: text.clone() },
+                Effect::Notify { task: id, to: Actor::Agent { thread: thread("lead") }, text }
             ]
         );
         // The agent that made it, the agent on it, a bot: none hears another's comment.
@@ -609,6 +648,7 @@ mod tests {
         assert_eq!(tasks.get(next).unwrap().status, Status::ToDo);
         // The bot hears, and moves the next one on itself.
         assert!(effects.contains(&Effect::Notify {
+            task: first,
             to: Actor::Bot { id: "planner".into() },
             text: "t1 (Schema) is done: Ok".into()
         }));
@@ -715,6 +755,7 @@ mod tests {
         assert_eq!(
             effects_of(&tasks, &applied),
             [Effect::Deliver {
+                task: id,
                 thread: thread("a"),
                 text: "Review t2: changes requested\n\nClose, but not yet.\n\n- src/login.rs:42: Check for None\n- README.md: Say how".into()
             }]
@@ -769,6 +810,7 @@ mod tests {
         assert_eq!(
             effects_of(&tasks, &applied),
             [Effect::Notify {
+                task: id,
                 to: Actor::Agent { thread: thread("a") },
                 text: "Review t2 (Login fix) was cancelled".into()
             }]

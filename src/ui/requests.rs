@@ -38,7 +38,9 @@ impl WorkspaceView {
         let task = self.tasks.tasks().executed_by(thread).map(|task| format!("{} ({})", task.id, task.title));
         let text = thread_tools::forwarded(&thread.id, &title, task.as_deref(), request);
         let home = self.bot_runner(&bot, cx);
-        home.update(cx, |home, cx| home.deliver(text, Origin::Worker, cx));
+        let body = format!("{}\n\n{}", request.summary, ar_agents::decision::describe(request));
+        let card = self.thread_card(thread, body);
+        home.update(cx, |home, cx| home.deliver_cards(text, Origin::Worker, vec![card], cx));
         runner.update(cx, |runner, cx| runner.route(request.id.clone(), bot.name.clone(), cx));
         tracing::info!(thread = %thread.id, request = %request.id, bot = %bot.id, "Asked the bot what its thread asks");
         Some(bot.thread)
@@ -87,7 +89,8 @@ impl WorkspaceView {
                 _ => self.thread_name(caller),
             };
             let text = format!("From {from}, which decided your request {request}: {note}");
-            runner.update(cx, |runner, cx| runner.deliver(text, Origin::Thread, cx));
+            let card = self.thread_card(caller, note.to_owned());
+            runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Thread, vec![card], cx));
         }
         tracing::info!(thread = %target.id, request, by = %caller.id, "Decided what the thread asked");
         let done = match decision {

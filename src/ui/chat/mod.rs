@@ -20,6 +20,7 @@ mod review_card;
 mod subagent;
 mod tool;
 mod tool_diff;
+mod updates;
 
 pub use items::activity_orb;
 use items::{render_activity, render_carry_on, render_item};
