@@ -1,29 +1,28 @@
-//! Links to the workspace's files in the conversation: the paths the agent
-//! and the user write, and those of tool calls, open the file viewer at the
-//! line they name.
+//! File, ticket and review links inside conversation text.
+
+mod references;
 
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::Path;
 
-use gpui::{App, ElementId, HighlightStyle, Hsla, InteractiveText, Rgba, StyledText, UnderlineStyle, px};
+use gpui::{App, ElementId, HighlightStyle, Hsla, InteractiveText, Rgba, StyledText, UnderlineStyle, Window, px};
 use gpui_component::ActiveTheme as _;
 use gpui_component::text::TextView;
 
+use self::references::Reference;
 use super::ChatView;
 use ar_repo::links;
 
 /// The scheme of the links the app makes to files: `ar-file:src/main.rs#L12`.
 const SCHEME: &str = "ar-file:";
 
-/// A reference to one of the workspace's files.
+/// A link found in conversation text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Link {
     /// Where it is in the text, in bytes.
     pub range: Range<usize>,
-    /// Relative to the workspace folder.
-    pub path: String,
-    pub line: Option<u32>,
+    url: String,
 }
 
 /// The references in `text` to files of the workspace at `folder`, which
@@ -34,19 +33,76 @@ pub(super) fn find(text: &str, folder: &Path, is_file: impl Fn(&str) -> bool) ->
         .into_iter()
         .filter_map(|found| {
             let path = found.path.strip_prefix(&prefix).unwrap_or(&found.path);
-            is_file(path).then(|| Link { range: found.range, path: path.to_owned(), line: found.line })
+            is_file(path).then(|| {
+                let url = match found.line {
+                    Some(line) => format!("{SCHEME}{path}#L{line}"),
+                    None => format!("{SCHEME}{path}"),
+                };
+                Link { range: found.range, url }
+            })
         })
         .collect()
 }
 
-fn target(link: &Link) -> String {
-    match link.line {
-        Some(number) => format!("{SCHEME}{}#L{number}", link.path),
-        None => format!("{SCHEME}{}", link.path),
+pub(super) fn find_message_links(text: &str, folder: &Path, is_file: impl Fn(&str) -> bool) -> Vec<Link> {
+    let mut links = find(text, folder, is_file);
+    let references: Vec<_> = references::find(text)
+        .filter(|reference| !links.iter().any(|file| overlaps(&reference.range, &file.range)))
+        .collect();
+    links.extend(references);
+    links.sort_by_key(|link| link.range.start);
+    links
+}
+
+fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+/// Shared by Markdown replies, plain user messages and thread update cards.
+/// Check links as they're drawn, even when a Markdown document was cached by
+/// chat search. An explicit Markdown link must pass the same check as an ID.
+pub(super) fn chat_links(text: TextView, view: &gpui::Entity<ChatView>) -> TextView {
+    let workspace = view.downgrade();
+    let view = view.clone();
+    text.link(move |link, cx| {
+        let url = &link.url;
+        if Reference::is_internal(url) {
+            let reference = Reference::from_url(url)?;
+            let workspace = workspace.upgrade()?.read(cx).workspace.as_ref()?.upgrade()?;
+            let task = workspace.read(cx).tasks.tasks().get(reference.id())?;
+            if !reference.matches(task) {
+                return None;
+            }
+        }
+        Some(link.clone())
+    })
+    .on_link_click(move |url, _, window, cx| {
+        if Reference::is_internal(url) {
+            if let Some(reference) = Reference::from_url(url) {
+                open_reference(reference, &view, window, cx);
+            }
+        } else if let Some((path, line)) = parse_url(url) {
+            view.update(cx, |this, cx| this.reveal(path, line, cx));
+        } else {
+            cx.open_url(url);
+        }
+    })
+}
+
+fn open_reference(reference: Reference, view: &gpui::Entity<ChatView>, window: &mut Window, cx: &mut App) {
+    if let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
+        workspace.update(cx, |workspace, cx| {
+            if workspace.tasks.tasks().get(reference.id()).is_some_and(|task| reference.matches(task)) {
+                match reference {
+                    Reference::Ticket(id) => workspace.select_task(id, window, cx),
+                    Reference::Review(id) => workspace.open_review(id, window, cx),
+                }
+            }
+        });
     }
 }
 
-/// Keeps the user's own formatting and makes file references clickable inside selectable text.
+/// Keeps the user's own formatting and makes references clickable inside selectable text.
 pub(super) fn selectable_links(
     id: impl Into<ElementId>,
     text: &str,
@@ -59,7 +115,7 @@ pub(super) fn selectable_links(
     for link in links {
         marked_html(&mut html, text, start..link.range.start, marks);
         html.push_str("<a href=\"");
-        escape_html(&mut html, &target(link));
+        escape_html(&mut html, &link.url);
         html.push_str("\">");
         marked_html(&mut html, text, link.range.clone(), marks);
         html.push_str("</a>");
@@ -67,12 +123,7 @@ pub(super) fn selectable_links(
     }
     marked_html(&mut html, text, start..text.len(), marks);
     html.push_str("</p>");
-    let view = view.clone();
-    TextView::html(id, html).selectable(true).on_link_click(move |url, _, _, cx| {
-        if let Some((path, line)) = parse_url(url) {
-            view.update(cx, |this, cx| this.reveal(path, line, cx));
-        }
-    })
+    chat_links(TextView::html(id, html).selectable(true), view)
 }
 
 fn marked_html(output: &mut String, text: &str, visible: Range<usize>, marks: &[(Range<usize>, Hsla)]) {
@@ -114,7 +165,7 @@ pub(super) fn parse_url(url: &str) -> Option<(String, Option<u32>)> {
     })
 }
 
-/// `markdown` with its references to the workspace's files made links. Code
+/// `markdown` with its file, ticket and review references made links. Code
 /// blocks stay as they are; a code span that is only a reference becomes a
 /// link around it; text that already has links is left alone.
 pub(super) fn link_markdown(markdown: &str, folder: &Path, is_file: impl Fn(&str) -> bool) -> String {
@@ -141,7 +192,7 @@ pub(super) fn link_markdown(markdown: &str, folder: &Path, is_file: impl Fn(&str
 fn link_line(text: &str, folder: &Path, is_file: &impl Fn(&str) -> bool) -> String {
     // Links already there, with their text and target, stay as written.
     let kept = existing_links(text);
-    let free = |range: Range<usize>| !kept.iter().any(|kept| range.start < kept.end && kept.start < range.end);
+    let free = |range: Range<usize>| !kept.iter().any(|kept| overlaps(kept, &range));
     let mut out = String::with_capacity(text.len());
     // Between backticks is code: the parts alternate, text first. With an
     // odd number of backticks the last one opens nothing, and stays.
@@ -156,10 +207,10 @@ fn link_line(text: &str, folder: &Path, is_file: &impl Fn(&str) -> bool) -> Stri
             out.push('`');
         }
         if code {
-            let found = find(part, folder, is_file);
+            let found = find_message_links(part, folder, is_file);
             match found.as_slice() {
                 [link] if link.range == (0..part.len()) && free(at - 1..offset) => {
-                    let _ = write!(out, "[`{part}`]({})", target(link));
+                    let _ = write!(out, "[`{part}`]({})", link.url);
                 }
                 _ => {
                     let _ = write!(out, "`{part}`");
@@ -168,12 +219,12 @@ fn link_line(text: &str, folder: &Path, is_file: &impl Fn(&str) -> bool) -> Stri
             continue;
         }
         let mut last = 0;
-        for link in find(part, folder, is_file) {
+        for link in find_message_links(part, folder, is_file) {
             if !free(at + link.range.start..at + link.range.end) {
                 continue;
             }
             out.push_str(&part[last..link.range.start]);
-            let _ = write!(out, "[{}]({})", &part[link.range.clone()], target(&link));
+            let _ = write!(out, "[{}]({})", &part[link.range.clone()], link.url);
             last = link.range.end;
         }
         out.push_str(&part[last..]);
@@ -220,8 +271,9 @@ pub(super) fn linked_text(
     let styled = StyledText::new(text.to_owned()).with_highlights(ranges.iter().map(|range| (range.clone(), style)));
     let view = view.clone();
     InteractiveText::new(id, styled).on_click(ranges, move |index, _, cx| {
-        let link = links[index].clone();
-        view.update(cx, |this, cx| this.reveal(link.path, link.line, cx));
+        if let Some((path, line)) = parse_url(&links[index].url) {
+            view.update(cx, |this, cx| this.reveal(path, line, cx));
+        }
     })
 }
 
@@ -237,7 +289,7 @@ mod tests {
     fn finds_the_workspaces_files_only() {
         let folder = Path::new("/home/user/demo");
         let found = find("See /home/user/demo/src/main.rs:3, src/gone.rs and README.md", folder, is_file);
-        let found: Vec<_> = found.into_iter().map(|link| (link.path, link.line)).collect();
+        let found: Vec<_> = found.into_iter().filter_map(|link| parse_url(&link.url)).collect();
         assert_eq!(found, [("src/main.rs".into(), Some(3)), ("README.md".into(), None)]);
     }
 
@@ -266,5 +318,18 @@ mod tests {
         assert_eq!(parse_url("ar-file:src/main.rs#L12"), Some(("src/main.rs".into(), Some(12))));
         assert_eq!(parse_url("ar-file:README.md"), Some(("README.md".into(), None)));
         assert_eq!(parse_url("https://example.com"), None);
+    }
+
+    #[test]
+    fn markdown_keeps_explicit_links_and_combines_ticket_review_and_file_references() {
+        assert_eq!(
+            link_markdown(
+                "See `t59` and **Review t12**, README.md or [Review details](agent-hub://review/t12).",
+                Path::new("/w"),
+                is_file,
+            ),
+            "See [`t59`](agent-hub://ticket/t59) and **[Review t12](agent-hub://review/t12)**, \
+             [README.md](ar-file:README.md) or [Review details](agent-hub://review/t12)."
+        );
     }
 }

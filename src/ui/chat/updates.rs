@@ -12,6 +12,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use regex::Regex;
 
 use super::ChatView;
+use super::links::{chat_links, link_markdown};
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -115,7 +116,9 @@ pub(super) fn render(
         // Keep markdown intact when collapsed, including emphasis around
         // wrapped words, lists and code fences that span the preview.
         let body = THREAD_ID.replace_all(card.text.trim(), "the thread");
-        let markdown = TextView::markdown(("update-body", number), SharedString::from(body.into_owned()))
+        let folder = chat.folder.read(cx);
+        let body = link_markdown(&body, folder.path(), |_| false);
+        let markdown = chat_links(TextView::markdown(("update-body", number), SharedString::from(body)), &view)
             .selectable(open)
             .selection_format(SelectionFormat::Plain);
         v_flex().w_full().items_start().child(header).child(
