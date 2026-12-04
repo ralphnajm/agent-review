@@ -12,7 +12,6 @@ use crate::connectors::AgentConnector;
 use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
 use ar_agents::{AgentKind, DetectedAgent};
-use ar_data::sync::{ConnectorState, ConnectorStatus};
 use ar_data::usage::{self as stored, AgentUsage, UsageAction};
 use ar_data::{Actor, Hub};
 use ar_store::settings;
@@ -22,12 +21,9 @@ use ar_store::usage::UsageStore;
 pub struct UsageBook {
     /// The usage as the data layer has it, copied from its live query as it changes.
     usage: Vec<AgentUsage>,
-    /// The agents' connectors' states, for which are reading now.
-    connectors: Vec<ConnectorState>,
     agents: Vec<DetectedAgent>,
-    /// The live queries the copies come from, kept running.
+    /// The live query the copy comes from, kept running.
     _usage: Entity<Live<Vec<AgentUsage>>>,
-    _connectors: Entity<Live<Vec<ConnectorState>>>,
     /// Made-up usage for screenshots, which reads don't change.
     frozen: bool,
     /// Whether the sync engine was started with the agents' connectors.
@@ -44,8 +40,6 @@ impl UsageBook {
     pub fn init(agents: Vec<DetectedAgent>, cx: &mut App) -> Entity<Self> {
         import(&data::hub(cx), &settings::usage_file(), &settings::data_dir());
         let usage = Live::new(&[<AgentUsage as ar_data::Entity>::KIND], stored::all, cx);
-        #[allow(clippy::redundant_closure_for_method_calls)] // The method is not general over the lifetime.
-        let connectors = Live::new(&[ConnectorState::KIND], |read| read.connector_states(), cx);
         let book = cx.new(|cx| {
             cx.observe(&usage, |this: &mut Self, usage, cx| {
                 if !this.frozen {
@@ -54,17 +48,10 @@ impl UsageBook {
                 }
             })
             .detach();
-            cx.observe(&connectors, |this: &mut Self, connectors, cx| {
-                this.connectors.clone_from(connectors.read(cx).get());
-                cx.notify();
-            })
-            .detach();
             Self {
                 usage: usage.read(cx).get().clone(),
-                connectors: connectors.read(cx).get().clone(),
                 agents: Vec::new(),
                 _usage: usage.clone(),
-                _connectors: connectors.clone(),
                 frozen: false,
                 engine_started: false,
             }
@@ -91,14 +78,6 @@ impl UsageBook {
     /// The agents whose usage the app keeps, in order.
     pub fn agents(&self) -> impl Iterator<Item = AgentKind> + '_ {
         self.agents.iter().map(|agent| agent.kind)
-    }
-
-    /// Whether an agent's connector is reading now.
-    pub fn is_reading(&self) -> bool {
-        self.agents().any(|agent| {
-            let name = stored::key(agent);
-            self.connectors.iter().any(|state| state.name == name && state.status == ConnectorStatus::Syncing)
-        })
     }
 
     /// Whether the agent's CLI doesn't answer usage reads.
@@ -132,12 +111,12 @@ impl UsageBook {
         cx.notify();
     }
 
-    /// Reads every agent's usage again, in the background (the user asked).
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Asks the connector to read this agent's usage in the background.
+    pub fn refresh(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
         if self.frozen {
             return;
         }
-        data::apply(Actor::App, UsageAction::Refresh, cx);
+        data::apply(Actor::App, UsageAction::Refresh { agent }, cx);
     }
 
     /// Shows `update` as `agent`'s usage, without saving it, for screenshots.

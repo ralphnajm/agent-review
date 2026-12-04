@@ -15,3 +15,8 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE 
 entity thread "title=first thread"
 entity thread "title=second thread"
 shot two
+# A chat that's already started shows its message box at the bottom on the first frame back.
+mark
+click 155 243
+unchanged 490 825 150 28
+sql SELECT json_extract(thread.body, '$.title') FROM entities AS ui, json_each(ui.body, '$.value') AS project JOIN entities AS thread ON thread.id = json_extract(project.value, '$.thread') WHERE ui.kind = 'ui_state' AND ui.id = 'projects' AND thread.kind = 'thread' => first thread

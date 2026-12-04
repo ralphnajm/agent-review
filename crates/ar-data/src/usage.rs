@@ -65,27 +65,22 @@ pub enum UsageAction {
     Unsupported { agent: AgentKind },
     /// Usage as `usage.json` kept it, once: none is replaced.
     Import(Vec<UsageStatus>),
-    /// Read every agent's usage again now ([`UsageRefresh`]).
-    Refresh,
+    /// Read this agent's usage again now ([`UsageRefresh`]).
+    Refresh { agent: AgentKind },
 }
 
-/// When every agent's usage was last asked to be read again; the agents'
-/// connectors read it on a change.
+/// The agent's connector reads its usage again when this counter changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageRefresh {
-    pub at: i64,
+    pub agent: AgentKind,
+    pub generation: u64,
 }
 
 impl Entity for UsageRefresh {
     const KIND: &'static str = "usage_refresh";
     fn id(&self) -> String {
-        "all".into()
+        key(self.agent)
     }
-}
-
-/// When every agent's usage was last asked to be read again, if it was.
-pub fn refreshed_at(read: &Reader<'_>) -> Result<Option<i64>, crate::Error> {
-    Ok(read.get::<UsageRefresh>("all")?.map(|refresh| refresh.at))
 }
 
 impl Action for UsageAction {
@@ -95,7 +90,7 @@ impl Action for UsageAction {
             Self::ReadFailed { .. } => "usage.read_failed",
             Self::Unsupported { .. } => "usage.unsupported",
             Self::Import(_) => "usage.import",
-            Self::Refresh => "usage.refresh",
+            Self::Refresh { .. } => "usage.refresh",
         }
     }
 
@@ -133,7 +128,12 @@ impl Action for UsageAction {
                 }
                 tx.put(&Imported { domain: "usage".into(), at: tx.now() });
             }
-            Self::Refresh => tx.put(&UsageRefresh { at: tx.now() }),
+            Self::Refresh { agent } => {
+                let previous =
+                    tx.read().get::<UsageRefresh>(&key(*agent)).map_err(|err| Refused::Invalid(err.to_string()))?;
+                let generation = previous.map_or(1, |refresh| refresh.generation.wrapping_add(1));
+                tx.put(&UsageRefresh { agent: *agent, generation });
+            }
         }
         Ok(())
     }

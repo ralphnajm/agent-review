@@ -294,16 +294,6 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// Opens Settings > Agents at `agent`'s usage.
-    pub fn open_usage(&mut self, agent: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(Tab::Agents, window, cx);
-        // After the tab's title and the usage's own, a card per agent.
-        let index = crate::usage::UsageBook::global(cx)
-            .and_then(|book| book.read(cx).agents().position(|kind| kind == agent))
-            .unwrap_or_default();
-        self.scroll.scroll_to_item(2 + index);
-    }
-
     pub fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         crate::ui::places::store().update(|state| state.settings_tab = tab);
