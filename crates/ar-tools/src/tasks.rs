@@ -943,7 +943,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent to in_development starts that agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Give a reason when blocking a task. Finish your own work with task_complete.",
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent to in_development starts that agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Give a reason when blocking a task. Finish your own work with task_complete.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

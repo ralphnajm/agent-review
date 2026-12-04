@@ -13,6 +13,7 @@ use gpui_component::text::{RangeHighlight, RenderedText, TextViewState};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
 use regex::{Regex, RegexBuilder};
 
+use crate::runner::AppPrompt;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::transcript::Item;
@@ -188,6 +189,8 @@ impl ChatView {
                 match content {
                     // Nothing shows of them to find.
                     content if super::items::hidden(content) => {}
+                    // A line saying when the app had the agent go on shows none of the message.
+                    Item::User { text, origin, .. } if AppPrompt::of(text, *origin).is_some() => {}
                     Item::Agent { .. } => {
                         if let Some(doc) = find.documents.get_mut(&item) {
                             doc.rendered = doc.state.read(cx).rendered_text();

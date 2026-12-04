@@ -340,13 +340,40 @@ impl WorkspaceView {
             return self.automation_tool(&bot, tool, arguments, cx);
         }
         let call = task_tools::parse(tool, arguments).map_err(|err| format!("{err:#}"))?;
+        // Moved into development: the thread working on it goes on, if a usage limit paused it and is gone.
+        let develop = match &call {
+            Call::Change { id, changes }
+                if changes.iter().any(|change| {
+                    matches!(change, task_tools::Change::Status { status: Status::InDevelopment, .. })
+                }) =>
+            {
+                id.or_else(|| self.tasks.tasks().executed_by(&caller).map(|task| task.id))
+            }
+            _ => None,
+        };
         let call = match task_tools::carry_out(&mut Base { view: self, cx }, &role, &caller, call) {
-            Ok(answer) => return answer,
+            Ok(Ok(answer)) => return Ok(self.go_on_with_task(develop, answer, cx)),
+            Ok(Err(err)) => return Err(err),
             Err(call) => *call,
         };
         match call {
             Call::Review(new) => self.request_review(&role, &caller, new, cx),
             _ => Err("The app couldn't carry out this call".into()),
+        }
+    }
+
+    /// Has the thread working on task `id`, moved into development, go on
+    /// past a usage limit's pause if the limit is gone; `answer`, the tool's,
+    /// says what came of it.
+    fn go_on_with_task(&mut self, id: Option<TaskId>, answer: String, cx: &mut Context<Self>) -> String {
+        let Some(thread) = id.and_then(|id| self.tasks.tasks().get(id)).and_then(|task| task.threads.executing.clone())
+        else {
+            return answer;
+        };
+        let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) else { return answer };
+        match runner.update(cx, ThreadRunner::go_on_if_free).answer(now()) {
+            Some(pause) => format!("{answer}\n\nIts thread {}: {pause}", thread.id),
+            None => answer,
         }
     }
 

@@ -1,0 +1,40 @@
+# Another thread's agent (a bot's, say) has a thread its usage limit paused go
+# on, with thread_send or by moving its task into development, once the
+# agent's usage says the limit is gone; while it holds, the tool's answer says
+# when it resets.
+click 835 444
+type first thread
+key Return
+item OK: first thread
+# A limit that holds for an hour: the message waits, and the answer says until when.
+click 350 60
+text New chat
+click 296 92
+click 835 444
+type hit the limit
+key Return
+entity thread "title=hit the limit" state=paused
+sh python3 scripts/mcp-call.py "first thread" thread_send '{"thread": "@hit the limit", "message": "Any news?"}' 'which resets at'
+entity thread "title=hit the limit" state=paused
+# Limits that reset 2 s after they're hit: once they have, each goes on at
+# once, well before the 15 s the pause would wait by itself. One at a time:
+# a thread going on reads the usage again, and a read saying the limit is
+# gone has every thread it paused go on.
+sh python3 scripts/mcp-call.py "first thread" task_create "{\"title\": \"Hit the limit briefly\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "first thread" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task t1: Hit the limit briefly" state=paused
+# The reset has to pass, which nothing shows.
+wait 2500
+sh python3 scripts/mcp-call.py "first thread" task_update '{"id": "t1", "status": "in_development"}' 'so it went on'
+entity thread "title=Task t1: Hit the limit briefly" state=idle
+click 350 60
+text New chat
+click 296 92
+click 835 444
+type limit briefly again
+key Return
+entity thread "title=limit briefly again" state=paused
+# The reset has to pass, which nothing shows.
+wait 2500
+sh python3 scripts/mcp-call.py "first thread" thread_send '{"thread": "@limit briefly again", "message": "Any news?"}' 'so it went on'
+entity thread "title=limit briefly again" state=idle

@@ -223,7 +223,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "thread_send",
-            "description": "Sends a message to another thread's agent, which it gets as its next message (after the turn it's in, if any), marked as from your thread. Its reply comes back to you by itself as a message once it finishes that turn: end your turn instead of waiting. Use it to talk to other agents (to hand over work, ask, or answer), not task comments, which are for the user.",
+            "description": "Sends a message to another thread's agent, which it gets as its next message (after the turn it's in, if any), marked as from your thread. Its reply comes back to you by itself as a message once it finishes that turn: end your turn instead of waiting. A thread its usage limit paused goes on with it once the agent's usage says the limit is gone; until then the answer says when it resets. Use it to talk to other agents (to hand over work, ask, or answer), not task comments, which are for the user.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

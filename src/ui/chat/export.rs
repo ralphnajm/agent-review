@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::runner::AppPrompt;
 use ar_agents::transcript::Item;
 use ar_store::threads::ThreadMeta;
 
@@ -17,6 +18,10 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
     // What the conversation doesn't show (a bot's fresh session) stays out of it.
     for item in items.iter().filter(|item| !super::items::hidden(item)) {
         match item {
+            Item::User { text, origin, .. } if AppPrompt::of(text, *origin).is_some() => {
+                let prompt = AppPrompt::of(text, *origin).expect("matched above");
+                let _ = writeln!(out, "\n_{}; the agent went on._", prompt.label());
+            }
             Item::User { text, attachments, images, .. } => {
                 out.push_str("\n## The user\n\n");
                 out.push_str(text.trim());

@@ -1,6 +1,7 @@
 //! Quiet marks in the conversation: the agent's thinking (folded, opens to
-//! its text when the agent shares it) and where the conversation was
-//! compacted, or where a chat used to receive a task status prompt.
+//! its text when the agent shares it), where the conversation was
+//! compacted, where a chat used to receive a task status prompt, and where
+//! the app had the agent go on.
 
 use super::ChatView;
 use super::find::{self, Part};
@@ -11,6 +12,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use crate::runner::AppPrompt;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::delivery::Origin;
@@ -126,6 +128,22 @@ fn render_mark(mark: IconName, label: String, cx: &App) -> gpui::AnyElement {
         .into_any_element()
 }
 
+/// A line across the conversation where the app told the agent to go on for
+/// the user, such as after a usage limit reset: when, rather than what it said.
+pub(super) fn render_app_prompt(prompt: AppPrompt, at: Option<i64>, cx: &App) -> gpui::AnyElement {
+    let mark = if prompt == AppPrompt::Restarted { IconName::RotateCcw } else { IconName::Play };
+    render_mark(mark, app_prompt_label(prompt, at, crate::clock::now()), cx)
+}
+
+/// "Usage limit reset · went on at 13:00", in the user's time zone; without
+/// the time for older threads, which didn't keep it.
+pub(super) fn app_prompt_label(prompt: AppPrompt, at: Option<i64>, now: i64) -> String {
+    match at {
+        Some(at) => format!("{} · went on at {}", prompt.label(), crate::usage::clock_time(at, now)),
+        None => format!("{} · went on", prompt.label()),
+    }
+}
+
 /// `seconds` the short way: 8s, 1m 20s.
 fn duration(seconds: u64) -> String {
     match seconds {
@@ -137,7 +155,15 @@ fn duration(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Origin, old_task_status};
+    use super::{AppPrompt, Item, Origin, app_prompt_label, old_task_status};
+
+    #[test]
+    fn app_prompts_read_as_what_happened_and_when() {
+        let label = app_prompt_label(AppPrompt::LimitReset, Some(1_796_385_615), 1_796_385_700);
+        assert!(label.starts_with("Usage limit reset · went on at "), "{label}");
+        assert_eq!(label.len(), "Usage limit reset · went on at 12:00".len());
+        assert_eq!(app_prompt_label(AppPrompt::Restarted, None, 0), "Agent Hub restarted · went on");
+    }
 
     #[test]
     fn durations_read_short() {

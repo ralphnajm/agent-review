@@ -234,13 +234,22 @@ impl WorkspaceView {
             self.links.put(watch).map_err(|err| err.to_string())?;
         }
         let card = self.thread_card(caller, message.to_owned());
-        runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Thread, vec![card], cx));
-        Ok(if reply {
+        // A thread its agent's usage limit paused goes on with it, if the limit is gone.
+        let go_on = runner.update(cx, |runner, cx| {
+            let go_on = runner.go_on_if_free(cx);
+            runner.deliver_cards(text, Origin::Thread, vec![card], cx);
+            go_on
+        });
+        let sent = if reply {
             format!(
                 "Sent to thread {id}. Its reply comes to you as a message when it finishes its turn: end your turn now."
             )
         } else {
             format!("Sent to thread {id}.")
+        };
+        Ok(match go_on.answer(now()) {
+            Some(pause) => format!("{sent} {pause}"),
+            None => sent,
         })
     }
 

@@ -368,7 +368,15 @@ again after every commit that changes them; the status bar and Settings > Agents
 local copy, and the `usage_status` tool reads `hub.db` read-only. The first start with the data layer imports `usage.json` once (after copying it to
 `backup-<date>/`) and leaves the file as it was. A turn the limit refuses pauses its thread (`ThreadState::Paused`, with the reset time
 in its metadata): its delivery holds, and at the reset (or, without one, once a read says
-the agent takes work again) it delivers "carry on" before what waited. Tasks tell their
+the agent takes work again) it delivers "carry on" before what waited. It looks at the wall
+clock every 30 seconds rather than sleeping until the reset, since timers stand still while
+the machine sleeps, and it follows the `UsageBook`, so a read since the pause saying the agent
+takes work lets it go on at once (before the reset only if going on early wasn't refused
+already). A message delivered to it goes on with it if the limit is gone by then, and
+`thread_send` or moving its task to `in_development` again has it go on as Resume now does
+when the agent's usage says it isn't limited, else answers with the reset time. The
+conversation shows the app's prompts ("carry on" after a limit, a restart or a turn cut
+short; `Origin::App` user items matched by their text, with the time they were sent) as a line, not a message. Tasks tell their
 watchers, so a bot can move the task to another agent; starting it then opens a new
 thread and the paused one stops waiting.
 
