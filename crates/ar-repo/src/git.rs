@@ -19,6 +19,9 @@ pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const DIFF_ARGS: [&str; 7] =
     ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"];
 
+/// Context enough for any file to show whole around its changes.
+const WHOLE_FILE: &str = "--unified=100000000";
+
 /// The fields `git show` prints for a commit, in the order [`parse_commit`] reads them.
 const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
 
@@ -198,6 +201,30 @@ impl Repo {
         let mut files: Vec<ChangedFile> = diffs.values().map(ChangedFile::of).collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(Snapshot { files, diffs })
+    }
+
+    /// What [`Self::snapshot_since`] finds, and the same as one patch with
+    /// each file whole as context, as a pull request's diff shows it.
+    pub fn patch_since(&self, base: &str) -> Result<(Snapshot, String)> {
+        check_id(base)?;
+        let mut args = DIFF_ARGS.to_vec();
+        args.extend([WHOLE_FILE, base]);
+        let output = self.run(&args)?;
+        let mut text = String::from_utf8_lossy(&output).into_owned();
+        let mut diffs = parse_diffs(&output);
+        let untracked = self.run(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+        for name in untracked.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let name = String::from_utf8_lossy(name).into_owned();
+            let diff = self.untracked_diff(&name);
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&diff.to_patch());
+            diffs.insert(name, diff);
+        }
+        let mut files: Vec<ChangedFile> = diffs.values().map(ChangedFile::of).collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok((Snapshot { files, diffs }, text))
     }
 
     fn untracked_diff(&self, path: &str) -> FileDiff {

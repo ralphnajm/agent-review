@@ -592,6 +592,84 @@ fn what_waits_on_the_operator() {
     assert!(!waiting.contains(&later) && !waiting.contains(&bots_review));
 }
 
+fn review_request(title: &str, previous: Option<TaskId>) -> NewTask {
+    let request = ReviewRequest { summary: "Look".into(), previous, ..ReviewRequest::default() };
+    NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, project: None, ..new(title) }
+}
+
+#[test]
+fn a_review_from_a_plain_chat_makes_its_ticket() {
+    let mut tasks = Tasks::default();
+    let chat = Role::Agent { thread: thread("chat") };
+    let review = create(&mut tasks, &chat, review_request("Check the parser", None));
+    let ticket = tasks.get(review).unwrap().parent.expect("a ticket");
+    let made = tasks.get(ticket).unwrap();
+    assert_eq!((made.title.as_str(), made.kind.clone()), ("Check the parser", TaskKind::Work));
+    assert_eq!((made.assignee.clone(), made.project.clone()), (Assignee::Operator, Some(project())));
+    // The chat works on it, and it waits for the review.
+    assert_eq!(made.threads.executing, Some(thread("chat")));
+    assert_eq!(made.status, Status::InReview);
+    assert_eq!(tasks.requester(review), Some(thread("chat")));
+    assert_eq!(tasks.reviews_of(ticket).iter().map(|t| t.id).collect::<Vec<_>>(), [review]);
+    assert_eq!(tasks.open_review_of(ticket).map(|t| t.id), Some(review));
+    // The ticket waits on the operator, not the review.
+    let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| false).iter().map(|t| t.id).collect();
+    assert_eq!(waiting, [ticket]);
+
+    // Answered, the agent goes on: the ticket is at work again and waits on nobody.
+    let changes = ReviewAnswer { verdict: Verdict::ChangesRequested, comment: None, line_comments: vec![] };
+    tasks.apply(&Role::Operator, Op::Answer { id: review, answer: changes }, 2).unwrap();
+    set(&mut tasks, &Role::App, ticket, Status::InDevelopment).unwrap();
+    assert_eq!(tasks.waiting_on_operator(|_| false).len(), 0);
+    // Its follow-up is on the same ticket, as the next round.
+    let again = create(&mut tasks, &chat, review_request("Check the parser again", Some(review)));
+    assert_eq!(tasks.get(again).unwrap().parent, Some(ticket));
+    assert_eq!((tasks.review_round(review), tasks.review_round(again)), (1, 2));
+    assert_eq!(status(&tasks, ticket), Status::InReview);
+    assert_eq!(tasks.progress(ticket), (0, 0), "reviews aren't subtasks to count");
+}
+
+#[test]
+fn a_review_of_a_task_is_on_that_task() {
+    let mut tasks = Tasks::default();
+    let work = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix login") });
+    tasks.apply(&Role::Operator, Op::Start { id: work, thread: thread("a") }, 1).unwrap();
+    let count = tasks.len();
+    let review = create(&mut tasks, &Role::Agent { thread: thread("a") }, review_request("Review the fix", None));
+    assert_eq!(tasks.get(review).unwrap().parent, Some(work));
+    assert_eq!(tasks.len(), count + 1, "no other ticket");
+    assert_eq!(status(&tasks, work), Status::InReview);
+    // A chat busy with a task of its own still gets a ticket for a review asked from elsewhere.
+    let by_operator = create(&mut tasks, &Role::Operator, review_request("Look at this", None));
+    let ticket = tasks.get(by_operator).unwrap().parent.unwrap();
+    assert_eq!(tasks.get(ticket).unwrap().threads.executing, None);
+}
+
+#[test]
+fn reviews_from_before_tickets_get_one() {
+    let review = |id: u64, status: &str, created: i64| -> crate::model::Task {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("t{id}"), "title": format!("Review {id}"), "project": "/work/app",
+            "kind": {"type": "review", "summary": "Look"}, "assignee": {"type": "operator"},
+            "status": status, "created_by": {"type": "agent", "thread": {"project": "/work/app", "id": "chat"}},
+            "created": created, "updated": created + 5
+        }))
+        .unwrap()
+    };
+    let mut tasks = Tasks::new([review(1, "to_do", 10), review(2, "done", 20)], 3);
+    let applied = tasks.ticket_reviews(1000);
+    let (open, answered) = (tasks.get(TaskId(1)).unwrap().clone(), tasks.get(TaskId(2)).unwrap().clone());
+    let ticket = tasks.get(open.parent.unwrap()).unwrap();
+    assert_eq!((ticket.title.as_str(), ticket.status), ("Review 1", Status::InReview));
+    assert_eq!((ticket.created, ticket.updated), (10, 15), "dated as its review");
+    assert_eq!(ticket.threads.attached, [thread("chat")]);
+    assert_eq!(status(&tasks, answered.parent.unwrap()), Status::Done);
+    assert_eq!(open.status, Status::ToDo, "the review itself stays as it was");
+    assert!(applied.changed().contains(&ticket.id));
+    // Once is enough.
+    assert_eq!(tasks.ticket_reviews(2000).entries.len(), 0);
+}
+
 #[test]
 fn lists_filter_and_sort_by_priority_then_change() {
     let mut tasks = Tasks::default();

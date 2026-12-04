@@ -394,3 +394,37 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
     reviews::import(&hub, &store, data.path()).unwrap();
     assert_eq!(hub.read(|read| reviews::marks(read, &project())).unwrap().files(), 0);
 }
+
+/// Keeps `task` as it is, as tasks from an earlier version were kept.
+struct Keep(Task);
+
+impl ar_data::Action for Keep {
+    fn name(&self) -> &'static str {
+        "test.keep"
+    }
+    fn apply(&self, tx: &mut ar_data::Tx<'_>) -> Result<(), ar_data::Refused> {
+        tx.put(&self.0);
+        tx.put(&Counter { next: self.0.id.0 + 1 });
+        Ok(())
+    }
+}
+
+#[test]
+fn reviews_kept_from_before_tickets_are_put_on_tickets_once() {
+    let hub = Hub::in_memory().unwrap();
+    let review: Task = serde_json::from_value(serde_json::json!({
+        "id": "t1", "title": "Check the parser", "project": PROJECT,
+        "kind": {"type": "review", "summary": "Look", "items": [{"type": "file", "path": "src/parse.rs"}]},
+        "assignee": {"type": "operator"}, "status": "to_do",
+        "created_by": {"type": "agent", "thread": {"project": PROJECT, "id": "chat"}}, "created": 10, "updated": 12
+    }))
+    .unwrap();
+    hub.apply(&DataActor::App, &Keep(review)).unwrap();
+    assert_eq!(data::ticket_reviews(&hub).unwrap(), 1);
+    let tasks = load(&hub);
+    let ticket = tasks.get(TaskId(1)).unwrap().parent.expect("on a ticket");
+    assert_eq!(tasks.get(ticket).unwrap().status, Status::InReview);
+    assert_eq!(hub.read(|read| data::history(read, ticket)).unwrap()[0].change, Change::Created);
+    assert_eq!(data::ticket_reviews(&hub).unwrap(), 0);
+    assert_eq!(load(&hub).len(), 2);
+}

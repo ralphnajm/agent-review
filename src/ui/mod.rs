@@ -10,6 +10,7 @@ mod bots;
 mod chat;
 mod conversations;
 mod data_error;
+mod diff_view;
 mod empty;
 pub(crate) mod files;
 mod filter;
@@ -81,6 +82,8 @@ actions!(
         DismissFind,
         /// Skips the agent's questions, from their questionnaire.
         SkipQuestions,
+        /// Answers the review on the review screen, as its button says.
+        AnswerReview,
         /// Shows the keyboard shortcuts.
         ShowShortcuts,
         /// Opens the Settings section.
@@ -144,6 +147,9 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     bindings.push(KeyBinding::new("escape", DismissFind, Some("ChatFind")));
     // Escape skips the questions while their questionnaire has the keys, rather than stopping the turn.
     bindings.push(KeyBinding::new("escape", SkipQuestions, Some("Questionnaire")));
+    // On the review screen, but for its text boxes, which take Ctrl+Enter themselves.
+    let answer = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+    bindings.push(KeyBinding::new(answer, AnswerReview, Some("ReviewScreen")));
     bindings
 }
 

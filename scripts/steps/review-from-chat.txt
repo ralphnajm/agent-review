@@ -1,0 +1,59 @@
+# An agent asks for a review from a plain chat: the review gets a ticket,
+# which the thread works on. The ticket opens the review on its own screen.
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && printf 'Notes\n' > "$PROJECT/NOTES.md"
+click 835 444
+type hello there
+key Return
+item OK: hello there
+sh python3 scripts/mcp-call.py "hello there" request_review '{"title": "Check the greeting", "summary": "Greets by name now.", "items": [{"type": "file", "path": "src/main.rs"}]}' "on t1"
+shot asked
+click 26 105
+shot board
+click 1166 19
+# The review t2 is on a ticket made for it, t1, which the chat now works on.
+entity task id=t1 kind.type=work status=in_review assignee.type=operator
+entity task id=t2 kind.type=review parent=t1
+sql SELECT count(*) FROM entities t, entities r WHERE t.kind = 'task' AND r.kind = 'task' AND json_extract(t.body, '$.id') = 't1' AND json_extract(r.body, '$.id') = 't2' AND json_extract(t.body, '$.threads.executing.id') = json_extract(r.body, '$.threads.attached[0].id') => 1
+click 520 105
+# Its page lists the review; the open one opens the review's screen.
+text Open review
+shot ticket
+click 700 218
+text Approve
+text Filter files
+shot screen
+# The filter keeps the files with the text.
+click 200 104
+mark
+type notes
+changed 60 125 280 130
+shot filtered
+key ctrl+a BackSpace
+restored 60 125 280 130
+# Dragging across the new side's line numbers opens a comment box on them.
+drag 847 151 847 195
+text Add
+shot composer
+type Say why it greets by name.
+click 1240 340
+shot commented
+sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%Say why it greets by name.%' AND body LIKE '%"line":2%' AND body LIKE '%"end_line":4%' => 1
+text Request changes · 1
+# Deleting it makes the answer Approve again.
+click 1249 252
+text Approve
+sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
+# Viewed folds the file away and keeps the mark for this version of it.
+click 1222 101
+sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
+shot viewed
+# The overview: the summary, the round, the commits.
+click 102 61
+shot overview
+click 170 61
+# Approving answers the agent and goes back to the ticket.
+key ctrl+Return
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: approved%' => 1
+entity task id=t2 kind.answer.verdict.type=approved
+text Cancel task
+shot approved

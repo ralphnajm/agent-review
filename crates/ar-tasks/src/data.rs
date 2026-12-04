@@ -260,6 +260,12 @@ pub(crate) fn run(tx: &mut Tx<'_>, role: &Role, op: Op) -> Result<(Applied, Task
     let mut tasks = load(&tx.read()).map_err(invalid)?;
     let before = tasks.clone();
     let applied = tasks.apply(role, op, tx.now()).map_err(refused)?;
+    write(tx, &before, &tasks, &applied)?;
+    Ok((applied, tasks))
+}
+
+/// Writes what changed from `before` to `tasks`, with the history `applied` added.
+fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> Result<(), DataRefused> {
     for task in tasks.records() {
         let previous = before.get_including_deleted(task.id);
         if previous != Some(task) {
@@ -286,7 +292,38 @@ pub(crate) fn run(tx: &mut Tx<'_>, role: &Role, op: Op) -> Result<(Applied, Task
     if tasks.next_number() != before.next_number() {
         tx.put(&Counter { next: tasks.next_number() });
     }
-    Ok((applied, tasks))
+    Ok(())
+}
+
+/// Gives the reviews kept from before reviews belonged to tickets theirs
+/// ([`Tasks::ticket_reviews`]), as the app starts.
+pub struct TicketReviews;
+
+impl Action for TicketReviews {
+    fn name(&self) -> &'static str {
+        "task.ticket_reviews"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
+        if *tx.actor() != ar_data::Actor::App {
+            return Err(DataRefused::NotAllowed("Only Agent Hub moves reviews onto tickets".into()));
+        }
+        ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
+        let mut tasks = load(&tx.read()).map_err(invalid)?;
+        let before = tasks.clone();
+        let applied = tasks.ticket_reviews(tx.now());
+        write(tx, &before, &tasks, &applied)
+    }
+}
+
+/// Moves the reviews on no ticket onto tickets of their own, in one action;
+/// how many it moved. Safe at every start: once moved, there are none.
+pub fn ticket_reviews(hub: &ar_data::Hub) -> Result<usize, Error> {
+    let orphans = hub.read(|read| Ok(load(read)?.all().filter(|t| t.is_review() && t.parent.is_none()).count()))?;
+    if orphans > 0 {
+        hub.apply(&ar_data::Actor::App, &TicketReviews)?;
+    }
+    Ok(orphans)
 }
 
 /// The tasks' refusal, as the data layer's.

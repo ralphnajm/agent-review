@@ -184,6 +184,7 @@ impl WorkspaceView {
                         .tooltip(label)
                         .selected(self.rail() == section)
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_review(window, cx);
                             this.show_rail(section, cx);
                             // The board's keys (N, F, Delete…) work at once, nothing else having focus.
                             if section == Rail::Tasks {

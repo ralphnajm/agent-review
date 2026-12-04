@@ -215,6 +215,9 @@ pub struct WorkspaceView {
     pub(super) automation_form: Option<AutomationForm>,
     /// The bar along the bottom: the agents' usage.
     status_bar: Entity<StatusBar>,
+    /// The review open on its own screen, over the rest of the main area.
+    pub(super) review_screen: Option<Entity<crate::ui::review::ReviewScreen>>,
+    pub(super) review_events: Option<Subscription>,
 }
 
 impl WorkspaceView {
@@ -333,6 +336,8 @@ impl WorkspaceView {
             bot_settings: None,
             seen_changes: SeenChanges::default(),
             automation_form: None,
+            review_screen: None,
+            review_events: None,
         };
         this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
         this.tasks_changed(cx);
@@ -1193,7 +1198,11 @@ impl Render for WorkspaceView {
         let threads = section == Rail::Conversations && !bots;
         let settings = if threads { self.shown_settings(cx) } else { None };
         let chat = if threads && settings.is_none() { self.active_chat().cloned() } else { None };
+        let review = self.review_screen.clone().filter(|_| section != Rail::Settings);
         let header = match &settings {
+            _ if review.is_some() => {
+                review.as_ref().map(|review| review.update(cx, |review, cx| review.render_header(window, cx)))
+            }
             _ if section == Rail::Settings => Some(SettingsPage::render_header(cx)),
             _ if tasks => Some(
                 self.task_page_open()
@@ -1213,6 +1222,7 @@ impl Render for WorkspaceView {
         let title_bar = TitleBar::new().child(leading).children(header);
 
         let main = match (settings, chat) {
+            _ if review.is_some() => div().flex_1().min_w_0().h_full().children(review.clone()).into_any_element(),
             _ if section == Rail::Settings => {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
@@ -1244,6 +1254,8 @@ impl Render for WorkspaceView {
         };
 
         let new_task = self.render_new_task_overlay(cx);
+        // The review screen has its own list of files where the sidebar was.
+        let sidebar = self.sidebar_visible() && review.is_none();
         v_flex()
             .size_full()
             .relative()
@@ -1302,7 +1314,8 @@ impl Render for WorkspaceView {
                     chat.update(cx, |chat, cx| chat.open_find(window, cx));
                     return;
                 }
-                if !tasks || this.board.new_task.as_ref().is_some_and(|form| form.open) {
+                if !tasks || this.review_screen.is_some() || this.board.new_task.as_ref().is_some_and(|form| form.open)
+                {
                     return;
                 }
                 if find_key || (key == "/" && !modifiers.modified() && !window.has_focused_input(cx)) {
@@ -1330,9 +1343,9 @@ impl Render for WorkspaceView {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_rail(cx))
-                    .when(self.sidebar_visible(), |row| row.child(self.render_sidebar(window, cx)))
+                    .when(sidebar, |row| row.child(self.render_sidebar(window, cx)))
                     .child(main)
-                    .when(self.sidebar_visible(), |row| row.child(Self::render_sidebar_handle(window, cx))),
+                    .when(sidebar, |row| row.child(Self::render_sidebar_handle(window, cx))),
             )
             .child(self.status_bar.clone())
             .children(new_task)

@@ -84,6 +84,12 @@ pub fn open() -> Result<(), Error> {
         Ok(filled) => tracing::info!(filled, "Gave the threads from before their participants"),
         Err(err) => tracing::error!("Could not give the threads from before their participants: {err}"),
     }
+    // Reviews from before they belonged to tickets get theirs.
+    match ar_tasks::data::ticket_reviews(&hub) {
+        Ok(0) => {}
+        Ok(moved) => tracing::info!(moved, "Put the reviews from before on tickets"),
+        Err(err) => tracing::error!("Could not put the reviews from before on tickets: {err}"),
+    }
     // After a crash the running threads are still marked as running.
     recover_running(&hub);
     prune(&hub);

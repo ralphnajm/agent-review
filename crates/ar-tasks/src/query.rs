@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use ar_agents::AgentKind;
 
-use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, TaskKind, ThreadRef};
+use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, ThreadRef};
 use crate::permissions::Role;
 use crate::tasks::Tasks;
 
@@ -88,31 +88,41 @@ impl Tasks {
 
     /// How many of `id`'s subtasks are done, of those not cancelled.
     pub fn progress(&self, id: TaskId) -> (usize, usize) {
-        let counted: Vec<Status> =
-            self.children(id).map(|task| task.status).filter(|status| *status != Status::Cancelled).collect();
+        let counted: Vec<Status> = self
+            .children(id)
+            .filter(|task| !task.is_review())
+            .map(|task| task.status)
+            .filter(|status| *status != Status::Cancelled)
+            .collect();
         (counted.iter().filter(|status| **status == Status::Done).count(), counted.len())
     }
 
-    /// What waits on the operator: their own open tasks, work they review,
-    /// tasks blocked by hand that no bot looks after, and tasks whose
-    /// thread needs them (`thread_needs_user`: failed, interrupted).
+    /// What waits on the operator: their own open tasks (but for those an
+    /// agent is at work on), work they review, and the tickets with a review
+    /// requested of them (the reviews themselves are reached through their
+    /// ticket), tasks blocked by hand that no bot looks after, and tasks
+    /// whose thread needs them (`thread_needs_user`: failed, interrupted).
     pub fn waiting_on_operator(&self, thread_needs_user: impl Fn(&ThreadRef) -> bool) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .all()
-            .filter(|task| task.is_open())
+            .filter(|task| task.is_open() && !task.is_review())
             .filter(|task| {
+                let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
                 let theirs = task.assignee == Assignee::Operator
                     && task.status != Status::Backlog
+                    && !at_work
                     && (task.agent.is_none() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
+                let review_requested = self
+                    .children(task.id)
+                    .any(|child| child.is_open() && child.is_review() && child.assignee == Assignee::Operator);
                 // Work nobody else reviews comes back to the operator too,
                 // unless it waits for a review its agent asked for: that
                 // review is what's waiting.
-                let to_review = task.status == Status::InReview
-                    && (task.review == Review::Operator
-                        || (task.review == Review::None && !matches!(task.assignee, Assignee::Bot { .. })))
-                    && !self
-                        .children(task.id)
-                        .any(|child| child.is_open() && matches!(child.kind, TaskKind::Review(_)));
+                let to_review = review_requested
+                    || task.status == Status::InReview
+                        && (task.review == Review::Operator
+                            || (task.review == Review::None && !matches!(task.assignee, Assignee::Bot { .. })))
+                        && !self.children(task.id).any(|child| child.is_open() && child.is_review());
                 let stuck = task.status == Status::Blocked
                     && task.blocked_reason.is_some()
                     && !matches!(task.assignee, Assignee::Bot { .. });

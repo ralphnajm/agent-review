@@ -1,6 +1,6 @@
 //! A review the agent asked for, as a card in its conversation: what it's
 //! about, where it stands and how far the operator got. The whole card opens
-//! the review in the file viewer, on its first item.
+//! the review's screen.
 
 use super::ChatView;
 
@@ -55,9 +55,7 @@ pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>
         .text(Text::Sm, cx)
         .cursor_pointer()
         .hover(|style| style.bg(theme.secondary_hover))
-        .on_click(move |_, _, cx| {
-            open.update(cx, |chat, cx| chat.open_review(id, crate::ui::settings::open_reviews_on_first_file(), cx));
-        })
+        .on_click(move |_, window, cx| ChatView::open_review(&open, id, window, cx))
         .child(
             h_flex()
                 .gap_2()

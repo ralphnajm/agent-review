@@ -223,8 +223,7 @@ impl ChatView {
         if std::env::var_os("AR_TEST_PROMPT").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_prompts);
         }
-        let (project, reviews) = (cwd.clone(), runner.read(cx).reviews.clone());
-        let panel = cx.new(|cx| FilesPanel::new(folder.clone(), project, reviews, cx));
+        let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cwd.clone(), cx));
         subscriptions.push(cx.observe(&panel, |this: &mut Self, panel, cx| {
             let open = panel.read(cx).has_open();
             if open != this.file_open {
@@ -486,11 +485,11 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Opens review `id` in the file viewer, on its first item when `first_item`.
-    pub fn open_review(&mut self, id: ar_tasks::TaskId, first_item: bool, cx: &mut Context<Self>) {
-        self.set_panel_open(true, cx);
-        self.panel.update(cx, |panel, cx| panel.open_review(id, first_item, cx));
-        cx.notify();
+    /// Opens review `id` on its own screen.
+    pub fn open_review(this: &Entity<Self>, id: ar_tasks::TaskId, window: &mut Window, cx: &mut App) {
+        if let Some(workspace) = this.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
+            workspace.update(cx, |workspace, cx| workspace.open_review(id, window, cx));
+        }
     }
 
     /// Follows the thread to the workspace `folder`.
