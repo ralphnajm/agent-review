@@ -10,7 +10,7 @@ use gpui::Context;
 
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use ar_agents::delivery::Origin;
+use ar_agents::delivery::{MessageCard, MessageSource, Origin};
 use ar_agents::transcript::Item;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
@@ -227,7 +227,8 @@ impl WorkspaceView {
                 Watch { watcher: link(caller), watched: link(&target), events: Vec::new(), reply: true, since: now() };
             self.links.put(watch).map_err(|err| err.to_string())?;
         }
-        runner.update(cx, |runner, cx| runner.deliver(text, Origin::Thread, cx));
+        let card = self.thread_card(caller, message.to_owned());
+        runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Thread, vec![card], cx));
         Ok(if reply {
             format!(
                 "Sent to thread {id}. Its reply comes to you as a message when it finishes its turn: end your turn now."
@@ -239,26 +240,27 @@ impl WorkspaceView {
 
     /// Tells the threads watching `thread` what `event` was, and ends the
     /// watches it ends.
-    pub(crate) fn fire_watches(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
+    pub(crate) fn fire_watches(
+        &mut self,
+        thread: &ThreadRef,
+        event: &ThreadEvent,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
         let (event, said) = match event {
             ThreadEvent::TurnEnded { more_waiting: false, last_reply, .. } => (WatchEvent::TurnEnd, last_reply.clone()),
             ThreadEvent::Failed { error } => (WatchEvent::Error, Some(error.clone())),
             ThreadEvent::Interrupted => (WatchEvent::Error, None),
             ThreadEvent::Paused { .. } => (WatchEvent::Paused, None),
             ThreadEvent::MarkedDone => (WatchEvent::Done, None),
-            ThreadEvent::Running | ThreadEvent::TurnEnded { .. } => return,
+            ThreadEvent::Running | ThreadEvent::Corresponding | ThreadEvent::TurnEnded { .. } => return Vec::new(),
         };
-        self.tell_watchers(thread, event, said.as_deref(), cx);
+        self.tell_watchers_but(thread, event, said.as_deref(), None, cx)
     }
 
     /// Tells the threads watching `thread` it asks something, but for
     /// `asked`, the bot's thread it asked, which knows.
     pub(crate) fn thread_asking(&mut self, thread: &ThreadRef, asked: Option<&str>, cx: &mut Context<Self>) {
         self.tell_watchers_but(thread, WatchEvent::Question, None, asked, cx);
-    }
-
-    fn tell_watchers(&mut self, thread: &ThreadRef, event: WatchEvent, said: Option<&str>, cx: &mut Context<Self>) {
-        self.tell_watchers_but(thread, event, said, None, cx);
     }
 
     fn tell_watchers_but(
@@ -268,15 +270,17 @@ impl WorkspaceView {
         said: Option<&str>,
         except: Option<&str>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Vec<String> {
         let watches = self.links.all();
         let (mut fire, mut ended) = links::fired(&watches, &thread.id, event);
         fire.retain(|watch| Some(watch.watcher.id.as_str()) != except);
         if fire.is_empty() && ended.is_empty() {
-            return;
+            return Vec::new();
         }
         let name = self.thread_name(thread);
-        let said = said.map(str::trim).filter(|said| !said.is_empty()).map(shortened);
+        let said = said.map(str::trim).filter(|said| !said.is_empty());
+        let shortened_body = said.map(shortened);
+        let mut replied_to = Vec::new();
         for watch in fire {
             // Two threads watching each other would wake each other without end.
             if let Err(why) = self.link_guard.admit(&thread.id, &watch.watcher.id, now()) {
@@ -284,10 +288,21 @@ impl WorkspaceView {
                 ended.push(ar_data::Entity::id(watch));
                 continue;
             }
-            let text = notice(&name, event, watch.reply, said.as_deref());
+            let body = if watch.reply && event == WatchEvent::TurnEnd { said } else { shortened_body.as_deref() };
+            let text = notice(&name, event, watch.reply, body);
             let to = ThreadRef { project: watch.watcher.project.clone(), id: watch.watcher.id.clone() };
             match self.load_runner(&to.project, &to.id, cx) {
-                Some(runner) => runner.update(cx, |runner, cx| runner.deliver(text, Origin::Thread, cx)),
+                Some(runner) => {
+                    let display = match (watch.reply, event, body) {
+                        (true, WatchEvent::TurnEnd, Some(reply)) => reply.to_owned(),
+                        _ => notice("This thread", event, watch.reply, body),
+                    };
+                    let card = self.thread_card(thread, display);
+                    runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Thread, vec![card], cx));
+                    if watch.reply && event == WatchEvent::TurnEnd && body.is_some() {
+                        replied_to.push(to.id);
+                    }
+                }
                 None => ended.push(ar_data::Entity::id(watch)),
             }
         }
@@ -295,6 +310,35 @@ impl WorkspaceView {
         if let Err(err) = self.links.remove(ended) {
             tracing::warn!("Couldn't end the watches on thread {}: {err}", thread.id);
         }
+        replied_to
+    }
+
+    pub(super) fn thread_card(&self, thread: &ThreadRef, text: String) -> MessageCard {
+        let meta = self.workspace.thread(&thread.project, &thread.id);
+        let title = if let Some(task) = self.tasks.tasks().executed_by(thread) {
+            format!("{} · {}", task.id, task.title)
+        } else if let Some(bot) = self.bot_of_thread(&thread.id) {
+            bot.name.clone()
+        } else {
+            meta.map(|meta| meta.title.trim()).filter(|title| !title.is_empty()).unwrap_or("Thread").to_owned()
+        };
+        MessageCard { title, text, source: self.message_source(thread) }
+    }
+
+    /// Finds the source of a message saved before its card stored the project.
+    pub(super) fn message_thread(&self, id: &str) -> Option<ThreadRef> {
+        self.workspace
+            .projects()
+            .iter()
+            .cloned()
+            .chain(self.bots.iter().chain(&self.deleted_bots).map(|bot| self.bot_store.home(&bot.id)))
+            .find(|project| self.workspace.thread(project, id).is_some())
+            .map(|project| ThreadRef { project, id: id.to_owned() })
+    }
+
+    pub(super) fn message_source(&self, thread: &ThreadRef) -> Option<MessageSource> {
+        let meta = self.workspace.thread(&thread.project, &thread.id)?;
+        Some(MessageSource { project: thread.project.clone(), thread: thread.id.clone(), agent: meta.agent })
     }
 
     /// How a thread is named to another: its id and title.

@@ -785,7 +785,14 @@ mod tests {
     }
 
     fn message(id: &str) -> Queued {
-        Queued { id: id.into(), text: id.into(), attachments: vec![], images: vec![], origin: Origin::User }
+        Queued {
+            id: id.into(),
+            text: id.into(),
+            attachments: vec![],
+            images: vec![],
+            origin: Origin::User,
+            cards: Vec::new(),
+        }
     }
 
     fn apply(hub: &Hub, action: ThreadAction) -> Result<ar_data::Applied, Error> {
@@ -1042,6 +1049,7 @@ mod tests {
             images: vec![],
             rewind: Some(ar_agents::transcript::Rewind::Start),
             origin: Origin::User,
+            cards: Vec::new(),
         };
         write(&hub, "t", vec![(0, user.clone()), (1, agent("Hel"))]);
         // The reply as it grows, saved once a second: the same place again.

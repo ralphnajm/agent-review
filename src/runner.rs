@@ -21,7 +21,7 @@ use crate::reviews::Reviews;
 use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
 use ar_agents::decision::{Decision, Reply};
-use ar_agents::delivery::{Delivery, Origin, Queued, Steering, Step};
+use ar_agents::delivery::{Delivery, MessageCard, Origin, Queued, Steering, Step};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::{
@@ -757,7 +757,8 @@ impl ThreadRunner {
         // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
         self.end_pause();
-        let message = Queued { id: message_id(), text, attachments: files, images, origin: Origin::User };
+        let message =
+            Queued { id: message_id(), text, attachments: files, images, origin: Origin::User, cards: Vec::new() };
         let steps = self.delivery.deliver_first(message);
         self.run(steps, cx)
     }
@@ -768,7 +769,8 @@ impl ThreadRunner {
     pub fn queue_user(&mut self, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.participants.join(Participant::Operator);
         self.finished_at = None;
-        let message = Queued { id: message_id(), text, attachments: files, images, origin: Origin::User };
+        let message =
+            Queued { id: message_id(), text, attachments: files, images, origin: Origin::User, cards: Vec::new() };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
     }
@@ -785,7 +787,7 @@ impl ThreadRunner {
         self.delivery.is_paused()
     }
 
-    /// Takes back the waiting message `id`, such as to remove it.
+    /// Takes back a waiting review answer.
     pub fn take_waiting(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Queued> {
         let (message, steps) = self.delivery.take(id);
         self.run(steps, cx);
@@ -867,6 +869,7 @@ impl ThreadRunner {
                 attachments: Vec::new(),
                 images: Vec::new(),
                 origin: Origin::User,
+                cards: Vec::new(),
             };
             self.delivery.deliver(message);
         }
@@ -974,6 +977,7 @@ impl ThreadRunner {
             attachments: Vec::new(),
             images: Vec::new(),
             origin: Origin::App,
+            cards: Vec::new(),
         };
         let steps = self.delivery.deliver_first(message);
         cx.emit(SaveThread);
@@ -1027,6 +1031,7 @@ impl ThreadRunner {
             attachments: Vec::new(),
             images: images.clone(),
             origin: Origin::User,
+            cards: Vec::new(),
         })
     }
 
@@ -1045,6 +1050,7 @@ impl ThreadRunner {
                     attachments: Vec::new(),
                     images: images.clone(),
                     origin: Origin::User,
+                    cards: Vec::new(),
                 })
             }
             _ => return None,
@@ -1111,8 +1117,14 @@ impl ThreadRunner {
 
     fn continue_turn(&mut self, text: String, cx: &mut Context<Self>) {
         self.interrupted = false;
-        let message =
-            Queued { id: message_id(), text, attachments: Vec::new(), images: Vec::new(), origin: Origin::App };
+        let message = Queued {
+            id: message_id(),
+            text,
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::App,
+            cards: Vec::new(),
+        };
         let steps = self.delivery.deliver_first(message);
         self.run(steps, cx);
         cx.emit(SaveThread);
@@ -1129,7 +1141,11 @@ impl ThreadRunner {
     /// Sends a message from the app (a task, a comment, a review answer) as
     /// soon as the agent can take it.
     pub fn deliver(&mut self, text: String, origin: Origin, cx: &mut Context<Self>) {
-        let message = Queued { id: message_id(), text, attachments: Vec::new(), images: Vec::new(), origin };
+        self.deliver_cards(text, origin, Vec::new(), cx);
+    }
+
+    pub fn deliver_cards(&mut self, text: String, origin: Origin, cards: Vec<MessageCard>, cx: &mut Context<Self>) {
+        let message = Queued { id: message_id(), text, attachments: Vec::new(), images: Vec::new(), origin, cards };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
     }
@@ -1197,9 +1213,9 @@ impl ThreadRunner {
             self.last_sent = Some(message.clone());
         }
         let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
-        self.transcript.push_steered(message.text, labels, message.images, message.origin);
+        self.transcript.push_steered(message.text, labels, message.images, message.origin, message.cards);
         let changed = self.transcript.items.len() - 1;
-        cx.emit(ThreadEvent::Running);
+        cx.emit(running_event(message.origin));
         self.changed(changed, cx);
         cx.emit(SaveThread);
     }
@@ -1231,10 +1247,10 @@ impl ThreadRunner {
             } else {
                 message.text
             };
-            self.transcript.push_user(text, labels, message.images, message.origin);
+            self.transcript.push_user(text, labels, message.images, message.origin, message.cards);
         }
         match sent {
-            Ok(()) => cx.emit(ThreadEvent::Running),
+            Ok(()) => cx.emit(running_event(message.origin)),
             Err(err) => {
                 self.transcript.busy = false;
                 changed = changed.min(self.push_error(format!("{err:#}")));
@@ -1644,6 +1660,7 @@ impl ThreadRunner {
                 attachments: Vec::new(),
                 images: Vec::new(),
                 origin: Origin::Handoff,
+                cards: Vec::new(),
             });
         }
         let steps = self.delivery.unreserve();
@@ -1899,6 +1916,10 @@ impl ThreadRunner {
 /// The previous process owned its outstanding requests. Ask the resumed
 /// session to issue fresh requests so decisions go through the normal live
 /// CLI, policy and bot routing again.
+fn running_event(origin: Origin) -> ThreadEvent {
+    if origin == Origin::Thread { ThreadEvent::Corresponding } else { ThreadEvent::Running }
+}
+
 fn restart_message(items: &[Item], has_session: bool) -> String {
     let mut message = RESTART_MESSAGE.to_owned();
     let turn = items.iter().rposition(|item| matches!(item, Item::User { .. }));
@@ -2070,6 +2091,7 @@ mod handoff_tests {
                         attachments: Vec::new(),
                         images: Vec::new(),
                         origin: Origin::User,
+                        cards: Vec::new(),
                     };
                     let enqueue = ThreadAction::Enqueue { project: home.clone(), thread: bot.thread.clone(), message };
                     crate::data::database().apply(&ar_data::Actor::App, &enqueue).unwrap();

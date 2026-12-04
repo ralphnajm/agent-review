@@ -43,6 +43,24 @@ pub struct Queued {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<PathBuf>,
     pub origin: Origin,
+    /// Operator-facing cards. The prompt sent to the agent is always `text`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<MessageCard>,
+}
+
+/// One update in the conversation. Several updates may share a single prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageCard {
+    pub title: String,
+    pub text: String,
+    pub source: Option<MessageSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSource {
+    pub project: PathBuf,
+    pub thread: String,
+    pub agent: crate::AgentKind,
 }
 
 impl Queued {
@@ -483,7 +501,14 @@ mod tests {
     use super::*;
 
     fn message(id: &str) -> Queued {
-        Queued { id: id.into(), text: id.into(), attachments: Vec::new(), images: Vec::new(), origin: Origin::User }
+        Queued {
+            id: id.into(),
+            text: id.into(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::User,
+            cards: Vec::new(),
+        }
     }
 
     fn from(id: &str, origin: Origin) -> Queued {

@@ -56,7 +56,14 @@ fn stops_a_running_turn_and_accepts_another() {
 }
 
 fn message(text: &str) -> Queued {
-    Queued { id: text.into(), text: text.into(), attachments: Vec::new(), images: Vec::new(), origin: Origin::User }
+    Queued {
+        id: text.into(),
+        text: text.into(),
+        attachments: Vec::new(),
+        images: Vec::new(),
+        origin: Origin::User,
+        cards: Vec::new(),
+    }
 }
 
 #[track_caller]

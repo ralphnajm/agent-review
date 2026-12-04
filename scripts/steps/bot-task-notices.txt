@@ -17,6 +17,8 @@ sh python3 scripts/mcp-call.py "Task t1: Review the index" task_complete '{"outc
 entity task "title=Review the index" status=in_review
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') = 't1 (Review the index) is in review: Added the index' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') = 'OK: t1 (Review the index) is in review: Added the index' => 1
+text t1 · Review the index
+text Show more
 shot worker-completed
 # Each task is both made and started by Watcher, so the creator and participant
 # must result in only one notice. Finish one task and block the other in a burst.
@@ -30,6 +32,7 @@ sh python3 scripts/mcp-call.py "Task t2: Finish the schema" task_complete '{"out
 entity task "title=Finish the schema" status=done
 entity task "title=Check access" status=blocked
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') = 't2 (Finish the schema) is done: Added the schema' || char(10,10) || 't3 (Check access) is blocked: Needs access' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.cards[0].title') = 't2 · Finish the schema' AND json_extract(body, '$.cards[1].title') = 't3 · Check access' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') = 'OK: t2 (Finish the schema) is done: Added the schema t3 (Check access) is blocked: Needs access' => 1
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Read the config\", \"purpose\": \"Replay an error.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t4", "status": "in_development"}'

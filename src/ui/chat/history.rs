@@ -16,7 +16,7 @@ impl ChatView {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::User { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+                Item::User { text, origin, .. } if origin.is_user() && !text.trim().is_empty() => Some(text.clone()),
                 _ => None,
             })
             .collect()

@@ -273,7 +273,24 @@ impl WorkspaceView {
     }
 
     fn open_notification(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(bot) = self.bot_of_thread(&thread.id) {
+        if self.open_linked_thread(thread, window, cx) {
+            cx.activate(true);
+            window.activate_window();
+        }
+    }
+
+    pub(super) fn open_linked_thread(
+        &mut self,
+        thread: ThreadRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.rail() == Rail::Bots
+            && let Some(bot) = self.bot_starting(&thread.project, &thread.id)
+        {
+            let id = bot.id.clone();
+            self.open_bot_worker(&id, thread, window, cx);
+        } else if let Some(bot) = self.bot_of_thread(&thread.id) {
             let id = bot.id.clone();
             self.open_bot(&id, window, cx);
         } else if self.workspace.projects().contains(&thread.project) {
@@ -284,10 +301,9 @@ impl WorkspaceView {
             self.show_rail(Rail::Bots, cx);
             self.open_bot_worker(&id, thread, window, cx);
         } else {
-            return;
+            return false;
         }
-        cx.activate(true);
-        window.activate_window();
+        true
     }
 }
 

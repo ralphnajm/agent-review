@@ -359,6 +359,14 @@ class Session:
     def turn(self, message):
         text = text_of(message)
         lowered = text.lower()
+        if text.startswith("Reply from thread ") and "**Checked:** the index is ready." in text:
+            return self.reply(["Noted."], 0.01)
+        if "status-for-bot" in lowered:
+            return self.reply([
+                "**Checked:** the index is ready.",
+                "\n\n- Read `README.md`.\n- Compared the current branch.\n- Ran the checks.",
+                "\n\nThe full report is in the worker thread.",
+            ], 0.01)
         # What a bot's worker asks it: noted, unless the bot is to bring it to the user.
         if text.startswith(FORWARDED):
             return self.replay("question") if "escalate" in lowered else self.reply(["Noted."], 0.01)

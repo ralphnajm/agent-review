@@ -1,0 +1,49 @@
+# A worker replies while its bot is busy. The reply waits without queue
+# controls, appears as a compact card, and replaces the redundant stop notice.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Search bots
+click 140 135
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task t1: Check the index" state=running
+sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread": "@Task t1: Check the index", "message": "Give a status-for-bot reply and leave the task as it is."}' 'Sent to thread'
+# Give the worker a head start so it finishes its reply during the bot's turn.
+within 12 item step 15.
+click 835 795
+type go slow
+key Return
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.text') = 'go slow' => 1
+within 18 text 1 update waiting
+notext Remove queued message
+notext Another thread
+notext Show more
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%Reply from thread%' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'thread' => 0
+key Up
+text 1 update waiting
+key Down
+shot waiting
+# The agent still gets the full prompt including the worker's id and report.
+within 18 text Show more
+text t1 · Check the index
+notext 1 update waiting
+entity task "title=Check the index" status=in_development idle=true
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'thread' AND json_extract(body, '$.text') LIKE 'Reply from thread %**Checked:**%The full report is in the worker thread.%' AND json_extract(body, '$.cards[0].title') = 't1 · Check the index' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' => 0
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%stopped without completing it%' => 0
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle
+shot compact
+click 530 633                 # Show more
+text Show less
+shot expanded
+click 530 633                 # Show less
+text Show more
+click 570 543                 # The card's source link
+sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task t1: Check the index' => 1
+shot source

@@ -194,7 +194,7 @@ pub struct WorkspaceView {
     /// Every bot, by name.
     pub(super) bots: Vec<Bot>,
     /// Task notices collected for each bot before delivery to its home thread.
-    pub(super) bot_notices: HashMap<String, Vec<String>>,
+    pub(super) bot_notices: HashMap<String, Vec<(String, ar_agents::delivery::MessageCard)>>,
     /// The deleted bots in the trash, for the threads they started.
     pub(super) deleted_bots: Vec<Bot>,
     /// The Bots side's main area, which takes Delete for the bot it shows.

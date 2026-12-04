@@ -27,7 +27,7 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '1
 click 25 105
 text Search threads
 shot prompts
-click 511 444
+click 511 428                # Allow, below the restart card
 item {"type":"agent","text":"DONE"}
 entity thread "title=run it with permission" state=idle
 entity task "title=Ask a question before quit" status=in_development
