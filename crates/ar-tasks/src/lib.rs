@@ -10,12 +10,14 @@
 //! - [`permissions`]: who may do what.
 //! - [`query`]: finding tasks, the board, what waits on the operator.
 //! - [`history`]: what happened to a task.
+//! - [`files`]: the files kept with tasks, and how their text embeds them.
 //! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
 //! - [`reviews`]: reviewed marks and review drafts in the data layer.
 //! - [`legacy`]: the tasks folder from before the data layer, imported once.
 //! - [`sync`]: keeping tasks and their threads in step.
 
 pub mod data;
+pub mod files;
 pub mod history;
 pub mod legacy;
 pub mod model;
@@ -32,6 +34,7 @@ mod data_tests;
 mod tests;
 
 pub use data::TaskAction;
-pub use model::{Actor, AgentSpec, Assignee, Priority, Review, Status, Task, TaskId, TaskKind, ThreadRef};
+pub use files::FileStore;
+pub use model::{Actor, AgentSpec, Assignee, Priority, Review, Status, Task, TaskFile, TaskId, TaskKind, ThreadRef};
 pub use permissions::Role;
 pub use tasks::{AgentChange, Applied, Edit, NewTask, Op, Refused, Tasks};

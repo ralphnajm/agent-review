@@ -56,6 +56,15 @@ pub enum Change {
     Answered {
         verdict: Verdict,
     },
+    /// A file was added on its own, not in a comment (by its id, and its name).
+    FileAdded {
+        file: String,
+        name: String,
+    },
+    FileRemoved {
+        file: String,
+        name: String,
+    },
 }
 
 /// The fields a [`Change::Set`] names.

@@ -237,6 +237,8 @@ impl Action for TaskAction {
             Op::Start { .. } => "task.start",
             Op::Comment { .. } => "task.comment",
             Op::SetWatch { .. } => "task.set_watch",
+            Op::AddFiles { .. } => "task.add_files",
+            Op::RemoveFile { .. } => "task.remove_file",
             Op::Complete { .. } => "task.complete",
             Op::Answer { .. } => "task.answer",
             Op::SetIdle { .. } => "task.set_idle",

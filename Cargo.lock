@@ -131,6 +131,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "imagesize",
  "jiff",
  "notify-rust",
  "regex",

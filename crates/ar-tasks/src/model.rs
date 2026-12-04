@@ -80,6 +80,10 @@ pub struct Task {
     /// Whether the reviewer follows the assignee when the agent or party changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) review_follows_assignee: bool,
+    /// The files kept with it, in the order they were added: those its
+    /// description and comments embed, and others (see [`crate::files`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<TaskFile>,
     /// What the work ended with.
     #[serde(default)]
     pub outcome: Option<String>,
@@ -116,6 +120,35 @@ impl Task {
     /// through the ticket it belongs to, not on its own.
     pub fn is_review(&self) -> bool {
         matches!(self.kind, TaskKind::Review(_))
+    }
+}
+
+/// A file kept with a task: a copy in the app's data, in the task's own
+/// folder ([`crate::files::FileStore`]), so it stays when the original moves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskFile {
+    /// Unique among the task's files: the folder it's kept in.
+    pub id: String,
+    /// Its name, as it was added.
+    pub name: String,
+    /// In bytes.
+    pub size: u64,
+    /// Such as `image/png`.
+    pub media_type: String,
+    pub added_by: Actor,
+    /// When it was added, in Unix seconds.
+    pub added: i64,
+}
+
+impl TaskFile {
+    /// Where it is from its task's folder, as the task's text links it: `files/<id>/<name>`.
+    pub fn link(&self) -> String {
+        crate::files::link(&self.id, &self.name)
+    }
+
+    /// Whether it's an image the app shows.
+    pub fn is_image(&self) -> bool {
+        crate::files::shows_as_image(&self.media_type)
     }
 }
 

@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use crate::history::{Cause, Change, Entry, Field};
 use crate::model::{
-    Actor, AgentSpec, Assignee, Priority, Review, ReviewAnswer, Status, Task, TaskId, TaskKind, TaskThreads, ThreadRef,
-    Verdict,
+    Actor, AgentSpec, Assignee, Priority, Review, ReviewAnswer, Status, Task, TaskFile, TaskId, TaskKind, TaskThreads,
+    ThreadRef, Verdict,
 };
 use crate::permissions::{self, Role};
 
@@ -41,6 +41,9 @@ pub struct NewTask {
     pub ready: bool,
     /// Subscribe the creating bot or thread to task notices.
     pub watch: bool,
+    /// The files its purpose embeds, kept with it ([`crate::files`]); each
+    /// is added by its creator as it's made.
+    pub files: Vec<TaskFile>,
 }
 
 /// Changes to a task's own fields; `None` leaves a field as it is.
@@ -132,6 +135,20 @@ pub enum Op {
         id: TaskId,
         watch: bool,
     },
+    /// Keeps `files` with the task, already copied to its folder
+    /// ([`crate::files::FileStore`]), as added by whoever applies it, now;
+    /// with `comment`, a comment that embeds them, which is then what the
+    /// history shows of them.
+    AddFiles {
+        id: TaskId,
+        files: Vec<TaskFile>,
+        comment: Option<String>,
+    },
+    /// Takes the file `file` (its id) off the task.
+    RemoveFile {
+        id: TaskId,
+        file: String,
+    },
     /// The work is finished: done, or in review when someone else reviews it.
     Complete {
         id: TaskId,
@@ -168,6 +185,8 @@ impl Op {
             | Self::Start { id, .. }
             | Self::Comment { id, .. }
             | Self::SetWatch { id, .. }
+            | Self::AddFiles { id, .. }
+            | Self::RemoveFile { id, .. }
             | Self::Complete { id, .. }
             | Self::Answer { id, .. }
             | Self::SetIdle { id, .. } => Some(*id),
@@ -521,6 +540,16 @@ impl Run<'_> {
                 Ok(())
             }
             Op::SetWatch { id, watch } => self.set_watch(id, watch),
+            Op::AddFiles { id, files, comment } => self.add_files(id, files, comment),
+            Op::RemoveFile { id, file } => {
+                let task = self.task_mut_checked(id)?;
+                let at = task.files.iter().position(|kept| kept.id == file);
+                let removed = at
+                    .map(|at| task.files.remove(at))
+                    .ok_or_else(|| Refused::Invalid(format!("{id} has no file {file}: task_get lists its files")))?;
+                self.record(id, Change::FileRemoved { file: removed.id, name: removed.name });
+                Ok(())
+            }
             Op::Complete { id, outcome } => self.complete(id, &outcome),
             Op::Answer { id, answer } => self.answer(id, answer),
             // A mark the board shows, not a change worth a history entry.
@@ -657,6 +686,44 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// `kept` with `added` after it, each added by the actor now; a file
+    /// already kept (by its id) stays as it was.
+    fn files_added(&self, mut kept: Vec<TaskFile>, added: Vec<TaskFile>) -> Vec<TaskFile> {
+        for mut file in added {
+            if kept.iter().all(|kept| kept.id != file.id) {
+                file.added_by = self.actor.clone();
+                file.added = self.now;
+                kept.push(file);
+            }
+        }
+        kept
+    }
+
+    fn add_files(&mut self, id: TaskId, files: Vec<TaskFile>, comment: Option<String>) -> Result<(), Refused> {
+        let task = self.task(id)?;
+        if files.is_empty() {
+            return Err(Refused::Invalid("There's no file to add".into()));
+        }
+        if let Some(bad) = files.iter().find(|file| crate::files::split_link(&file.link()).is_none()) {
+            return Err(Refused::Invalid(format!("{} isn't a file's id", bad.id)));
+        }
+        let comment = comment.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+        let new: Vec<TaskFile> =
+            files.iter().filter(|file| task.files.iter().all(|kept| kept.id != file.id)).cloned().collect();
+        let kept = std::mem::take(&mut self.task_mut(id).files);
+        self.task_mut(id).files = self.files_added(kept, files);
+        // A comment shows the files it embeds; files added on their own show as such.
+        match comment {
+            Some(text) => self.record(id, Change::Comment { text }),
+            None => {
+                for file in new {
+                    self.record(id, Change::FileAdded { file: file.id, name: file.name });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn create(&mut self, mut new: NewTask) -> Result<(), Refused> {
         let title = non_empty(&new.title, "A task needs a title")?;
         let watchers = if new.watch { vec![self.watcher()?] } else { Vec::new() };
@@ -705,6 +772,7 @@ impl Run<'_> {
             threads: TaskThreads::default(),
             review,
             review_follows_assignee,
+            files: self.files_added(Vec::new(), new.files),
             outcome: None,
             blocked_reason: None,
             idle: false,
@@ -758,6 +826,7 @@ impl Run<'_> {
             threads: TaskThreads::default(),
             review: Review::None,
             review_follows_assignee: false,
+            files: Vec::new(),
             outcome: None,
             blocked_reason: None,
             idle: false,
