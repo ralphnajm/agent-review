@@ -1,0 +1,47 @@
+# Review lookups work in a plain chat, and typed IDs open their screens.
+# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs"
+click 835 444
+type hello there
+key Return
+item OK: hello there
+sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1}]}' "on t1"
+sh python3 scripts/mcp-call.py "hello there" review_list '{"pending_for_operator":true,"ticket":"t1"}' "Review t2 · Ticket t1 · Check the greeting [open] · Round 1"
+sh python3 scripts/mcp-call.py "hello there" review_get '{"id":"t2"}' "Diff: src/main.rs:1"
+type Review t2, ticket t1, or Review t9999?
+key Return
+item OK: Review t2, ticket t1, or Review t9999?
+shot references
+# The unknown review stays plain, and both the reply and the user message
+# open the known one. Back returns to the chat.
+click 737 395
+notext Approve
+click 538 395
+text Approve
+text Filter files
+click 392 19
+notext Approve
+click 946 317
+text Approve
+click 392 19
+notext Approve
+# The ticket reference opens the ticket page.
+click 638 395
+text Open review
+notext Filter files
+# A link with custom Markdown text in a message sent from another thread.
+click 25 65
+click 350 60
+text New chat
+click 296 92
+click 835 444
+type second thread
+key Return
+item OK: second thread
+sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread":"@second thread","message":"Open [the greeting review](agent-hub://review/t2).","reply":false}' "Sent to thread"
+item the greeting review
+shot card
+text Show more
+click 591 310
+text Approve
+text Filter files
+shot from-card

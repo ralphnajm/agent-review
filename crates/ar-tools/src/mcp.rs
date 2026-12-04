@@ -75,6 +75,8 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "thread_permit" => shown("Decided another thread's tool", None),
         "thread_plan" => shown("Decided another thread's plan", None),
         "request_review" => Some(Described::Review),
+        "review_list" => shown("Listed the reviews", None),
+        "review_get" => shown("Read a review", None),
         "usage_status" => shown("Checked the agents' usage", None),
         "workspace_info" => shown("Looked at the workspace", None),
         "changed_files" => shown("Listed the changes", None),

@@ -2,7 +2,7 @@
 
 use super::find::{self, Part};
 use super::fold;
-use super::links::{self, link_markdown, parse_url};
+use super::links::{self, chat_links, link_markdown};
 use super::marks::{render_compacted, render_thinking};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
@@ -29,10 +29,10 @@ use ar_agents::transcript::{Activity, Item};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::hash;
 
-/// A message of the user's, its references to files as links.
+/// A message of the user's, with clickable references.
 fn user_text(text: &str, index: usize, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
     let folder = view.read(cx).folder.read(cx);
-    let found = links::find(text, folder.path(), |path| folder.has_file(path));
+    let found = links::find_message_links(text, folder.path(), |path| folder.has_file(path));
     if found.is_empty() {
         return find::text(("user-text", index), text, index, Part::Text, view, cx).into_any_element();
     }
@@ -280,14 +280,10 @@ pub(super) fn render_item(
                 },
                 TextView::new,
             );
-            let (links_view, blocks_view) = (view.clone(), view.clone());
-            let markdown = markdown
+            let blocks_view = view.clone();
+            let markdown = chat_links(markdown, view)
                 .selectable(true)
                 .selection_format(SelectionFormat::Plain)
-                .on_link_click(move |url, _, _, cx| match parse_url(url) {
-                    Some((path, line)) => links_view.update(cx, |this, cx| this.reveal(path, line, cx)),
-                    None => cx.open_url(url),
-                })
                 // Each code block has its own copy button.
                 .code_block_actions(move |block, _, cx| {
                     let code = block.code();
