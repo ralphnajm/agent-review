@@ -3,7 +3,7 @@
 use super::find::{self, Part};
 use super::fold;
 use super::links::{self, link_markdown, parse_url};
-use super::marks::{render_compacted, render_fresh_session, render_thinking};
+use super::marks::{render_compacted, render_thinking};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::ThreadRunner;
@@ -156,6 +156,19 @@ fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Butto
                 view.update(cx, |this, cx| this.runner.update(cx, ThreadRunner::retry));
             }),
     )
+}
+
+/// Whether `item` stays out of the conversation as the user sees it: where a
+/// bot's session gave way to a fresh one, which the transcript keeps for the
+/// runner and for debugging. Hidden items render as nothing, find skips them
+/// and exports leave them out.
+pub(super) fn hidden(item: &Item) -> bool {
+    match item {
+        Item::FreshSession { .. } => true,
+        // As threads from before the handoff was kept out of sight marked it.
+        Item::Notice { text } => text == "New session, from memory",
+        _ => false,
+    }
 }
 
 pub(super) fn render_item(
@@ -321,13 +334,9 @@ pub(super) fn render_item(
         Item::Compacted { manual, tokens_before, tokens_after } => {
             row.py_3().child(render_compacted(*manual, *tokens_before, *tokens_after, cx)).into_any_element()
         }
-        Item::FreshSession { bot, handoff } => {
-            row.child(render_fresh_session(bot, handoff.as_deref(), index, cx, view)).into_any_element()
-        }
-        // As threads from before the handoff was kept out of sight marked it.
-        Item::Notice { text } if text == "New session, from memory" => {
-            row.child(render_fresh_session("", None, index, cx, view)).into_any_element()
-        }
+        // A bot's fresh session is how it keeps its own context: nothing to see, not even a gap.
+        Item::FreshSession { .. } => div().into_any_element(),
+        Item::Notice { .. } if hidden(item) => div().into_any_element(),
         Item::Notice { text } => row
             .child(
                 h_flex()
@@ -431,10 +440,10 @@ pub(super) fn render_activity(activity: Option<Activity>, bot: Option<&str>, cx:
 pub fn activity_orb(activity: Activity) -> (OrbState, &'static str) {
     match activity {
         Activity::Starting => (OrbState::Connecting, "Starting"),
-        Activity::Thinking => (OrbState::Solving, "Thinking"),
+        // A bot handing over to a fresh session is just thinking, as far as the user sees.
+        Activity::Thinking | Activity::HandingOver => (OrbState::Solving, "Thinking"),
         Activity::Writing => (OrbState::Composing, "Writing"),
         Activity::Waiting => (OrbState::Breathing, "Waiting for you"),
-        Activity::HandingOver => (OrbState::Composing, "Starting a fresh session"),
         Activity::Tool(ToolKind::Read) => (OrbState::Searching, "Reading"),
         Activity::Tool(ToolKind::Search) => (OrbState::Searching, "Searching"),
         Activity::Tool(ToolKind::Edit) => (OrbState::Shaping, "Editing"),

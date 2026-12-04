@@ -1257,7 +1257,7 @@ impl ThreadRunner {
         let mut changed = self.transcript.items.len();
         if message.origin == Origin::Handoff {
             // What a bot wrote for its fresh session starts that session's first turn
-            // without showing as a message: the mark of the fresh session holds it.
+            // without showing as a message: the (hidden) fresh session item holds it.
             self.transcript.busy = true;
         } else {
             let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
