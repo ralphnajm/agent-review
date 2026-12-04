@@ -5,16 +5,16 @@
 //! ranges and files, viewed marks, and one answer: approve while nothing was
 //! written, request changes with what was.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -22,6 +22,7 @@ use gpui_component::diff::{
     DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -189,6 +190,17 @@ enum Note {
     Composer { label: String, input: Entity<TextareaState>, editing: bool },
 }
 
+type HeaderPositions = Vec<(SharedString, Pixels)>;
+
+#[derive(Default)]
+struct ScrollSelection {
+    drawn: RefCell<HeaderPositions>,
+    /// Header positions after the explicit jump, refreshed until the user scrolls.
+    held: RefCell<Option<HeaderPositions>>,
+    input: Cell<bool>,
+    dragging_scrollbar: Cell<bool>,
+}
+
 pub struct ReviewScreen {
     pub id: TaskId,
     /// The ticket the review belongs to.
@@ -205,13 +217,12 @@ pub struct ReviewScreen {
     loaded: Option<Result<Loaded, String>>,
     diff: Entity<DiffState>,
     filter: Entity<InputState>,
-    /// The file the diff shows at its top.
+    /// The explicitly selected file or the file at the top of the diff.
     selected: Option<String>,
     composer: Option<Composer>,
     overall: Entity<TextareaState>,
     overall_open: bool,
-    /// The file headers drawn in the last frame, with their tops.
-    headers: Rc<RefCell<Vec<(SharedString, Pixels)>>>,
+    scroll_selection: Rc<ScrollSelection>,
     focus: FocusHandle,
     loading: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -252,6 +263,24 @@ impl ReviewScreen {
                     cx.notify();
                 }
             }),
+            cx.observe_keystrokes(|this: &mut Self, event, window, cx| {
+                if this.focus.contains_focused(window, cx)
+                    && event.action.as_ref().is_some_and(|action| {
+                        matches!(
+                            action.name(),
+                            "diff::ScrollUp"
+                                | "diff::ScrollDown"
+                                | "diff::PageUp"
+                                | "diff::PageDown"
+                                | "diff::First"
+                                | "diff::Last"
+                        )
+                    })
+                {
+                    this.scroll_selection.input.set(true);
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&overall, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = input.read(cx).value().to_string();
@@ -278,7 +307,7 @@ impl ReviewScreen {
             composer: None,
             overall,
             overall_open: false,
-            headers: Rc::default(),
+            scroll_selection: Rc::default(),
             focus: cx.focus_handle(),
             loading: Task::ready(()),
             _subscriptions: subscriptions,
@@ -417,10 +446,12 @@ impl ReviewScreen {
         })
     }
 
-    /// Shows `path` at the top of the diff.
+    /// Selects `path` and scrolls it as close to the top as the diff allows.
     pub fn select(&mut self, path: &str, cx: &mut Context<Self>) {
         self.selected = Some(path.to_owned());
         self.tab = ScreenTab::Files;
+        self.scroll_selection.held.replace(Some(Vec::new()));
+        self.scroll_selection.input.set(false);
         self.diff.update(cx, |diff, cx| diff.scroll_to_file(path, cx));
         cx.notify();
     }
@@ -877,7 +908,7 @@ impl ReviewScreen {
         let (annotations, notes) = self.notes(cx);
         let notes = Rc::new(notes);
         let viewed = Rc::new(viewed.clone());
-        let headers = self.headers.clone();
+        let scroll = self.scroll_selection.clone();
         let diff = crate::ui::diff_view::view(&self.diff)
             .size_full()
             .annotations(annotations)
@@ -893,8 +924,8 @@ impl ReviewScreen {
             })
             .render_header_prefix(move |file, _, _| {
                 // Where each file's header is drawn, for the file list to follow the scroll.
-                let (headers, path) = (headers.clone(), file.path().clone());
-                canvas(move |bounds, _, _| headers.borrow_mut().push((path, bounds.top())), |_, (), _, _| {})
+                let (scroll, path) = (scroll.clone(), file.path().clone());
+                canvas(move |bounds, _, _| scroll.drawn.borrow_mut().push((path, bounds.top())), |_, (), _, _| {})
                     .absolute()
                     .size_0()
             })
@@ -937,16 +968,31 @@ impl ReviewScreen {
                     let _ = view.update(cx, |this, cx| this.compose(Target::of_range(range), None, window, cx));
                 })
             });
-        // Once the diff is drawn: the file whose header is nearest above its top is the one shown.
-        let (headers, order) = (self.headers.clone(), self.files().iter().map(|f| f.path.clone()).collect::<Vec<_>>());
+        // Once the diff is drawn: the file whose header is nearest above its top is the one shown,
+        // unless the user picked a file and hasn't scrolled since.
+        let order = self.files().iter().map(|f| f.path.clone()).collect::<Vec<_>>();
         let selected = self.selected.clone();
+        let scroll = self.scroll_selection.clone();
         let follow = canvas(
             move |bounds, window, cx| {
-                let drawn = std::mem::take(&mut *headers.borrow_mut());
-                let limit = bounds.top() + px(HEADER_SLACK);
+                let mut drawn = std::mem::take(&mut *scroll.drawn.borrow_mut());
+                for (_, top) in &mut drawn {
+                    *top -= bounds.top();
+                }
+                let input = scroll.input.replace(false);
+                let mut held = scroll.held.borrow_mut();
+                if let Some(previous) = held.as_mut() {
+                    // Held until the user's input moves the diff: the jump settling, files
+                    // folding or a scroll that can't move keep the picked file.
+                    if !input || previous.is_empty() || *previous == drawn {
+                        *previous = drawn;
+                        return;
+                    }
+                    *held = None;
+                }
                 let top = drawn
                     .iter()
-                    .filter(|(_, at)| *at <= limit)
+                    .filter(|(_, at)| *at <= px(HEADER_SLACK))
                     .max_by(|(a_path, a), (b_path, b)| {
                         let rank = |path: &SharedString| order.iter().position(|p| p == path.as_ref());
                         a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal).then(rank(a_path).cmp(&rank(b_path)))
@@ -968,7 +1014,53 @@ impl ReviewScreen {
         .top_0()
         .left_0()
         .size_full();
-        div().relative().size_full().bg(theme.background).child(diff).child(follow).into_any_element()
+        // While a picked file is held, notes the user scrolling the diff. The diff scrolls in the
+        // capture phase and stops the event there, so these listeners go in before it paints.
+        let input = self.scroll_selection.clone();
+        let entity = cx.entity_id();
+        let watch = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                if input.held.borrow().is_none() {
+                    return;
+                }
+                let scroll = input.clone();
+                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                    let delta = event.delta.pixel_delta(px(1.));
+                    if phase == DispatchPhase::Capture
+                        && bounds.contains(&event.position)
+                        && delta.y.abs() >= delta.x.abs()
+                        && delta.y != px(0.)
+                    {
+                        scroll.input.set(true);
+                        cx.notify(entity);
+                    }
+                });
+                let scroll = input.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let scrollbar =
+                            bounds.contains(&event.position) && event.position.x >= bounds.right() - Scrollbar::width();
+                        scroll.dragging_scrollbar.set(scrollbar);
+                        if scrollbar {
+                            scroll.input.set(true);
+                            cx.notify(entity);
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.dragging() && input.dragging_scrollbar.get() {
+                        input.input.set(true);
+                        cx.notify(entity);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        div().relative().size_full().bg(theme.background).child(watch).child(diff).child(follow).into_any_element()
     }
 
     fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
