@@ -15,7 +15,7 @@ use ar_agents::{
 };
 use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest, ConfigChange, ProjectConfigAction};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
-use ar_data::usage::{self as stored, AgentUsage, UsageAction, UsageRefresh};
+use ar_data::usage::{AgentUsage, UsageAction, UsageRefresh, key as usage_key};
 use ar_data::{Action, Effect, Entity as _};
 use ar_store::git_data::{self, GitAction, GitRequest};
 
@@ -39,6 +39,7 @@ pub struct AgentConnector {
     /// When its usage was last read (Unix seconds, as the read started), and
     /// whether that read had no plan data, so it's read again only hourly.
     last_read: Cell<Option<(i64, bool)>>,
+    last_refresh: Cell<u64>,
 }
 
 impl AgentConnector {
@@ -48,22 +49,25 @@ impl AgentConnector {
             .into_iter()
             .filter_map(|agent| {
                 let adapter = agents::adapter(agent.kind)?;
-                let name = stored::key(agent.kind);
-                Some(Box::new(Self { agent, adapter, name, last_read: Cell::new(None) }) as Box<dyn Connector>)
+                let name = usage_key(agent.kind);
+                Some(Box::new(Self { agent, adapter, name, last_read: Cell::new(None), last_refresh: Cell::new(0) })
+                    as Box<dyn Connector>)
             })
             .collect()
     }
 
+    fn refresh_generation(&self, ctx: &Context<'_>) -> u64 {
+        ctx.read(|read| read.get::<UsageRefresh>(&self.name)).ok().flatten().map_or(0, |refresh| refresh.generation)
+    }
+
     /// When its usage is due to be read again (Unix seconds): now, the first time.
-    fn usage_due(&self, ctx: &Context<'_>) -> i64 {
+    fn usage_due(&self, refresh: u64, ctx: &Context<'_>) -> i64 {
         let Some((read_at, quiet)) = self.last_read.get() else { return 0 };
-        let usage = ctx.read(|read| read.get::<AgentUsage>(&self.name)).ok().flatten();
-        let due = usage_due(read_at, quiet, usage.as_ref().map(|usage| &usage.status));
-        // Asked to read it again since.
-        match ctx.read(stored::refreshed_at).ok().flatten() {
-            Some(asked) if asked > read_at => 0,
-            _ => due,
+        if refresh != self.last_refresh.get() {
+            return 0;
         }
+        let usage = ctx.read(|read| read.get::<AgentUsage>(&self.name)).ok().flatten();
+        usage_due(read_at, quiet, usage.as_ref().map(|usage| &usage.status))
     }
 
     fn read_usage(&self) -> UsageAction {
@@ -201,7 +205,9 @@ impl Connector for AgentConnector {
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
         let started = now();
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
-        if self.usage_due(ctx) <= started {
+        let refresh = self.refresh_generation(ctx);
+        if self.usage_due(refresh, ctx) <= started {
+            self.last_refresh.set(refresh);
             actions.push(Box::new(self.read_usage()));
         }
         let requests = ctx.read(|read| catalog::requests(read, self.agent.kind))?;
@@ -212,7 +218,7 @@ impl Connector for AgentConnector {
     /// When its usage is due: at once on start, then every few minutes
     /// (hourly without plan data), or just after one of its windows resets.
     fn next_pull(&self, ctx: &Context<'_>) -> Option<Duration> {
-        Some(Duration::from_secs(u64::try_from(self.usage_due(ctx) - now()).unwrap_or(0)))
+        Some(Duration::from_secs(u64::try_from(self.usage_due(self.refresh_generation(ctx), ctx) - now()).unwrap_or(0)))
     }
 
     /// Carries out a change to a project's setup the user asked for (an MCP

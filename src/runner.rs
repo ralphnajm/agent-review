@@ -953,10 +953,14 @@ impl ThreadRunner {
             self.auto_resumes += 1;
             self.resume_after_limit(cx);
         } else {
-            if let Some(book) = UsageBook::global(cx) {
-                book.update(cx, UsageBook::refresh);
-            }
+            self.refresh_usage(cx);
             self.schedule_resume(cx);
+        }
+    }
+
+    fn refresh_usage(&self, cx: &mut Context<Self>) {
+        if let (Some(book), Some(agent)) = (UsageBook::global(cx), self.agent_kind()) {
+            book.update(cx, |book, cx| book.refresh(agent, cx));
         }
     }
 
@@ -1396,6 +1400,9 @@ impl ThreadRunner {
                 let update = update.clone();
                 book.update(cx, |book, cx| book.record(kind, update, cx));
             }
+        }
+        if matches!(event, Event::TurnFinished { .. }) {
+            self.refresh_usage(cx);
         }
         if self.handoff.is_some() {
             self.on_handoff_event(event, cx);

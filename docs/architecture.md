@@ -360,8 +360,8 @@ Usage lives in the data layer ([`ar_data::usage`](../crates/ar-data/src/usage.rs
 answers reads), written by usage actions as the agent's connector. Each enabled agent is a
 connector on the sync engine ([`src/connectors.rs`](../src/connectors.rs)) whose pull reads its
 usage: at start, every 5 minutes (hourly when it has no plan data), 15 seconds after a window
-resets, and when `usage.refresh` (the status bar's refresh) changes the `UsageRefresh` entity. Each turn's updates are
-recorded as they come. The app's [`UsageBook`](../src/usage.rs) follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)). A `Live` query hears
+resets, and when `usage.refresh` changes that agent's `UsageRefresh` entity after a turn or while
+a paused thread waits for its limit to reset. Each turn's updates are recorded as they come. The app's [`UsageBook`](../src/usage.rs) follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)). A `Live` query hears
 this process's commits as they're made; other processes' (the tool server agents call, another
 build) reach it when the hub catches up (`Hub::catch_up`: one `PRAGMA data_version` check every
 3 seconds while a window of the app is focused, replaying the change log since). It reads

@@ -4,11 +4,13 @@ use super::mention::render_chip;
 use super::{COLUMN, COMPOSER_RADIUS, ChatView, Pending, TOOL_RADIUS};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    Anchor, App, ClipboardEntry, Context, ExternalPaths, FontWeight, ImageFormat, ImageSource, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, img, prelude::FluentBuilder as _, px,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, ClipboardEntry, Context, ExternalPaths, FontWeight,
+    ImageFormat, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, ease_out_quint, img,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea};
@@ -27,6 +29,33 @@ use ar_agents::{Attachment, Image, Readiness, StepStatus};
 use ar_repo::worktree::Landed;
 
 impl ChatView {
+    /// Keep a new chat's box centered until its first message. Animate only
+    /// if the centered box was already visible in this chat.
+    pub(super) fn composer_space(started: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = cx.entity_id();
+        let centered = window.use_keyed_state(("composer-centered", id), cx, |_, _| !started);
+        let space = div().flex_basis(px(0.)).flex_grow(1.);
+        if !started {
+            if !*centered.read(cx) {
+                centered.update(cx, |centered, _| *centered = true);
+            }
+            return space.into_any_element();
+        }
+        if *centered.read(cx) {
+            if window.is_window_active() && crate::ui::settings::prefs(cx).animations {
+                return space
+                    .with_animation(
+                        ("composer-moves-down", id),
+                        Animation::new(Duration::from_millis(450)).with_easing(ease_out_quint()),
+                        |space, delta| space.flex_grow(1. - delta),
+                    )
+                    .into_any_element();
+            }
+            centered.update(cx, |centered, _| *centered = false);
+        }
+        div().into_any_element()
+    }
+
     /// What shows above the message box before the first message.
     pub(super) fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -460,7 +489,7 @@ impl ChatView {
 
 impl ChatView {
     /// In a bot's own thread, the pill of the tasks it has running, while it has any.
-    fn render_running_tasks(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_running_tasks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let bot = self.thread(cx).bot.as_ref()?.id.clone();
         let workspace = self.workspace.as_ref()?.upgrade()?;
         workspace.update(cx, |workspace, cx| workspace.render_running_tasks(&bot, cx))

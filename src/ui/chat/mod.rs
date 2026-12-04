@@ -31,7 +31,7 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, ImageSource,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, Task, Window, div, ease_out_quint, prelude::FluentBuilder as _, px,
+    StyleRefinement, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -72,8 +72,6 @@ pub struct ChatView {
     /// The agents the user can pick, and their models.
     agents: Vec<DetectedAgent>,
     catalog: Entity<Catalog>,
-    /// Whether the thread was empty when it opened, so the message box starts in the middle.
-    opened_empty: bool,
     cwd: PathBuf,
     /// The folder the thread works in, followed by its file viewer.
     folder: Entity<Folder>,
@@ -128,7 +126,7 @@ const EARLIER_MARGIN: usize = 30;
 impl ChatView {
     pub fn new(runner: Entity<ThreadRunner>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (id, scratch) = (runner.read(cx).id().to_owned(), runner.read(cx).scratch());
-        let (agents, catalog, cwd, folder, active, empty, count) = {
+        let (agents, catalog, cwd, folder, active, count) = {
             let thread = runner.read(cx);
             (
                 thread.agents.clone(),
@@ -136,7 +134,6 @@ impl ChatView {
                 thread.cwd().to_path_buf(),
                 thread.folder().clone(),
                 thread.active(),
-                thread.transcript.items.is_empty(),
                 // The conversation's items, then what the agent is doing.
                 thread.transcript.items.len() + 1,
             )
@@ -191,6 +188,8 @@ impl ChatView {
             this.restore_draft(window, cx);
             this.restore_scroll(cx);
         });
+        #[cfg(debug_assertions)]
+        let empty = count == 1;
         // A test hook for screenshots, which can't type.
         #[cfg(debug_assertions)]
         if let Ok(message) = std::env::var("AR_TEST_MESSAGE")
@@ -252,7 +251,6 @@ impl ChatView {
             scratch,
             agents,
             catalog,
-            opened_empty: empty,
             cwd,
             folder,
             panel,
@@ -669,22 +667,7 @@ impl Render for ChatView {
             } else {
                 v_flex().justify_end().items_center().pb_6().child(self.render_welcome(cx))
             };
-            let space_below = div().flex_basis(px(0.)).flex_grow(1.);
-            // A thread opened with its conversation starts with the box at the bottom.
-            let animate = window.is_window_active() && super::settings::prefs(cx).animations;
-            let space_below = if started && (!self.opened_empty || !animate) {
-                div().into_any_element()
-            } else if started {
-                space_below
-                    .with_animation(
-                        "composer-moves-down",
-                        Animation::new(Duration::from_millis(450)).with_easing(ease_out_quint()),
-                        |space, delta| space.flex_grow(1. - delta),
-                    )
-                    .into_any_element()
-            } else {
-                space_below.into_any_element()
-            };
+            let space_below = Self::composer_space(started, window, cx);
             let find = self.render_find(cx);
             v_flex()
                 .flex_1()

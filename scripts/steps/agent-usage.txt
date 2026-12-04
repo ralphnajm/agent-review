@@ -1,0 +1,24 @@
+# The title bar keeps its file controls, and the single usage button opens the limits.
+notext Claude Code
+text Agent usage
+text Show files and changes
+sql SELECT count(*) FROM entities WHERE kind = 'usage' AND id = 'claude' AND json_array_length(body, '$.status.windows') > 0 => 1
+click 1255 884
+text Claude Code
+text 5-hour
+text Weekly
+notext Read the usage again
+notext Open analytics
+key Escape
+notext 5-hour
+# A changed reading becomes visible after the next turn without a click to refresh.
+sh date -d "+1 hour" +%s > "$XDG/state/fake-claude-limit"
+click 835 444
+type hello there
+key Return
+sql SELECT json_extract(body, '$.generation') FROM entities WHERE kind = 'usage_refresh' AND id = 'claude' => 1
+within 15 sql SELECT json_extract(body, '$.status.windows[0].used_percent') FROM entities WHERE kind = 'usage' AND id = 'claude' => 100.0
+click 1255 884
+text 5-hour
+click 1010 43
+notext 5-hour

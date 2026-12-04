@@ -17,8 +17,7 @@ use ar_agents::AgentKind;
 use ar_agents::usage::UsageStatus;
 
 impl SettingsPage {
-    /// The agents' usage: a title, then a card per agent, each a child of the
-    /// tab's list so the status bar can scroll to it.
+    /// The agents' usage: a title, then a card per agent.
     pub(super) fn render_usage(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let book = UsageBook::global(cx);

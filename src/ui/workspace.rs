@@ -34,7 +34,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::settings::{self as app_settings, Change, PageEvent, SettingsPage};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use crate::ui::status_bar::{OpenUsage, StatusBar};
+use crate::ui::status_bar::StatusBar;
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
     FocusComposer, NewThread, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
@@ -279,10 +279,6 @@ impl WorkspaceView {
         // The agents' usage, from disk at once, then read again in the background.
         UsageBook::init(enabled_agents.clone(), cx);
         let status_bar = cx.new(StatusBar::new);
-        cx.subscribe_in(&status_bar, window, |this: &mut Self, _, open: &OpenUsage, window, cx| {
-            this.open_usage(open.0, window, cx);
-        })
-        .detach();
         let mut this = Self {
             status_bar,
             agents,
@@ -959,15 +955,6 @@ impl WorkspaceView {
             cx.try_global::<crate::ui::avatar::People>().and_then(|people| people.operators.get(project).cloned());
         self.operator = known.map(|profile| (project.to_path_buf(), profile));
         crate::ui::avatar::ask_operator(project, false, cx);
-    }
-
-    /// Opens Settings > Agents at `agent`'s usage.
-    fn open_usage(&mut self, agent: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_app_settings(window, cx);
-        if let Some(page) = self.app_settings.clone() {
-            page.update(cx, |page, cx| page.open_usage(agent, window, cx));
-        }
-        cx.notify();
     }
 
     /// Does what the settings page asks: restores a bot, or forgets a project's reviewed marks.
