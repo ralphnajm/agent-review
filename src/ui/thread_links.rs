@@ -13,12 +13,14 @@ use crate::clock::now;
 use ar_agents::delivery::{MessageCard, MessageSource, Origin};
 use ar_agents::transcript::Item;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
+use ar_store::thread_data;
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 use ar_tasks::ThreadRef;
 use ar_tasks::sync::ThreadEvent;
+use ar_tools::conversation;
 use ar_tools::threads::{self as thread_tools, Call};
 
-/// The most of one message `thread_read` and notices show.
+/// The most of one message notices show.
 const MESSAGE_MOST: usize = 4000;
 
 impl WorkspaceView {
@@ -33,9 +35,14 @@ impl WorkspaceView {
     ) -> Result<String, String> {
         match thread_tools::parse(tool, arguments).map_err(|err| format!("{err:#}"))? {
             Call::List => Ok(self.thread_lines(caller, cx)),
-            Call::Read { thread, last } => {
-                let target = self.reachable_thread(caller, &thread)?;
-                Ok(self.thread_messages(&target, last, cx))
+            // Its own conversation, all of it, for an agent to look back in.
+            Call::Read { thread: None, read } => Ok(self.thread_messages(caller, &read, true, cx)),
+            Call::Read { thread: Some(id), read } if id == caller.id => {
+                Ok(self.thread_messages(caller, &read, true, cx))
+            }
+            Call::Read { thread: Some(id), read } => {
+                let target = self.reachable_thread(caller, &id)?;
+                Ok(self.thread_messages(&target, &read, false, cx))
             }
             Call::Send { thread, message, reply } => self.send_to_thread(caller, &thread, &message, reply, cx),
             Call::Decide { thread, request, decision, note } => {
@@ -169,34 +176,33 @@ impl WorkspaceView {
         }
     }
 
-    /// The last `last` messages of `thread`, as text.
-    fn thread_messages(&mut self, thread: &ThreadRef, last: usize, cx: &mut Context<Self>) -> String {
+    /// What `read` asks of `thread`'s whole conversation, as text; `own`
+    /// when the reader is its agent.
+    fn thread_messages(
+        &mut self,
+        thread: &ThreadRef,
+        read: &conversation::Read,
+        own: bool,
+        cx: &mut Context<Self>,
+    ) -> String {
         let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) else {
             return format!("Thread {} isn't there", thread.id);
         };
         let runner = runner.read(cx);
-        let messages: Vec<String> = runner
-            .transcript
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::User { text, origin, .. } => {
-                    let who = match origin {
-                        Origin::User | Origin::Review => "user",
-                        Origin::Thread => "another thread",
-                        Origin::Task | Origin::Worker | Origin::App | Origin::Handoff => "Agent Hub",
-                    };
-                    Some(format!("[{who}] {}", shortened(text)))
+        // The items not at hand come from the data; those at hand may be newer than it.
+        let offset = runner.transcript.offset;
+        let earlier = if offset == 0 {
+            Vec::new()
+        } else {
+            match crate::data::database().read(|data| thread_data::transcript(data, &thread.id, 0..offset)) {
+                Ok(items) => items,
+                Err(err) => {
+                    tracing::error!("Could not read thread {}'s earlier messages: {err}", thread.id);
+                    return format!("Couldn't read thread {}'s conversation: {err}", thread.id);
                 }
-                Item::Agent { text } if !text.trim().is_empty() => Some(format!("[agent] {}", shortened(text))),
-                Item::Error { text, .. } => Some(format!("[error] {}", shortened(text))),
-                _ => None,
-            })
-            .collect();
-        if messages.is_empty() {
-            return format!("Thread {} has no messages yet.", thread.id);
-        }
-        messages[messages.len().saturating_sub(last)..].join("\n\n")
+            }
+        };
+        conversation::read(earlier.iter().chain(&runner.transcript.items), read, own)
     }
 
     /// Sends `message` from the agent of `caller` to thread `id`; its reply

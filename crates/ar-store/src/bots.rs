@@ -83,7 +83,8 @@ pub fn handoff_prompt(handoff: &str) -> String {
     format!(
         "Agent Hub: this is a fresh session. Your last one gave way to it, and wrote the handoff below for you. \
          The user sees neither this message nor the handoff, and isn't waiting for an answer: carry on from it, \
-         and write to them only what they need to know or decide.\n\n\
+         and write to them only what they need to know or decide. Your earlier conversation is still there: \
+         look things up in it with thread_read, without a thread.\n\n\
          # Handoff from your last session\n\n{}",
         handoff.trim()
     )
@@ -677,7 +678,8 @@ pub fn bot_prompt(
     text.push_str(
         "\n\nYour memory is the folder memory/ in your home. MEMORY.md is its index, one short line per memory \
          linking to a file beside it; keep it short. Write down what you'll need in a later session, since your \
-         sessions start fresh from time to time.",
+         sessions start fresh from time to time. To look up something from earlier in your conversation, also \
+         from before a fresh session, use thread_read without a thread: it pages back and finds words.",
     );
     if !instructions.trim().is_empty() {
         text.push_str("\n\n# Your instructions\n\n");
@@ -772,6 +774,7 @@ mod tests {
             prompt.contains("You are Big") && prompt.contains("Check the README weekly.") && prompt.contains("was cut")
         );
         assert!(prompt.contains("wait on you, not on the user") && prompt.contains("only real decisions"));
+        assert!(prompt.contains("use thread_read without a thread"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
         // A session that gets the handoff as its first message doesn't get it twice.
@@ -786,6 +789,7 @@ mod tests {
         assert!(HANDOFF_REQUEST.contains("The user sees neither"));
         let prompt = handoff_prompt("  Waiting on t3; merge it when it's in review.\n");
         assert!(prompt.starts_with("Agent Hub: this is a fresh session."));
+        assert!(prompt.contains("look things up in it with thread_read"));
         assert!(prompt.ends_with("# Handoff from your last session\n\nWaiting on t3; merge it when it's in review."));
     }
 

@@ -1671,7 +1671,7 @@ impl ThreadRunner {
         self.transcript.checkpoint = None;
         self.transcript.context = None;
         let at = self.transcript.items.len();
-        self.transcript.items.push(Item::FreshSession { bot: name, handoff: handoff.clone() });
+        self.transcript.items.push(Item::FreshSession { bot: name, handoff: handoff.clone(), at: Some(now()) });
         self.changed(at, cx);
         cx.emit(SaveThread);
         if let Some(handoff) = handoff {
@@ -2164,7 +2164,7 @@ mod handoff_tests {
                 let line = |item: &Item| match item {
                     Item::User { text, origin, .. } => format!("{origin:?}: {text}"),
                     Item::Agent { text } => format!("Agent: {text}"),
-                    Item::FreshSession { bot, handoff } => format!("Fresh session of {bot}: {handoff:?}"),
+                    Item::FreshSession { bot, handoff, .. } => format!("Fresh session of {bot}: {handoff:?}"),
                     Item::Notice { text } => format!("Notice: {text}"),
                     Item::Error { text, .. } => format!("Error: {text}"),
                     Item::Tool(_) | Item::Thinking { .. } | Item::Compacted { .. } => "Other".to_owned(),
@@ -2239,6 +2239,19 @@ mod handoff_tests {
         assert_eq!(bench.bots.checkpoint(&bot.id).as_deref(), Some(HANDOFF));
         assert!(bot.session_started().is_some());
         assert!(bench.read(|runner| runner.activity().is_none() && runner.transcript.began_with_handoff()));
+        // The fresh session can still look up what the one before was told, as thread_read gives it.
+        let found = bench.read(|runner| {
+            let read = ar_tools::conversation::Read { last: 10, before: None, query: Some("CACHE fills".into()) };
+            ar_tools::conversation::read(&runner.transcript.items, &read, true)
+        });
+        assert!(found.starts_with("2 messages hold"), "{found}");
+        assert!(found.contains(", earlier session] the cache fills gradually"), "{found}");
+        let page = bench.read(|runner| {
+            let read = ar_tools::conversation::Read { last: 10, before: None, query: None };
+            ar_tools::conversation::read(&runner.transcript.items, &read, true)
+        });
+        assert!(page.contains("— Your session ended here at "), "{page}");
+        assert!(page.contains("#3 [handoff to the fresh session, "), "{page}");
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub const TOOLS: [&str; 7] =
 /// How the message forwarding a worker's request to its bot begins.
 pub const FORWARDED: &str = "A thread working for you waits on you.";
 
-/// How many of a thread's last messages `thread_read` shows by default, and at most.
+/// How many of a thread's messages (or matches) `thread_read` shows by default, and at most.
 pub const READ_DEFAULT: usize = 10;
 pub const READ_MOST: usize = 50;
 
@@ -32,8 +32,9 @@ pub const READ_MOST: usize = 50;
 pub enum Call {
     /// The threads the caller may reach.
     List,
-    /// The last `last` messages of `thread`.
-    Read { thread: String, last: usize },
+    /// What `read` asks of `thread`'s conversation, or of the caller's own
+    /// when `None`.
+    Read { thread: Option<String>, read: crate::conversation::Read },
     /// A message to `thread`; its reply comes back when `reply`.
     Send { thread: String, message: String, reply: bool },
     /// Tell the caller when `thread` does one of `events`, or stop telling it.
@@ -63,7 +64,17 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 .get("last")
                 .and_then(Value::as_u64)
                 .map_or(READ_DEFAULT, |last| usize::try_from(last).unwrap_or(READ_MOST).clamp(1, READ_MOST));
-            Call::Read { thread: thread()?, last }
+            let before = match arguments.get("before") {
+                None | Some(Value::Null) => None,
+                Some(before) => Some(
+                    before
+                        .as_u64()
+                        .and_then(|before| usize::try_from(before).ok())
+                        .context("before is a message's number, such as 120")?,
+                ),
+            };
+            let read = crate::conversation::Read { last, before, query: text("query").map(str::to_owned) };
+            Call::Read { thread: text("thread").map(str::to_owned), read }
         }
         "thread_send" => Call::Send {
             thread: thread()?,
@@ -198,14 +209,15 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "thread_read",
-            "description": "Reads another thread's last messages: what its user or the app sent it, and what its agent answered. Use it to catch up on what another agent did or said before you message it.",
+            "description": "Reads a thread's conversation: what its user, other threads or the app sent it, and what its agent answered, each message numbered from the first and with its time. Without thread it reads your own, all of it, from before your session started fresh or your context was summarized too (marked where that happened). Gives the newest messages; before pages back, and query finds the messages holding each of its words. Use it to catch up on what another agent did or said before you message it, or to look up something from earlier in your own conversation that you no longer have.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "thread": thread,
-                    "last": { "type": "integer", "minimum": 1, "maximum": READ_MOST, "description": format!("How many of its last messages; {READ_DEFAULT} by default.") },
+                    "thread": text("The thread's id, from thread_list; your own conversation when left out."),
+                    "last": { "type": "integer", "minimum": 1, "maximum": READ_MOST, "description": format!("How many messages (or matches), the newest; {READ_DEFAULT} by default.") },
+                    "before": { "type": "integer", "minimum": 1, "description": "Only messages numbered below this, to page back or to read around a match." },
+                    "query": text("Words to find, in any case: gives the messages holding all of them, with their numbers, instead of a page."),
                 },
-                "required": ["thread"],
             },
             "annotations": { "readOnlyHint": true },
         }),
@@ -304,14 +316,30 @@ mod tests {
         assert_eq!(parse("thread_list", &json!({})).unwrap(), Call::List);
         assert_eq!(
             parse("thread_read", &json!({"thread": "b", "last": 500})).unwrap(),
-            Call::Read { thread: "b".into(), last: READ_MOST }
+            Call::Read {
+                thread: Some("b".into()),
+                read: crate::conversation::Read { last: READ_MOST, before: None, query: None }
+            }
         );
+        // Without a thread, one's own conversation: back from a message, or what holds some words.
+        assert_eq!(
+            parse("thread_read", &json!({"before": 40, "query": " blue theme "})).unwrap(),
+            Call::Read {
+                thread: None,
+                read: crate::conversation::Read {
+                    last: READ_DEFAULT,
+                    before: Some(40),
+                    query: Some("blue theme".into())
+                }
+            }
+        );
+        assert!(parse("thread_read", &json!({"before": "soon"})).unwrap_err().to_string().starts_with("before is"));
         assert_eq!(
             parse("thread_send", &json!({"thread": "b", "message": " Take t4 "})).unwrap(),
             Call::Send { thread: "b".into(), message: "Take t4".into(), reply: true }
         );
         assert!(parse("thread_send", &json!({"thread": "b"})).is_err());
-        assert!(parse("thread_read", &json!({})).unwrap_err().to_string().contains("thread_list"));
+        assert!(parse("thread_send", &json!({})).unwrap_err().to_string().contains("thread_list"));
         let Call::Watch { events, stop, .. } = parse("thread_watch", &json!({"thread": "b"})).unwrap() else {
             panic!("a watch")
         };

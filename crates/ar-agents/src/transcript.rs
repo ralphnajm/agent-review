@@ -10,6 +10,12 @@ use crate::{
     Question, ToolKind,
 };
 
+/// The current time in Unix seconds, as items keep it.
+fn now() -> Option<i64> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_secs()).ok()
+}
+
 // Serde's `skip_serializing_if` takes a reference.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_typed(origin: &crate::delivery::Origin) -> bool {
@@ -35,6 +41,10 @@ pub enum Item {
         origin: crate::delivery::Origin,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cards: Vec<crate::delivery::MessageCard>,
+        /// When it was sent, in Unix seconds; `None` in threads saved before
+        /// it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
     },
     Agent {
         text: String,
@@ -76,6 +86,10 @@ pub enum Item {
         /// its first message; none when it starts from the bot's memory alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff: Option<String>,
+        /// When the earlier session ended, in Unix seconds; `None` in threads
+        /// saved before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
     },
 }
 
@@ -340,7 +354,7 @@ impl Transcript {
             None if !replied && self.session_id.is_none() => Some(Rewind::Start),
             None => None,
         };
-        self.items.push(Item::User { text, attachments, images, rewind, origin, cards });
+        self.items.push(Item::User { text, attachments, images, rewind, origin, cards, at: now() });
         self.busy = true;
     }
 
@@ -356,7 +370,7 @@ impl Transcript {
         cards: Vec<crate::delivery::MessageCard>,
     ) {
         self.end_thinking();
-        self.items.push(Item::User { text, attachments, images, rewind: None, origin, cards });
+        self.items.push(Item::User { text, attachments, images, rewind: None, origin, cards, at: now() });
         self.busy = true;
     }
 
@@ -968,13 +982,13 @@ mod tests {
         chat.apply(Event::TurnFinished { error: None });
         assert_eq!(chat.last_reply(), Some("OK"));
         assert!(!chat.began_with_handoff());
-        chat.items.push(Item::FreshSession { bot: "Hubie".into(), handoff: Some("Carry on.".into()) });
+        chat.items.push(Item::FreshSession { bot: "Hubie".into(), handoff: Some("Carry on.".into()), at: None });
         assert!(chat.began_with_handoff());
         // The fresh session never saw it: there's nowhere to go back to.
         assert_eq!(chat.rewind(0), None);
         assert_eq!(chat.items.len(), 3);
         // A session that started from memory alone didn't begin with a handoff.
-        chat.items.push(Item::FreshSession { bot: String::new(), handoff: None });
+        chat.items.push(Item::FreshSession { bot: String::new(), handoff: None, at: None });
         assert!(!chat.began_with_handoff());
         // Saved with only what it has.
         assert_eq!(serde_json::to_string(&chat.items[3]).unwrap(), r#"{"type":"fresh_session"}"#);
@@ -995,6 +1009,9 @@ mod tests {
         chat.apply(Event::TextDelta("Again".into()));
         chat.apply(Event::TurnFinished { error: None });
         assert!(!chat.busy);
+        // The message keeps when it was sent.
+        let Some(Item::User { at: Some(at), .. }) = chat.items.first() else { panic!("a message with its time") };
+        assert!(*at > 1_700_000_000, "{at}");
         assert_eq!(
             chat.items,
             [
@@ -1005,6 +1022,7 @@ mod tests {
                     rewind: Some(Rewind::Start),
                     origin: crate::delivery::Origin::User,
                     cards: Vec::new(),
+                    at: Some(*at),
                 },
                 Item::Agent { text: "Hello".into() },
                 Item::Agent { text: "Again".into() }
