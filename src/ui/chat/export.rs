@@ -97,9 +97,10 @@ mod tests {
                 rewind: None,
                 origin: ar_agents::delivery::Origin::User,
                 cards: Vec::new(),
+                at: None,
             },
             // Where a bot's session gave way to a fresh one doesn't show, nor in the export.
-            Item::FreshSession { bot: "Keeper".into(), handoff: Some("Carry on.".into()) },
+            Item::FreshSession { bot: "Keeper".into(), handoff: Some("Carry on.".into()), at: None },
             Item::Notice { text: "New session, from memory".into() },
             Item::Agent { text: "Done.".into() },
             Item::Notice { text: "Stopped".into() },

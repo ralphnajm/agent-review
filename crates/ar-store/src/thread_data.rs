@@ -1050,6 +1050,7 @@ mod tests {
             rewind: Some(ar_agents::transcript::Rewind::Start),
             origin: Origin::User,
             cards: Vec::new(),
+            at: Some(1),
         };
         write(&hub, "t", vec![(0, user.clone()), (1, agent("Hel"))]);
         // The reply as it grows, saved once a second: the same place again.

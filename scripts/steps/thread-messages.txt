@@ -22,7 +22,9 @@ item "origin":"thread"
 # The second thread's agent answered: its reply goes back, and the wait for it ends.
 item Reply from thread
 noentity thread_watch reply=true
-sh python3 scripts/mcp-call.py "first thread" thread_read '{"thread": "@second thread", "last": 2}' '[another thread] Message from thread'
+sh python3 scripts/mcp-call.py "first thread" thread_read '{"thread": "@second thread", "last": 2}' '[another thread, '
+# Without a thread, an agent reads its own conversation, and finds words in it.
+sh python3 scripts/mcp-call.py "first thread" thread_read '{"query": "FIRST thread"}' '#1 [user, '
 sh python3 scripts/mcp-call.py "first thread" thread_watch '{"thread": "@second thread", "events": ["turn_end"]}' 'Watching thread'
 entity thread_watch reply=false
 shot messages

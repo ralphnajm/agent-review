@@ -68,7 +68,10 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "automation_pause" => shown("Paused or resumed an automation", None),
         "automation_delete" => shown("Deleted an automation", None),
         "thread_list" => shown("Listed the threads", None),
-        "thread_read" => shown("Read another thread", None),
+        "thread_read" if input.get("thread").and_then(Value::as_str).is_some_and(|id| !id.trim().is_empty()) => {
+            shown("Read another thread", None)
+        }
+        "thread_read" => shown("Looked back in the conversation", None),
         "thread_send" => shown("Messaged another thread", None),
         "thread_watch" => shown("Watched another thread", None),
         "thread_answer" => shown("Answered another thread", None),
