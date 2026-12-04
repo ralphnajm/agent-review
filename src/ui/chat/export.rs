@@ -45,6 +45,10 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
             Item::Notice { text } => {
                 let _ = writeln!(out, "\n_{text}_");
             }
+            // Where the thread went on with another agent; what that agent was told isn't the conversation's.
+            Item::FreshSession { continued: Some(continued), .. } => {
+                let _ = writeln!(out, "\n_{}_", continued.label());
+            }
             Item::Error { text, .. } => {
                 let _ = writeln!(out, "\nError: {text}");
             }
@@ -86,6 +90,7 @@ mod tests {
             model: None,
             effort: None,
             workspace: None,
+            session_folder: None,
             branch: Some("fix-login".into()),
             state: ThreadState::Idle,
             plan: Vec::new(),
@@ -105,15 +110,27 @@ mod tests {
                 at: None,
             },
             // Where a bot's session gave way to a fresh one doesn't show, nor in the export.
-            Item::FreshSession { bot: "Keeper".into(), handoff: Some("Carry on.".into()), at: None },
+            Item::FreshSession { bot: "Keeper".into(), handoff: Some("Carry on.".into()), at: None, continued: None },
             Item::Notice { text: "New session, from memory".into() },
             Item::Agent { text: "Done.".into() },
             Item::Notice { text: "Stopped".into() },
+            // Where it went on with another agent shows, without what that agent was told.
+            Item::FreshSession {
+                bot: String::new(),
+                handoff: Some("Agent Hub: you're continuing work.".into()),
+                at: None,
+                continued: Some(ar_agents::transcript::Continued {
+                    with: "Codex".into(),
+                    from: "Claude Code".into(),
+                    reason: Some("Claude Code reached its usage limit".into()),
+                }),
+            },
         ];
         assert_eq!(
             thread_markdown(&meta, &items),
             "# Fix the login\n\nA conversation with Claude Code.\nBranch: fix-login\n\n## The user\n\nFix the login\n\n\
-             Attached: shot.png\n\n## The agent\n\nDone.\n\n_Stopped_\n"
+             Attached: shot.png\n\n## The agent\n\nDone.\n\n_Stopped_\n\n\
+             _Continued with Codex · Claude Code reached its usage limit_\n"
         );
     }
 }

@@ -241,6 +241,7 @@ impl Action for TaskAction {
             Op::RemoveFile { .. } => "task.remove_file",
             Op::Complete { .. } => "task.complete",
             Op::Answer { .. } => "task.answer",
+            Op::Continue { .. } => "task.continue",
             Op::SetIdle { .. } => "task.set_idle",
         }
     }

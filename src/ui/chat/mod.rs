@@ -180,6 +180,8 @@ impl ChatView {
         // The message box names the thread's agent, also when it's switched before the first message.
         subscriptions.push(cx.observe_in(&runner, window, |this, runner, window, cx| {
             let placeholder = runner.read(cx).agent_kind().map_or_default(|kind| format!("Message {}", kind.name()));
+            // The thread may have gone on with an agent turned on after it started.
+            this.agents.clone_from(&runner.read(cx).agents);
             this.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
             cx.notify();
         }));

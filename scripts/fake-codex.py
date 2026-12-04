@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""A stand-in `codex` CLI for the headless UI checks (scripts/check-ui.sh) and
+the app's tests, answering the app the way Codex's app server does, in the
+shape of the sessions recorded under crates/ar-codex/tests/fixtures/<version>/.
+It never reaches a model.
+
+    fake-codex.py --version         the recorded version
+    fake-codex.py login status      signed in
+    fake-codex.py app-server        a JSON-RPC session on stdin and stdout
+
+In a session it answers `initialize`, `model/list` (the recorded models),
+`thread/start` and `thread/resume` (in the folder asked for; a resumed thread
+keeps its own), `skills/list`, `mcpServerStatus/list`, `account/rateLimits/read`
+and `turn/interrupt`. Each `turn/start` plays a turn picked by a word in its
+message:
+
+    limit           the turn fails at the plan's usage limit (`usageLimitExceeded`),
+                    after an `account/rateLimits/updated` saying the 5-hour window
+                    is used up for an hour; `account/rateLimits/read` says the same
+                    from then on, in every session, until that hour is over
+    slow            a reply streamed a word every 0.4 s, for Stop
+    anything else   the reply "OK: <the message>"
+
+Agent Hub's handoff of a thread another agent started (a thread continued
+with Codex) gets the reply "Carrying on after <that agent>. Already done, not
+redone: <what that agent said last>", whatever words it holds.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import select
+import sys
+import time
+import uuid
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VERSION = os.environ.get("AR_FAKE_CODEX_VERSION", "0.172.0")
+FIXTURES = os.environ.get("AR_FAKE_CODEX_FIXTURES", os.path.join(ROOT, "crates/ar-codex/tests/fixtures", VERSION))
+# How Agent Hub's handoff to the agent that carries a thread on begins (ar_agents::handoff::CONTINUATION).
+CONTINUATION = "Agent Hub: you're continuing work that"
+DEFAULT_MODEL = "gpt-6.2-sol"
+
+
+def recorded(name, request_id):
+    """The recorded answer to the request `request_id` of the session `name`."""
+    with open(os.path.join(FIXTURES, f"{name}.jsonl"), encoding="utf-8") as lines:
+        for line in lines:
+            line = json.loads(line) if line.strip() else {}
+            if line.get("id") == request_id and "result" in line:
+                return line["result"]
+    return {}
+
+
+def carried_on(text):
+    """The reply to the handoff of a thread another agent started: who it takes over from,
+    and the last thing that agent said, which stays as it is."""
+    named = re.search(r"continuing work that (.+?) started", text)
+    previous = named.group(1) if named else "another agent"
+    said = re.findall(rf"^{re.escape(previous)}: (.+)$", text, re.M)
+    return f"Carrying on after {previous}. Already done, not redone: {said[-1] if said else 'nothing yet'}"
+
+
+class Server:
+    def __init__(self):
+        state = os.environ.get("XDG_STATE_HOME")
+        # Until when the plan's limit holds, and where each thread works, across sessions.
+        self.limit_file = Path(state) / "fake-codex-limit" if state else None
+        self.threads_file = Path(state) / "fake-codex-threads.json" if state else None
+        self.buffer = b""
+        self.thread = None
+        self.model = DEFAULT_MODEL
+
+    def emit(self, line):
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", **line}) + "\n")
+        sys.stdout.flush()
+
+    def notify(self, method, params):
+        self.emit({"method": method, "params": params})
+
+    def read_line(self, timeout):
+        """The next line from the app, or None after `timeout` seconds; EOF ends the server."""
+        deadline = time.time() + timeout
+        while b"\n" not in self.buffer:
+            left = deadline - time.time()
+            if left <= 0:
+                return None
+            ready, _, _ = select.select([sys.stdin], [], [], left)
+            if not ready:
+                return None
+            chunk = os.read(sys.stdin.fileno(), 65536)
+            if not chunk:
+                sys.exit(0)
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return json.loads(line) if line.strip() else self.read_line(timeout)
+
+    def limited_until(self):
+        """When the plan's limit resets, while one holds."""
+        if self.limit_file and self.limit_file.exists():
+            reset = int(self.limit_file.read_text())
+            if reset > time.time():
+                return reset
+        return None
+
+    def rate_limits(self):
+        reset = self.limited_until()
+        now = int(time.time())
+        return {
+            "limitId": "codex", "limitName": None,
+            "primary": {"usedPercent": 100 if reset else 12, "windowDurationMins": 300,
+                        "resetsAt": reset or now + 3 * 3600},
+            "secondary": {"usedPercent": 26, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400},
+            "credits": {"hasCredits": False, "unlimited": False, "balance": None},
+            "planType": "team",
+        }
+
+    def folders(self):
+        if self.threads_file and self.threads_file.exists():
+            return json.loads(self.threads_file.read_text())
+        return {}
+
+    def open_thread(self, params):
+        """Starts a thread in the folder asked for, or resumes one where it worked."""
+        folders = self.folders()
+        self.thread = params.get("threadId") or str(uuid.uuid4())
+        folder = folders.get(self.thread) or params.get("cwd") or os.getcwd()
+        if self.threads_file:
+            self.threads_file.write_text(json.dumps({**folders, self.thread: folder}))
+        self.model = params.get("model") or DEFAULT_MODEL
+        return {"thread": {"id": self.thread, "environments": [{"cwd": folder}]},
+                "model": self.model, "reasoningEffort": "medium"}
+
+    def answer(self, request):
+        """Answers a request that isn't a turn; True if it interrupts the turn."""
+        method, params = request.get("method"), request.get("params") or {}
+        if "id" not in request:
+            return False
+        if method == "model/list":
+            result = recorded("reply", 2)
+        elif method in ("thread/start", "thread/resume"):
+            result = self.open_thread(params)
+        elif method in ("skills/list", "mcpServerStatus/list"):
+            result = {"data": []}
+        elif method == "account/rateLimits/read":
+            limits = self.rate_limits()
+            result = {"ordinaryUsageAllowed": self.limited_until() is None, "rateLimits": limits,
+                      "rateLimitsByLimitId": {"codex": limits}}
+        else:
+            result = {}
+        self.emit({"id": request["id"], "result": result})
+        return method == "turn/interrupt"
+
+    def interrupted(self, pause):
+        """Waits `pause` seconds, answering what the app sends meanwhile; True if it asked to stop."""
+        deadline = time.time() + pause
+        while True:
+            line = self.read_line(max(0, deadline - time.time()))
+            if line is None:
+                return False
+            if self.answer(line):
+                return True
+
+    def turn(self, request):
+        text = "\n".join(item.get("text", "") for item in request["params"].get("input", [])
+                         if item.get("type") == "text")
+        lowered = text.lower()
+        turn, message = str(uuid.uuid4()), str(uuid.uuid4())
+        self.emit({"id": request["id"], "result": {"turn": {"id": turn, "status": "inProgress"}}})
+        self.notify("turn/started", {"threadId": self.thread, "turn": {"id": turn, "status": "inProgress"}})
+        self.notify("item/started", {"item": {"type": "userMessage", "id": message}})
+        self.notify("item/completed", {"item": {"type": "userMessage", "id": message}})
+
+        def completed(status, error=None):
+            self.notify("turn/completed", {"threadId": self.thread,
+                                           "turn": {"id": turn, "status": status, "error": error}})
+
+        if text.startswith(CONTINUATION):
+            words, pause = carried_on(text).split(), 0.01
+        elif "limit" in lowered:
+            if self.limit_file:
+                self.limit_file.write_text(str(int(time.time()) + 3600))
+            self.notify("account/rateLimits/updated", {"rateLimits": self.rate_limits()})
+            return completed("failed", {
+                "message": "You've hit your usage limit. Try again when it resets.",
+                "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None})
+        elif "slow" in lowered:
+            words, pause = ["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4
+        else:
+            words, pause = ("OK: " + text).split(), 0.01
+        reply = "msg_" + uuid.uuid4().hex
+        self.notify("item/started", {"item": {"type": "agentMessage", "id": reply, "text": ""}})
+        for index, word in enumerate(words):
+            self.notify("item/agentMessage/delta", {"itemId": reply, "delta": word if index == 0 else " " + word})
+            if self.interrupted(pause):
+                return completed("interrupted")
+        self.notify("item/completed", {"item": {"type": "agentMessage", "id": reply, "text": " ".join(words)}})
+        self.notify("thread/tokenUsage/updated",
+                    {"tokenUsage": {"last": {"totalTokens": 23947}, "modelContextWindow": 475000}})
+        return completed("completed")
+
+    def run(self):
+        while True:
+            line = self.read_line(3600)
+            if line is None:
+                continue
+            if line.get("method") == "turn/start":
+                self.turn(line)
+            else:
+                self.answer(line)
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--version"]:
+        print(f"codex-cli {VERSION}")
+    elif args[:2] == ["login", "status"]:
+        print("Logged in using ChatGPT")
+    elif args[:1] == ["mcp"]:
+        print("No MCP servers configured yet.")
+    elif args[:1] == ["app-server"]:
+        Server().run()
+    else:
+        sys.exit(f"fake-codex.py: unsupported arguments {args}")
+
+
+if __name__ == "__main__":
+    main()

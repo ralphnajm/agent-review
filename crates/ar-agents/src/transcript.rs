@@ -76,21 +76,50 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens_after: Option<u64>,
     },
-    /// A bot's session gave way to a fresh one here. What the bot did to
-    /// hand over isn't in the conversation: only this marks it.
+    /// The agent's session gave way to a fresh one here: a bot's full or old
+    /// session to its next, or the thread's agent to another that carries it
+    /// on (`continued`). What was done to hand over isn't in the
+    /// conversation: only this marks it.
     FreshSession {
         /// The bot's name then.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         bot: String,
-        /// What the bot wrote for the fresh session, which started with it as
-        /// its first message; none when it starts from the bot's memory alone.
+        /// What the fresh session started with as its first message: what the
+        /// bot wrote for it, or what the app told the agent taking over; none
+        /// when it starts from the bot's memory alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff: Option<String>,
         /// When the earlier session ended, in Unix seconds; `None` in threads
         /// saved before it was kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<i64>,
+        /// Set when the fresh session is another agent's or model's, which
+        /// carries the thread on: the conversation says with whom, and why.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continued: Option<Continued>,
     },
+}
+
+/// A thread going on with another agent or model, as its conversation marks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Continued {
+    /// Who it goes on with, as shown: "Claude Opus 5.5".
+    pub with: String,
+    /// Who worked on it until then: "Codex".
+    pub from: String,
+    /// Why, when known: "Codex reached its usage limit".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl Continued {
+    /// The mark as one line: who carries on, and why.
+    pub fn label(&self) -> String {
+        match self.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()) {
+            Some(reason) => format!("Continued with {} · {reason}", self.with),
+            None => format!("Continued with {}", self.with),
+        }
+    }
 }
 
 /// Where an agent's conversation goes back to, to take a message back.
@@ -620,6 +649,24 @@ impl Transcript {
         }) == Some(true)
     }
 
+    /// Forgets the agent's session, for a thread that goes on with another
+    /// agent or model: its id, where it could be rewound to, and what it
+    /// said of itself (its model, effort, models, context and what it offers).
+    /// The conversation and the plan stay.
+    pub fn forget_session(&mut self) {
+        self.busy = false;
+        self.interrupt();
+        self.session_id = None;
+        self.checkpoint = None;
+        self.model = None;
+        self.effort = None;
+        self.models.clear();
+        self.context = None;
+        self.capabilities = None;
+        self.text_started = false;
+        self.thinking_since = None;
+    }
+
     /// Ends the turn the user stopped: whatever the agent reports for it is
     /// replaced by a notice, and what was still running is interrupted.
     pub fn stopped(&mut self) -> usize {
@@ -982,19 +1029,48 @@ mod tests {
         chat.apply(Event::TurnFinished { error: None });
         assert_eq!(chat.last_reply(), Some("OK"));
         assert!(!chat.began_with_handoff());
-        chat.items.push(Item::FreshSession { bot: "Hubie".into(), handoff: Some("Carry on.".into()), at: None });
+        chat.items.push(Item::FreshSession {
+            bot: "Hubie".into(),
+            handoff: Some("Carry on.".into()),
+            at: None,
+            continued: None,
+        });
         assert!(chat.began_with_handoff());
         // The fresh session never saw it: there's nowhere to go back to.
         assert_eq!(chat.rewind(0), None);
         assert_eq!(chat.items.len(), 3);
         // A session that started from memory alone didn't begin with a handoff.
-        chat.items.push(Item::FreshSession { bot: String::new(), handoff: None, at: None });
+        chat.items.push(Item::FreshSession { bot: String::new(), handoff: None, at: None, continued: None });
         assert!(!chat.began_with_handoff());
         // Saved with only what it has.
         assert_eq!(serde_json::to_string(&chat.items[3]).unwrap(), r#"{"type":"fresh_session"}"#);
         let saved = r#"{"type":"fresh_session","bot":"Hubie","handoff":"Carry on."}"#;
         assert_eq!(serde_json::to_string(&chat.items[2]).unwrap(), saved);
         assert_eq!(serde_json::from_str::<Item>(saved).unwrap(), chat.items[2]);
+        // Another agent taking the thread over marks it the same way, saying who and why.
+        let continued = Continued {
+            with: "Claude Opus 5.5".into(),
+            from: "Codex".into(),
+            reason: Some("Codex reached its usage limit".into()),
+        };
+        assert_eq!(continued.label(), "Continued with Claude Opus 5.5 · Codex reached its usage limit");
+        assert_eq!(Continued { reason: None, ..continued.clone() }.label(), "Continued with Claude Opus 5.5");
+        chat.session_id = Some("old".into());
+        chat.model = Some("gpt".into());
+        chat.forget_session();
+        assert!(chat.session_id.is_none() && chat.model.is_none() && chat.models.is_empty());
+        chat.items.push(Item::FreshSession {
+            bot: String::new(),
+            handoff: Some("Go on.".into()),
+            at: None,
+            continued: Some(continued),
+        });
+        assert!(chat.began_with_handoff());
+        let saved = serde_json::to_string(&chat.items[4]).unwrap();
+        assert!(saved.contains(
+            r#""continued":{"with":"Claude Opus 5.5","from":"Codex","reason":"Codex reached its usage limit"}"#
+        ));
+        assert_eq!(serde_json::from_str::<Item>(&saved).unwrap(), chat.items[4]);
     }
 
     #[test]

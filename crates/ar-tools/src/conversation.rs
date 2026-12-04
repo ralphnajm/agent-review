@@ -72,13 +72,20 @@ fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, own: bool) -> Vec<Entr
             } else {
                 "— The agent's context was summarized here —".into()
             })),
-            Item::FreshSession { handoff, at, .. } => {
+            Item::FreshSession { handoff, at, continued, .. } => {
                 turn_at = at.or(turn_at);
                 let when = at.and_then(time).map_or_default(|time| format!(" at {time}"));
                 let whose = if own { "Your" } else { "The agent's" };
-                entries.push(Entry::Mark(format!(
-                    "— {whose} session ended here{when}: a fresh one began, without the conversation above —"
-                )));
+                entries.push(Entry::Mark(match continued {
+                    // Another agent or model took the thread over, from the app's summary of the above.
+                    Some(continued) => format!(
+                        "— {} took over from {} here{when}: a session of its own, started from the handoff below —",
+                        continued.with, continued.from
+                    ),
+                    None => format!(
+                        "— {whose} session ended here{when}: a fresh one began, without the conversation above —"
+                    ),
+                }));
                 session += 1;
                 if let Some(handoff) = handoff {
                     message(&mut entries, "handoff to the fresh session", handoff, turn_at, session);
@@ -313,6 +320,7 @@ mod tests {
                 bot: "Hubie".into(),
                 handoff: Some("Release split in three.".into()),
                 at: Some(1_764_090_000),
+                continued: None,
             },
             user("Where are we?", Some(1_764_100_000)),
             agent("Two tasks left."),
@@ -339,6 +347,31 @@ mod tests {
         let theirs = read(&rolled_over(), &latest(10), false);
         assert!(theirs.contains("#2 [agent, ") && theirs.contains("— The agent's session ended here"), "{theirs}");
         assert_eq!(read(&[], &latest(10), true), "No messages yet.");
+    }
+
+    #[test]
+    fn where_another_agent_took_over_says_who_from_whom() {
+        let items = [
+            user("Write the notes", Some(1_764_000_000)),
+            agent("Half done."),
+            Item::FreshSession {
+                bot: String::new(),
+                handoff: Some("You're continuing work that Codex started.".into()),
+                at: Some(1_764_090_000),
+                continued: Some(ar_agents::transcript::Continued {
+                    with: "Claude Opus".into(),
+                    from: "Codex".into(),
+                    reason: Some("Codex reached its usage limit".into()),
+                }),
+            },
+            agent("Carrying on."),
+        ];
+        let text = read(&items, &latest(10), false);
+        let mark = "— Claude Opus took over from Codex here at 2025-11-25 17:00: a session of its own, \
+                    started from the handoff below —";
+        assert!(text.contains(mark), "{text}");
+        assert!(text.contains("#3 [handoff to the fresh session, 2025-11-25 17:00] You're continuing"), "{text}");
+        assert!(!text.contains("session ended here"), "{text}");
     }
 
     #[test]

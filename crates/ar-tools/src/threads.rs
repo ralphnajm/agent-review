@@ -13,12 +13,20 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 
 use ar_agents::decision::{self, Asks, Decision};
-use ar_agents::{Answer, PermissionRequest};
+use ar_agents::{AgentKind, Answer, PermissionRequest};
 use ar_store::links::WatchEvent;
 
 /// The thread tools, which every role has.
-pub const TOOLS: [&str; 7] =
-    ["thread_list", "thread_read", "thread_send", "thread_watch", "thread_answer", "thread_permit", "thread_plan"];
+pub const TOOLS: [&str; 8] = [
+    "thread_list",
+    "thread_read",
+    "thread_send",
+    "thread_watch",
+    "thread_answer",
+    "thread_permit",
+    "thread_plan",
+    "thread_continue_with",
+];
 
 /// How the message forwarding a worker's request to its bot begins.
 pub const FORWARDED: &str = "A thread working for you waits on you.";
@@ -42,6 +50,15 @@ pub enum Call {
     /// Decides `request`, which `thread`'s agent waits on, with a word for
     /// its agent (`note`: why, or what to change), if any.
     Decide { thread: String, request: String, decision: Decision, note: Option<String> },
+    /// Carries `thread` on with another agent or model, in the same thread
+    /// and folder; `reason` says why, for the thread and its task's history.
+    ContinueWith {
+        thread: String,
+        agent: AgentKind,
+        model: Option<String>,
+        effort: Option<String>,
+        reason: Option<String>,
+    },
 }
 
 /// The tool that decides what a request asks for.
@@ -117,6 +134,13 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             let note = text("reason").or_else(|| text("note")).map(str::to_owned);
             Call::Decide { thread: thread()?, request: request.to_owned(), decision, note }
         }
+        "thread_continue_with" => Call::ContinueWith {
+            thread: thread()?,
+            agent: crate::tasks::agent_kind(text("agent").context("agent is missing: claude or codex")?)?,
+            model: text("model").map(str::to_owned),
+            effort: text("effort").map(str::to_owned),
+            reason: text("reason").map(str::to_owned),
+        },
         other => bail!("Unknown tool {other}"),
     })
 }
@@ -304,6 +328,21 @@ pub fn definitions() -> Vec<Value> {
                 "required": ["thread", "request", "decision"],
             },
         }),
+        json!({
+            "name": "thread_continue_with",
+            "description": "Carries another thread on with another agent or model, in place: the same thread, the same folder and branch (uncommitted work stays where it is, nothing to apply), in a new session that Agent Hub hands the task, the conversation so far, the plan and the folder's state. Its old session ends and stops waiting for its usage limit, and the task it works on gets the new agent. Use it when a thread working for you (you're its bot) or one whose task you started is paused by its agent's usage limit, failed or stalled, and another agent has room (usage_status says which); not while it's in a turn.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread": thread,
+                    "agent": { "type": "string", "enum": ["claude", "codex"], "description": "The agent that carries it on; the same one, with another model, works too." },
+                    "model": text("One of that agent's models, by id or name; its default when left out."),
+                    "effort": text("The effort to work with (low, medium, high…), where the model takes one; its default when left out."),
+                    "reason": text("Why, in a few words, for the thread and its task's history; by default what stopped it, such as its usage limit."),
+                },
+                "required": ["thread", "agent"],
+            },
+        }),
     ]
 }
 
@@ -349,6 +388,37 @@ mod tests {
             Call::Watch { thread: "b".into(), events: vec![WatchEvent::Paused], stop: false }
         );
         assert!(parse("thread_watch", &json!({"thread": "b", "events": ["soon"]})).is_err());
+    }
+
+    #[test]
+    fn reads_a_thread_going_on_with_another_agent() {
+        assert_eq!(
+            parse("thread_continue_with", &json!({"thread": "w", "agent": "claude"})).unwrap(),
+            Call::ContinueWith {
+                thread: "w".into(),
+                agent: AgentKind::Claude,
+                model: None,
+                effort: None,
+                reason: None
+            }
+        );
+        let full = json!({
+            "thread": "w", "agent": "codex", "model": " gpt-6.2-sol ", "effort": "high", "reason": "It stalled",
+        });
+        assert_eq!(
+            parse("thread_continue_with", &full).unwrap(),
+            Call::ContinueWith {
+                thread: "w".into(),
+                agent: AgentKind::Codex,
+                model: Some("gpt-6.2-sol".into()),
+                effort: Some("high".into()),
+                reason: Some("It stalled".into()),
+            }
+        );
+        let refused = |arguments: Value| parse("thread_continue_with", &arguments).unwrap_err().to_string();
+        assert!(refused(json!({"agent": "claude"})).starts_with("thread is missing"));
+        assert_eq!(refused(json!({"thread": "w"})), "agent is missing: claude or codex");
+        assert_eq!(refused(json!({"thread": "w", "agent": "gemini"})), "gemini isn't an agent: use claude or codex");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Quiet marks in the conversation: the agent's thinking (folded, opens to
 //! its text when the agent shares it), where the conversation was
-//! compacted, where a chat used to receive a task status prompt, and where
-//! the app had the agent go on.
+//! compacted, where the thread went on with another agent, where a chat used
+//! to receive a task status prompt, and where the app had the agent go on.
 
 use super::ChatView;
 use super::find::{self, Part};
@@ -16,7 +16,7 @@ use crate::runner::AppPrompt;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::delivery::Origin;
-use ar_agents::transcript::{Item, tokens_label};
+use ar_agents::transcript::{Continued, Item, tokens_label};
 use ar_tasks::TaskId;
 
 /// "Thought for 8s", folded; the whole row opens it when there's text.
@@ -61,6 +61,55 @@ pub(super) fn render_thinking(
                 div().ml(IconSize::Sm.px() / 2.).pl_3().border_l_1().border_color(theme.border).child(find::text(
                     ("thinking-text", index),
                     text.trim(),
+                    index,
+                    Part::Text,
+                    view,
+                    cx,
+                )),
+            )
+        })
+        .into_any_element()
+}
+
+/// Where the thread went on with another agent or model: one quiet line that
+/// says with whom and why, and opens to what the app told that agent (the
+/// handoff its session started with).
+pub(super) fn render_continued(
+    continued: &Continued,
+    handoff: Option<&str>,
+    index: usize,
+    cx: &App,
+    view: &Entity<ChatView>,
+) -> gpui::AnyElement {
+    let theme = cx.theme();
+    let handoff = handoff.map(str::trim).filter(|handoff| !handoff.is_empty());
+    let chat = view.read(cx);
+    let open = handoff.is_some() && (chat.is_open(index, false) || chat.find_item() == Some(index));
+    let toggle = view.clone();
+    v_flex()
+        .gap_1()
+        .text(Text::Sm, cx)
+        .text_color(theme.muted_foreground)
+        .child(
+            h_flex()
+                .id(("fresh-session", index))
+                .gap_1p5()
+                .when(handoff.is_some(), |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.text_color(theme.foreground))
+                        .on_click(move |_, _, cx| toggle.update(cx, |this, cx| this.toggle(index, cx)))
+                })
+                .child(icon(IconName::CornerDownRight, IconSize::Sm))
+                .child(SharedString::from(continued.label()))
+                .when(handoff.is_some(), |this| {
+                    this.child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
+                }),
+        )
+        .when_some(handoff.filter(|_| open), |this, handoff| {
+            this.child(
+                div().ml(IconSize::Sm.px() / 2.).pl_3().border_l_1().border_color(theme.border).child(find::text(
+                    ("handoff-text", index),
+                    handoff,
                     index,
                     Part::Text,
                     view,

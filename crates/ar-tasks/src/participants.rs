@@ -84,6 +84,20 @@ pub fn may_decide(role: &Role, participants: &Participants, history: &[Entry]) -
     }
 }
 
+/// Whether `role` may have a thread with `participants` go on with another
+/// agent or model (`thread_continue_with`): the operator, the thread's bot
+/// (the one whose task it is), and whoever runs its task, having last moved
+/// it into development (`history`, the task's, if it works on one).
+pub fn may_continue(role: &Role, participants: &Participants, history: &[Entry]) -> bool {
+    match role {
+        Role::Operator | Role::App => true,
+        Role::Bot { id, .. } => {
+            participants.iter().any(|who| *who == Participant::Bot(id.clone())) || mover(history) == Some(&role.actor())
+        }
+        Role::Agent { .. } => mover(history) == Some(&role.actor()),
+    }
+}
+
 #[derive(Debug)]
 struct MigrateParticipants;
 
@@ -249,6 +263,36 @@ mod tests {
         assert!(!may_decide(&Role::Agent { thread: thread("stranger") }, &for_operator, &history));
         assert!(!may_decide(&hubie, &for_operator, &history));
         assert!(!may_decide(&lead, &for_operator, &[]));
+    }
+
+    #[test]
+    fn a_threads_participant_or_whoever_runs_its_task_moves_it_to_another_agent() {
+        let hub = Hub::in_memory().unwrap();
+        let hubie = Role::Bot { id: "hubie".into(), projects: vec![project()] };
+        let other = Role::Bot { id: "other".into(), projects: vec![project()] };
+        let for_hubie = Participants::started_by(Participant::Bot("hubie".into()));
+        let for_operator = Participants::started_by(Participant::Operator);
+        // The bot whose task it is, with or without having started it; not another bot.
+        let history = task_in(&hub, &hubie, "Bot's", "worker");
+        assert!(may_continue(&hubie, &for_hubie, &history));
+        assert!(may_continue(&hubie, &for_hubie, &[]));
+        assert!(!may_continue(&other, &for_hubie, &history));
+        // The operator always may, in their own threads and in a bot's.
+        assert!(may_continue(&Role::Operator, &for_hubie, &history));
+        assert!(may_continue(&Role::Operator, &for_operator, &[]));
+        // Whoever runs the task: the bot or agent that moved it into development, even
+        // when the task is the operator's.
+        let history = task_in(&hub, &hubie, "Operator's, run by the bot", "second");
+        assert!(may_continue(&hubie, &for_operator, &history));
+        assert!(!may_continue(&other, &for_operator, &history));
+        let lead = Role::Agent { thread: thread("lead") };
+        let history = task_in(&hub, &lead, "Agent's", "helper");
+        assert!(may_continue(&lead, &for_operator, &history));
+        assert!(may_continue(&lead, &for_hubie, &history));
+        assert!(!may_continue(&Role::Agent { thread: thread("stranger") }, &for_operator, &history));
+        // A thread without a task is its participants' alone.
+        assert!(!may_continue(&lead, &for_operator, &[]));
+        assert!(!may_continue(&hubie, &for_operator, &[]));
     }
 
     #[test]

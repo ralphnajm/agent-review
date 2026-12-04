@@ -3,7 +3,9 @@
 use super::find::{self, Part};
 use super::fold;
 use super::links::{self, chat_links, link_markdown};
-use super::marks::{old_task_status, render_app_prompt, render_compacted, render_old_task_status, render_thinking};
+use super::marks::{
+    old_task_status, render_app_prompt, render_compacted, render_continued, render_old_task_status, render_thinking,
+};
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
@@ -160,10 +162,11 @@ fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Butto
 /// Whether `item` stays out of the conversation as the user sees it: where a
 /// bot's session gave way to a fresh one, which the transcript keeps for the
 /// runner and for debugging. Hidden items render as nothing, find skips them
-/// and exports leave them out.
+/// and exports leave them out. Where a thread went on with another agent
+/// shows, as one line.
 pub(super) fn hidden(item: &Item) -> bool {
     match item {
-        Item::FreshSession { .. } => true,
+        Item::FreshSession { continued, .. } => continued.is_none(),
         // As threads from before the handoff was kept out of sight marked it.
         Item::Notice { text } => text == "New session, from memory",
         _ => false,
@@ -338,6 +341,10 @@ pub(super) fn render_item(
         }
         Item::Compacted { manual, tokens_before, tokens_after } => {
             row.py_3().child(render_compacted(*manual, *tokens_before, *tokens_after, cx)).into_any_element()
+        }
+        // A thread that went on with another agent or model says so, in one line.
+        Item::FreshSession { handoff, continued: Some(continued), .. } => {
+            row.child(render_continued(continued, handoff.as_deref(), index, cx, view)).into_any_element()
         }
         // A bot's fresh session is how it keeps its own context: nothing to see, not even a gap.
         Item::FreshSession { .. } => div().into_any_element(),

@@ -219,6 +219,7 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
             Ok(op)
         }
         Op::Assign { .. }
+        | Op::Continue { .. }
         | Op::Comment { .. }
         | Op::SetWatch { .. }
         | Op::AddFiles { .. }

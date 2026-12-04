@@ -78,6 +78,7 @@ const AGENT_TOOLS: &[&str] = &[
     "thread_answer",
     "thread_permit",
     "thread_plan",
+    "thread_continue_with",
     "task_assign",
 ];
 const BOT_TOOLS: &[&str] = &[
@@ -107,6 +108,7 @@ const BOT_TOOLS: &[&str] = &[
     "thread_answer",
     "thread_permit",
     "thread_plan",
+    "thread_continue_with",
 ];
 
 /// A task tool's call, read; `None` ids mean the caller's own task.
@@ -606,7 +608,7 @@ fn priority(name: &str) -> Result<Priority> {
     })
 }
 
-fn agent_kind(name: &str) -> Result<AgentKind> {
+pub(crate) fn agent_kind(name: &str) -> Result<AgentKind> {
     AgentKind::ALL
         .into_iter()
         .find(|kind| {
@@ -896,6 +898,8 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::Linked { thread, .. } => format!("linked thread {}", thread.id),
         Changed::Unlinked { thread } => format!("unlinked thread {}", thread.id),
         Changed::Answered { verdict } => format!("answered: {verdict:?}"),
+        Changed::Continued { with, reason: Some(reason) } => format!("continued with {with}: {reason}"),
+        Changed::Continued { with, reason: None } => format!("continued with {with}"),
     };
     Some(format!("- {who} {what}"))
 }

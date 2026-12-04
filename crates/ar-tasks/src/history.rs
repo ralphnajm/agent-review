@@ -65,6 +65,13 @@ pub enum Change {
         file: String,
         name: String,
     },
+    /// The thread working on it went on with another agent or model, which
+    /// became the task's: `with` as shown ("Claude Opus 5.5"), and why.
+    Continued {
+        with: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 /// The fields a [`Change::Set`] names.

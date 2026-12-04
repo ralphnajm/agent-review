@@ -1257,6 +1257,8 @@ pub fn describe(change: &Change) -> String {
         Change::Answered { .. } => "answered the review".into(),
         Change::FileAdded { name, .. } => format!("attached {name}"),
         Change::FileRemoved { name, .. } => format!("removed the attachment {name}"),
+        Change::Continued { with, reason: Some(reason) } => format!("continued with {with}: {reason}"),
+        Change::Continued { with, reason: None } => format!("continued with {with}"),
     }
 }
 

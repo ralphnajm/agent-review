@@ -9,6 +9,7 @@
 pub mod config;
 pub mod decision;
 pub mod delivery;
+pub mod handoff;
 pub mod policy;
 pub mod supervisor;
 pub mod transcript;

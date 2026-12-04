@@ -516,6 +516,51 @@ fn agents_change_any_task_in_their_project() {
 }
 
 #[test]
+fn a_task_follows_its_thread_to_another_agent() {
+    let mut tasks = Tasks::default();
+    let id = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Index the docs") });
+    tasks.apply(&Role::Operator, Op::Start { id, thread: thread("worker") }, 101).unwrap();
+    let codex = AgentSpec { kind: AgentKind::Codex, model: Some("gpt-6.2-sol".into()), effort: Some("high".into()) };
+    let continued = |reason: Option<&str>| Op::Continue {
+        id,
+        agent: codex.clone(),
+        with: "Codex GPT-6.2-Sol".into(),
+        reason: reason.map(str::to_owned),
+    };
+    // Its bot, the agent that runs it and the operator may all move it; it stays where it was.
+    let applied = tasks.apply(&bot(), continued(Some(" Claude Code reached its usage limit ")), 102).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert_eq!(task.agent, Some(codex.clone()));
+    assert_eq!((task.status, &task.assignee), (Status::InDevelopment, &Assignee::Operator));
+    assert_eq!(task.threads.executing, Some(thread("worker")));
+    assert_eq!(task.updated, 102);
+    // One history entry says with whom and why, by whoever did it; nothing starts or stops.
+    let [(_, entry)] = &applied.entries[..] else { panic!("{:?}", applied.entries) };
+    assert_eq!(entry.actor, Actor::Bot { id: "planner".into() });
+    let change = Change::Continued {
+        with: "Codex GPT-6.2-Sol".into(),
+        reason: Some("Claude Code reached its usage limit".into()),
+    };
+    assert_eq!(entry.change, change);
+    assert_eq!(applied.start, Vec::<TaskId>::new());
+    assert_eq!(
+        serde_json::to_value(&entry.change).unwrap(),
+        serde_json::json!({
+            "type": "continued", "with": "Codex GPT-6.2-Sol", "reason": "Claude Code reached its usage limit"
+        })
+    );
+    assert_eq!(crate::sync::effects(&tasks, &applied), Vec::<crate::sync::Effect>::new());
+    let lead = Role::Agent { thread: thread("lead") };
+    let applied = tasks.apply(&lead, continued(None), 103).unwrap();
+    assert_eq!(applied.entries[0].1.change, Change::Continued { with: "Codex GPT-6.2-Sol".into(), reason: None });
+    // A review runs no agent.
+    let review = NewTask { kind: TaskKind::Review(ReviewRequest::default()), ..new("Look at it") };
+    let review = create(&mut tasks, &Role::Operator, review);
+    let refused = Op::Continue { id: review, agent: codex, with: "Codex".into(), reason: None };
+    assert!(matches!(tasks.apply(&Role::Operator, refused, 104), Err(Refused::Invalid(_))));
+}
+
+#[test]
 fn bots_change_any_task_in_their_projects() {
     let mut tasks = Tasks::default();
     let other_thread = Role::Agent { thread: thread("someone") };

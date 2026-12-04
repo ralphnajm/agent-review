@@ -159,6 +159,14 @@ pub enum Op {
         id: TaskId,
         answer: ReviewAnswer,
     },
+    /// The thread working on it goes on with another agent or model
+    /// (`with`, as shown), which becomes the task's; `reason` says why.
+    Continue {
+        id: TaskId,
+        agent: AgentSpec,
+        with: String,
+        reason: Option<String>,
+    },
     /// Marks whether the task's agent stopped without completing it (the
     /// app, following its thread).
     SetIdle {
@@ -189,6 +197,7 @@ impl Op {
             | Self::RemoveFile { id, .. }
             | Self::Complete { id, .. }
             | Self::Answer { id, .. }
+            | Self::Continue { id, .. }
             | Self::SetIdle { id, .. } => Some(*id),
         }
     }
@@ -552,6 +561,15 @@ impl Run<'_> {
             }
             Op::Complete { id, outcome } => self.complete(id, &outcome),
             Op::Answer { id, answer } => self.answer(id, answer),
+            Op::Continue { id, agent, with, reason } => {
+                if self.task(id)?.kind != TaskKind::Work {
+                    return Err(Refused::Invalid(format!("{id} is a review")));
+                }
+                self.task_mut(id).agent = Some(agent);
+                let reason = reason.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty());
+                self.record(id, Change::Continued { with, reason });
+                Ok(())
+            }
             // A mark the board shows, not a change worth a history entry.
             Op::SetIdle { id, idle } => {
                 self.task_mut_checked(id)?.idle = idle;

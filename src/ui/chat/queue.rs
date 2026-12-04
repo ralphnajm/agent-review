@@ -10,7 +10,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::{ChatView, TOOL_RADIUS};
-use crate::runner::ThreadRunner;
+use crate::runner::{ContinueWith, ThreadRunner};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::delivery::{Origin, Queued};
@@ -125,22 +125,59 @@ impl ChatView {
 }
 
 impl ChatView {
-    /// The usage limit that holds the thread, while one does: when it goes on, and a way to go on now.
+    /// The usage limit that holds the thread, while one does: until when its
+    /// agent is out, and the ways to go on now: with another agent that has
+    /// room (named when there's one, else the picker), or trying the same again.
     pub(super) fn render_paused(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let thread = self.thread(cx);
         let pause = thread.pause()?;
         let agent = thread.agent_kind().map_or("The agent", |kind| kind.name());
         let theme = cx.theme().clone();
         let now = crate::clock::now();
-        let when: SharedString = match pause.until {
+        // When the limit resets: as the pause has it, or as the agent's usage said since.
+        let until = pause.until.or_else(|| {
+            let (book, kind) = (crate::usage::UsageBook::global(cx)?, thread.agent_kind()?);
+            book.read(cx).status(kind)?.limited_until(now)
+        });
+        let when: SharedString = match until {
             Some(until) => format!(
-                "{agent}'s usage limit · resumes at {} (in {})",
+                "{agent} is out until {} (in {})",
                 crate::usage::clock_time(until, now),
                 crate::usage::span(until - now)
             )
             .into(),
-            None => format!("{agent}'s usage limit · resumes when it resets").into(),
+            None => format!("{agent} is out until its usage limit resets").into(),
         };
+        // Another agent that takes work now, with the model it would start with.
+        let other = crate::ui::continue_with::suggested(thread.agent_kind(), cx);
+        let continue_label: SharedString = match other {
+            Some(kind) => {
+                let model = thread.model_of(kind, None, cx).ok().flatten();
+                format!("Continue with {}", crate::agents::label(kind, model.as_ref())).into()
+            }
+            None => "Continue with…".into(),
+        };
+        let continue_with = self.workspace.clone().map(|workspace| {
+            let thread = ar_tasks::ThreadRef { project: self.cwd.clone(), id: self.id.clone() };
+            Button::new("continue-with")
+                .icon(icon(IconName::CornerDownRight, IconSize::Sm))
+                .label(continue_label)
+                .ghost()
+                .small()
+                .on_click(move |_, window, cx| {
+                    let (workspace, thread) = (workspace.clone(), thread.clone());
+                    // After this click: the workspace draws this chat again as the thread changes hands.
+                    window.defer(cx, move |window, cx| {
+                        let _ = workspace.update(cx, |workspace, cx| match other {
+                            Some(agent) => {
+                                let to = ContinueWith { agent, model: None, effort: None, reason: None };
+                                workspace.continue_now(&thread, &to, window, cx);
+                            }
+                            None => workspace.pick_continuation(&thread, None, window, cx),
+                        });
+                    });
+                })
+        });
         Some(
             h_flex()
                 .id("paused")
@@ -154,6 +191,7 @@ impl ChatView {
                 .child(icon(IconName::Pause, IconSize::Sm).text_color(theme.warning))
                 .child(div().font_weight(FontWeight::MEDIUM).child("Paused"))
                 .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(when))
+                .children(continue_with)
                 .child(
                     Button::new("resume-now")
                         .icon(icon(IconName::Play, IconSize::Sm))

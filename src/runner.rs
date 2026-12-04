@@ -22,8 +22,9 @@ use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
 use ar_agents::decision::{Decision, Reply};
 use ar_agents::delivery::{Delivery, MessageCard, Origin, Queued, Steering, Step};
+use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
-use ar_agents::transcript::{Activity, Item, Rewind, ToolStatus, Transcript};
+use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::{
     AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep, PromptAnswer, Session,
     StartOptions,
@@ -138,6 +139,10 @@ pub struct ThreadRunner {
     awaiting_review: bool,
     /// Whether the thread's first session starts in a new git worktree, which its agent makes.
     pub in_worktree: bool,
+    /// The folder the agent's session was started in, when it isn't the
+    /// project's: the session of an agent that carries the thread on starts
+    /// in the folder the thread works in, and is resumed there.
+    session_folder: Option<PathBuf>,
     /// The first item changed since the thread was last saved.
     unsaved_from: Option<usize>,
     session: Option<Session>,
@@ -241,6 +246,18 @@ impl GoOn {
     }
 }
 
+/// Who a thread goes on with, in place of its agent: another agent, or the
+/// same one with another model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinueWith {
+    pub agent: AgentKind,
+    /// One of the agent's models, by id or name; its default when `None`.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Why, when whoever asks says; by default what stopped the thread.
+    pub reason: Option<String>,
+}
+
 /// The usage limit that refused a turn, as the agent said: when it resets, if it did.
 #[derive(Debug, Clone, Copy)]
 struct LimitHit {
@@ -295,6 +312,16 @@ impl BotLink {
 
     fn session_started(&self) -> Option<i64> {
         self.store.get(&self.id).and_then(|bot| bot.session_started)
+    }
+
+    /// The bot goes on with another agent: its record follows its thread.
+    fn set_agent(&self, agent: AgentKind, model: Option<String>, effort: Option<String>) {
+        if let Some(mut bot) = self.store.get(&self.id) {
+            (bot.agent, bot.model, bot.effort, bot.session_started) = (agent, model, effort, None);
+            if let Err(err) = self.store.save(&bot) {
+                tracing::error!("Could not save the bot {}: {err}", self.id);
+            }
+        }
     }
 }
 
@@ -363,6 +390,7 @@ impl ThreadRunner {
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
             awaiting_review: false,
             in_worktree: false,
+            session_folder: meta.as_ref().and_then(|meta| meta.session_folder.clone()),
             unsaved_from: None,
             session: None,
             transcript,
@@ -471,6 +499,16 @@ impl ThreadRunner {
         cx.notify();
     }
 
+    /// Adds those of `agents` the thread doesn't know, such as one turned on
+    /// after it started, which it can go on with.
+    pub fn know_agents(&mut self, agents: &[DetectedAgent]) {
+        for agent in agents {
+            if !self.agents.iter().any(|known| known.kind == agent.kind) {
+                self.agents.push(agent.clone());
+            }
+        }
+    }
+
     pub fn agent_kind(&self) -> Option<AgentKind> {
         self.agents.get(self.active).map(|agent| agent.kind)
     }
@@ -525,6 +563,7 @@ impl ThreadRunner {
             model: self.model_choice.clone(),
             effort: self.effort_choice.clone().or_else(|| self.transcript.effort.clone()),
             workspace: Some(self.folder.read(cx).path().to_path_buf()).filter(|folder| *folder != self.cwd),
+            session_folder: self.session_folder.clone(),
             branch: self.folder.read(cx).info.branch.clone(),
             state: self.state(),
             resume_on_start: self.restart_message.is_some(),
@@ -1488,7 +1527,10 @@ impl ThreadRunner {
             self.changed(changed, cx);
             return false;
         };
-        match adapter.launch(&agent, &self.cwd, &options) {
+        // A session that carried the thread on from another agent's runs where the thread
+        // works, such as the worktree the first agent made; any other in the project's folder.
+        let launch_in = self.session_folder.clone().filter(|folder| folder.is_dir());
+        match adapter.launch(&agent, launch_in.as_deref().unwrap_or(&self.cwd), &options) {
             Ok(session) => {
                 // What the user always allows in the project is answered without asking.
                 session.follow_policy(self.policy.clone());
@@ -1786,7 +1828,12 @@ impl ThreadRunner {
         self.transcript.checkpoint = None;
         self.transcript.context = None;
         let at = self.transcript.items.len();
-        self.transcript.items.push(Item::FreshSession { bot: name, handoff: handoff.clone(), at: Some(now()) });
+        self.transcript.items.push(Item::FreshSession {
+            bot: name,
+            handoff: handoff.clone(),
+            at: Some(now()),
+            continued: None,
+        });
         self.changed(at, cx);
         cx.emit(SaveThread);
         if let Some(handoff) = handoff {
@@ -1801,6 +1848,169 @@ impl ThreadRunner {
         }
         let steps = self.delivery.unreserve();
         self.run(steps, cx);
+    }
+
+    /// The model of `kind` named `choice` (its id, the model it runs, or its
+    /// name), or without one the model `kind` starts with; `None` when the
+    /// agent's models aren't known. Refused when `kind` has no such model.
+    pub fn model_of(&self, kind: AgentKind, choice: Option<&str>, cx: &App) -> Result<Option<ModelOption>, String> {
+        let catalog = self.catalog.read(cx);
+        let mut models = catalog.models.get(&kind).cloned().unwrap_or_default();
+        // The thread's own agent may have said its models only in this session.
+        if models.is_empty() && self.agent_kind() == Some(kind) {
+            models.clone_from(&self.transcript.models);
+        }
+        let named = |name: &str| {
+            let found = models.iter().find(|option| {
+                option.id == name || option.model.as_deref() == Some(name) || option.name.eq_ignore_ascii_case(name)
+            });
+            found.cloned()
+        };
+        if let Some(choice) = choice {
+            return match named(choice) {
+                Some(option) => Ok(Some(option)),
+                None if models.is_empty() => Ok(None),
+                None => {
+                    let ids: Vec<&str> = models.iter().map(|option| option.id.as_str()).collect();
+                    Err(format!("{} has no model {choice}: use one of {}", kind.name(), ids.join(", ")))
+                }
+            };
+        }
+        let defaults = crate::data::settings().read(|settings| settings.agent_defaults(kind));
+        Ok(defaults.model.or_else(|| catalog.model.get(&kind).cloned()).and_then(|default| named(&default)))
+    }
+
+    /// Carries the thread on with another agent or model, in place: the
+    /// conversation stays, marked where it changed hands, and the new agent
+    /// starts a session of its own in the folder the thread works in, with a
+    /// first message the conversation doesn't show ([`continuation_prompt`]):
+    /// what the thread is for (`task`, what its ticket asks, if it works on
+    /// one), the conversation so far, the plan and the folder's state. The
+    /// old session is ended and its usage limit's pause forgotten, so it
+    /// never goes on by itself beside the new one. What waited goes after
+    /// the handoff. Returns the mark; refused, changing nothing, during a
+    /// turn, before the thread's first message, or for an agent or model
+    /// that isn't there.
+    pub fn continue_with(
+        &mut self,
+        to: &ContinueWith,
+        task: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<Continued, String> {
+        if self.transcript.is_empty() {
+            return Err("The thread hasn't started yet: pick its agent in the message box".into());
+        }
+        if self.is_done() {
+            return Err("The thread is done: send it a message to reopen it first".into());
+        }
+        if self.transcript.busy {
+            return Err("The thread is in a turn: stop it, or wait for the turn to end".into());
+        }
+        let name = to.agent.name();
+        let Some(index) = self.agents.iter().position(|agent| agent.kind == to.agent) else {
+            return Err(format!("{name} isn't one of your agents"));
+        };
+        if !crate::data::settings().read(|settings| settings.agent_enabled(to.agent)) {
+            return Err(format!("{name} is disabled. Enable it in Settings > Agents."));
+        }
+        if agents::adapter(to.agent).is_none() {
+            return Err(format!("Agent Hub can't run {name} yet"));
+        }
+        let model = self.model_of(to.agent, to.model.as_deref(), cx)?;
+        if let (Some(effort), Some(model)) = (&to.effort, &model)
+            && !model.efforts.is_empty()
+            && !model.efforts.contains(effort)
+        {
+            return Err(format!("{} takes the efforts {}, not {effort}", model.name, model.efforts.join(", ")));
+        }
+        // Who worked on it until now: the agent, with its model when the agent stays.
+        let previous = self.agent_kind();
+        let from = match previous {
+            Some(kind) if kind == to.agent => agents::label(kind, self.current_model(cx).as_ref()),
+            Some(kind) => kind.name().to_owned(),
+            None => "another agent".to_owned(),
+        };
+        let reason = to.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()).map(str::to_owned);
+        let reason = reason.or_else(|| {
+            let agent = previous.map_or("The agent", AgentKind::name);
+            match self.state() {
+                ThreadState::Paused => Some(format!("{agent} reached its usage limit")),
+                ThreadState::Failed => Some(format!("{agent}'s turn failed")),
+                ThreadState::Interrupted => Some(format!("{agent} was interrupted")),
+                _ => None,
+            }
+        });
+        // All of the conversation, so the handoff can tell it from its first message.
+        self.load_all(cx);
+        let (state, works_in) = {
+            let folder = self.folder.read(cx);
+            (folder_state(&folder.info, &folder.changes), folder.path().to_path_buf())
+        };
+        let handoff = continuation_prompt(
+            &Continuation {
+                previous: &from,
+                reason: reason.as_deref(),
+                task,
+                items: &self.transcript.items,
+                earlier: self.transcript.offset,
+                plan: &self.transcript.plan,
+                folder: Some(&state),
+            },
+            HANDOFF_CAP,
+        );
+        // The old session ends, asked to finish; its exit isn't news, so stop listening first.
+        self.stop_listening();
+        if let Some(session) = self.session.take() {
+            cx.background_spawn(async move { session.shutdown(SHUTDOWN_GRACE) }).detach();
+        }
+        self.delivery.ended();
+        // Nothing of it goes on later: not its pause, nor a turn to pick up after a restart.
+        self.end_pause();
+        self.auto_resumes = 0;
+        self.limit_hit = None;
+        self.background_work = 0;
+        self.stopping = false;
+        self.interrupted = false;
+        self.restart_message = None;
+        self.handoff = None;
+        self.resume_at = None;
+        self.session_mode = None;
+        self.routed.clear();
+        self.transcript.forget_session();
+        // The thread is the new agent's from here, in the folder it works in.
+        self.active = index;
+        self.model_choice =
+            to.model.as_ref().map(|choice| model.as_ref().map_or(choice.clone(), |model| model.id.clone()));
+        self.effort_choice.clone_from(&to.effort);
+        self.in_worktree = false;
+        self.session_folder = Some(works_in).filter(|folder| *folder != self.cwd);
+        if let Some(bot) = &self.bot {
+            bot.set_agent(to.agent, self.model_choice.clone(), self.effort_choice.clone());
+        }
+        let mark = Continued { with: agents::label(to.agent, model.as_ref()), from, reason };
+        tracing::info!(thread = %self.id, with = %mark.with, from = %mark.from, "The thread goes on with another agent");
+        let at = self.transcript.items.len();
+        let item = Item::FreshSession {
+            bot: String::new(),
+            handoff: Some(handoff.clone()),
+            at: Some(now()),
+            continued: Some(mark.clone()),
+        };
+        self.transcript.items.push(item);
+        self.changed(at, cx);
+        cx.emit(SaveThread);
+        // The handoff starts the new session at once, ahead of what waited.
+        let message = Queued {
+            id: message_id(),
+            text: handoff,
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::Handoff,
+            cards: Vec::new(),
+        };
+        let steps = self.delivery.deliver_first(message);
+        self.run(steps, cx);
+        Ok(mark)
     }
 
     /// The agent's last reply in the conversation.
@@ -2164,6 +2374,44 @@ fn writes(event: &Event) -> bool {
 /// How long an agent whose session ends for good has to finish, as when the app quits.
 pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The folder a thread works in, as the agent that carries it on reads it:
+/// where, its branch, and what git says of it (the changes not committed,
+/// with how many lines each adds and removes, and the commits since its
+/// base), as the app last read them.
+fn folder_state(info: &ar_repo::files::WorkspaceInfo, changes: &ar_repo::files::Changes) -> String {
+    let mut text = info.folder.display().to_string();
+    if let Some(main) = &info.worktree_of {
+        let _ = write!(text, ", a git worktree of {}", main.display());
+    }
+    if let Some(branch) = &info.branch {
+        let _ = write!(text, ", on the branch {branch}");
+    }
+    if info.root.is_none() {
+        text.push_str("\nIt isn't in a git repository.");
+        return text;
+    }
+    if changes.files.is_empty() {
+        text.push_str("\n\ngit status: nothing uncommitted, as Agent Hub last read it.");
+    } else {
+        let _ = write!(
+            text,
+            "\n\ngit status and diff stat against HEAD, as Agent Hub last read them ({} files not committed):",
+            changes.files.len()
+        );
+        for file in &changes.files {
+            let _ = write!(text, "\n{} {} | +{} -{}", file.kind.letter(), file.path, file.additions, file.deletions);
+        }
+    }
+    if !changes.commits.is_empty() {
+        let base = info.base_branch.as_deref().unwrap_or("its base");
+        let _ = write!(text, "\n\nCommits since {base}, newest first:");
+        for commit in &changes.commits {
+            let _ = write!(text, "\n{} {}", commit.short_id(), commit.subject);
+        }
+    }
+    text
+}
+
 /// An id for a message on its way to the agent.
 fn message_id() -> String {
     ar_store::threads::new_thread_id(now_millis())
@@ -2245,7 +2493,7 @@ mod handoff_tests {
             let dir = tempfile::tempdir().unwrap();
             // The bot is this test's own; the settings are every test's.
             let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
-            crate::data::settings().update(|settings| settings.agents = vec![AgentKind::Claude]);
+            crate::data::settings().update(|settings| settings.agents = vec![AgentKind::Claude, AgentKind::Codex]);
             let bots = BotStore::new(hub.clone(), dir.path().join("bots"), dir.path().join("trash"));
             let new = NewBot { name: "Keeper".into(), ..NewBot::default() };
             let thread = ar_store::threads::new_thread_id(now_millis());
@@ -2318,6 +2566,7 @@ mod handoff_tests {
                 let line = |item: &Item| match item {
                     Item::User { text, origin, .. } => format!("{origin:?}: {text}"),
                     Item::Agent { text } => format!("Agent: {text}"),
+                    Item::FreshSession { continued: Some(continued), .. } => continued.label(),
                     Item::FreshSession { bot, handoff, .. } => format!("Fresh session of {bot}: {handoff:?}"),
                     Item::Notice { text } => format!("Notice: {text}"),
                     Item::Error { text, .. } => format!("Error: {text}"),
@@ -2558,5 +2807,300 @@ mod handoff_tests {
         );
         // It hands over after that turn instead.
         bench.wait("the next handoff", |runner| runner.activity() == Some(Activity::HandingOver));
+    }
+}
+
+/// A thread run against the stand-ins for both agents (`scripts/fake-codex.py`
+/// and `scripts/fake-claude.py`), carried on from one to the other. Each
+/// answers the handoff with who it takes over from and what that agent said
+/// last, which it leaves as it is.
+#[cfg(all(test, unix))]
+mod continue_tests {
+    use std::time::{Duration, Instant};
+
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    struct Bench {
+        cx: TestAppContext,
+        runner: Entity<ThreadRunner>,
+        catalog: Entity<Catalog>,
+        /// Where the thread works.
+        folder: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Bench {
+        /// A thread of a project on `first`, before its first message, which
+        /// works in the project's folder `inside` (the project itself for "").
+        fn new(first: AgentKind, inside: &str) -> Self {
+            let cx = TestAppContext::single();
+            let dir = tempfile::tempdir().unwrap();
+            let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+            // The settings are every test's: both agents are on in all of them.
+            crate::data::settings().update(|settings| settings.agents = vec![AgentKind::Claude, AgentKind::Codex]);
+            let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+            let project = dir.path().join("demo");
+            let works_in = project.join(inside);
+            std::fs::create_dir_all(&works_in).unwrap();
+            let agents = vec![
+                DetectedAgent { kind: AgentKind::Claude, path: scripts.join("fake-claude.py"), version: None },
+                DetectedAgent { kind: AgentKind::Codex, path: scripts.join("fake-codex.py"), version: None },
+            ];
+            let active = agents.iter().position(|agent| agent.kind == first).unwrap();
+            let (runner, catalog) = cx.update(|cx| {
+                let catalog = cx.new(|_| Catalog::default());
+                let app = SharedContext {
+                    agents,
+                    catalog: catalog.clone(),
+                    app_socket: None,
+                    store: ThreadStore::new(dir.path().join("threads")),
+                    policies: PolicyStore::new(hub),
+                    reviews: cx.new(Reviews::new),
+                };
+                let folder = cx.new(|cx| Folder::new(&works_in, cx));
+                let init = ThreadInit::new(ar_store::threads::new_thread_id(now_millis()));
+                let runner =
+                    cx.new(|cx| ThreadRunner::new(app, project.clone(), init, folder, ToolPolicy::default(), cx));
+                runner.update(cx, |runner, cx| runner.select_agent(active, cx));
+                (runner, catalog)
+            });
+            Self { cx, runner, catalog, folder: works_in, _dir: dir }
+        }
+
+        fn read<R>(&self, read: impl FnOnce(&ThreadRunner) -> R) -> R {
+            self.runner.read_with(&self.cx, |runner, _| read(runner))
+        }
+
+        fn meta(&self) -> ThreadMeta {
+            self.runner.read_with(&self.cx, ThreadRunner::meta).unwrap()
+        }
+
+        fn send(&mut self, text: &str) {
+            let sent = self
+                .runner
+                .update(&mut self.cx, |runner, cx| runner.send_user(text.to_owned(), Vec::new(), Vec::new(), cx));
+            assert!(sent);
+        }
+
+        fn continue_with(&mut self, to: &ContinueWith, task: Option<&str>) -> Result<Continued, String> {
+            self.runner.update(&mut self.cx, |runner, cx| runner.continue_with(to, task, cx))
+        }
+
+        /// Follows the session until `done`, which `what` names.
+        #[track_caller]
+        fn wait(&mut self, what: &str, done: impl Fn(&ThreadRunner) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                self.cx.run_until_parked();
+                if self.read(&done) {
+                    return;
+                }
+                let items = self.read(|runner| runner.transcript.items.clone());
+                assert!(Instant::now() < deadline, "waited too long for {what}: {items:#?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// The conversation, a line an item: who, and what they said.
+        fn lines(&self) -> Vec<String> {
+            self.read(|runner| {
+                let line = |item: &Item| match item {
+                    Item::User { text, origin, .. } => format!("{origin:?}: {text}"),
+                    Item::Agent { text } => format!("Agent: {text}"),
+                    Item::FreshSession { continued: Some(continued), .. } => continued.label(),
+                    Item::Error { text, .. } => format!("Error: {text}"),
+                    _ => "Other".to_owned(),
+                };
+                runner.transcript.items.iter().map(line).collect()
+            })
+        }
+
+        fn session_id(&self) -> Option<String> {
+            self.read(|runner| runner.transcript.session_id.clone())
+        }
+
+        /// What the agent that went on last was told, which the mark keeps.
+        fn handoff(&self) -> String {
+            self.read(|runner| {
+                let handoff = runner.transcript.items.iter().rev().find_map(|item| match item {
+                    Item::FreshSession { handoff, continued: Some(_), .. } => handoff.clone(),
+                    _ => None,
+                });
+                handoff.expect("a handoff")
+            })
+        }
+    }
+
+    /// Whether the agent replied with `text`, and is done.
+    fn answered(runner: &ThreadRunner, text: &str) -> bool {
+        let replied = |item: &Item| matches!(item, Item::Agent { text: reply } if reply.contains(text));
+        !runner.transcript.busy && runner.transcript.items.iter().any(replied)
+    }
+
+    fn to(agent: AgentKind) -> ContinueWith {
+        ContinueWith { agent, model: None, effort: None, reason: None }
+    }
+
+    #[test]
+    fn a_thread_paused_at_a_limit_goes_on_with_another_agent() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        bench.send("write the notes");
+        bench.wait("Codex's reply", |runner| answered(runner, "OK: write the notes"));
+        let codex_session = bench.session_id();
+        assert!(codex_session.is_some());
+        bench.send("hit the limit");
+        bench.wait("the pause", |runner| runner.pause().is_some() && !runner.transcript.busy);
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Paused);
+
+        let mark = bench.continue_with(&to(AgentKind::Claude), Some("Task t1: Keep the notes")).unwrap();
+        assert_eq!(mark.label(), "Continued with Claude Code · Codex reached its usage limit");
+        // The pause is over for good: nothing of Codex's goes on by itself later.
+        assert!(bench.read(|runner| runner.pause().is_none() && runner.resume_timer.is_none()));
+        assert_eq!(bench.read(ThreadRunner::agent_kind), Some(AgentKind::Claude));
+        bench.wait("Claude's reply", |runner| answered(runner, "Carrying on after Codex"));
+
+        // The same thread: the conversation stays, then the mark, and Claude going on
+        // without redoing what's done. What it was told isn't part of the conversation.
+        let lines = bench.lines();
+        assert_eq!(lines[..3], ["User: write the notes", "Agent: OK: write the notes", "User: hit the limit"]);
+        let marked = lines.iter().position(|line| *line == mark.label()).expect("the mark");
+        let handoff = bench.handoff();
+        assert!(handoff.starts_with("Agent Hub: you're continuing work that Codex started"), "{handoff}");
+        for part in [
+            "Codex reached its usage limit",
+            "Task t1: Keep the notes",
+            "User: write the notes",
+            "Codex: OK: write the notes",
+            "User: hit the limit",
+            &bench.folder.display().to_string(),
+        ] {
+            assert!(handoff.contains(part), "the handoff lacks {part:?}: {handoff}");
+        }
+        assert_eq!(lines[marked + 1], "Agent: Carrying on after Codex. Already done, not redone: OK: write the notes");
+        assert_eq!(lines.len(), marked + 2);
+        assert!(!lines.iter().any(|line| line.contains(LIMIT_RESET_MESSAGE)));
+
+        // A session of Claude's own, and the thread's record says so.
+        let session = bench.session_id();
+        assert!(session.is_some() && session != codex_session, "{session:?}");
+        let meta = bench.meta();
+        assert_eq!((meta.agent, meta.paused, meta.session_folder), (AgentKind::Claude, None, None));
+        assert_eq!(meta.session_id, session);
+
+        // It carries on as any thread does.
+        bench.send("and the index");
+        bench.wait("the next reply", |runner| answered(runner, "OK: and the index"));
+        assert_eq!(bench.session_id(), session);
+    }
+
+    #[test]
+    fn the_agent_that_goes_on_works_where_the_thread_does() {
+        // The thread works in a folder of its own, such as the worktree its first agent made.
+        let mut bench = Bench::new(AgentKind::Codex, ".codex/worktrees/notes");
+        bench.send("hello");
+        bench.wait("Codex's reply", |runner| answered(runner, "OK: hello"));
+        let mark = bench.continue_with(&to(AgentKind::Claude), None).unwrap();
+        // Nothing stopped the thread: the mark only says who goes on.
+        assert_eq!(mark.label(), "Continued with Claude Code");
+        bench.wait("Claude's reply", |runner| answered(runner, "Carrying on after Codex"));
+        bench.send("whereami");
+        let folder = bench.folder.display().to_string();
+        bench.wait("where Claude runs", |runner| answered(runner, &format!("I am in {folder}.")));
+        // Kept with the thread, so a later session resumes there too.
+        assert_eq!(bench.meta().session_folder, Some(bench.folder.clone()));
+    }
+
+    #[test]
+    fn a_thread_goes_on_the_other_way_and_with_another_model() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("draft it");
+        bench.wait("Claude's reply", |runner| answered(runner, "OK: draft it"));
+        let claude_session = bench.session_id();
+        let codex = ContinueWith { reason: Some(" Codex knows the build ".into()), ..to(AgentKind::Codex) };
+        let mark = bench.continue_with(&codex, None).unwrap();
+        assert_eq!(mark.label(), "Continued with Codex · Codex knows the build");
+        let reply = "Carrying on after Claude Code. Already done, not redone: OK: draft it";
+        bench.wait("Codex's reply", |runner| answered(runner, reply));
+        let codex_session = bench.session_id();
+        assert!(codex_session.is_some() && codex_session != claude_session);
+        assert_eq!(bench.meta().agent, AgentKind::Codex);
+
+        // The same agent with another of its models: a session of its own too.
+        let astra =
+            ContinueWith { model: Some("GPT-6.2-Astra".into()), effort: Some("high".into()), ..to(AgentKind::Codex) };
+        let mark = bench.continue_with(&astra, None).unwrap();
+        assert_eq!((mark.with.as_str(), mark.from.as_str()), ("Codex GPT-6.2-Astra", "Codex GPT-6.2-Sol"));
+        bench.wait("the other model's reply", |runner| answered(runner, "Carrying on after Codex GPT-6.2-Sol."));
+        assert!(bench.session_id().is_some() && bench.session_id() != codex_session);
+        assert_eq!(bench.read(|runner| runner.transcript.model.clone()).as_deref(), Some("gpt-6.2-astra"));
+        let meta = bench.meta();
+        assert_eq!((meta.model.as_deref(), meta.effort.as_deref()), (Some("gpt-6.2-astra"), Some("high")));
+        // What Claude said is still Claude's in what the next agent is told.
+        let handoff = bench.handoff();
+        assert!(handoff.contains("Claude Code: OK: draft it"), "{handoff}");
+    }
+
+    #[test]
+    fn a_thread_only_goes_on_between_turns_with_an_agent_and_model_that_are_there() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        // Nothing to carry on yet.
+        assert!(bench.continue_with(&to(AgentKind::Codex), None).unwrap_err().contains("hasn't started"));
+        bench.send("go slow");
+        bench.wait("the turn", |runner| runner.transcript.busy && runner.transcript.session_id.is_some());
+        assert!(bench.continue_with(&to(AgentKind::Codex), None).unwrap_err().contains("in a turn"));
+        bench.runner.update(&mut bench.cx, ThreadRunner::stop);
+        bench.wait("the turn to stop", |runner| !runner.transcript.busy);
+        let session = bench.session_id();
+
+        // A model the agent doesn't have, and an effort the model doesn't take.
+        let sol = ModelOption {
+            id: "gpt-6.2-sol".into(),
+            model: None,
+            name: "GPT-6.2-Sol".into(),
+            efforts: vec!["low".into(), "high".into()],
+        };
+        bench.catalog.update(&mut bench.cx, |catalog, _| {
+            catalog.models.insert(AgentKind::Codex, vec![sol]);
+        });
+        let unknown = ContinueWith { model: Some("gpt-1".into()), ..to(AgentKind::Codex) };
+        assert!(bench.continue_with(&unknown, None).unwrap_err().contains("has no model gpt-1"));
+        let effort =
+            ContinueWith { model: Some("gpt-6.2-sol".into()), effort: Some("max".into()), ..to(AgentKind::Codex) };
+        assert!(bench.continue_with(&effort, None).unwrap_err().contains("not max"));
+        // Refused, the thread is as it was.
+        assert_eq!(bench.session_id(), session);
+        assert_eq!(bench.read(ThreadRunner::agent_kind), Some(AgentKind::Claude));
+        assert!(!bench.lines().iter().any(|line| line.starts_with("Continued with")));
+    }
+
+    #[test]
+    fn the_folder_reads_as_git_says() {
+        use ar_repo::files::{Changes, FileChange, WorkspaceInfo};
+        let mut info = WorkspaceInfo {
+            folder: "/work/demo/.codex/worktrees/notes".into(),
+            root: Some("/work/demo/.codex/worktrees/notes".into()),
+            worktree_of: Some("/work/demo".into()),
+            branch: Some("notes".into()),
+            base_branch: Some("main".into()),
+        };
+        let clean = folder_state(&info, &Changes::default());
+        assert_eq!(
+            clean,
+            "/work/demo/.codex/worktrees/notes, a git worktree of /work/demo, on the branch notes\n\n\
+             git status: nothing uncommitted, as Agent Hub last read it."
+        );
+        let mut changes = Changes::default();
+        changes.files.push(FileChange {
+            path: "NOTES.md".into(),
+            kind: ar_repo::changes::ChangeKind::Modified,
+            additions: 12,
+            deletions: 3,
+        });
+        let dirty = folder_state(&info, &changes);
+        assert!(dirty.contains("(1 files not committed):\nM NOTES.md | +12 -3"), "{dirty}");
+        info.root = None;
+        assert!(folder_state(&info, &changes).ends_with("It isn't in a git repository."));
     }
 }
