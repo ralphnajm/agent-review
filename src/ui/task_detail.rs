@@ -242,28 +242,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Makes a task for the user from `thread`, which it keeps attached, and
-    /// opens it to be named.
-    pub(super) fn new_task_from_thread(
-        &mut self,
-        thread: ThreadRef,
-        title: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let new = NewTask {
-            title,
-            project: Some(thread.project.clone()),
-            assignee: Assignee::Operator,
-            ready: true,
-            ..NewTask::default()
-        };
-        let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
-        self.task_op(Op::Attach { id, thread, executing: false }, cx);
-        self.select_task(id, window, cx);
-        self.start_editing(id, window, cx);
-    }
-
     /// The comment box of task `id`, with its unsent draft.
     pub(super) fn comment_box(id: TaskId, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<TextareaState> {
         let draft = places::store().read(|state| state.board_drafts.comments.get(&id.0).cloned()).unwrap_or_default();

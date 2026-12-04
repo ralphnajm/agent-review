@@ -1336,21 +1336,7 @@ impl WorkspaceView {
             ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
         };
         let theme = cx.theme().clone();
-        let Some((task, more)) = self.thread_task(&thread) else {
-            // A thread with no task can start one, with the thread attached.
-            let title = self.workspace.thread(&thread.project, &thread.id).map(|meta| meta.title.clone());
-            return title.map(|title| {
-                Button::new("new-task-from-thread")
-                    .icon(icon(IconName::ListPlus, IconSize::Md))
-                    .ghost()
-                    .small()
-                    .tooltip("New task")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.new_task_from_thread(thread.clone(), title.clone(), window, cx);
-                    }))
-                    .into_any_element()
-            });
-        };
+        let (task, more) = self.thread_task(&thread)?;
         let (glyph, color) = status_icon(task.status, cx);
         let id = task.id;
         Some(
