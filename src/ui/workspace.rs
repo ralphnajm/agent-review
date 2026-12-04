@@ -1267,7 +1267,10 @@ impl Render for WorkspaceView {
                 }
             }))
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                if let Some(chat) = this.visible_chat().cloned() {
+                if this.review_screen.is_some() {
+                    // The global Stop Turn binding matches Escape before the review's key handler.
+                    cx.propagate();
+                } else if let Some(chat) = this.visible_chat().cloned() {
                     chat.update(cx, |chat, cx| {
                         if !chat.close_find(window, cx) {
                             chat.stop_turn(cx);

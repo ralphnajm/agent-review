@@ -21,6 +21,12 @@ shot ticket
 click 700 218
 text Approve
 text Filter files
+key Escape
+notext Filter files
+text Open review
+click 700 218
+text Approve
+text Filter files
 shot screen
 # The filter keeps the files with the text.
 click 200 104

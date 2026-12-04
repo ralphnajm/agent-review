@@ -1,10 +1,10 @@
 # Review lookups work in a plain chat, and typed IDs open their screens.
-# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs"
+# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && seq 120 | sed 's/^/Demo line /' > "$PROJECT/README.md"
 click 835 444
 type hello there
 key Return
 item OK: hello there
-sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1}]}' "on t1"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1},{"type":"file","path":"README.md"}]}' "on t1"
 sh python3 scripts/mcp-call.py "hello there" review_list '{"pending_for_operator":true,"ticket":"t1"}' "Review t2 · Ticket t1 · Check the greeting [open] · Round 1"
 sh python3 scripts/mcp-call.py "hello there" review_get '{"id":"t2"}' "Diff: src/main.rs:1"
 type Review t2, ticket t1, or Review t9999?
@@ -12,18 +12,25 @@ key Return
 item OK: Review t2, ticket t1, or Review t9999?
 shot references
 # The unknown review stays plain, and both the reply and the user message
-# open the known one. Back returns to the chat.
+# open the known one. Escape returns to the chat without another click.
 click 737 395
 notext Approve
 click 538 395
 text Approve
 text Filter files
-click 392 19
+# Navigate both ways and mark the selected file without clicking the review.
+key j k v
+sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
+key j v
+sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"README.md"%' AND body LIKE '%"reviewed":true%' => 1
+key Escape
 notext Approve
+notext Filter files
 click 946 317
 text Approve
-click 392 19
+key Escape
 notext Approve
+notext Filter files
 # The ticket reference opens the ticket page.
 click 638 395
 text Open review
@@ -45,3 +52,6 @@ click 591 310
 text Approve
 text Filter files
 shot from-card
+key Escape
+notext Approve
+notext Filter files
