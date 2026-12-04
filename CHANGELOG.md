@@ -186,6 +186,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- Clicking a review file or selecting it with J or K keeps it highlighted even when its diff cannot scroll to the top.
 - Project settings show the updated MCP server state as soon as the change completes, even when you toggle a server right after opening the page.
 - Escape closes a review as soon as it opens from a chat link, review card, ticket, or desktop notification.
 - Threads paused by a usage limit go on within a minute of the limit resetting, also when the computer slept through the reset; before, they could stay paused for hours. They also go on as soon as the agent's usage reads as no longer limited, when a message reaches them after the reset, and when they were paused when Agent Hub last quit.
