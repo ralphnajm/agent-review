@@ -1277,6 +1277,15 @@ impl ThreadRunner {
         self.check_pause(cx);
     }
 
+    /// Sends a message from the app with `images` (files kept by the app,
+    /// such as a task's), which go along as images for the agents that take
+    /// them, as the user's do.
+    pub fn deliver_images(&mut self, text: String, images: Vec<PathBuf>, origin: Origin, cx: &mut Context<Self>) {
+        let message = Queued { id: message_id(), text, attachments: Vec::new(), images, origin, cards: Vec::new() };
+        let steps = self.delivery.deliver(message);
+        self.run(steps, cx);
+    }
+
     /// Carries out the delivery's steps. False when the session couldn't start.
     fn run(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) -> bool {
         let mut started = true;

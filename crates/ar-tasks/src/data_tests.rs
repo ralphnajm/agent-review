@@ -120,6 +120,83 @@ fn deleting_and_restoring_with_subtasks_goes_through_the_data() {
 }
 
 #[test]
+fn files_stay_with_a_deleted_task_and_come_back_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::open(&dir.path().join("hub.db")).unwrap();
+    let store = crate::FileStore::of_hub(&hub);
+    assert_eq!(store.root(), dir.path().join("tasks"));
+    // A screenshot pasted into a new task's description, its original then deleted.
+    let shot = store.stage_bytes("new", "shot.png", b"png").unwrap();
+    let purpose = format!("Broken:\n{}", shot.embed());
+    let files = store.staged("new", &purpose, &crate::Actor::Operator, 0);
+    let id = create(&hub, &Role::Operator, NewTask { purpose, files: files.clone(), ..work("Layout") });
+    store.adopt("new", id, &files).unwrap();
+    let kept = store.path(id, &load(&hub).get(id).unwrap().files[0]);
+    assert_eq!(std::fs::read(&kept).unwrap(), b"png");
+
+    // An agent adds a PDF in a comment.
+    let agent = Role::Agent { thread: thread("worker") };
+    let source = dir.path().join("report.pdf");
+    std::fs::write(&source, b"%PDF").unwrap();
+    let pdf = store.add(id, &source, &agent.actor(), 0).unwrap();
+    let comment = format!("The report:\n{}", crate::files::embed(&pdf.name, &pdf.link(), false));
+    let added = Op::AddFiles { id, files: vec![pdf.clone()], comment: Some(comment.clone()) };
+    apply(&hub, &agent, added).unwrap();
+    let task = load(&hub).get(id).unwrap().clone();
+    assert_eq!(task.files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["shot.png", "report.pdf"]);
+    assert_eq!(task.files[1].added_by, agent.actor());
+
+    // Deleted, the task keeps its files, and restoring it brings them back.
+    apply(&hub, &Role::Operator, Op::Delete { id, with_subtasks: false }).unwrap();
+    assert!(load(&hub).get(id).is_none());
+    assert!(kept.exists() && store.path(id, &pdf).exists());
+    apply(&hub, &agent, Op::Restore { id, with_subtasks: false }).unwrap();
+    assert_eq!(load(&hub).get(id).unwrap().files, task.files);
+
+    // Taken off, it's gone from the task, which says so.
+    apply(&hub, &Role::Operator, Op::RemoveFile { id, file: pdf.id.clone() }).unwrap();
+    assert_eq!(load(&hub).get(id).unwrap().files.len(), 1);
+    let refused = apply(&hub, &Role::Operator, Op::RemoveFile { id, file: pdf.id.clone() });
+    assert!(refused.is_err());
+    let changes: Vec<Change> =
+        hub.read(|read| data::history(read, id)).unwrap().into_iter().map(|e| e.change).collect();
+    assert!(changes.contains(&Change::Comment { text: comment }));
+    assert_eq!(changes.last(), Some(&Change::FileRemoved { file: pdf.id, name: "report.pdf".into() }));
+}
+
+#[test]
+fn files_added_on_their_own_show_in_the_history() {
+    let hub = Hub::in_memory().unwrap();
+    let id = create(&hub, &Role::Operator, work("Notes"));
+    let file = |id: &str| crate::TaskFile {
+        id: id.into(),
+        name: format!("{id}.txt"),
+        size: 1,
+        media_type: "text/plain".into(),
+        added_by: crate::Actor::App,
+        added: 0,
+    };
+    let add = |files| Op::AddFiles { id, files, comment: None };
+    apply(&hub, &Role::Operator, add(vec![file("a1"), file("b2")])).unwrap();
+    // A file already kept isn't added again; nothing, or a bad id, isn't added at all.
+    apply(&hub, &Role::Operator, add(vec![file("a1")])).unwrap();
+    assert!(apply(&hub, &Role::Operator, add(Vec::new())).is_err());
+    assert!(apply(&hub, &Role::Operator, add(vec![file("../x")])).is_err());
+    let task = load(&hub).get(id).unwrap().clone();
+    assert_eq!(task.files.len(), 2);
+    assert_eq!(task.files[0].added_by, crate::Actor::Operator);
+    let changes: Vec<Change> =
+        hub.read(|read| data::history(read, id)).unwrap().into_iter().map(|e| e.change).collect();
+    assert_eq!(
+        changes[1..],
+        [
+            Change::FileAdded { file: "a1".into(), name: "a1.txt".into() },
+            Change::FileAdded { file: "b2".into(), name: "b2.txt".into() }
+        ]
+    );
+}
+
+#[test]
 fn the_boards_queries_answer_from_the_data() {
     let hub = Hub::in_memory().unwrap();
     let agent = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };

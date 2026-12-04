@@ -1,6 +1,7 @@
 //! The app's window, built with GPUI and gpui-component.
 
 mod assets;
+mod attachments;
 mod automations;
 pub(crate) mod avatar;
 mod board;
@@ -32,6 +33,7 @@ mod sidebar;
 mod sizes;
 mod status_bar;
 mod task_detail;
+mod task_files;
 mod task_filters;
 mod task_picker;
 mod tasks;

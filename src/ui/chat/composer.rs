@@ -3,14 +3,12 @@
 use super::mention::render_chip;
 use super::{COLUMN, COMPOSER_RADIUS, ChatView, Pending, TOOL_RADIUS};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, ClipboardEntry, Context, ExternalPaths, FontWeight,
-    ImageFormat, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, ease_out_quint, img,
-    prelude::FluentBuilder as _, px,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, Context, ExternalPaths, FontWeight, ImageSource,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, ease_out_quint, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea};
@@ -20,12 +18,12 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Side, Sizable as _, h_f
 use crate::agents;
 use crate::runner::ThreadRunner;
 use crate::ui::assets::agent_icon;
+use crate::ui::attachments::{self, Clipped};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::WorkspaceView;
-use ar_agents::transcript::pasted_paths;
-use ar_agents::{Attachment, Image, Readiness, StepStatus};
+use ar_agents::{Attachment, Readiness, StepStatus};
 use ar_repo::worktree::Landed;
 
 impl ChatView {
@@ -454,7 +452,11 @@ impl ChatView {
                             .ghost()
                             .rounded_full()
                             .tooltip("Attach files")
-                            .on_click(cx.listener(|_, _, _, cx| Self::pick_files(cx))),
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                attachments::pick(window, cx, |this: &mut Self, paths, _, cx| {
+                                    this.attach_paths(paths, cx);
+                                });
+                            })),
                     )
                     // A bot's home isn't a project: no project or branch there.
                     .when(self.thread(cx).bot.is_none(), |row| row.child(self.render_workspace_chips(cx)))
@@ -589,67 +591,29 @@ impl ChatView {
             if self.attachments.iter().any(|pending| pending.attachment == Attachment::Path(path.clone())) {
                 continue;
             }
-            let is_image = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.to_ascii_lowercase().as_str()));
-            let preview = is_image.then(|| ImageSource::from(path.clone()));
+            let preview = attachments::is_image(&path).then(|| ImageSource::from(path.clone()));
             self.attachments.push(Pending { attachment: Attachment::Path(path), preview });
         }
         self.draft_changed(cx);
         cx.notify();
     }
 
-    fn pick_files(cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Attach".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let _ = this.update(cx, |this, cx| this.attach_paths(paths, cx));
-        })
-        .detach();
-    }
-
     /// Attaches the images and files on the clipboard; leaves other pastes to the message box.
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else { return };
-        let mut images = Vec::new();
-        let mut paths = Vec::new();
-        for entry in &item.entries {
-            match entry {
-                ClipboardEntry::Image(image) => {
-                    if let Some(media_type) = media_type(image.format) {
-                        images.push((Image { media_type, data: image.bytes.clone() }, Arc::new(image.clone())));
-                    }
-                }
-                ClipboardEntry::ExternalPaths(external) => paths.extend(external.paths().iter().cloned()),
-                ClipboardEntry::String(text) => paths.extend(pasted_paths(text.text()).unwrap_or_default()),
-            }
-        }
-        if images.is_empty() && paths.is_empty() {
+        let clipped = attachments::clipboard(cx);
+        if clipped.is_empty() {
             return;
         }
         cx.stop_propagation();
-        for (image, preview) in images {
-            self.attachments.push(Pending { attachment: Attachment::Image(image), preview: Some(preview.into()) });
+        let mut paths = Vec::new();
+        for item in clipped {
+            match item {
+                Clipped::Image(image, preview) => self
+                    .attachments
+                    .push(Pending { attachment: Attachment::Image(image), preview: Some(preview.into()) }),
+                Clipped::Path(path) => paths.push(path),
+            }
         }
         self.attach_paths(paths, cx);
     }
-}
-
-/// The media type agents know an image of `format` by, if they accept it.
-pub(super) fn media_type(format: ImageFormat) -> Option<&'static str> {
-    let media_type = match format {
-        ImageFormat::Png => "image/png",
-        ImageFormat::Jpeg => "image/jpeg",
-        ImageFormat::Gif => "image/gif",
-        ImageFormat::Webp => "image/webp",
-        _ => return None,
-    };
-    debug_assert!(Image::MEDIA_TYPES.contains(&media_type));
-    Some(media_type)
 }

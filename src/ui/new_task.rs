@@ -7,22 +7,24 @@ use std::path::Path;
 
 use gpui::{
     AnyElement, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
+use super::attachments;
 use super::board::status_icon;
 use super::places;
 use super::sidebar::path_name;
+use super::task_files::{self, Editor};
 use super::task_picker::{Field, Props, Target, priority_label, priority_mark};
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::NewTaskDraft;
-use ar_tasks::{Assignee, NewTask, Op, Priority, Status};
+use ar_tasks::{Assignee, FileStore, NewTask, Op, Priority, Status};
 
 /// The dialog's width when it floats.
 const WIDTH: f32 = 720.;
@@ -120,7 +122,8 @@ impl WorkspaceView {
         let description = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add description…");
             if let Some(draft) = draft {
-                input.set_value(draft.description.clone(), window, cx);
+                let dirs = Editor::NewTask.dirs(&FileStore::app());
+                input.set_value(attachments::editor_content(&draft.description, &dirs), window, cx);
             }
             input
         });
@@ -193,7 +196,11 @@ impl WorkspaceView {
         let purpose = form.description.read(cx).value().trim_end().to_owned();
         let props = form.props.clone();
         let create_more = form.create_more;
+        // What was pasted, dropped or picked into it is kept with the task it makes.
+        let store = FileStore::app();
+        let files = Editor::NewTask.staged(&store, &purpose);
         let new = NewTask {
+            files: files.clone(),
             title,
             purpose,
             project: props.project.clone(),
@@ -206,6 +213,7 @@ impl WorkspaceView {
             ..NewTask::default()
         };
         let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
+        Editor::NewTask.adopt(&store, id, &files);
         if !matches!(props.status, Status::Backlog | Status::ToDo) {
             self.move_task(id, props.status, cx);
         }
@@ -222,34 +230,6 @@ impl WorkspaceView {
             self.select_task(id, window, cx);
         }
         cx.notify();
-    }
-
-    /// Adds links to files picked from disk to the description.
-    fn attach_files(window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Attach".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(form) = &this.board.new_task else { return };
-                let links: Vec<String> =
-                    paths.iter().map(|path| format!("[{}]({})", path_name(path), path.display())).collect();
-                form.description.update(cx, |input, cx| {
-                    let text = input.value().to_string();
-                    let joined = if text.trim().is_empty() {
-                        links.join("\n")
-                    } else {
-                        format!("{}\n\n{}", text.trim_end(), links.join("\n"))
-                    };
-                    input.set_value(joined, window, cx);
-                });
-            });
-        })
-        .detach();
     }
 
     /// The dialog over the window, while open and not expanded.
@@ -442,21 +422,21 @@ impl WorkspaceView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Input::new(&form.title).large().appearance(false)),
                     )
-                    .child(div().text(Text::Base, cx).child(Textarea::new(&form.description).appearance(false))),
+                    .child(
+                        Self::takes_files(div().id("new-task-description"), Editor::NewTask, cx)
+                            .rounded_md()
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .text(Text::Base, cx)
+                            .child(task_files::textarea(&form.description).appearance(false)),
+                    ),
             )
             .child(h_flex().flex_wrap().gap_1p5().children(chips))
             .child(div().h(px(1.)).bg(theme.border))
             .child(
                 h_flex()
                     .gap_3()
-                    .child(
-                        Button::new("new-task-attach")
-                            .icon(icon(IconName::Paperclip, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Attach files")
-                            .on_click(cx.listener(|_, _, window, cx| Self::attach_files(window, cx))),
-                    )
+                    .child(Self::attach_button(Editor::NewTask, "new-task-attach", cx))
                     .child(div().flex_1())
                     .child(Switch::new("new-task-more").checked(create_more).label("Create more").small().on_click(
                         cx.listener(|this, checked: &bool, _, cx| {

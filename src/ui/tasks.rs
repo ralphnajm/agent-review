@@ -4,7 +4,7 @@
 //! The rules live in `ar_tasks::sync`; this carries them out on the
 //! workspace's thread runners.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{Context, Entity};
@@ -16,7 +16,7 @@ use crate::tasks::TaskError;
 use ar_agents::delivery::{MessageCard, Origin};
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, ThreadEvent};
-use ar_tasks::{Actor, Applied, Op, Role, Status, TaskId, ThreadRef, participants::task_party};
+use ar_tasks::{Actor, Applied, FileStore, Op, Role, Status, TaskId, ThreadRef, participants::task_party};
 use ar_tools::tasks::{self as task_tools, Call};
 
 /// Where a task starts.
@@ -144,13 +144,21 @@ impl WorkspaceView {
                     Some(runner) => runner.update(cx, ThreadRunner::mark_done),
                     None => self.mark_meta_done(&thread.project, &thread.id),
                 },
-                Effect::Deliver { task, thread, text } => self.deliver(&thread, task, text, cx),
+                // Agents open the task's files by their paths.
+                Effect::Deliver { task, thread, text } => {
+                    let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                    self.deliver(&thread, task, text, cx);
+                }
                 Effect::Notify { task, to: Actor::Agent { thread }, text } => {
                     if !self.is_user_chat(&thread, cx) {
+                        let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
                         self.deliver(&thread, task, text, cx);
                     }
                 }
-                Effect::Notify { task, to: Actor::Bot { id }, text } => self.queue_bot_notice(&id, task, text, cx),
+                Effect::Notify { task, to: Actor::Bot { id }, text } => {
+                    let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                    self.queue_bot_notice(&id, task, text, cx);
+                }
                 Effect::Notify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
                 Effect::Stalled { task, thread, to, text } => {
                     if let Actor::Bot { id } = to {
@@ -268,7 +276,12 @@ impl WorkspaceView {
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
-        let message = sync::task_message(self.tasks.tasks(), id).ok_or_else(|| format!("There's no task {id}"))?;
+        let files = FileStore::app();
+        let message =
+            sync::task_message(self.tasks.tasks(), id, &files).ok_or_else(|| format!("There's no task {id}"))?;
+        // Its images go along as images, for the agents that take them.
+        let images: Vec<PathBuf> =
+            task.files.iter().filter(|file| file.is_image()).map(|file| files.path(id, file)).collect();
         // An existing thread: the one given, or the one already working on it, unless the task
         // moved to another agent since (such as away from one whose usage limit paused it).
         let executing = task.threads.executing.clone().filter(|thread| {
@@ -313,7 +326,7 @@ impl WorkspaceView {
                 .ok_or_else(|| format!("Thread {} isn't there", thread.id))?
         };
         self.follow_task_party(&runner, cx);
-        runner.update(cx, |runner, cx| runner.deliver(message, Origin::Task, cx));
+        runner.update(cx, |runner, cx| runner.deliver_images(message, images, Origin::Task, cx));
         Ok(thread)
     }
 
@@ -441,6 +454,10 @@ impl task_tools::TaskBase for Base<'_, '_> {
 
     fn history(&self, id: TaskId) -> Vec<ar_tasks::history::Entry> {
         self.view.tasks.history(id)
+    }
+
+    fn files(&self) -> FileStore {
+        FileStore::app()
     }
 }
 

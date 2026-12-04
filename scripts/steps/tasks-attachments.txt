@@ -1,0 +1,52 @@
+# Attachments on tickets: a screenshot pasted into a new task's description shows
+# inline once the task is created, and still does after the original is deleted; a PDF
+# dropped on the comment box goes with the comment as a chip that opens it; the
+# Attachments section lists both and removes one.
+# setup: mkdir -p "$PROJECT/../inbox" "$PROJECT/../bin" && magick -size 480x270 gradient:'#2f5fd0-#8a4fe0' -gravity center -fill white -pointsize 40 -annotate 0 'Login button' "$PROJECT/../inbox/shot.png" && magick -size 300x200 xc:white "$PROJECT/../inbox/report.pdf"
+# setup: printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/../opened.txt"\n' "$PROJECT" > "$PROJECT/../bin/xdg-open" && chmod +x "$PROJECT/../bin/xdg-open"
+# env: PATH=$PROJECT/../bin:$PATH
+click 25 105
+text Search tasks
+click 1103 19                 # + in the title bar
+text Task title
+type Fix the login page
+key Return                    # on to the description
+type The button sits too low:
+key Return
+copy image/png $PROJECT/../inbox/shot.png
+key ctrl+v
+shot pasted
+file data/agent-hub/tasks/drafts/new/files/*/Screenshot* PNG
+key ctrl+Return
+entity task "title=Fix the login page" files.0.media_type=image/png
+notext Task title
+sh rm "$PROJECT/../inbox/shot.png"
+mark
+click 392 19                  # back to the board
+changed 694 106 155 45
+click 780 135                 # its card opens its page
+text Leave a comment…
+file data/agent-hub/tasks/t1/files/*/Screenshot* PNG
+nofile data/agent-hub/tasks/drafts/new
+shot page
+click 600 765                 # the comment box
+type QA's report:
+key Return
+drop 690 780 $PROJECT/../inbox/report.pdf
+file data/agent-hub/tasks/drafts/t1-comment/files/*/report.pdf PDF
+shot dropped
+key ctrl+Return
+entity task "title=Fix the login page" files.1.name=report.pdf files.1.media_type=application/pdf
+shot commented
+scroll 700 600 10             # down to the comment
+shot comment
+click 490 660                 # its chip opens the PDF
+file $PROJECT/../opened.txt tasks/t1/files/
+file $PROJECT/../opened.txt /report.pdf
+mark
+click 958 344                 # remove the PDF from the Attachments section
+changed 420 330 200 40
+noentity task "title=Fix the login page" files.1.name=report.pdf
+entity task "title=Fix the login page" files.0.media_type=image/png
+nofile data/agent-hub/tasks/t1/files/*/report.pdf
+shot removed

@@ -12,9 +12,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    App, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
-    prelude::FluentBuilder as _, px,
+    App, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{SelectionFormat, TextView};
@@ -246,16 +245,13 @@ pub(super) fn render_item(
                     .when(!images.is_empty(), |this| {
                         this.child(h_flex().flex_wrap().justify_end().gap_1p5().children(
                             images.iter().enumerate().map(|(number, path)| {
-                                let open = path.clone();
-                                div()
-                                    .id(("user-image", index * 100 + number))
-                                    .cursor_pointer()
-                                    .rounded_lg()
-                                    .overflow_hidden()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .on_click(move |_, _, cx| cx.open_with_system(&open))
-                                    .child(img(path.clone()).w(px(160.)).h(px(120.)).object_fit(ObjectFit::Cover))
+                                crate::ui::attachments::image_tile(
+                                    ("user-image", index * 100 + number),
+                                    path,
+                                    160.,
+                                    120.,
+                                    cx,
+                                )
                             }),
                         ))
                     })

@@ -15,6 +15,7 @@
 
 use std::fmt::Write as _;
 
+use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry};
 use crate::model::{Actor, Review, ReviewAnswer, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
 use crate::tasks::{Applied, Op, Tasks};
@@ -288,13 +289,21 @@ fn dedup(effects: Vec<Effect>) -> Vec<Effect> {
     kept
 }
 
-/// The message a task starts its thread with: what to do, what it's part
-/// of, what was done before it, and how to finish it.
-pub fn task_message(tasks: &Tasks, id: TaskId) -> Option<String> {
+/// The message a task starts its thread with: what to do, the files kept
+/// with it (by their paths in `files`), what it's part of, what was done
+/// before it, and how to finish it.
+pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore) -> Option<String> {
     let task = tasks.get(id)?;
     let mut text = format!("Task {}: {}", task.id, task.title);
     if !task.purpose.trim().is_empty() {
-        let _ = write!(text, "\n\n{}", task.purpose.trim());
+        let _ = write!(text, "\n\n{}", crate::files::absolute(task.purpose.trim(), &files.task_dir(id)));
+    }
+    if !task.files.is_empty() {
+        text.push_str("\n\nFiles attached to it:");
+        for file in &task.files {
+            let size = crate::files::size_label(file.size);
+            let _ = write!(text, "\n- {} ({}, {size}): {}", file.name, file.media_type, files.path(id, file).display());
+        }
     }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
         let _ = write!(text, "\n\nIt's part of {}: {}.", parent.id, parent.title);
@@ -784,10 +793,38 @@ mod tests {
             ..new("Search UI")
         };
         let id = tasks.apply(&Role::Operator, Op::Create(task), 3).unwrap().created.unwrap();
-        let text = task_message(&tasks, id).unwrap();
+        let files = FileStore::new("/data/tasks");
+        let text = task_message(&tasks, id, &files).unwrap();
         assert!(text.starts_with("Task t3: Search UI\n\nWire the query to the box.\n\nIt's part of t1: Ship search."));
         assert!(text.contains("- t2 Schema: Added the index"));
         assert!(text.ends_with("call task_complete with a short summary of the outcome."));
+    }
+
+    #[test]
+    fn the_task_message_gives_its_files_by_their_paths() {
+        let mut tasks = Tasks::default();
+        let shot = crate::TaskFile {
+            id: "1f".into(),
+            name: "shot.png".into(),
+            size: 2048,
+            media_type: "image/png".into(),
+            added_by: Actor::App,
+            added: 0,
+        };
+        let task = NewTask {
+            purpose: "It breaks here:\n![shot.png](<files/1f/shot.png>)".into(),
+            files: vec![shot.clone()],
+            ..new("Fix the layout")
+        };
+        let id = tasks.apply(&Role::Operator, Op::Create(task), 3).unwrap().created.unwrap();
+        let files = FileStore::new("/data/tasks");
+        let path = files.path(id, &shot).display().to_string();
+        let text = task_message(&tasks, id, &files).unwrap();
+        assert!(text.contains(&format!("It breaks here:\n![shot.png](<{path}>)")), "{text}");
+        assert!(text.contains(&format!("Files attached to it:\n- shot.png (image/png, 2.0 KB): {path}")), "{text}");
+        // Kept as added by the task's creator, when it was made.
+        assert_eq!(tasks.get(id).unwrap().files[0].added_by, Actor::Operator);
+        assert_eq!(tasks.get(id).unwrap().files[0].added, 3);
     }
 
     fn review(title: &str, previous: Option<TaskId>) -> NewTask {

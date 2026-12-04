@@ -14,15 +14,17 @@ use std::rc::Rc;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{Confirm, DialogFooter};
-use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 
+use super::attachments;
 use super::board::{Editing, Rail, idle_mark, status_icon};
 use super::places;
 use super::sidebar::path_name;
+use super::task_files::{self, Editor};
 use super::task_picker::{Field, Target, priority_label, priority_mark};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
@@ -33,7 +35,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
 use ar_tasks::history::{Change, Entry};
-use ar_tasks::{Actor, Assignee, Edit, NewTask, Op, Role, Status, Task, TaskId, TaskKind, ThreadRef};
+use ar_tasks::{Actor, Assignee, Edit, FileStore, NewTask, Op, Role, Status, Task, TaskId, TaskKind, ThreadRef};
 
 /// The page's text column, at most this wide.
 const TEXT_WIDTH: f32 = 760.;
@@ -176,12 +178,14 @@ impl WorkspaceView {
     }
 
     /// Turns the task's description into a field, in place.
-    fn start_editing_purpose(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_editing_purpose(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
+        let dirs = Editor::Purpose(id).dirs(&FileStore::app());
         let purpose = cx.new(|cx| {
             let mut input =
                 TextareaState::new(window, cx).auto_grow(4, 30).placeholder("What to do and why, and when it's done");
-            input.set_value(task.purpose.clone(), window, cx);
+            input.set_value(attachments::editor_content(&task.purpose, &dirs), window, cx);
+            attachments::cursor_to_end(&mut input, window, cx);
             input
         });
         cx.subscribe_in(&purpose, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -220,13 +224,21 @@ impl WorkspaceView {
         let Some(editing) = self.board.editing.as_mut() else { return };
         let (id, Some(input)) = (editing.id, editing.purpose.take()) else { return };
         let purpose = input.read(cx).value().trim_end().to_owned();
+        let (editor, store) = (Editor::Purpose(id), FileStore::app());
+        // The files added to it are kept with the ticket as it's saved.
+        let files = editor.staged(&store, &purpose);
+        let mut saved = true;
         if self.tasks.tasks().get(id).is_some_and(|task| task.purpose != purpose) {
             let edit = Edit { purpose: Some(purpose), ..Edit::default() };
-            if self.task_op(Op::Edit { id, edit }, cx).is_none()
-                && let Some(editing) = self.board.editing.as_mut()
-            {
-                editing.purpose = Some(input);
-            }
+            saved = self.task_op(Op::Edit { id, edit }, cx).is_some();
+        }
+        if saved && !files.is_empty() {
+            saved = self.task_op(Op::AddFiles { id, files: files.clone(), comment: None }, cx).is_some();
+        }
+        if saved {
+            editor.adopt(&store, id, &files);
+        } else if let Some(editing) = self.board.editing.as_mut() {
+            editing.purpose = Some(input);
         }
         self.focus_board(window, cx);
         cx.notify();
@@ -236,7 +248,9 @@ impl WorkspaceView {
     fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing) = self.board.editing.as_mut() {
             editing.title = None;
-            editing.purpose = None;
+            if editing.purpose.take().is_some() {
+                Editor::Purpose(editing.id).discard(&FileStore::app());
+            }
         }
         self.focus_board(window, cx);
         cx.notify();
@@ -245,9 +259,10 @@ impl WorkspaceView {
     /// The comment box of task `id`, with its unsent draft.
     pub(super) fn comment_box(id: TaskId, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<TextareaState> {
         let draft = places::store().read(|state| state.board_drafts.comments.get(&id.0).cloned()).unwrap_or_default();
+        let dirs = Editor::Comment(id).dirs(&FileStore::app());
         let comment = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment…");
-            input.set_value(draft, window, cx);
+            input.set_value(attachments::editor_content(&draft, &dirs), window, cx);
             input
         });
         cx.subscribe_in(&comment, window, move |this, input, event: &InputEvent, window, cx| match event {
@@ -265,7 +280,16 @@ impl WorkspaceView {
         if text.is_empty() {
             return;
         }
-        if self.task_op(Op::Comment { id, text }, cx).is_some() {
+        // The files it shows are kept with the ticket as it's posted.
+        let (editor, store) = (Editor::Comment(id), FileStore::app());
+        let files = editor.staged(&store, &text);
+        let op = if files.is_empty() {
+            Op::Comment { id, text }
+        } else {
+            Op::AddFiles { id, files: files.clone(), comment: Some(text) }
+        };
+        if self.task_op(op, cx).is_some() {
+            editor.adopt(&store, id, &files);
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
@@ -463,16 +487,21 @@ impl WorkspaceView {
                 .into_any_element(),
         };
         let purpose = match purpose_input {
-            Some(input) => v_flex()
-                .gap_1()
-                .child(Textarea::new(&input))
-                .child(
-                    div()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child("Ctrl+Enter to save, Esc to cancel"),
-                )
-                .into_any_element(),
+            Some(input) => {
+                let editor = Editor::Purpose(id);
+                Self::takes_files(v_flex().id("task-purpose-editor").gap_1().rounded_md().border_1(), editor, cx)
+                    .border_color(gpui::transparent_black())
+                    .child(task_files::textarea(&input))
+                    .child(
+                        h_flex().gap_2().child(Self::attach_button(editor, "task-purpose-attach", cx)).child(
+                            div()
+                                .text(Text::Xs, cx)
+                                .text_color(theme.muted_foreground)
+                                .child("Ctrl+Enter to save, Esc to cancel"),
+                        ),
+                    )
+                    .into_any_element()
+            }
             None if task.purpose.trim().is_empty() => div()
                 .id("task-purpose")
                 .cursor_text()
@@ -484,7 +513,13 @@ impl WorkspaceView {
                 .id("task-purpose")
                 .cursor_text()
                 .on_click(cx.listener(move |this, _, window, cx| this.start_editing_purpose(id, window, cx)))
-                .child(TextView::markdown("task-purpose-text", SharedString::from(task.purpose.clone())))
+                .child(attachments::task_text(
+                    "task-purpose-text",
+                    &task.purpose,
+                    &task_files::ticket_dir(id),
+                    &task.files,
+                    cx,
+                ))
                 .into_any_element(),
         };
 
@@ -502,6 +537,9 @@ impl WorkspaceView {
         let threads = self.thread_rows(&task, cx);
         let activity = self.render_activity(&task, cx);
         let review = self.review_section(&task, cx);
+        let files = self.render_attachments(&task, cx);
+        // Without files, Attach files sits beside Add subtask.
+        let attach = files.is_none().then(|| Self::attach_files_button(task.id, cx));
 
         let text = v_flex()
             .w_full()
@@ -541,6 +579,7 @@ impl WorkspaceView {
                     .child(SharedString::from(format!("{other} {}", parent.title)))
             }))
             .child(v_flex().gap_3().child(title).when(task.idle, |this| this.child(idle_mark(cx))).child(purpose))
+            .children(files)
             .children(review)
             .child(
                 v_flex()
@@ -550,16 +589,21 @@ impl WorkspaceView {
                         this.child(section_heading(format!("Subtasks {done}/{total}"), cx)).children(subtasks)
                     })
                     .children(subtask_box)
-                    .when(self.board.subtask.is_none(), |this| {
+                    .when(self.board.subtask.is_none() || attach.is_some(), |this| {
                         this.child(
-                            h_flex().child(
-                                Button::new("add-subtask")
-                                    .icon(icon(IconName::Plus, IconSize::Sm))
-                                    .label("Add subtask")
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, window, cx| this.open_subtask(window, cx))),
-                            ),
+                            h_flex()
+                                .gap_1()
+                                .when(self.board.subtask.is_none(), |row| {
+                                    row.child(
+                                        Button::new("add-subtask")
+                                            .icon(icon(IconName::Plus, IconSize::Sm))
+                                            .label("Add subtask")
+                                            .ghost()
+                                            .small()
+                                            .on_click(cx.listener(|this, _, window, cx| this.open_subtask(window, cx))),
+                                    )
+                                })
+                                .children(attach),
                         )
                     }),
             )
@@ -784,7 +828,7 @@ impl WorkspaceView {
     }
 
     /// Who did something, in words.
-    fn actor_name(&self, actor: &Actor) -> String {
+    pub(super) fn actor_name(&self, actor: &Actor) -> String {
         match actor {
             Actor::Operator => "You".into(),
             Actor::Bot { id } => self.bot_name(id),
@@ -801,15 +845,16 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let history = self.tasks.history(task.id);
         let entries: Vec<AnyElement> =
-            history.iter().enumerate().map(|(index, entry)| self.render_entry(index, entry, cx)).collect();
+            history.iter().enumerate().map(|(index, entry)| self.render_entry(task, index, entry, cx)).collect();
         let comment = self.board.comment.clone();
+        let editor = Editor::Comment(task.id);
         v_flex()
             .gap_3()
             .text(Text::Sm, cx)
             .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Activity"))
             .child(v_flex().gap_3().children(entries))
             .children(comment.map(|comment| {
-                v_flex()
+                Self::takes_files(v_flex().id("comment-box"), editor, cx)
                     .mt_2()
                     .p_3()
                     .gap_2()
@@ -817,10 +862,11 @@ impl WorkspaceView {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.secondary.opacity(0.55))
-                    .child(Textarea::new(&comment).appearance(false))
+                    .child(task_files::textarea(&comment).appearance(false))
                     .child(
                         h_flex()
                             .gap_2()
+                            .child(Self::attach_button(editor, "comment-attach", cx))
                             .child(div().flex_1())
                             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("Ctrl+Enter"))
                             .child(
@@ -836,7 +882,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_entry(&self, index: usize, entry: &Entry, cx: &App) -> AnyElement {
+    fn render_entry(&self, task: &Task, index: usize, entry: &Entry, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let name = self.actor_name(&entry.actor);
         let time = relative_time(now(), entry.at);
@@ -858,7 +904,13 @@ impl WorkspaceView {
                             div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(time)),
                         ),
                 )
-                .child(TextView::markdown(("task-comment", index), SharedString::from(text.clone())))
+                .child(attachments::task_text(
+                    &format!("task-comment-{index}"),
+                    text,
+                    &task_files::ticket_dir(task.id),
+                    &task.files,
+                    cx,
+                ))
                 .into_any_element(),
             change => h_flex()
                 .gap_2()
@@ -1126,7 +1178,7 @@ impl WorkspaceView {
     }
 }
 
-fn section_heading(title: String, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn section_heading(title: String, cx: &App) -> impl IntoElement + use<> {
     div()
         .px_2()
         .pb_1()
@@ -1203,6 +1255,8 @@ pub fn describe(change: &Change) -> String {
         Change::Unlinked { .. } => "detached a thread".into(),
         Change::Started { .. } => "started it".into(),
         Change::Answered { .. } => "answered the review".into(),
+        Change::FileAdded { name, .. } => format!("attached {name}"),
+        Change::FileRemoved { name, .. } => format!("removed the attachment {name}"),
     }
 }
 

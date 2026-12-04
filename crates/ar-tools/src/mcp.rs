@@ -58,6 +58,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_restore" => shown("Restored a task", None),
         "task_update" => shown("Updated a task", None),
         "task_comment" => shown("Commented on a task", None),
+        "task_add_file" => shown("Attached a file to a task", None),
         "task_complete" => shown("Completed a task", None),
         "task_attach" => shown("Linked a task", None),
         "task_assign" => shown("Assigned a task", None),

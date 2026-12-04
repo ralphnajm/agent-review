@@ -19,8 +19,8 @@ use ar_tasks::history::{Change as Changed, Entry};
 use ar_tasks::model::{ReviewItem, ReviewRequest, Verdict};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
-    Actor, AgentChange, AgentSpec, Applied, Assignee, Edit, NewTask, Op, Priority, Review, Role, Status, Task, TaskId,
-    TaskKind, Tasks, ThreadRef,
+    Actor, AgentChange, AgentSpec, Applied, Assignee, Edit, FileStore, NewTask, Op, Priority, Review, Role, Status,
+    Task, TaskId, TaskKind, Tasks, ThreadRef,
 };
 
 /// Who the tool server serves, for which tools it lists.
@@ -63,6 +63,7 @@ const AGENT_TOOLS: &[&str] = &[
     "task_create",
     "task_update",
     "task_comment",
+    "task_add_file",
     "task_complete",
     "task_attach",
     "task_delete",
@@ -85,6 +86,7 @@ const BOT_TOOLS: &[&str] = &[
     "task_create",
     "task_update",
     "task_comment",
+    "task_add_file",
     "task_complete",
     "task_attach",
     "task_delete",
@@ -131,6 +133,13 @@ pub enum Call {
     },
     /// Ask the operator to review work: a new review task.
     Review(NewTask),
+    /// Keep a copy of the file at `path` (from the caller's folder, when
+    /// relative) with a task, in a comment that embeds it when there's one.
+    AddFile {
+        id: Option<TaskId>,
+        path: PathBuf,
+        comment: Option<String>,
+    },
     ReviewList(ReviewFilter),
     ReviewGet(TaskId),
 }
@@ -232,6 +241,8 @@ pub trait TaskBase {
     fn apply(&mut self, role: &Role, op: Op) -> std::result::Result<Applied, String>;
     /// Everything that happened to `id`, oldest first.
     fn history(&self, id: TaskId) -> Vec<Entry>;
+    /// Where the tasks' files are kept.
+    fn files(&self) -> FileStore;
 }
 
 /// The tasks of a data layer, changed through task actions: what the app's
@@ -264,6 +275,10 @@ impl TaskBase for HubTasks {
     fn history(&self, id: TaskId) -> Vec<Entry> {
         self.hub.read(|read| ar_tasks::data::history(read, id)).unwrap_or_default()
     }
+
+    fn files(&self) -> FileStore {
+        FileStore::of_hub(&self.hub)
+    }
 }
 
 /// Carries out `call` by `role`, from the thread `caller`, on `base`: what
@@ -294,7 +309,27 @@ fn answer(
             let id = resolve(id)?;
             let tasks = base.tasks();
             let task = tasks.get(id).filter(|task| role.sees(task)).ok_or(format!("There's no task {id}"))?;
-            Ok(full(tasks, task, &base.history(id)))
+            Ok(full(tasks, task, &base.history(id), &base.files()))
+        }
+        Call::AddFile { id, path, comment } => {
+            let id = resolve(id)?;
+            base.tasks().get(id).filter(|task| role.sees(task)).ok_or(format!("There's no task {id}"))?;
+            let path = if path.is_absolute() { path } else { caller.project.join(path) };
+            let store = base.files();
+            let file = store
+                .add(id, &path, &role.actor(), 0)
+                .map_err(|err| format!("Could not keep {} with {id}: {err}", path.display()))?;
+            let comment = comment.map(|text| {
+                let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
+                format!("{}\n\n{embed}", text.trim_end())
+            });
+            if let Err(err) = base.apply(role, Op::AddFiles { id, files: vec![file.clone()], comment }) {
+                if let Err(removed) = store.remove(id, &file.id) {
+                    tracing::warn!("Could not remove the copy of {} not added to {id}: {removed}", file.name);
+                }
+                return Err(err);
+            }
+            Ok(format!("Added {} to {id}, kept at {}", file.name, store.path(id, &file).display()))
         }
         Call::List { mut filter, mine } => {
             if mine {
@@ -439,6 +474,11 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             let text = args.text("text").context("text is missing")?.to_owned();
             Call::Change { id, changes: vec![Change::Comment(text)] }
         }
+        "task_add_file" => Call::AddFile {
+            id,
+            path: PathBuf::from(args.text("path").context("path is missing")?),
+            comment: args.text("comment").map(str::to_owned),
+        },
         "task_complete" => {
             let outcome = args.text("outcome").context("outcome is missing")?.to_owned();
             Call::Change { id, changes: vec![Change::Complete(outcome)] }
@@ -764,8 +804,10 @@ fn full_review(tasks: &Tasks, task: &Task, request: &ReviewRequest) -> String {
     text
 }
 
-/// A task in full, with its last `history` entries.
-pub fn full(tasks: &Tasks, task: &Task, history: &[Entry]) -> String {
+/// A task in full, with its last `history` entries; its files, and the
+/// links to them in its text, by their paths in `files`.
+pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) -> String {
+    let dir = files.task_dir(task.id);
     let mut text = line(task);
     let project = task.project.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
     let _ = write!(text, "\nProject: {project}\nCreated by: {}", actor_name(&task.created_by));
@@ -798,7 +840,16 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry]) -> String {
         let _ = write!(text, "\nBlocked: {reason}");
     }
     if !task.purpose.trim().is_empty() {
-        let _ = write!(text, "\n\n{}", task.purpose.trim());
+        let _ = write!(text, "\n\n{}", ar_tasks::files::absolute(task.purpose.trim(), &dir));
+    }
+    if !task.files.is_empty() {
+        text.push_str("\n\nFiles:");
+        for file in &task.files {
+            let size = ar_tasks::files::size_label(file.size);
+            let by = actor_name(&file.added_by);
+            let path = files.path(task.id, file);
+            let _ = write!(text, "\n- {} ({}, {size}, added by {by}): {}", file.name, file.media_type, path.display());
+        }
     }
     if let TaskKind::Review(request) = &task.kind {
         if let Some(previous) = request.previous {
@@ -817,23 +868,27 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry]) -> String {
     if let Some(outcome) = &task.outcome {
         let _ = write!(text, "\n\nOutcome: {outcome}");
     }
-    let shown: Vec<String> = history.iter().rev().take(20).rev().filter_map(entry_line).collect();
+    let shown: Vec<String> = history.iter().rev().take(20).rev().filter_map(|entry| entry_line(entry, &dir)).collect();
     if !shown.is_empty() {
         let _ = write!(text, "\n\nHistory:\n{}", shown.join("\n"));
     }
     text
 }
 
-fn entry_line(entry: &Entry) -> Option<String> {
+/// An entry of a task's history in a line, its comment linking the task's
+/// files by their paths from `dir`, the task's folder.
+fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
     let who = actor_name(&entry.actor);
     let what = match &entry.change {
         Changed::Created => "created it".to_owned(),
         Changed::Deleted => "deleted it".to_owned(),
         Changed::Restored => "restored it".to_owned(),
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
-        Changed::Comment { text } => format!("commented: {text}"),
+        Changed::Comment { text } => format!("commented: {}", ar_tasks::files::absolute(text, dir)),
         Changed::Watching { watch: true } => "started watching it".to_owned(),
         Changed::Watching { watch: false } => "stopped watching it".to_owned(),
+        Changed::FileAdded { name, .. } => format!("added the file {name}"),
+        Changed::FileRemoved { name, .. } => format!("removed the file {name}"),
         Changed::Started { thread } => format!("started it in thread {}", thread.id),
         Changed::Set { field, to, .. } => {
             format!("set {} to {to}", serde_json::to_string(field).ok()?.trim_matches('"'))
@@ -894,7 +949,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "task_get",
-            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, outcome and recent history with comments. Use it to read your own task again, or a task someone mentions by id. Write a ticket's id, such as t42, in chat to link to it.",
+            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, files (by their paths), outcome and recent history with comments. Use it to read your own task again, or a task someone mentions by id. Write a ticket's id, such as t42, in chat to link to it.",
             "inputSchema": { "type": "object", "properties": { "id": id(own) } },
             "annotations": { "readOnlyHint": true },
         }),
@@ -968,6 +1023,19 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment.") },
                 "required": ["text"],
+            },
+        }),
+        json!({
+            "name": "task_add_file",
+            "description": "Attaches a file to a task: Agent Hub keeps a copy with the task, which the operator sees on its page (an image shows as one) and task_get lists by its path. With a comment, it's posted as a comment showing the file; without, the file is only listed. Use it to show the operator a screenshot, a report or a log, or to hand another task's agent a file it needs. To link a thread instead, use task_attach.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": id(own),
+                    "path": id("The file to attach: an absolute path, or one relative to the folder you work in."),
+                    "comment": id("A comment to post with the file, which shows it (markdown)."),
+                },
+                "required": ["path"],
             },
         }),
         json!({
@@ -1405,12 +1473,73 @@ mod tests {
         let child = tasks.apply(&role, Op::Create(child), 1).unwrap().created.unwrap();
         let applied = tasks.apply(&role, Op::Comment { id: child, text: "Use the box".into() }, 2).unwrap();
         let history: Vec<Entry> = applied.entries.into_iter().map(|(_, entry)| entry).collect();
-        let text = full(&tasks, tasks.get(child).unwrap(), &history);
+        let store = FileStore::new("/data/tasks");
+        let text = full(&tasks, tasks.get(child).unwrap(), &history, &store);
         assert!(text.starts_with("t2 [to_do, high] UI (unassigned)"), "{text}");
         assert!(text.contains("Part of: t1 [to_do] Ship search"), "{text}");
         assert!(text.contains("Wire it up.") && text.contains("- the operator commented: Use the box"), "{text}");
         let all: Vec<&Task> = tasks.all().collect();
         assert_eq!(lines(&all).lines().count(), 2);
         assert_eq!(lines(&[]), "No tasks.");
+    }
+
+    /// `task_add_file` end to end on a data layer: the copy, the record, the
+    /// comment showing it, and `task_get` giving its path.
+    #[test]
+    fn an_agent_adds_a_file_to_its_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join("shots")).unwrap();
+        std::fs::write(project.join("shots/after.png"), b"png").unwrap();
+        let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
+        let mut base = HubTasks::new(hub.clone()).unwrap();
+        let caller = ThreadRef { project: project.clone(), id: "worker".into() };
+        let new = NewTask {
+            title: "Fix the layout".into(),
+            project: Some(project.clone()),
+            agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
+            ready: true,
+            ..NewTask::default()
+        };
+        let id = base.apply(&Role::Operator, Op::Create(new)).unwrap().created.unwrap();
+        base.apply(&Role::Operator, Op::Start { id, thread: caller.clone() }).unwrap();
+        let agent = Role::Agent { thread: caller.clone() };
+        let call = |base: &mut HubTasks, tool: &str, arguments: Value| {
+            let call = parse(tool, &arguments).unwrap();
+            carry_out(base, &agent, &caller, call).unwrap()
+        };
+
+        // From the folder it works in, onto its own task, in a comment.
+        let answer = call(&mut base, "task_add_file", json!({"path": "shots/after.png", "comment": "Fixed:"})).unwrap();
+        let task = base.tasks().get(id).unwrap().clone();
+        let kept = base.files().path(id, &task.files[0]);
+        assert_eq!(answer, format!("Added after.png to {id}, kept at {}", kept.display()));
+        assert_eq!(std::fs::read(&kept).unwrap(), b"png");
+        assert_eq!(task.files[0].added_by, agent.actor());
+        let comment = base.history(id).into_iter().find_map(|entry| match entry.change {
+            Changed::Comment { text } => Some(text),
+            _ => None,
+        });
+        assert_eq!(comment.unwrap(), format!("Fixed:\n\n![after.png](<{}>)", task.files[0].link()));
+
+        // task_get lists it, and links it from the comment, by its path.
+        let text = call(&mut base, "task_get", json!({})).unwrap();
+        assert!(
+            text.contains(&format!(
+                "Files:\n- after.png (image/png, 3 B, added by the agent of thread worker): {}",
+                kept.display()
+            )),
+            "{text}"
+        );
+        assert!(text.contains(&format!("commented: Fixed:\n\n![after.png](<{}>)", kept.display())), "{text}");
+
+        // Without a comment it's only listed; a missing file adds nothing.
+        std::fs::write(dir.path().join("log.txt"), b"log").unwrap();
+        let log = dir.path().join("log.txt").display().to_string();
+        call(&mut base, "task_add_file", json!({"id": id.to_string(), "path": log})).unwrap();
+        assert_eq!(base.tasks().get(id).unwrap().files.len(), 2);
+        assert!(call(&mut base, "task_add_file", json!({"path": "nope.png"})).is_err());
+        assert!(parse("task_add_file", &json!({})).is_err());
+        assert_eq!(base.tasks().get(id).unwrap().files.len(), 2);
     }
 }

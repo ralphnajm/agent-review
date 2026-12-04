@@ -6,6 +6,7 @@ display: screenshot.sh runs it with DISPLAY set to its own Xvfb.
     interact.py window              prints the app's window id once its first frame shows
     interact.py shown               succeeds if a window shows now
     interact.py run STEPS WINDOW OUT NAME
+    interact.py own-clipboard TYPE PATH   holds the clipboard (what `copy` runs)
 
 STEPS is a text file, one step a line; `#` starts a comment. Coordinates are
 in the window, from its top left, in pixels:
@@ -22,6 +23,9 @@ in the window, from its top left, in pixels:
     type hello world          the rest of the line, as typed (US layout)
     shot after-click          a screenshot now, as OUT/NAME-after-click.png
     clipboard some text       fails unless the clipboard holds the text
+    copy TYPE PATH            puts the file's bytes on the clipboard as TYPE (`image/png`,
+                              `UTF8_STRING` for text), for a later paste; $PROJECT works
+    drop X Y PATH...          drags the files from outside onto that point and drops them
 
 Condition checks poll for up to 5 seconds by default.
 Prefix a step with `within SECONDS` for a longer wait, e.g. `within 30 item Done.`.
@@ -35,7 +39,7 @@ Other checks (the app saves in the background):
     restored X Y W H          waits for the region to match the mark again
     sql SELECT ... => value   the first column of the first row in the app's hub.db
     entity KIND a.b=value ... an entity of KIND in hub.db has every field (a dotted path
-                              into its JSON; strings as they are, others as JSON) equal to
+                              into its JSON, numbers index lists; strings as they are, others as JSON) equal to
                               its value; quote values with spaces: title="Fix it"
     noentity KIND a.b=value   no entity of KIND has them all
     item text                 an item of a thread's conversation holds the text
@@ -230,6 +234,121 @@ def clipboard_text():
     return c.string_at(data, count.value).decode(errors="replace")
 
 
+# Serving a selection, as the clipboard's owner or a drag's source.
+SELECTION_CLEAR, SELECTION_REQUEST, SELECTION_NOTIFY, CLIENT_MESSAGE = 29, 30, 31, 33
+
+
+class SelectionRequest(c.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("owner", L), ("requestor", L),
+                ("selection", L), ("target", L), ("property", L), ("time", L)]
+
+
+class SelectionNotify(c.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("requestor", L),
+                ("selection", L), ("target", L), ("property", L), ("time", L)]
+
+
+class ClientMessage(c.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("window", L),
+                ("message_type", L), ("format", I), ("data", c.c_long * 5)]
+
+
+class XEvent(c.Union):
+    _fields_ = [("type", I), ("request", SelectionRequest), ("notify", SelectionNotify),
+                ("message", ClientMessage), ("pad", c.c_long * 24)]
+
+
+create_window = api(x11, "XCreateSimpleWindow", L, P, L, I, I, U, U, U, L, L)
+set_owner = api(x11, "XSetSelectionOwner", I, P, L, L, L)
+owner_of = api(x11, "XGetSelectionOwner", L, P, L)
+pending = api(x11, "XPending", I, P)
+next_event = api(x11, "XNextEvent", I, P, P)
+send_event = api(x11, "XSendEvent", I, P, L, I, c.c_long, P)
+change_property = api(x11, "XChangeProperty", I, P, L, L, L, I, I, P, I)
+flush = api(x11, "XFlush", I, P)
+
+
+def owning(selection):
+    """A new connection and window owning `selection`."""
+    conn = open_display(None)
+    window = create_window(conn, default_root(conn), 0, 0, 1, 1, 0, 0, 0)
+    atom = intern(conn, selection.encode(), 0)
+    set_owner(conn, atom, window, 0)
+    if owner_of(conn, atom) != window:
+        sys.exit(f"interact.py: can't own {selection}")
+    return conn, window
+
+
+def events(conn, seconds):
+    """The connection's events for a while."""
+    deadline, event = time.monotonic() + seconds, XEvent()
+    while time.monotonic() < deadline:
+        if not pending(conn):
+            time.sleep(0.01)
+            continue
+        next_event(conn, c.byref(event))
+        yield event
+
+
+def answer(conn, request, offers):
+    """Answers a selection request with the bytes `offers` has for its target; TARGETS lists them."""
+    targets = intern(conn, b"TARGETS", 0)
+    prop = request.property or request.target
+    reply = XEvent()
+    reply.notify = SelectionNotify(type=SELECTION_NOTIFY, send_event=1, display=conn, requestor=request.requestor,
+                                   selection=request.selection, target=request.target, time=request.time)
+    if request.target == targets:
+        atoms = (L * (len(offers) + 1))(targets, *offers)
+        change_property(conn, request.requestor, prop, intern(conn, b"ATOM", 0), 32, 0, atoms, len(atoms))
+        reply.notify.property = prop
+    elif request.target in offers:
+        data = offers[request.target]
+        change_property(conn, request.requestor, prop, request.target, 8, 0, data, len(data))
+        reply.notify.property = prop
+    send_event(conn, request.requestor, 0, 0, c.byref(reply))
+    flush(conn)
+    return request.target in offers
+
+
+def own_clipboard(kind, path, seconds=300):
+    """Holds the clipboard with the file's bytes as `kind` until another owner takes it (or for a while)."""
+    conn, _ = owning("CLIPBOARD")
+    offers = {intern(conn, kind.encode(), 0): open(path, "rb").read()}
+    print("ready", flush=True)
+    for event in events(conn, seconds):
+        if event.type == SELECTION_REQUEST:
+            answer(conn, event.request, offers)
+        elif event.type == SELECTION_CLEAR:
+            return
+
+
+def drop_files(target, paths):
+    """Drags the files onto the window where the pointer is, by XDND, and drops them."""
+    conn, source = owning("XdndSelection")
+    atom = lambda name: intern(conn, name.encode(), 0)  # noqa: E731
+    uris = atom("text/uri-list")
+    offers = {uris: "".join(f"file://{os.path.abspath(path)}\r\n" for path in paths).encode()}
+
+    def message(kind, *data):
+        event = XEvent()
+        event.message = ClientMessage(type=CLIENT_MESSAGE, send_event=1, display=conn, window=target,
+                                      message_type=atom(kind), format=32)
+        for at, value in enumerate(data):
+            event.message.data[at] = value
+        send_event(conn, target, 0, 0, c.byref(event))
+        flush(conn)
+
+    message("XdndEnter", source, 5 << 24, uris)
+    message("XdndPosition", source, 0, 0, 0, atom("XdndActionCopy"))
+    if not any(event.type == SELECTION_REQUEST and answer(conn, event.request, offers)
+               for event in events(conn, POLL_TIMEOUT)):
+        raise AssertionError("the window didn't ask for the dragged files")
+    message("XdndDrop", source, 0, 0)
+    if not any(event.type == CLIENT_MESSAGE and event.message.message_type == atom("XdndFinished")
+               for event in events(conn, POLL_TIMEOUT)):
+        raise AssertionError("the window didn't take the drop")
+
+
 XDG = os.environ.get("AR_UI_XDG", "")
 LOG = os.environ.get("AR_UI_LOG", "")
 ENV = {**os.environ, "XDG": XDG, "HUB": os.path.join(XDG, "data/agent-hub/hub.db"),
@@ -307,7 +426,10 @@ def query(sql):
 
 def field(body, path):
     for part in path.split("."):
-        body = body.get(part) if isinstance(body, dict) else None
+        if isinstance(body, list) and part.isdigit():
+            body = body[int(part)] if int(part) < len(body) else None
+        else:
+            body = body.get(part) if isinstance(body, dict) else None
     return body if isinstance(body, str) else json.dumps(body)
 
 
@@ -321,8 +443,13 @@ def entities_matching(kind, wanted):
     return [body for body in bodies if all(field(body, path) == value for path, value in wanted)]
 
 
+def expand(path):
+    """A path with $PROJECT, $XDG and other variables filled in."""
+    return os.path.expandvars(path.replace("$PROJECT", ENV["PROJECT"]).replace("$XDG", XDG))
+
+
 def matching(pattern):
-    pattern = os.path.expandvars(pattern.replace("$PROJECT", ENV["PROJECT"]))
+    pattern = expand(pattern)
     return glob.glob(pattern if os.path.isabs(pattern) else os.path.join(XDG, pattern), recursive=True)
 
 
@@ -442,6 +569,15 @@ def run(steps, window, out, name):
                     held = clipboard_text()
                 if rest not in held:
                     raise AssertionError(f"the clipboard holds {held!r}")
+            elif verb == "copy":
+                kind, _, path = rest.partition(" ")
+                holder = subprocess.Popen([sys.executable, __file__, "own-clipboard", kind,
+                                           expand(path.strip())], stdout=subprocess.PIPE, text=True)
+                if holder.stdout.readline().strip() != "ready":
+                    raise AssertionError("couldn't take the clipboard")
+            elif verb == "drop":
+                move(*args[:2])
+                drop_files(window, [expand(path) for path in args[2:]])
             elif verb == "mark":
                 settle(0.3)
                 marked["window"] = grab(window)
@@ -528,6 +664,8 @@ if __name__ == "__main__":
         if not found:
             sys.exit("interact.py: no window showed")
         print(hex(found))
+    elif sys.argv[1:2] == ["own-clipboard"] and len(sys.argv) == 4:
+        own_clipboard(sys.argv[2], sys.argv[3])
     elif sys.argv[1:2] == ["run"] and len(sys.argv) == 6:
         run(sys.argv[2], int(sys.argv[3], 16), sys.argv[4], sys.argv[5])
     else:
