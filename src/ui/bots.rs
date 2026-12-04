@@ -1,29 +1,25 @@
-//! The Bots side of the app: the bots in the sidebar, a form to make one,
-//! a bot's thread, and its settings (`bot_settings.rs`).
+//! The bots' side of Conversations: a form to make one, a bot's thread and
+//! its task threads, and its settings (`bot_settings.rs`). The bots are
+//! listed with the chats (`conversations.rs`).
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
-use super::board::{Rail, status_icon};
-use super::sidebar::{chevron, matches_query, path_name};
+use super::board::Rail;
 use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
 use crate::runner::{BotLink, ThreadInit, ThreadRunner};
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_orbs::{OrbSize, OrbState};
 use ar_store::bots::{Access, Bot, NewBot};
-use ar_store::threads::{Participant, new_thread_id, relative_time};
+use ar_store::threads::{Participant, new_thread_id};
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{Assignee, Status, Task, TaskId, ThreadRef};
 
@@ -76,29 +72,32 @@ impl WorkspaceView {
         }
     }
 
-    /// The bots with work running in `project` now.
-    pub(super) fn bots_working_in(&self, project: &std::path::Path) -> Vec<&Bot> {
-        self.bots
-            .iter()
-            .filter(|bot| {
-                self.bot_running_tasks(&bot.id)
-                    .iter()
-                    .any(|task| task.threads.executing.as_ref().is_some_and(|thread| thread.project == project))
-            })
-            .collect()
-    }
-
     /// The bot whose thread `thread` is, if it's one's.
     pub(crate) fn bot_of_thread(&self, thread: &str) -> Option<&Bot> {
         self.bots.iter().find(|bot| bot.thread == thread)
     }
 
+    /// Whether Conversations shows a bot (its thread, a task thread of its,
+    /// or its settings) or the bot form, in the operator's chat's place.
+    pub(super) fn bot_side(&self) -> bool {
+        self.bot_form.is_some() || self.bot_settings.is_some() || self.open_bot_id.is_some()
+    }
+
+    /// Shows the operator's chat again in place of the bot or the bot form.
+    pub(super) fn leave_bots(&mut self, cx: &mut Context<Self>) {
+        self.bot_form = None;
+        self.close_bot_settings(cx);
+        self.open_bot_id = None;
+        self.open_worker = None;
+    }
+
     /// Opens the bot `id`: its thread, with the bot's role and memory.
     pub(super) fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_worker = None;
+        self.project_settings = None;
         self.close_bot_settings(cx);
         self.restore_bot(id, window, cx);
-        self.show_rail(Rail::Bots, cx);
+        self.show_rail(Rail::Conversations, cx);
     }
 
     pub(super) fn restore_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -136,7 +135,7 @@ impl WorkspaceView {
         runner
     }
 
-    fn open_bot_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_bot_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let purpose = cx.new(|cx| InputState::new(window, cx).placeholder("What it's for, in a line"));
         let instructions = cx.new(|cx| {
@@ -148,6 +147,8 @@ impl WorkspaceView {
         self.bot_settings = None;
         self.open_bot_id = None;
         self.open_worker = None;
+        self.project_settings = None;
+        self.show_rail(Rail::Conversations, cx);
         self.save_settings();
         cx.notify();
     }
@@ -198,7 +199,7 @@ impl WorkspaceView {
     /// Whether the bot needs the operator: its own thread waits on them, or
     /// one of its tasks does. What its workers ask goes to the bot, unless
     /// the bot couldn't take it.
-    fn bot_needs_operator(&self, bot: &Bot, waiting: &[TaskId], cx: &App) -> bool {
+    pub(super) fn bot_needs_operator(&self, bot: &Bot, waiting: &[TaskId], cx: &App) -> bool {
         self.home_needs_operator(bot, cx)
             || self.bot_tasks(bot).iter().any(|task| {
                 waiting.contains(&task.id)
@@ -233,268 +234,16 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.close_bot_settings(cx);
+        self.project_settings = None;
         self.restore_bot(bot, window, cx);
         self.restore_worker(thread, window, cx);
+        // Its row shows, under the bot, whichever way it was opened.
+        self.sidebar.expanded.insert(SidebarGroup::Bot(bot.to_string()));
+        self.show_rail(Rail::Conversations, cx);
         self.save_settings();
     }
 
-    /// The bots and their threads, in the sidebar.
-    pub(super) fn render_bot_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let query = self.sidebar_query();
-        let waiting = self.waiting_on_me(cx);
-        let rows: Vec<_> = self
-            .bots
-            .iter()
-            .filter_map(|bot| {
-                let needs_user = self.bot_needs_operator(bot, &waiting, cx);
-                self.render_bot_row(bot, &query, needs_user, cx)
-            })
-            .collect();
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .pl_3()
-                    .pr_2()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Bots"))
-                    .child(
-                        Button::new("new-bot")
-                            .icon(icon(IconName::Plus, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("New bot")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_bot_form(window, cx))),
-                    ),
-            )
-            .when(rows.is_empty(), |panel| {
-                panel.child(div().px_3().py_2().text_color(theme.muted_foreground).child(if query.is_empty() {
-                    "No bots"
-                } else {
-                    "No matching bots"
-                }))
-            })
-            .children(rows)
-            .into_any_element()
-    }
-
-    fn render_bot_row(&self, bot: &Bot, query: &str, needs_user: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme().clone();
-        let home = self.bot_store.home(&bot.id);
-        let meta = self.workspace.thread(&home, &bot.thread);
-        let busy = self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy());
-        let status = if needs_user {
-            "Needs you".into()
-        } else if busy {
-            "Working".into()
-        } else if let Some(meta) = meta {
-            format!("Active {}", relative_time(now(), meta.updated))
-        } else {
-            "No activity yet".into()
-        };
-        let matching_bot = matches_query(query, &[&bot.name, &bot.purpose, &status, "Home thread"]);
-        let tasks = self.bot_tasks(bot);
-        let mut seen = std::collections::HashSet::new();
-        let workers: Vec<_> = tasks
-            .iter()
-            .filter_map(|task| {
-                let thread = task.threads.executing.as_ref()?;
-                if !seen.insert((&thread.project, &thread.id)) {
-                    return None;
-                }
-                let meta = self.workspace.thread(&thread.project, &thread.id);
-                let name = meta.map_or(task.title.as_str(), |meta| &meta.title);
-                if !matching_bot && !matches_query(query, &[&bot.name, name, &task.title, &path_name(&thread.project)])
-                {
-                    return None;
-                }
-                let selected = self.open_worker.as_ref() == Some(thread);
-                let unread = super::notifications::thread_unread(&thread.project, &thread.id);
-                let (glyph, color) = status_icon(task.status, cx);
-                let id = bot.id.clone();
-                let thread = thread.clone();
-                Some(
-                    h_flex()
-                        .id(SharedString::from(format!("worker-{}", thread.id)))
-                        .mx_1()
-                        .pl_8()
-                        .pr_2()
-                        .h_8()
-                        .gap_2()
-                        .rounded_md()
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .when(selected, |row| row.bg(theme.sidebar_accent))
-                        .hover(|style| style.bg(theme.sidebar_accent))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_bot_worker(&id, thread.clone(), window, cx);
-                        }))
-                        .child(icon(glyph, IconSize::Sm).text_color(color))
-                        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name.to_owned())))
-                        .when(unread, |row| row.child(super::notifications::unread_dot(cx))),
-                )
-            })
-            .collect();
-        if !matching_bot && workers.is_empty() {
-            return None;
-        }
-        let selected = self.open_bot_id.as_deref() == Some(bot.id.as_str());
-        let group = SidebarGroup::Bot(bot.id.clone());
-        let open = self.group_open(&group);
-        let bot_id = bot.id.clone();
-        let home_id = bot.id.clone();
-        let running = self.bot_running_tasks(&bot.id).len();
-        let settings_open = self.bot_settings.as_ref().is_some_and(|settings| settings.bot() == bot.id);
-        let (settings_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
-        Some(
-            v_flex()
-                .id(SharedString::from(format!("bot-{}", bot.id)))
-                .gap_0p5()
-                .child(
-                    h_flex()
-                        .mx_1()
-                        .min_w_0()
-                        .gap_1()
-                        .rounded_md()
-                        .when(selected && !open, |row| row.bg(theme.sidebar_accent))
-                        .child(
-                            Button::new("bot-threads-toggle")
-                                .icon(icon(chevron(open), IconSize::Sm))
-                                .ghost()
-                                .small()
-                                .tooltip(if open { "Collapse bot threads" } else { "Expand bot threads" })
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&group, cx))),
-                        )
-                        .child(
-                            h_flex()
-                                .id("open-bot")
-                                .tab_index(0)
-                                .flex_1()
-                                .min_w_0()
-                                .gap_2()
-                                .py_1()
-                                .pr_2()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|style| style.bg(theme.sidebar_accent))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_bot(&bot_id, window, cx);
-                                    this.bot_focus.focus(window, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .size(IconSize::Xl.px())
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_md()
-                                        .bg(theme.sidebar_accent)
-                                        .text_color(theme.sidebar_accent_foreground)
-                                        .child(icon(IconName::Bot, IconSize::Md)),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(SharedString::from(bot.name.clone())),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text(Text::Sm, cx)
-                                                .text_color(if needs_user {
-                                                    theme.warning
-                                                } else {
-                                                    theme.muted_foreground
-                                                })
-                                                .child(SharedString::from(status)),
-                                        ),
-                                )
-                                .when(busy, |row| {
-                                    row.child(orb("bot-running", OrbState::Working, OrbSize::Small).tint(theme.primary))
-                                })
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text(Text::Xs, cx)
-                                        .text_color(theme.muted_foreground)
-                                        .child(SharedString::from(format!("{running} running"))),
-                                ),
-                        )
-                        .child(
-                            Button::new("bot-settings")
-                                .icon(icon(IconName::Settings, IconSize::Sm))
-                                .ghost()
-                                .small()
-                                .selected(settings_open)
-                                .tooltip("Bot settings")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_bot_settings(&settings_id, window, cx);
-                                })),
-                        )
-                        .context_menu(move |menu, _, _| {
-                            let (view, id) = (view.clone(), menu_id.clone());
-                            let (delete_view, delete_id) = (view.clone(), id.clone());
-                            menu.item(
-                                PopupMenuItem::new("Settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
-                                    move |_, window, cx| {
-                                        let _ = view.update(cx, |this, cx| this.open_bot_settings(&id, window, cx));
-                                    },
-                                ),
-                            )
-                            .separator()
-                            .item(
-                                PopupMenuItem::new("Delete")
-                                    .icon(icon(IconName::Trash, IconSize::Sm))
-                                    .danger()
-                                    .on_click(move |_, window, cx| {
-                                        // Let the menu dismiss and restore focus before opening the dialog.
-                                        let (view, id) = (delete_view.clone(), delete_id.clone());
-                                        window.defer(cx, move |window, cx| {
-                                            let _ =
-                                                view.update(cx, |this, cx| this.confirm_bot_delete(&id, window, cx));
-                                        });
-                                    }),
-                            )
-                        }),
-                )
-                .when(open, |panel| {
-                    panel
-                        .child(
-                            h_flex()
-                                .id("bot-home")
-                                .mx_1()
-                                .pl_8()
-                                .pr_2()
-                                .h_8()
-                                .gap_2()
-                                .rounded_md()
-                                .tab_index(0)
-                                .cursor_pointer()
-                                .when(selected && self.open_worker.is_none() && !settings_open, |row| {
-                                    row.bg(theme.sidebar_accent)
-                                })
-                                .hover(|style| style.bg(theme.sidebar_accent))
-                                .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&home_id, window, cx)))
-                                .when(super::notifications::thread_unread(&home, &bot.thread), |row| {
-                                    row.child(super::notifications::unread_dot(cx))
-                                })
-                                .child(icon(IconName::House, IconSize::Sm).text_color(theme.muted_foreground))
-                                .child("Home thread"),
-                        )
-                        .children(workers)
-                })
-                .into_any_element(),
-        )
-    }
-
-    /// The Bots side's part of the title bar.
+    /// The bot side's part of the title bar.
     pub(super) fn render_bots_header(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(chat) = self.open_worker.as_ref().and_then(|thread| self.chats.get(&thread.id)).cloned() {
             return h_flex()
@@ -545,7 +294,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The Bots side's main area: the form, a bot's settings or thread, or a start.
+    /// The bot side's main area: the form, a bot's settings or thread, or a start.
     pub(super) fn render_bots_main(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         if let Some(form) = &self.bot_form {

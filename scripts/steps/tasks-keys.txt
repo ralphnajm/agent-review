@@ -1,6 +1,6 @@
 # The Tasks side's keys work as soon as it's shown: F opens the filter menu and
 # Escape closes it; N opens the new task dialog and Escape closes it.
-click 25 146
+click 25 105
 text Search tasks
 mark
 key f

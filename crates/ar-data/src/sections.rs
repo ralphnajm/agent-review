@@ -11,6 +11,10 @@ use crate::{Action, Actor, Entity, Error, Hub, Reader, Refused, Tx};
 
 pub(crate) trait Snapshot: Serialize + DeserializeOwned {
     const KIND: &'static str;
+
+    /// Brings rows an earlier version wrote to this one's shape, before
+    /// they're read. The next edit writes back the rows it changed.
+    fn upgrade(_fields: &mut Map<String, Value>) {}
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,13 +54,43 @@ fn encode<S: Snapshot>(snapshot: &S) -> Result<Map<String, Value>, Error> {
     Ok(fields)
 }
 
-pub(crate) fn read<S: Snapshot>(reader: &Reader<'_>) -> Result<S, Error> {
-    let fields = reader.all::<Section<S>>()?.into_iter().map(|section| (section.key, section.value)).collect();
+/// The rows as they're stored, before [`Snapshot::upgrade`].
+fn rows<S: Snapshot>(reader: &Reader<'_>) -> Result<Map<String, Value>, Error> {
+    Ok(reader.all::<Section<S>>()?.into_iter().map(|section| (section.key, section.value)).collect())
+}
+
+fn upgraded<S: Snapshot>(mut fields: Map<String, Value>) -> Result<S, Error> {
+    S::upgrade(&mut fields);
     serde_json::from_value(Value::Object(fields)).map_err(json_error)
+}
+
+pub(crate) fn read<S: Snapshot>(reader: &Reader<'_>) -> Result<S, Error> {
+    upgraded(rows::<S>(reader)?)
 }
 
 fn put<S: Snapshot>(tx: &mut Tx<'_>, key: String, value: Value) {
     tx.put(&Section { key, value, snapshot: PhantomData::<S> });
+}
+
+/// Writes rows as an earlier version left them, for tests of upgrades.
+#[cfg(test)]
+pub(crate) fn put_rows<S: Snapshot>(hub: &Hub, rows: Map<String, Value>) {
+    struct PutRows<S>(Map<String, Value>, PhantomData<S>);
+
+    impl<S: Snapshot> Action for PutRows<S> {
+        fn name(&self) -> &'static str {
+            "test.put_rows"
+        }
+
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            for (key, value) in &self.0 {
+                put::<S>(tx, key.clone(), value.clone());
+            }
+            Ok(())
+        }
+    }
+
+    hub.apply(&Actor::App, &PutRows::<S>(rows, PhantomData)).expect("the rows are written");
 }
 
 pub(crate) fn import<S: Snapshot>(tx: &mut Tx<'_>, snapshot: &S) -> Result<(), Error> {
@@ -93,7 +127,8 @@ where
             if !matches!(tx.actor, Actor::App | Actor::Operator) {
                 return Err(Refused::NotAllowed(format!("{} can only be changed by the app or operator", S::KIND)));
             }
-            let mut snapshot = read::<S>(&tx.read()).map_err(refuse)?;
+            let stored = rows::<S>(&tx.read()).map_err(refuse)?;
+            let mut snapshot: S = upgraded(stored.clone()).map_err(refuse)?;
             let before = encode(&snapshot).map_err(refuse)?;
             let change = self.change.take().ok_or_else(|| Refused::Invalid("edit already applied".into()))?;
             change(&mut snapshot)?;
@@ -103,7 +138,9 @@ where
                 put::<S>(tx, key.clone(), Value::Null);
             }
             for (key, value) in after {
-                if before.get(&key) != Some(&value) {
+                // Rows an upgrade changed are written too, so they're read the same way after.
+                let rewritten = stored.get(&key).is_some_and(|row| !row.is_null() && *row != value);
+                if before.get(&key) != Some(&value) || rewritten {
                     put::<S>(tx, key, value);
                 }
             }

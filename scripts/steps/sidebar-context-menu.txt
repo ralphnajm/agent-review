@@ -3,17 +3,17 @@ click 835 444
 type hello
 key Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: hello%' => 1
-move 180 196
+move 180 131
 mark
-rclick 180 196
-changed 160 200 220 80
+rclick 180 131
+changed 160 135 220 80
 shot menu
 mark
 key Escape
-changed 160 200 220 80
+changed 160 135 220 80
 shot closed
 # The menu is gone: a click where its Mark done was leaves the thread as it was.
-click 227 240
+click 227 175
 # Nothing to wait for: the click must leave the thread as it was.
 wait 800
 noentity thread state=done

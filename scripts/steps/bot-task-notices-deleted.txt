@@ -1,7 +1,7 @@
 # A task created by a deleted bot can still change, without waking its old home.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
-text Search bots
+text Search conversations
 click 140 135
 text Message Claude Code
 click 835 444
@@ -16,8 +16,8 @@ click 190 188
 text Cancel
 click 825 574
 sql SELECT json_extract(body, '$.deleted') IS NOT NULL FROM entities WHERE kind = 'bot' => 1
-click 25 105
-text Search threads
+click 25 65
+text Search conversations
 click 835 444
 type my own thread
 key Return

@@ -13,7 +13,7 @@ use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::assets::agent_icon;
-use super::thread_sidebar::state_mark;
+use super::conversations::state_mark;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::chat::activity_orb;

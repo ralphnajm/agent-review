@@ -366,6 +366,16 @@ impl ChatView {
         }
     }
 
+    /// Takes what's written in the message box, leaving it empty, for the
+    /// new chat to go on in another repo.
+    pub fn take_draft(&mut self, cx: &mut Context<Self>) -> Draft {
+        self.draft_save = None;
+        let text = self.input.read(cx).value().to_string();
+        let (attachments, images) = self.message_files(cx).unwrap_or_default();
+        self.attachments.clear();
+        Draft { text, attachments, images, ..Draft::default() }
+    }
+
     pub fn set_workspace(&mut self, workspace: gpui::WeakEntity<crate::ui::workspace::WorkspaceView>) {
         self.workspace = Some(workspace);
     }

@@ -1,7 +1,7 @@
 # Dragging a card to another board column changes the task's status on disk;
 # In development only takes a task with someone to start.
 # Three tasks made through the dialog with "Create more" first.
-click 25 146
+click 25 105
 text Search tasks
 click 1103 19                 # + in the title bar
 text Task title

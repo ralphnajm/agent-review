@@ -30,13 +30,13 @@ changed 472 612 430 120
 key Down
 wait 300
 shot panel-down
-# Enter opens the highlighted task's thread, as the Bots sidebar does.
+# Enter opens the highlighted task's thread, as its row in the list does.
 key Return
 wait 800
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task t2: Busy task 2' => 1
 shot worker
 # Back in the bot's thread, a row's button opens its task's page.
-click 152 180
+click 150 128
 wait 800
 click 553 746
 wait 500

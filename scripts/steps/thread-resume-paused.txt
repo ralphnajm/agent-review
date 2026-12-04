@@ -4,7 +4,9 @@ click 835 444
 type busy before limit
 key Return
 item sleep 20
-click 324 123
+click 350 60
+text New chat
+click 296 92
 click 835 444
 type hit the limit
 key Return

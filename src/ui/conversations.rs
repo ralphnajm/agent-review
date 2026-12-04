@@ -1,0 +1,919 @@
+//! The Conversations list: the bots first, then the operator's chats across
+//! every repo, most recent first, with the done ones in a group at the end.
+//! One search filters both, and finds the threads tasks run in too.
+
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px, size,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex, v_virtual_list};
+
+use super::board::{Rail, status_icon};
+use super::sidebar::{chevron, matches_query, path_name};
+use super::workspace::WorkspaceView;
+use crate::clock::now;
+use crate::ui::chat::activity_orb;
+use crate::ui::icons::{IconName, icon};
+use crate::ui::orb::orb;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_orbs::{OrbSize, OrbState};
+use ar_repo::worktree::Removal;
+use ar_store::bots::Bot;
+use ar_store::threads::{Participant, Participants, ThreadMeta, ThreadState, relative_time};
+use ar_store::ui_state::SidebarGroup;
+use ar_tasks::{TaskId, Tasks, ThreadRef};
+
+/// Which threads the list of chats and its rail badge show: chats the
+/// operator started, not the threads tasks run in (done or trashed ones too)
+/// nor bots' homes. Holds the threads left out; thread IDs are unique across
+/// projects.
+pub(super) struct UserChats<'a>(HashSet<&'a str>);
+
+impl<'a> UserChats<'a> {
+    fn new(tasks: &'a Tasks, bot_homes: impl Iterator<Item = &'a str>) -> Self {
+        Self(bot_homes.chain(tasks.executing_threads().map(|thread| thread.id.as_str())).collect())
+    }
+
+    /// Whether thread `id` is one. A thread without participants yet (kept
+    /// from before them and not migrated) counts as the operator's, as it
+    /// does for whom its agent asks.
+    pub(super) fn contains(&self, id: &str, participants: &Participants) -> bool {
+        !matches!(participants.starter(), Some(Participant::Bot(_))) && !self.0.contains(id)
+    }
+}
+
+/// A row of the list. Only rows in the scroll viewport build widgets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Row {
+    /// A section's name.
+    Heading(&'static str),
+    /// A bot, by id: it opens the bot's conversation.
+    Bot(String),
+    /// A thread one of a bot's tasks runs in, under the bot.
+    Worker {
+        bot: String,
+        thread: ThreadRef,
+        task: TaskId,
+    },
+    /// The new chat being written, not sent yet.
+    Draft,
+    Chat(ChatAt),
+    /// The Done group's header, with how many chats are in it.
+    Done(usize),
+    /// Nothing matches the search.
+    Empty,
+}
+
+/// A chat: its project and its place in the project's threads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChatAt {
+    project: PathBuf,
+    index: usize,
+    done: bool,
+}
+
+impl Row {
+    fn height(&self, cx: &App) -> Pixels {
+        match self {
+            Self::Chat(_) => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
+            Self::Heading(_) => px(30.),
+            Self::Bot(_) | Self::Draft | Self::Empty => px(36.),
+            Self::Worker { .. } => px(32.),
+            Self::Done(_) => px(44.),
+        }
+    }
+}
+
+/// A chat as the list orders it.
+#[derive(Debug, Clone)]
+struct ChatKey {
+    at: ChatAt,
+    id: String,
+    updated: i64,
+    finished: i64,
+}
+
+/// A bot as the list shows it: whether it matches the search itself, and
+/// its task threads (when searching, those that match unless the bot does).
+#[derive(Debug, Clone)]
+struct BotKey {
+    id: String,
+    matches: bool,
+    workers: Vec<(ThreadRef, TaskId)>,
+}
+
+/// What shapes the list besides its items.
+struct Listing<'a> {
+    searching: bool,
+    /// Whether a new chat is being written, shown at the top of the chats.
+    draft: bool,
+    done_open: bool,
+    expanded: &'a BTreeSet<SidebarGroup>,
+}
+
+/// The chats under way, most recent first across repos, and the done ones,
+/// most recently finished first.
+fn sort_chats(chats: Vec<ChatKey>) -> (Vec<ChatKey>, Vec<ChatKey>) {
+    let (mut done, mut active): (Vec<_>, Vec<_>) = chats.into_iter().partition(|chat| chat.at.done);
+    active.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
+    done.sort_by_key(|chat| (Reverse(chat.finished), chat.id.clone()));
+    (active, done)
+}
+
+/// The list's rows: the bots, each with its task threads while it's opened
+/// (or when searching), then the chats and the Done group, open while
+/// searching. Bots and chats left out by a search leave no rows.
+fn list_rows(bots: Vec<BotKey>, chats: Vec<ChatKey>, listing: &Listing<'_>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let bots: Vec<_> = bots.into_iter().filter(|bot| bot.matches || !bot.workers.is_empty()).collect();
+    if !bots.is_empty() {
+        rows.push(Row::Heading("Bots"));
+    }
+    for bot in bots {
+        let open = listing.searching || listing.expanded.contains(&SidebarGroup::Bot(bot.id.clone()));
+        rows.push(Row::Bot(bot.id.clone()));
+        if open {
+            rows.extend(bot.workers.into_iter().map(|(thread, task)| Row::Worker {
+                bot: bot.id.clone(),
+                thread,
+                task,
+            }));
+        }
+    }
+    let (active, done) = sort_chats(chats);
+    let draft = listing.draft && !listing.searching;
+    if !listing.searching || !active.is_empty() {
+        rows.push(Row::Heading("Chats"));
+    }
+    if draft {
+        rows.push(Row::Draft);
+    }
+    rows.extend(active.into_iter().map(|chat| Row::Chat(chat.at)));
+    if listing.searching && rows.is_empty() && done.is_empty() {
+        rows.push(Row::Empty);
+    }
+    if !listing.searching || !done.is_empty() {
+        rows.push(Row::Done(done.len()));
+        if listing.done_open || listing.searching {
+            rows.extend(done.into_iter().map(|chat| Row::Chat(chat.at)));
+        }
+    }
+    rows
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Checkout {
+    folder: Option<PathBuf>,
+    branch: Option<String>,
+}
+
+impl Checkout {
+    /// A worktree's folder, with its branch when that's named otherwise.
+    fn label(&self) -> String {
+        match (&self.folder, &self.branch) {
+            (Some(folder), Some(branch)) if folder.file_name().is_none_or(|name| name != branch.as_str()) => {
+                format!("{} · {branch}", path_name(folder))
+            }
+            (_, Some(branch)) => branch.clone(),
+            (Some(folder), None) => path_name(folder),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+fn open_thread_item(workspace: Entity<WorkspaceView>, project: PathBuf, id: String) -> PopupMenuItem {
+    PopupMenuItem::new("Open").on_click(move |_, window, cx| {
+        workspace.update(cx, |this, cx| this.open_thread(&project, &id, window, cx));
+    })
+}
+
+fn add_worktree_action(
+    workspace: Entity<WorkspaceView>,
+    project: PathBuf,
+    id: String,
+    folder: PathBuf,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) {
+    // Whether it could go, as the git connector last read the folder; read again now.
+    let checked = folder.clone();
+    let hub = crate::data::database().clone();
+    crate::data::apply(ar_data::Actor::App, ar_store::git_data::GitAction::Ask { folder: folder.clone() }, cx);
+    cx.spawn_in(window, async move |menu, cx| {
+        let state =
+            cx.background_spawn(async move { hub.read(|read| ar_store::git_data::state(read, &checked)) }).await;
+        let removal = state.ok().flatten().and_then(|state| state.removal);
+        if let Some(Removal::Safe(landed)) = removal {
+            let _ = menu.update_in(cx, |menu, window, cx| {
+                menu.rebuild(window, cx, |menu, _, _| {
+                    menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone())).item(
+                        PopupMenuItem::new("Remove worktree").on_click(move |_, _, cx| {
+                            workspace.update(cx, |this, cx| {
+                                if let Some(runner) = this.load_runner(&project, &id, cx) {
+                                    runner.update(cx, |runner, cx| {
+                                        runner.remove_checked_worktree(&folder, landed.clone(), cx);
+                                    });
+                                }
+                            });
+                        }),
+                    )
+                });
+            });
+        }
+    })
+    .detach();
+}
+
+impl WorkspaceView {
+    pub(super) fn user_chats(&self) -> UserChats<'_> {
+        let homes = self.bots.iter().chain(&self.deleted_bots).map(|bot| bot.thread.as_str());
+        UserChats::new(self.tasks.tasks(), homes)
+    }
+
+    pub(super) fn thread_state(&self, thread: &ThreadMeta, cx: &App) -> ThreadState {
+        self.runners.get(&thread.id).map_or(thread.state, |runner| runner.read(cx).state())
+    }
+
+    /// The chats matching `query` (the operator's own, without one), across repos.
+    fn chat_keys(&self, query: &str, cx: &App) -> Vec<ChatKey> {
+        let user_chats = self.user_chats();
+        let mut keys = Vec::new();
+        for project in self.workspace.projects() {
+            let name = path_name(project);
+            for (index, thread) in self.workspace.threads(project).iter().enumerate() {
+                if query.is_empty() && !user_chats.contains(&thread.id, &thread.participants) {
+                    continue;
+                }
+                if !query.is_empty()
+                    && !Self::thread_matches(&name, thread, &self.thread_checkout(project, thread, cx), query)
+                {
+                    continue;
+                }
+                let done = self.thread_state(thread, cx) == ThreadState::Done;
+                keys.push(ChatKey {
+                    at: ChatAt { project: project.clone(), index, done },
+                    id: thread.id.clone(),
+                    updated: thread.updated,
+                    finished: thread.finished_at(),
+                });
+            }
+        }
+        keys
+    }
+
+    /// The operator's chats as the list shows them (done ones last, if
+    /// shown), by project and id: for the keys that step through them.
+    pub(super) fn chat_order(&self, cx: &App) -> Vec<(PathBuf, String)> {
+        let (active, done) = sort_chats(self.chat_keys("", cx));
+        let done = if self.sidebar.done_open { done } else { Vec::new() };
+        active.into_iter().chain(done).map(|chat| (chat.at.project, chat.id)).collect()
+    }
+
+    /// What a bot says it's at, in its row's tooltip and for the search.
+    fn bot_status(&self, bot: &Bot, needs_user: bool, cx: &App) -> String {
+        let home = self.bot_store.home(&bot.id);
+        if needs_user {
+            "Needs you".into()
+        } else if self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy()) {
+            "Working".into()
+        } else if let Some(meta) = self.workspace.thread(&home, &bot.thread) {
+            format!("Active {}", relative_time(now(), meta.updated))
+        } else {
+            "No activity yet".into()
+        }
+    }
+
+    /// The threads a bot's tasks run in, once each.
+    fn bot_workers(&self, bot: &Bot) -> Vec<(ThreadRef, TaskId, String)> {
+        let mut seen = HashSet::new();
+        self.bot_tasks(bot)
+            .into_iter()
+            .filter_map(|task| {
+                let thread = task.threads.executing.clone()?;
+                if !seen.insert((thread.project.clone(), thread.id.clone())) {
+                    return None;
+                }
+                let title = self
+                    .workspace
+                    .thread(&thread.project, &thread.id)
+                    .map_or(task.title.clone(), |meta| meta.title.clone());
+                Some((thread, task.id, title))
+            })
+            .collect()
+    }
+
+    fn bot_keys(&self, query: &str, cx: &App) -> Vec<BotKey> {
+        let waiting = self.waiting_on_me(cx);
+        self.bots
+            .iter()
+            .map(|bot| {
+                let status = self.bot_status(bot, self.bot_needs_operator(bot, &waiting, cx), cx);
+                let matches = matches_query(query, &[&bot.name, &bot.purpose, &status]);
+                let tasks = self.tasks.tasks();
+                let workers = self
+                    .bot_workers(bot)
+                    .into_iter()
+                    .filter(|(thread, task, title)| {
+                        let task_title = tasks.get(*task).map_or("", |task| task.title.as_str());
+                        matches || matches_query(query, &[&bot.name, title, task_title, &path_name(&thread.project)])
+                    })
+                    .map(|(thread, task, _)| (thread, task))
+                    .collect();
+                BotKey { id: bot.id.clone(), matches, workers }
+            })
+            .collect()
+    }
+
+    fn thread_checkout(&self, project: &Path, thread: &ThreadMeta, cx: &App) -> Checkout {
+        let saved = || Checkout { folder: thread.workspace.clone(), branch: thread.branch.clone() };
+        if let Some(runner) = self.runners.get(&thread.id) {
+            let folder = runner.read(cx).folder().read(cx);
+            Checkout {
+                folder: (folder.path() != project).then(|| folder.path().to_path_buf()),
+                branch: folder.info.branch.clone().or_else(|| thread.branch.clone()),
+            }
+        } else {
+            saved()
+        }
+    }
+
+    /// Where a chat of `project` works, unless that's the repo's own folder on
+    /// its base branch: its worktree, or its branch.
+    fn checkout_label(&self, project: &Path, checkout: Checkout, cx: &App) -> Option<String> {
+        if checkout.folder.is_some() {
+            return Some(checkout.label());
+        }
+        let base = self.folders.get(project).and_then(|folder| folder.read(cx).info.base_branch.clone());
+        checkout.branch.filter(|branch| match &base {
+            Some(base) => branch != base,
+            None => branch != "main" && branch != "master",
+        })
+    }
+
+    /// The repo of a chat, with its branch or worktree when it isn't the default.
+    fn repo_label(&self, project: &Path, checkout: Checkout, cx: &App) -> String {
+        let name = path_name(project);
+        match self.checkout_label(project, checkout, cx) {
+            Some(checkout) => format!("{name} · {checkout}"),
+            None => name,
+        }
+    }
+
+    fn thread_matches(project_name: &str, thread: &ThreadMeta, checkout: &Checkout, query: &str) -> bool {
+        matches_query(
+            query,
+            &[
+                project_name,
+                &thread.title,
+                checkout.branch.as_deref().unwrap_or_default(),
+                checkout.folder.as_ref().map_or_else(String::new, |path| path_name(path)).as_str(),
+                thread.agent.name(),
+                thread.model.as_deref().unwrap_or_default(),
+            ],
+        )
+    }
+
+    /// The open chat's repo and checkout, while it's a new one not sent yet.
+    fn new_chat_place(&self, cx: &App) -> Option<(PathBuf, Checkout)> {
+        let project = self.workspace.active()?;
+        let chat = self.open_chat(project)?;
+        let runner = chat.read(cx).runner().read(cx);
+        // A thread with no message yet; one emptied by editing its only message keeps its row.
+        if runner.meta(cx).is_some() || self.workspace.thread(project, runner.id()).is_some() {
+            return None;
+        }
+        let folder = runner.folder().read(cx);
+        let checkout = Checkout {
+            folder: (folder.path() != project).then(|| folder.path().to_path_buf()),
+            branch: folder.info.branch.clone(),
+        };
+        Some((project.to_path_buf(), checkout))
+    }
+
+    /// The bots, then the chats.
+    pub(super) fn render_conversations(&self, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.sidebar_query();
+        let listing = Listing {
+            searching: !query.is_empty(),
+            draft: !self.bot_side() && self.new_chat_place(cx).is_some(),
+            done_open: self.sidebar.done_open,
+            expanded: &self.sidebar.expanded,
+        };
+        let rows = list_rows(self.bot_keys(&query, cx), self.chat_keys(&query, cx), &listing);
+        let sizes = Rc::new(rows.iter().map(|row| size(px(0.), row.height(cx))).collect());
+        let scroll = self.sidebar_scroll[&Rail::Conversations].clone().into();
+        v_virtual_list(cx.entity(), "conversations", sizes, move |this, range, _, cx| {
+            rows[range].iter().map(|row| div().w_full().h(row.height(cx)).child(this.render_row(row, cx))).collect()
+        })
+        .track_scroll(&scroll)
+        .size_full()
+        .min_h_0()
+        .into_any_element()
+    }
+
+    fn render_row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        match row {
+            Row::Heading(name) => h_flex()
+                .h_full()
+                .px_3()
+                .pt_1()
+                .text(Text::Xs, cx)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(*name)
+                .into_any_element(),
+            Row::Bot(id) => self
+                .bots
+                .iter()
+                .find(|bot| bot.id == *id)
+                .map_or_else(|| div().into_any_element(), |bot| self.render_bot_row(bot, cx)),
+            Row::Worker { bot, thread, task } => self.render_worker_row(bot, thread, *task, cx),
+            Row::Draft => self.render_draft_row(cx),
+            Row::Chat(at) => {
+                let Some(thread) = self.workspace.threads(&at.project).get(at.index) else {
+                    return div().into_any_element();
+                };
+                self.render_chat_row(&at.project, thread, cx)
+            }
+            Row::Done(count) => self.render_done(*count, cx),
+            Row::Empty => div()
+                .px_3()
+                .py_2()
+                .text_color(theme.muted_foreground)
+                .child("No matching conversations")
+                .into_any_element(),
+        }
+    }
+
+    fn render_bot_row(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let waiting = self.waiting_on_me(cx);
+        let needs_user = self.bot_needs_operator(bot, &waiting, cx);
+        let status = self.bot_status(bot, needs_user, cx);
+        let busy = self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy());
+        let home = self.bot_store.home(&bot.id);
+        let workers = self.bot_workers(bot);
+        let unread = super::notifications::thread_unread(&home, &bot.thread)
+            || workers.iter().any(|(thread, _, _)| super::notifications::thread_unread(&thread.project, &thread.id));
+        let group = SidebarGroup::Bot(bot.id.clone());
+        let open = self.group_open(&group);
+        let settings_open = self.bot_settings.as_ref().is_some_and(|settings| settings.bot() == bot.id);
+        let selected = self.bot_side()
+            && self.open_bot_id.as_deref() == Some(bot.id.as_str())
+            && (self.open_worker.is_none() || settings_open);
+        let (bot_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
+        let toggle = (!workers.is_empty()).then(|| {
+            Button::new("bot-threads-toggle")
+                .icon(icon(chevron(open), IconSize::Sm))
+                .label(SharedString::from(workers.len().to_string()))
+                .ghost()
+                .small()
+                .tooltip(if open { "Hide task threads" } else { "Show task threads" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_group(&group, cx);
+                }))
+        });
+        h_flex()
+            .id(SharedString::from(format!("bot-{}", bot.id)))
+            .mx_1()
+            .h_full()
+            .pl_2()
+            .pr_1()
+            .gap_2()
+            .rounded_md()
+            .tab_index(0)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+            .hover(|style| style.bg(theme.sidebar_accent))
+            .tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_bot(&bot_id, window, cx);
+                this.bot_focus.focus(window, cx);
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .size(IconSize::Xl.px())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .bg(theme.sidebar_accent)
+                    .text_color(theme.sidebar_accent_foreground)
+                    .child(icon(IconName::Bot, IconSize::Sm)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
+                    .child(SharedString::from(bot.name.clone())),
+            )
+            .when(busy, |row| {
+                row.child(
+                    orb(SharedString::from(format!("bot-orb-{}", bot.id)), OrbState::Working, OrbSize::Small)
+                        .tint(theme.primary),
+                )
+            })
+            .when(needs_user, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(theme.warning)
+                        .text_color(theme.background)
+                        .text(Text::Xs, cx)
+                        .child("Needs you"),
+                )
+            })
+            .when(unread, |row| row.child(super::notifications::unread_dot(cx)))
+            .children(toggle)
+            .context_menu(move |menu, _, _| {
+                let (view, id) = (view.clone(), menu_id.clone());
+                let (delete_view, delete_id) = (view.clone(), id.clone());
+                menu.item(PopupMenuItem::new("Settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
+                    move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.open_bot_settings(&id, window, cx));
+                    },
+                ))
+                .separator()
+                .item(
+                    PopupMenuItem::new("Delete").icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
+                        move |_, window, cx| {
+                            // Let the menu dismiss and restore focus before opening the dialog.
+                            let (view, id) = (delete_view.clone(), delete_id.clone());
+                            window.defer(cx, move |window, cx| {
+                                let _ = view.update(cx, |this, cx| this.confirm_bot_delete(&id, window, cx));
+                            });
+                        },
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_worker_row(&self, bot: &str, thread: &ThreadRef, task: TaskId, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(task) = self.tasks.tasks().get(task) else { return div().into_any_element() };
+        let name =
+            self.workspace.thread(&thread.project, &thread.id).map_or(task.title.clone(), |meta| meta.title.clone());
+        let selected = self.bot_side() && self.bot_settings.is_none() && self.open_worker.as_ref() == Some(thread);
+        let unread = super::notifications::thread_unread(&thread.project, &thread.id);
+        let (glyph, color) = status_icon(task.status, cx);
+        let (id, open) = (bot.to_owned(), thread.clone());
+        h_flex()
+            .id(SharedString::from(format!("worker-{}", thread.id)))
+            .mx_1()
+            .h_full()
+            .pl_10()
+            .pr_2()
+            .gap_2()
+            .rounded_md()
+            .tab_index(0)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.sidebar_accent))
+            .hover(|style| style.bg(theme.sidebar_accent))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_bot_worker(&id, open.clone(), window, cx)))
+            .child(icon(glyph, IconSize::Sm).text_color(color))
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
+            .when(unread, |row| row.child(super::notifications::unread_dot(cx)))
+            .into_any_element()
+    }
+
+    fn render_draft_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let repo = self.new_chat_place(cx).map(|(project, checkout)| self.repo_label(&project, checkout, cx));
+        h_flex()
+            .mx_1()
+            .h_full()
+            .px_2()
+            .gap_2()
+            .rounded_md()
+            .bg(theme.sidebar_accent)
+            .text_color(theme.sidebar_accent_foreground)
+            .child(icon(IconName::Circle, IconSize::Sm).text_color(theme.muted_foreground))
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("New chat"))
+            .children(repo.map(|repo| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(repo))
+            }))
+            .into_any_element()
+    }
+
+    fn render_done(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let searching = !self.sidebar_query().is_empty();
+        let open = self.sidebar.done_open || searching;
+        let header = h_flex()
+            .id("done-threads")
+            .mx_1()
+            .px_2()
+            .h_8()
+            .gap_2()
+            .rounded_md()
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.sidebar_accent))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !searching {
+                    this.sidebar.done_open = !this.sidebar.done_open;
+                    this.save_settings();
+                    cx.notify();
+                }
+            }))
+            .child(icon(chevron(open), IconSize::Sm).text_color(theme.muted_foreground))
+            .child(icon(IconName::Archive, IconSize::Sm).text_color(theme.muted_foreground))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Done"))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(count.to_string())),
+            );
+        v_flex().mt_2().pt_1().border_t_1().border_color(theme.sidebar_border).child(header).into_any_element()
+    }
+
+    fn render_chat_row(&self, project: &Path, thread: &ThreadMeta, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let state = self.thread_state(thread, cx);
+        let runner = self.runners.get(&thread.id);
+        let activity = runner.and_then(|runner| runner.read(cx).activity());
+        let selected = !self.bot_side()
+            && self.workspace.active() == Some(project)
+            && self.open.get(project).is_some_and(|open| *open == thread.id);
+        let project = project.to_path_buf();
+        let id = thread.id.clone();
+        let timestamp = if state == ThreadState::Done { thread.finished_at() } else { thread.updated };
+        let marker = if state == ThreadState::Running {
+            orb(
+                SharedString::from(format!("thread-orb-{id}")),
+                activity.map_or(OrbState::Working, |activity| activity_orb(activity).0),
+                OrbSize::Small,
+            )
+            .tint(theme.primary)
+            .into_any_element()
+        } else {
+            let (glyph, color, label) = state_mark(state, cx);
+            div()
+                .id("thread-state")
+                .flex_none()
+                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .child(icon(glyph, IconSize::Sm).text_color(color))
+                .into_any_element()
+        };
+        let title = SharedString::from(thread.title.clone());
+        let checkout = self.thread_checkout(&project, thread, cx);
+        let worktree = (state == ThreadState::Done).then(|| checkout.folder.clone()).flatten();
+        let repo = self.repo_label(&project, checkout, cx);
+        // A thread a bot started (found by searching) says whose, or that its bot was deleted.
+        let started_by = self
+            .bot_starting(&project, &thread.id)
+            .map(|bot| format!("started by {}", bot.name))
+            .or_else(|| self.deleted_bot_starting(&project, &thread.id).map(|_| "bot deleted".to_owned()));
+        let workspace = cx.entity();
+        let (open_project, open_id) = (project.clone(), id.clone());
+        h_flex()
+            .id(SharedString::from(format!("thread-{id}")))
+            .mx_1()
+            .px_2()
+            .py_1()
+            .gap_2()
+            .rounded_md()
+            .tab_index(0)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+            .hover(|style| style.bg(theme.sidebar_accent))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open_project, &open_id, window, cx)))
+            .child(marker)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().when(selected, |row| row.font_weight(FontWeight::SEMIBOLD)).child(title))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(div().min_w_0().truncate().child(SharedString::from(repo)))
+                            .when_some(started_by, |row, label| {
+                                row.child(icon(IconName::Bot, IconSize::Sm).flex_none())
+                                    .child(div().flex_none().child(SharedString::from(label)))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(relative_time(now(), timestamp))),
+            )
+            .when(super::notifications::thread_unread(&project, &id), |row| {
+                row.child(super::notifications::unread_dot(cx))
+            })
+            .context_menu(move |menu, window, cx| {
+                let menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone()));
+                if matches!(state, ThreadState::Done) {
+                    if let Some(folder) = worktree.clone() {
+                        add_worktree_action(workspace.clone(), project.clone(), id.clone(), folder, window, cx);
+                    }
+                } else if state != ThreadState::Running {
+                    let (project, id, workspace) = (project.clone(), id.clone(), workspace.clone());
+                    return menu.item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
+                        workspace.update(cx, |this, cx| {
+                            if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
+                                this.mark_done(&project, &id, window, cx);
+                            }
+                        });
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+}
+
+/// How a thread shows where it stands: an icon, its color and the word for
+/// it. A running one shows an orb in the icon's place where there's room.
+pub(super) fn state_mark(state: ThreadState, cx: &App) -> (IconName, gpui::Hsla, &'static str) {
+    let theme = cx.theme();
+    match state {
+        ThreadState::Running => (IconName::CircleDot, theme.primary, "Working"),
+        ThreadState::Interrupted => (IconName::CircleAlert, theme.warning, "Interrupted"),
+        ThreadState::Failed => (IconName::CircleX, theme.danger, "Failed"),
+        ThreadState::Paused => (IconName::CirclePause, theme.warning, "Paused: usage limit"),
+        ThreadState::NeedsReview => (IconName::Eye, theme.warning, "Needs review"),
+        ThreadState::Done => (IconName::CircleCheck, theme.success, "Done"),
+        ThreadState::Idle => (IconName::Circle, theme.muted_foreground, "Idle"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ar_tasks::{NewTask, Op, Role};
+
+    use super::*;
+
+    #[test]
+    fn only_operator_started_chats_belong_in_the_list() {
+        let project = PathBuf::from("/work/demo");
+        let mut tasks = Tasks::default();
+        let task = tasks
+            .apply(&Role::Operator, Op::Create(NewTask { title: "Work".into(), ..NewTask::default() }), 1)
+            .unwrap()
+            .created
+            .unwrap();
+        for (id, executing) in [("context", false), ("worker", true)] {
+            let thread = ThreadRef { project: project.clone(), id: id.into() };
+            tasks.apply(&Role::App, Op::Attach { id: task, thread, executing }, 2).unwrap();
+        }
+
+        let chats = UserChats::new(&tasks, ["bot-home"].into_iter());
+        let operator = Participants::started_by(Participant::Operator);
+        let mut bot = Participants::started_by(Participant::Bot("watcher".into()));
+        bot.join(Participant::Operator);
+        assert!(chats.contains("chat", &operator));
+        assert!(chats.contains("context", &operator));
+        assert!(!chats.contains("worker", &operator));
+        assert!(!chats.contains("bot-started", &bot));
+        assert!(!chats.contains("bot-home", &operator));
+        assert!(chats.contains("unmigrated", &Participants::default()));
+
+        tasks.apply(&Role::Operator, Op::Delete { id: task, with_subtasks: false }, 3).unwrap();
+        let chats = UserChats::new(&tasks, std::iter::empty());
+        assert!(!chats.contains("worker", &operator));
+        assert!(chats.contains("context", &operator));
+    }
+
+    fn chat(project: &str, index: usize, id: &str, updated: i64, done: bool) -> ChatKey {
+        ChatKey {
+            at: ChatAt { project: PathBuf::from(project), index, done },
+            id: id.into(),
+            updated,
+            finished: updated,
+        }
+    }
+
+    fn bot(id: &str, matches: bool, workers: &[&str]) -> BotKey {
+        let workers = workers
+            .iter()
+            .enumerate()
+            .map(|(n, id)| (ThreadRef { project: PathBuf::from("/work/app"), id: (*id).into() }, TaskId(n as u64 + 1)))
+            .collect();
+        BotKey { id: id.into(), matches, workers }
+    }
+
+    /// The rows as short names: `h:Bots`, `bot:scout`, `worker:t9`, `chat:id`, `done:2`…
+    fn names(rows: &[Row], chats: &[ChatKey]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                Row::Heading(name) => format!("h:{name}"),
+                Row::Bot(id) => format!("bot:{id}"),
+                Row::Worker { thread, .. } => format!("worker:{}", thread.id),
+                Row::Draft => "draft".into(),
+                Row::Chat(at) => {
+                    let chat = chats.iter().find(|chat| chat.at == *at).unwrap();
+                    format!("chat:{}", chat.id)
+                }
+                Row::Done(count) => format!("done:{count}"),
+                Row::Empty => "empty".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chats_are_one_list_across_repos_most_recent_first_with_done_ones_last() {
+        let chats = vec![
+            chat("/work/app", 0, "app-new", 50, false),
+            chat("/work/app", 1, "app-old", 10, false),
+            chat("/work/site", 0, "site", 30, false),
+            chat("/work/site", 1, "site-done", 40, true),
+            chat("/work/app", 2, "app-done", 20, true),
+        ];
+        let expanded = BTreeSet::new();
+        let mut listing = Listing { searching: false, draft: false, done_open: false, expanded: &expanded };
+        let rows = list_rows(Vec::new(), chats.clone(), &listing);
+        // No bots: no Bots heading. The Done group is closed, with its count.
+        assert_eq!(names(&rows, &chats), ["h:Chats", "chat:app-new", "chat:site", "chat:app-old", "done:2"]);
+
+        // Opened, the most recently finished first; a new chat being written leads.
+        listing.done_open = true;
+        listing.draft = true;
+        let rows = list_rows(Vec::new(), chats.clone(), &listing);
+        assert_eq!(
+            names(&rows, &chats),
+            [
+                "h:Chats",
+                "draft",
+                "chat:app-new",
+                "chat:site",
+                "chat:app-old",
+                "done:2",
+                "chat:site-done",
+                "chat:app-done"
+            ]
+        );
+    }
+
+    #[test]
+    fn bots_come_first_with_their_task_threads_closed_until_opened() {
+        let chats = vec![chat("/work/app", 0, "mine", 5, false)];
+        let bots = vec![bot("scout", true, &["t9"]), bot("keeper", true, &[])];
+        let mut expanded = BTreeSet::new();
+        let listing = Listing { searching: false, draft: false, done_open: false, expanded: &expanded };
+        let rows = list_rows(bots.clone(), chats.clone(), &listing);
+        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "bot:keeper", "h:Chats", "chat:mine", "done:0"]);
+
+        expanded.insert(SidebarGroup::Bot("scout".into()));
+        let listing = Listing { searching: false, draft: false, done_open: false, expanded: &expanded };
+        let rows = list_rows(bots, chats.clone(), &listing);
+        assert_eq!(
+            names(&rows, &chats),
+            ["h:Bots", "bot:scout", "worker:t9", "bot:keeper", "h:Chats", "chat:mine", "done:0"]
+        );
+    }
+
+    #[test]
+    fn a_search_shows_what_matches_in_both_sections_opened() {
+        let expanded = BTreeSet::new();
+        let listing = Listing { searching: true, draft: true, done_open: false, expanded: &expanded };
+        // A bot left out but for a matching task thread, which shows under it; done chats show.
+        let bots = vec![bot("scout", false, &["t9"]), bot("keeper", false, &[])];
+        let chats = vec![chat("/work/app", 0, "match", 5, false), chat("/work/site", 0, "old-match", 2, true)];
+        let rows = list_rows(bots, chats.clone(), &listing);
+        assert_eq!(
+            names(&rows, &chats),
+            ["h:Bots", "bot:scout", "worker:t9", "h:Chats", "chat:match", "done:1", "chat:old-match"]
+        );
+
+        // Only done chats match: no Chats heading, no draft.
+        let chats = vec![chat("/work/site", 0, "old-match", 2, true)];
+        let rows = list_rows(Vec::new(), chats.clone(), &listing);
+        assert_eq!(names(&rows, &chats), ["done:1", "chat:old-match"]);
+
+        // Nothing matches.
+        let rows = list_rows(vec![bot("keeper", false, &[])], Vec::new(), &listing);
+        assert_eq!(names(&rows, &[]), ["empty"]);
+    }
+}

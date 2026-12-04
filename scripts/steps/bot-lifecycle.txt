@@ -1,9 +1,9 @@
-# A bot made from the Bots side is kept in the data, deleted to the trash from
+# A bot made from the New menu in Conversations is kept in the data, deleted to the trash from
 # its context menu, and restored from Settings › Storage, its home back in place.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-click 25 65
+click 350 60
 text New bot
-click 835 492
+click 293 120
 text Name
 type Keeper
 click 572 464

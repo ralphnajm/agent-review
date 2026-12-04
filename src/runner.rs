@@ -1900,6 +1900,11 @@ impl ThreadRunner {
         }
     }
 
+    /// The agent, model and effort picked for the thread (none for the defaults).
+    pub fn choice(&self) -> (Option<AgentKind>, Option<String>, Option<String>) {
+        (self.agent_kind(), self.model_choice.clone(), self.effort_choice.clone())
+    }
+
     /// Switches the thread to the agent `kind` with `model` and `effort`,
     /// before its first message, as a task asks.
     pub fn choose(&mut self, kind: AgentKind, model: Option<String>, effort: Option<String>) -> bool {

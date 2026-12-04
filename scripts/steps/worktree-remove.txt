@@ -6,7 +6,7 @@
 # env: AR_TEST_THREAD=19e0000000a-1-0
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # The thread opens in its worktree, the message box at the bottom.
-text Show files: wt
+text Show files: demo · wt
 sql SELECT json_extract(body, '$.removal.Safe.Merged') FROM entities WHERE kind = 'git_state' AND id LIKE '%/wt' => main
 shot before
 click 696 834

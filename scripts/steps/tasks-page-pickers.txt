@@ -1,6 +1,6 @@
 # On a task's page, A, G, S and P open the assignee, agent, status and priority pickers;
 # each choice is saved with the task.
-click 25 146
+click 25 105
 text Search tasks
 click 1103 19                 # + in the title bar
 text Task title

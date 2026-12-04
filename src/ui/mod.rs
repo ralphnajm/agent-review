@@ -8,6 +8,7 @@ mod bot_delete;
 mod bot_settings;
 mod bots;
 mod chat;
+mod conversations;
 mod data_error;
 mod empty;
 pub(crate) mod files;
@@ -35,7 +36,6 @@ mod task_picker;
 mod tasks;
 mod theme;
 mod thread_links;
-mod thread_sidebar;
 mod title_bar;
 pub(crate) mod workspace;
 

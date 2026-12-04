@@ -79,7 +79,8 @@ impl WorkspaceView {
         });
         self.bot_settings = Some(BotSettings { bot: bot.id.clone(), name, memory: None, _name_events: events });
         self.open_memory_file(MEMORY_INDEX, window, cx);
-        self.show_rail(Rail::Bots, cx);
+        self.project_settings = None;
+        self.show_rail(Rail::Conversations, cx);
     }
 
     pub(super) fn close_bot_settings(&mut self, cx: &mut Context<Self>) {

@@ -14,8 +14,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::tooltip::Tooltip;
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Disableable as _, Side, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
@@ -24,6 +23,7 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::workspace::WorkspaceView;
 use ar_agents::transcript::pasted_paths;
 use ar_agents::{Attachment, Image, Readiness, StepStatus};
 use ar_repo::worktree::Landed;
@@ -193,12 +193,85 @@ impl ChatView {
         )
     }
 
-    /// The project and workspace controls beside the attachment button.
+    /// The repo's own items in its chip's menu: its settings, and taking it off the list.
+    fn repo_items(menu: PopupMenu, workspace: Option<gpui::WeakEntity<WorkspaceView>>, project: PathBuf) -> PopupMenu {
+        let (settings, remove) = ((workspace.clone(), project.clone()), (workspace, project));
+        menu.item(PopupMenuItem::new("Repo settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
+            move |_, window, cx| {
+                if let Some(workspace) = settings.0.as_ref().and_then(gpui::WeakEntity::upgrade) {
+                    workspace.update(cx, |this, cx| this.toggle_settings(&settings.1, window, cx));
+                }
+            },
+        ))
+        .item(PopupMenuItem::new("Remove repo").icon(icon(IconName::X, IconSize::Sm)).on_click(
+            move |_, window, cx| {
+                if let Some(workspace) = remove.0.as_ref().and_then(gpui::WeakEntity::upgrade) {
+                    workspace.update(cx, |this, cx| this.remove_project(&remove.1, window, cx));
+                }
+            },
+        ))
+    }
+
+    /// Before the first message, the chip that picks the chat's repo among
+    /// those open, or adds one.
+    fn render_repo_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let name = path_name(&self.cwd);
+        let (workspace, project) = (self.workspace.clone(), self.cwd.clone());
+        Button::new("workspace-project")
+            .secondary()
+            .h_7()
+            .min_w_0()
+            .max_w(px(160.))
+            .px_2()
+            .flex_shrink_1()
+            .accessibility_label(format!("Choose repo: {name}"))
+            .tooltip(self.cwd.display().to_string())
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_1p5()
+                    .text(Text::Sm, cx)
+                    .child(icon(IconName::Folder, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                    .child(div().min_w_0().truncate().child(SharedString::from(name)))
+                    .child(icon(IconName::ChevronDown, IconSize::Sm).flex_none().text_color(theme.muted_foreground)),
+            )
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
+                let Some(view) = workspace.as_ref().and_then(gpui::WeakEntity::upgrade) else { return menu };
+                let repos = view.read(cx).workspace.projects().to_vec();
+                let mut menu = menu.check_side(Side::Right);
+                for repo in repos {
+                    let (view, chosen) = (view.clone(), repo == project);
+                    menu = menu.item(
+                        PopupMenuItem::new(SharedString::from(path_name(&repo)))
+                            .icon(icon(IconName::Folder, IconSize::Sm))
+                            .checked(chosen)
+                            .on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| this.move_new_chat(&repo, window, cx));
+                            }),
+                    );
+                }
+                let add = view.clone();
+                let menu = menu.separator().item(
+                    PopupMenuItem::new("Add repo…").icon(icon(IconName::FolderPlus, IconSize::Sm)).on_click(
+                        move |_, window, cx| {
+                            add.update(cx, |_, cx| WorkspaceView::add_repo_to_new_chat(window, cx));
+                        },
+                    ),
+                );
+                Self::repo_items(menu, Some(view.downgrade()), project.clone())
+            })
+    }
+
+    /// The repo and checkout controls beside the attachment button. Before
+    /// the first message, the repo and then the branch or a new worktree are
+    /// picked; after it, one chip names both and opens the folder in Files.
     fn render_workspace_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let unsent = self.thread(cx).meta(cx).is_none();
+        let repo_picker = unsent.then(|| self.render_repo_picker(cx));
         let info = &self.folder.read(cx).info;
         let thread = self.thread(cx);
-        let project_path = self.cwd.display().to_string();
         let folder_path = info.folder.display().to_string();
         let current_branch = info.branch.clone().unwrap_or_else(|| {
             if info.root.is_some() { "Detached HEAD".to_owned() } else { "Local folder".to_owned() }
@@ -215,32 +288,30 @@ impl ChatView {
         } else {
             current_branch.clone()
         };
-        let project = h_flex()
-            .id("workspace-project")
-            .h_7()
-            .min_w_0()
-            .max_w(px(144.))
-            .gap_1p5()
-            .px_2()
-            .rounded(theme.radius)
-            .bg(theme.secondary)
-            .text(Text::Sm, cx)
-            .tooltip(move |window, cx| Tooltip::new(project_path.clone()).build(window, cx))
-            .child(icon(IconName::Folder, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
-            .child(div().min_w_0().truncate().child(SharedString::from(path_name(&self.cwd))));
+        // Once sent, the repo is fixed: it shows with the checkout.
+        let repo_name = (!unsent).then(|| path_name(&self.cwd));
+        let accessible = match &repo_name {
+            Some(repo) => format!("Show files: {repo} · {label}"),
+            None => format!("{}: {label}", if can_pick { "Choose workspace" } else { "Show files" }),
+        };
         let branch = Button::new("workspace-branch")
             .secondary()
             .h_7()
             .min_w_0()
-            .max_w(px(184.))
+            .max_w(px(if repo_name.is_some() { 280. } else { 184. }))
             .px_2()
             .flex_shrink_1()
-            .accessibility_label(format!("{}: {label}", if can_pick { "Choose workspace" } else { "Show files" }))
+            .accessibility_label(accessible)
             .child(
                 h_flex()
                     .min_w_0()
                     .gap_1p5()
                     .text(Text::Sm, cx)
+                    .when_some(repo_name, |row, repo| {
+                        row.child(icon(IconName::Folder, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                            .child(div().flex_none().max_w(px(120.)).truncate().child(SharedString::from(repo)))
+                            .child(div().flex_none().text_color(theme.muted_foreground).child("·"))
+                    })
                     .child(icon(IconName::GitBranch, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
                     .child(
                         div()
@@ -278,19 +349,37 @@ impl ChatView {
                 })
                 .into_any_element()
         } else {
-            branch
-                .tooltip(folder_path)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_panel_open(true, cx);
-                    this.panel.update(cx, |panel, cx| {
-                        let mut place = panel.place(false);
-                        "files".clone_into(&mut place.tab);
-                        panel.go_to(&place, cx);
-                    });
-                }))
+            let (workspace, project, view) = (self.workspace.clone(), self.cwd.clone(), cx.weak_entity());
+            div()
+                .id("workspace-menu")
+                .min_w_0()
+                .flex_shrink_1()
+                .child(branch.tooltip(folder_path).on_click(cx.listener(|this, _, _, cx| this.show_files(cx))))
+                // Its menu: the repo's settings, beside showing the files.
+                .context_menu(move |menu, _, _| {
+                    let view = view.clone();
+                    let menu = menu.item(
+                        PopupMenuItem::new("Show files").icon(icon(IconName::Folder, IconSize::Sm)).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, ChatView::show_files);
+                            },
+                        ),
+                    );
+                    Self::repo_items(menu.separator(), workspace.clone(), project.clone())
+                })
                 .into_any_element()
         };
-        h_flex().min_w_0().gap_1().child(project).child(branch)
+        h_flex().min_w_0().gap_1().children(repo_picker).child(branch)
+    }
+
+    /// Opens the panel on the workspace's files.
+    fn show_files(&mut self, cx: &mut Context<Self>) {
+        self.set_panel_open(true, cx);
+        self.panel.update(cx, |panel, cx| {
+            let mut place = panel.place(false);
+            "files".clone_into(&mut place.tab);
+            panel.go_to(&place, cx);
+        });
     }
 
     /// The message box: the attachments, the text, and its toolbar.
