@@ -78,8 +78,9 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-data`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
+| [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Project Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-store`, `ar-tasks`, `ar-tools` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.

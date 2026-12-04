@@ -144,7 +144,7 @@
         "syntax": {
           "attribute": { "color": "#74ade8" },
           "boolean": { "color": "#bf956a" },
-          "comment": { "color": "#5d636f", "font_style": "italic" },
+          "comment": { "color": "#757c88", "font_style": "italic" },
           "comment.doc": { "color": "#878e98", "font_style": "italic" },
           "constant": { "color": "#dfc184" },
           "constructor": { "color": "#73ade9" },
@@ -153,10 +153,14 @@
           "emphasis.strong": { "font_weight": 700 },
           "function": { "color": "#73ade9" },
           "keyword": { "color": "#b477cf" },
+          "label": { "color": "#74ade8" },
           "link_text": { "color": "#74ade8", "font_style": "normal" },
           "link_uri": { "color": "#6eb4bf", "font_style": "italic" },
           "number": { "color": "#bf956a" },
+          "operator": { "color": "#6eb4bf" },
+          "preproc": { "color": "#b477cf" },
           "property": { "color": "#d07277" },
+          "punctuation.list_marker": { "color": "#d07277" },
           "string": { "color": "#a1c181" },
           "string.escape": { "color": "#878e98" },
           "string.regex": { "color": "#bf956a" },
@@ -311,7 +315,7 @@
             "color": "#a65d1f"
           },
           "comment": {
-            "color": "#8a919c",
+            "color": "#7a818c",
             "font_style": "italic"
           },
           "comment.doc": {
@@ -339,6 +343,9 @@
           "keyword": {
             "color": "#8a3fb0"
           },
+          "label": {
+            "color": "#2f6fd6"
+          },
           "link_text": {
             "color": "#2f6fd6",
             "font_style": "normal"
@@ -350,7 +357,16 @@
           "number": {
             "color": "#a65d1f"
           },
+          "operator": {
+            "color": "#1f7f8c"
+          },
+          "preproc": {
+            "color": "#8a3fb0"
+          },
           "property": {
+            "color": "#b83445"
+          },
+          "punctuation.list_marker": {
             "color": "#b83445"
           },
           "string": {

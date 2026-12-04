@@ -364,12 +364,25 @@ pub(super) fn text(
     view: &Entity<ChatView>,
     cx: &App,
 ) -> SelectableText {
+    styled_text(id, value, Vec::new(), item, part, view, cx)
+}
+
+/// [`text`] with `styles` (syntax highlights) under the matches.
+pub(super) fn styled_text(
+    id: impl Into<ElementId>,
+    value: &str,
+    styles: Vec<(Range<usize>, HighlightStyle)>,
+    item: usize,
+    part: Part,
+    view: &Entity<ChatView>,
+    cx: &App,
+) -> SelectableText {
     let chat = view.read(cx);
-    let mut rendered = SelectableText::new(id, value.to_owned()).highlights(
+    let marks =
         chat.find_marks(item, part, cx).into_iter().filter(|(range, _)| value.get(range.clone()).is_some()).map(
             |(range, background)| (range, HighlightStyle { background_color: Some(background), ..Default::default() }),
-        ),
-    );
+        );
+    let mut rendered = SelectableText::new(id, value.to_owned()).highlights(gpui::combine_highlights(styles, marks));
     if let Some(find) = &chat.find
         && let Some(hit) = find.matches.get(find.current)
         && hit.item == item

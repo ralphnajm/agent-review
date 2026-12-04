@@ -28,6 +28,11 @@ pub const LIGHT: &str = "Agent Hub Light";
 /// files in `dir`.
 pub fn init(dir: PathBuf, cx: &mut App) {
     load_built_in(cx);
+    // A test hook (debug builds): `AR_TEST_THEME=light` starts in that theme mode.
+    #[cfg(debug_assertions)]
+    if let Ok(mode) = std::env::var("AR_TEST_THEME") {
+        let _ = settings::store().set("appearance.theme", mode.into());
+    }
     apply(cx);
     let watched = ThemeRegistry::watch_dir(dir, cx, move |cx| {
         // Reloading the folder drops the themes that didn't come from it.
@@ -110,6 +115,43 @@ mod tests {
         // A theme without a size, or a smaller one, uses the default base.
         assert!((base_size(None, 1.5) - 24.).abs() < 1e-4);
         assert!((base_size(Some(10.), 1.) - sizes::MIN_BASE).abs() < 1e-6);
+    }
+
+    #[test]
+    fn built_in_themes_color_what_the_highlighter_names() {
+        use ar_syntax::Tag;
+        let set: serde_json::Value = serde_json::from_str(BUILT_IN).unwrap();
+        for theme in set["themes"].as_array().unwrap() {
+            let syntax = &theme["highlight"]["syntax"];
+            // Variables and punctuation keep the text's own color.
+            for tag in [
+                Tag::Attribute,
+                Tag::Boolean,
+                Tag::Comment,
+                Tag::CommentDoc,
+                Tag::Constant,
+                Tag::Function,
+                Tag::Keyword,
+                Tag::Label,
+                Tag::Number,
+                Tag::Operator,
+                Tag::Preproc,
+                Tag::Property,
+                Tag::PunctuationListMarker,
+                Tag::String,
+                Tag::StringEscape,
+                Tag::StringRegex,
+                Tag::Tag,
+                Tag::Title,
+                Tag::Type,
+                Tag::VariableSpecial,
+                Tag::Inserted,
+                Tag::Deleted,
+                Tag::Changed,
+            ] {
+                assert!(syntax[tag.name()]["color"].is_string(), "{} has no color for {}", theme["name"], tag.name());
+            }
+        }
     }
 
     #[test]

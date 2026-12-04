@@ -33,6 +33,7 @@ mod setup;
 mod sidebar;
 mod sizes;
 mod status_bar;
+mod syntax;
 mod task_detail;
 mod task_files;
 mod task_filters;
@@ -186,6 +187,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         // What other processes write (the tools agents call) reaches the views too.
         crate::data::follow_other_processes(cx);
         theme::init(store::themes_dir(), cx);
+        syntax::init(cx);
         // Stop the agents an earlier run left behind, record ours, and end them when the app quits.
         let record = store::state_dir().join("agents.json");
         let reaped = supervisor::reap_orphans(&record);

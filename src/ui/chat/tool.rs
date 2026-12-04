@@ -24,9 +24,11 @@ use crate::reviews::review_id;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::syntax;
 use ar_agents::transcript::{Activity, Tool, ToolStatus, relative_paths};
 use ar_agents::{Answer, Prompt, Question, ToolKind};
 use ar_orbs::OrbSize;
+use ar_syntax::Language;
 use ar_tools::mcp::{self, Described};
 
 /// Output lines shown before "Show all".
@@ -102,7 +104,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     } else if show_match {
         body(tool, index, cx, view)
     } else if !edits.is_empty() && !failed {
-        Some(tool_diff::render_edits(&edits, index, cx).into_any_element())
+        Some(tool_diff::render_edits(&edits, index, view.entity_id(), cx).into_any_element())
     } else if described.is_none() || failed {
         // The app's own calls say all there is in their row, unless they failed.
         body(tool, index, cx, view)
@@ -305,11 +307,19 @@ fn body(tool: &Tool, index: usize, cx: &App, view: &Entity<ChatView>) -> Option<
         let show_all = view.clone();
         v_flex()
             .gap_1()
-            .child(
-                block(cx)
-                    .when(tool.status == ToolStatus::Failed, |this| this.text_color(theme.danger))
-                    .child(find::text(("tool-output", index), shown, index, Part::Text, view, cx)),
-            )
+            .child(block(cx).when(tool.status == ToolStatus::Failed, |this| this.text_color(theme.danger)).child(
+                find::styled_text(
+                    ("tool-output", index),
+                    shown,
+                    output_language(tool, command.as_deref()).map_or_default(|(language, numbered)| {
+                        syntax::text(language, shown, numbered, view.entity_id(), cx)
+                    }),
+                    index,
+                    Part::Text,
+                    view,
+                    cx,
+                ),
+            ))
             .when(preview.is_some(), |this| {
                 this.child(
                     Button::new(("show-all", index))
@@ -329,6 +339,19 @@ fn body(tool: &Tool, index: usize, cx: &App, view: &Entity<ChatView>) -> Option<
             .children(output)
             .into_any_element(),
     )
+}
+
+/// The language of what `tool` returned, when it's known, and whether its
+/// lines are numbered: a file it read, or what a command such as `git diff`
+/// or `cat` printed.
+fn output_language(tool: &Tool, command: Option<&str>) -> Option<(Language, bool)> {
+    match tool.kind {
+        ToolKind::Read if !tool.summary.contains("://") => {
+            Language::for_path(tool.summary.trim()).map(|language| (language, true))
+        }
+        ToolKind::Run => Language::for_command(command.unwrap_or(&tool.summary)).map(|language| (language, false)),
+        _ => None,
+    }
 }
 
 /// Text in the monospace font, in a quiet box.

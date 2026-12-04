@@ -122,6 +122,7 @@ dependencies = [
  "ar-profiles",
  "ar-repo",
  "ar-store",
+ "ar-syntax",
  "ar-tasks",
  "ar-tools",
  "async-channel",
@@ -337,6 +338,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "ar-syntax"
+version = "0.1.0"
+dependencies = [
+ "syntect",
+ "two-face",
 ]
 
 [[package]]

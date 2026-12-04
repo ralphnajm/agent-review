@@ -22,6 +22,7 @@ ar-orbs = { path = "crates/ar-orbs" }
 ar-profiles = { path = "crates/ar-profiles" }
 ar-repo = { path = "crates/ar-repo" }
 ar-store = { path = "crates/ar-store" }
+ar-syntax = { path = "crates/ar-syntax" }
 ar-tasks = { path = "crates/ar-tasks" }
 ar-tools = { path = "crates/ar-tools" }
 async-channel.workspace = true
@@ -50,6 +51,18 @@ tempfile.workspace = true
 
 # The orbs are worked out per frame; keep them smooth in debug builds too.
 [profile.dev.package.ar-orbs]
+opt-level = 3
+
+# Highlighting is regex-heavy; unoptimized, a large file takes ten times as long.
+[profile.dev.package.ar-syntax]
+opt-level = 3
+[profile.dev.package.syntect]
+opt-level = 3
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
 opt-level = 3
 
 [profile.release]

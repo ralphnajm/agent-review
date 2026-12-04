@@ -25,6 +25,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::syntax;
 use ar_agents::ToolKind;
 use ar_agents::transcript::{Activity, Item};
 use ar_orbs::{OrbSize, OrbState};
@@ -35,7 +36,17 @@ fn user_text(text: &str, index: usize, cx: &App, view: &Entity<ChatView>) -> gpu
     let folder = view.read(cx).folder.read(cx);
     let found = links::find_message_links(text, folder.path(), |path| folder.has_file(path));
     if found.is_empty() {
-        return find::text(("user-text", index), text, index, Part::Text, view, cx).into_any_element();
+        // Code the user fenced is highlighted as it is in the agent's messages.
+        let styles = ar_syntax::fenced_blocks(text)
+            .into_iter()
+            .flat_map(|(language, range)| {
+                let start = range.start;
+                syntax::text(language, &text[range], false, view.entity_id(), cx)
+                    .into_iter()
+                    .map(move |(range, style)| (range.start + start..range.end + start, style))
+            })
+            .collect();
+        return find::styled_text(("user-text", index), text, styles, index, Part::Text, view, cx).into_any_element();
     }
     let marks = view.read(cx).find_marks(index, Part::Text, cx);
     links::selectable_links(("user-text", index), text, &found, &marks, view).into_any_element()
