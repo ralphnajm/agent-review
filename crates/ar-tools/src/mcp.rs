@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::ipc::{self, Request, Response};
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
+use ar_agents::mcp::{Server as SessionServer, Transport};
 use ar_agents::{PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
 
@@ -230,9 +231,15 @@ pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(Pat
     Ok((workspace, role, AppHost { socket, thread: thread.unwrap_or_default() }))
 }
 
-/// The server's entry in the agent's MCP configuration: run this app again as
-/// the tool server, with the tools of `role`.
-pub fn server_command(program: &Path, workspace: &Path, thread: &str, role: ToolRole, socket: Option<&Path>) -> Value {
+/// The server as a session is started with it: this app run again as the
+/// tool server, with the tools of `role`, which run without asking.
+pub fn server_command(
+    program: &Path,
+    workspace: &Path,
+    thread: &str,
+    role: ToolRole,
+    socket: Option<&Path>,
+) -> SessionServer {
     let mut args = vec![
         "--mcp-tools".to_owned(),
         "--workspace".to_owned(),
@@ -245,7 +252,8 @@ pub fn server_command(program: &Path, workspace: &Path, thread: &str, role: Tool
     if let Some(socket) = socket {
         args.extend(["--app".to_owned(), socket.display().to_string()]);
     }
-    json!({ "type": "stdio", "command": program.display().to_string(), "args": args })
+    let transport = Transport::Stdio { command: program.display().to_string(), args, env: Vec::new(), cwd: None };
+    SessionServer { name: SERVER_NAME.to_owned(), transport, trusted: true }
 }
 
 struct Server<H> {
@@ -767,6 +775,8 @@ mod tests {
         );
         assert!(parse_args(["--thread", "t"].map(std::ffi::OsString::from).into_iter()).is_err());
         let command = server_command(Path::new("/bin/ar"), Path::new("/w"), "t1", ToolRole::Agent, None);
-        assert_eq!(command["args"], json!(["--mcp-tools", "--workspace", "/w", "--thread", "t1", "--role", "agent"]));
+        let Transport::Stdio { command, args, .. } = command.transport else { panic!("not a program") };
+        assert_eq!(command, "/bin/ar");
+        assert_eq!(args, ["--mcp-tools", "--workspace", "/w", "--thread", "t1", "--role", "agent"]);
     }
 }

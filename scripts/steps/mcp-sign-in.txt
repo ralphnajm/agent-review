@@ -1,0 +1,30 @@
+# A remote MCP server that needs a sign-in says so in the repo's settings,
+# from a short session of the agent, and Sign in goes through the agent: a
+# session given the server signs the user in (in their browser, where one is
+# needed), the sign-in is recorded done, and the agent's next answer has the
+# server connected. The stand-in agent's server with `oauth` in its name needs
+# a sign-in until it's asked to authenticate.
+text Message Claude Code
+click 563 484                 # the repo chip in the message box
+text Repo settings
+mark
+click 590 420
+changed 472 70 200 30
+mark
+click 1170 85                 # Add
+changed 472 110 700 40
+type oauth-docs
+key Tab
+type https://docs.example.com/mcp
+click 1165 169                # Add
+entity mcp_server name=oauth-docs transport.type=remote
+within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => needs_sign_in
+text Sign in
+shot needs
+click 1109 129                # Sign in
+within 30 entity mcp_sign_in agent=claude status=done
+within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => connected
+notext Sign in
+shot signed-in
+# Nothing of it is in the agent's own files.
+sh test ! -e "$HOME/.claude.json" && test ! -e "$PROJECT/.mcp.json"

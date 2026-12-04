@@ -19,6 +19,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::mcp_servers::{McpServersView, Place};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::automations::{Action, Automation, describe_trigger, parse_trigger};
 use ar_store::bots::{Bot, MEMORY_CAP};
@@ -42,6 +43,8 @@ pub struct BotSettings {
     bot: String,
     name: Entity<InputState>,
     memory: Option<MemoryEditor>,
+    /// The MCP servers its own sessions get.
+    servers: Entity<McpServersView>,
     _name_events: Subscription,
 }
 
@@ -77,7 +80,10 @@ impl WorkspaceView {
                 this.rename_bot(cx);
             }
         });
-        self.bot_settings = Some(BotSettings { bot: bot.id.clone(), name, memory: None, _name_events: events });
+        let place = Place::Bot { id: bot.id.clone(), home: self.bot_store.home(&bot.id), agent: bot.agent };
+        let servers = cx.new(|cx| McpServersView::new(place, cx));
+        self.bot_settings =
+            Some(BotSettings { bot: bot.id.clone(), name, memory: None, servers, _name_events: events });
         self.open_memory_file(MEMORY_INDEX, window, cx);
         self.project_settings = None;
         self.show_rail(Rail::Conversations, cx);
@@ -484,6 +490,7 @@ impl WorkspaceView {
                     .child(access)
                     .child(section("Automations"))
                     .child(self.render_bot_automations(&bot, cx))
+                    .child(div().pt_4().child(settings.servers.clone()))
                     .child(section("Memory"))
                     .child(self.render_bot_memory(&bot, settings, cx))
                     .child(

@@ -10,6 +10,7 @@ pub mod config;
 pub mod decision;
 pub mod delivery;
 pub mod handoff;
+pub mod mcp;
 pub mod policy;
 pub mod supervisor;
 pub mod transcript;
@@ -119,26 +120,31 @@ pub trait Adapter: Send + Sync {
         config::ProjectConfig::default()
     }
 
-    /// Turns the MCP server `server` on or off for `project`, in the agent's
-    /// own settings, for the sessions started after.
-    fn set_mcp_enabled(
+    /// The MCP servers set up in the agent's own files, whole (with the
+    /// values of their environment variables and headers): the user's in
+    /// `home`, and `project`'s when given. For importing them into the app's
+    /// own list; reads files, so call it off the UI thread.
+    fn own_mcp_servers(&self, _project: Option<&Path>, _home: &Path) -> Vec<mcp::Found> {
+        Vec::new()
+    }
+
+    /// The agent's own files that can hold MCP servers: the user's in `home`,
+    /// and `project`'s when given. Copied aside before they're imported.
+    fn mcp_config_files(&self, _project: Option<&Path>, _home: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Signs the user in to the MCP server `server` (in their browser), one
+    /// the agent's sessions are given at launch and its own files don't
+    /// name. `options` are a session's, with the servers it's given. Waits
+    /// until the user has signed in, so call it off the UI thread.
+    fn sign_in_mcp(
         &self,
+        agent: &DetectedAgent,
         _project: &Path,
-        _home: &Path,
-        _server: &config::ConfiguredServer,
-        _enabled: bool,
+        _server: &str,
+        _options: &StartOptions,
     ) -> Result<()> {
-        anyhow::bail!("{} can't turn MCP servers on or off here", self.kind().name())
-    }
-
-    /// Adds the MCP server `server` to the agent's setup, run from `project`.
-    fn add_mcp_server(&self, agent: &DetectedAgent, _project: &Path, _server: &config::NewServer) -> Result<()> {
-        anyhow::bail!("{} can't add MCP servers here", agent.kind.name())
-    }
-
-    /// Signs the user in to the MCP server `name` (in their browser); waits
-    /// until they have, so call it off the UI thread.
-    fn sign_in_mcp(&self, agent: &DetectedAgent, _project: &Path, _name: &str) -> Result<()> {
         anyhow::bail!("{} can't sign in to MCP servers here", agent.kind.name())
     }
 
@@ -614,6 +620,11 @@ pub struct Decoded {
 pub trait Protocol: Send {
     /// The arguments that start the agent in its structured mode.
     fn args(&self, options: &StartOptions) -> Vec<OsString>;
+    /// Variables the agent's process gets besides the app's own, such as the
+    /// secrets its MCP servers' configuration names ([`mcp::Plan`]).
+    fn env(&self, _options: &StartOptions) -> Vec<(String, mcp::Secret)> {
+        Vec::new()
+    }
     /// Lines to write as soon as the agent has started.
     fn handshake(&mut self) -> Vec<String>;
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String>;
@@ -637,6 +648,11 @@ pub trait Protocol: Send {
         None
     }
     fn request_context_usage(&mut self) -> Vec<String>;
+    /// Asks how the session's MCP servers are doing now; the answer comes as
+    /// [`Event::Capabilities`]. Nothing for an agent that says so by itself.
+    fn request_mcp_status(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Stops the turn the agent is working on.
     fn interrupt(&mut self) -> Vec<String>;
     /// How the agent takes a message sent while a turn runs. Without its
@@ -666,8 +682,19 @@ pub struct StartOptions {
     /// The model to use, one of the [`ModelOption`] ids.
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// MCP servers to give the session, by name, as stdio server configurations.
-    pub mcp_servers: Vec<(String, serde_json::Value)>,
+    /// The MCP servers the session gets: the app's own tools, and the user's
+    /// that apply where it runs.
+    pub mcp_servers: Vec<mcp::Server>,
+    /// Whether the servers in the agent's own configuration files are left
+    /// out, the app's list having taken them in. What else the agent has
+    /// stays: its account's connectors, its plugins' servers.
+    pub without_own_mcp: bool,
+    /// The program that starts an MCP server with what an agent's
+    /// configuration can't say ([`mcp::launcher_args`]): the app itself.
+    pub mcp_launcher: Option<PathBuf>,
+    /// A folder, the user's alone, for what a session's launch needs in a
+    /// file; each file is removed with its session.
+    pub runtime_dir: Option<PathBuf>,
     /// Tools the session may use without asking, by the agent's names.
     pub allowed_tools: Vec<String>,
     /// Added to the agent's own system prompt: what the app tells every session.
@@ -730,6 +757,8 @@ pub struct Session {
     exited: Arc<AtomicBool>,
     /// The rules the session answers permission requests by itself with.
     policy: Arc<RwLock<policy::ToolPolicy>>,
+    /// Files written for its launch, removed when it ends.
+    files: Mutex<Vec<PathBuf>>,
 }
 
 struct Writer {
@@ -776,6 +805,7 @@ impl Session {
         let mut command = Command::new(&agent.path);
         command
             .args(protocol.args(options))
+            .envs(protocol.env(options).iter().map(|(name, value)| (name, value.expose())))
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -897,7 +927,12 @@ impl Session {
             })
             .context("Could not read the agent's output")?;
 
-        Ok(Self { kind: agent.kind, pid, ending, child, writer, events, exited, policy })
+        Ok(Self { kind: agent.kind, pid, ending, child, writer, events, exited, policy, files: Mutex::default() })
+    }
+
+    /// Has the file `path`, written for the session's launch, removed when the session ends.
+    pub fn remove_at_end(&self, path: PathBuf) {
+        self.files.lock().unwrap().push(path);
     }
 
     /// Allows without asking what `policy` allows: the session answers those
@@ -1004,6 +1039,19 @@ impl Session {
         let lines = writer.protocol.request_context_usage();
         writer.write(&lines).context("Could not ask the agent about its context")
     }
+
+    /// Asks how the session's MCP servers are doing now; the answer comes as
+    /// [`Event::Capabilities`]. `false` for an agent that isn't asked: it
+    /// says so by itself.
+    pub fn request_mcp_status(&self) -> Result<bool> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.request_mcp_status();
+        if lines.is_empty() {
+            return Ok(false);
+        }
+        writer.write(&lines).context("Could not ask the agent about its MCP servers")?;
+        Ok(true)
+    }
 }
 
 impl Drop for Session {
@@ -1014,6 +1062,9 @@ impl Drop for Session {
             let _ = child.kill();
         }
         supervisor::forget(self.pid);
+        for file in self.files.get_mut().map_or_default(std::mem::take) {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 

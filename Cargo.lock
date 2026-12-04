@@ -135,6 +135,7 @@ dependencies = [
  "imagesize",
  "jiff",
  "notify-rust",
+ "oo7",
  "regex",
  "serde",
  "serde_json",

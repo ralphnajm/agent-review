@@ -1,0 +1,62 @@
+# An MCP server added in Settings is for every repo and every agent: one
+# entry, which a Claude Code session gets in its launch configuration and a
+# Codex session in its thread's settings, each naming the variable that holds
+# the header's value. A server only an agent's own files name is left out
+# of the session (denied by name for Claude Code, whose account connectors
+# stay; turned off for the thread for Codex), and the files stay as they are.
+# Codex is scripts/fake-codex.py; both stand-ins say which servers they were
+# started with (`whichservers`).
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+scroll 800 500 30             # the MCP servers, under the agents
+mark
+click 1142 712                # Add
+changed 500 740 600 40
+type issues
+key Tab
+type https://issues.example.com/mcp
+scroll 800 500 30
+click 555 753                 # Header
+type Authorization
+key Tab
+type Bearer tok-123
+scroll 800 500 30
+shot form
+click 1137 753                # Add
+entity mcp_server name=issues scope.kind=global transport.type=remote transport.kind=http transport.url=https://issues.example.com/mcp transport.headers.0=Authorization enabled=true
+sh ! grep -a -q tok-123 "$HUB"
+# Both agents say how it's doing, from a short session each.
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND json_extract(body, '$.capabilities.mcp_servers[0].name') = 'issues' AND json_extract(body, '$.capabilities.mcp_servers[0].status') = 'connected' => 2
+scroll 800 500 30
+shot added
+# Servers only Claude Code's own files name, from now on: the user's and this repo's.
+sh printf '{"mcpServers":{"stray":{"command":"stray-mcp"}},"projects":{"%s":{"mcpServers":{"mine":{"command":"mine-mcp"}}}}}' "$PROJECT" > "$HOME/.claude.json" && cp "$HOME/.claude.json" "$XDG/claude-own"
+# A Claude Code session gets the app's, keeps its connectors, and hasn't its files' own.
+click 25 66                   # Conversations
+text Message Claude Code
+click 835 444
+type whichservers
+key Return
+item Servers: agent-hub, issues; connectors: on; own: none. issues: Authorization=Bearer tok-123.
+sh ! grep -r -q tok-123 "$XDG_RUNTIME_DIR/agent-hub"
+sh cmp "$HOME/.claude.json" "$XDG/claude-own"
+# A server only Codex's own file names, from now on.
+sh mkdir -p "$HOME/.codex" && printf '[mcp_servers.stray]\ncommand = "stray-mcp"\n' > "$HOME/.codex/config.toml"
+# A Codex session gets the app's, and not its own.
+click 350 60
+text New bot
+click 296 93
+mark
+click 1085 484                # the agent, from the message box's picker
+changed 830 180 320 280
+click 1010 202
+text Message Codex
+key Escape
+click 835 444
+type whichservers too
+key Return
+item Servers: agent-hub, issues; off: stray. issues: Authorization=Bearer tok-123.
+sh test "$(cat "$HOME/.codex/config.toml")" = "$(printf '[mcp_servers.stray]\ncommand = "stray-mcp"\n')"
+nolog tok-123

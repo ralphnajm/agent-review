@@ -1,0 +1,52 @@
+# The first run brings the MCP servers of the agents' own files into the
+# app's list, once: Claude Code's (the user's and the repo's .mcp.json, off
+# until approved as it was there) and Codex's config.toml, after copying
+# those files to today's backup folder. Their values go where the app keeps
+# secrets, the files stay as they were, and sessions get the app's list and
+# not the files' servers again (`docs`, off, isn't loaded by the agent either).
+# A server that shows up in an agent's file later is offered, not taken.
+# setup: H="$XDG/../home" && mkdir -p "$H/.codex" && printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$H/.claude.json" && printf '[mcp_servers.tracker]\nurl = "https://tracker.example.com/mcp"\nhttp_headers = { Authorization = "Bearer codex-key-2" }\n' > "$H/.codex/config.toml" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
+# setup: cd "$XDG/../home" && sha256sum .claude.json .codex/config.toml "$PROJECT/.mcp.json" > "$XDG/sums"
+text Message Claude Code
+entity mcp_server name=notes scope.kind=global imported_from=claude transport.command=notes-mcp transport.env.0=NOTES_KEY enabled=true
+entity mcp_server name=tracker scope.kind=global imported_from=codex transport.type=remote transport.url=https://tracker.example.com/mcp transport.headers.0=Authorization
+entity mcp_server name=docs scope.kind=repo imported_from=claude enabled=false
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 3
+# The values are with the app's secrets, not in its data.
+file data/agent-hub/mcp-secrets.json user-key-1
+file data/agent-hub/mcp-secrets.json Bearer codex-key-2
+sh ! grep -a -q -e user-key-1 -e codex-key-2 "$HUB"
+nolog user-key-1
+nolog codex-key-2
+# The files were copied aside first, and are as they were.
+sh test -n "$(find "$XDG/data/agent-hub" -path '*/backup-*/mcp/*' -name .claude.json)"
+sh test -n "$(find "$XDG/data/agent-hub" -path '*/backup-*/mcp/*' -name config.toml)"
+sh test -n "$(find "$XDG/data/agent-hub" -path '*/backup-*/mcp/*' -name .mcp.json)"
+sh cd "$HOME" && sha256sum -c --quiet "$XDG/sums"
+# A session gets the app's list, with the values, and not the agent's own files.
+click 835 444
+type whichservers
+key Return
+item Servers: agent-hub, notes, tracker; connectors: on; own: none. notes: NOTES_KEY=user-key-1. tracker: Authorization=Bearer codex-key-2.
+# Once: the next start brings in nothing again.
+restart
+text Message Claude Code
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 3
+sh cd "$HOME" && sha256sum -c --quiet "$XDG/sums"
+# A server added to Claude Code's own file later is offered in the repo's settings.
+sh python3 -c "import json, os; path = os.environ['HOME'] + '/.claude.json'; config = json.load(open(path)); config['mcpServers']['later'] = {'type': 'http', 'url': 'https://later.example.com/mcp'}; json.dump(config, open(path, 'w'))"
+mark
+click 350 60
+text New bot
+click 296 93
+click 563 484                 # the repo chip
+text Repo settings
+click 590 420
+changed 472 70 200 30
+shot found
+sh cd "$HOME" && sha256sum .claude.json > "$XDG/later-sum"
+click 1121 129                # Import
+entity mcp_server name=later scope.kind=global imported_from=claude transport.type=remote transport.url=https://later.example.com/mcp
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 4
+sh cd "$HOME" && sha256sum -c --quiet "$XDG/later-sum"
+shot imported

@@ -1,6 +1,7 @@
 //! How a project sets up its agent, as the agent's files on disk say:
 //! what [`crate::Adapter::project_config`] reads, read-only, for a project's
-//! settings view and to fill in what a session doesn't say.
+//! settings view and to fill in what a session doesn't say. Not its MCP
+//! servers: those are the app's own to keep ([`crate::mcp`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +11,6 @@ use crate::{Capabilities, SlashCommand, Source, Subagent};
 /// private project files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectConfig {
-    pub mcp_servers: Vec<ConfiguredServer>,
     pub hooks: Vec<Hook>,
     pub permissions: Vec<PermissionRule>,
     /// How tool calls are approved unless a rule says otherwise, as the
@@ -35,33 +35,6 @@ pub enum Scope {
     Project,
     /// The user's own for this project, not shared.
     Local,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConfiguredServer {
-    pub name: String,
-    pub scope: Scope,
-    pub transport: Transport,
-    /// Whether sessions in the project use it: a project's servers need the
-    /// user's approval, and any can be turned off.
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Transport {
-    /// A program the agent starts.
-    Stdio { command: String, args: Vec<String> },
-    /// A server at a URL (`http` or `sse`).
-    Remote { url: String },
-}
-
-/// An MCP server for the user to add.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NewServer {
-    pub name: String,
-    pub scope: Scope,
-    pub transport: Transport,
 }
 
 /// A command the agent runs at a point of its work.

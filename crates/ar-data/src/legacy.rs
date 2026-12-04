@@ -96,6 +96,20 @@ pub fn backup_folder(folder: &Path, data_dir: &Path) -> io::Result<Option<std::p
     Ok(Some(target))
 }
 
+/// Copies the file `file` into today's backup folder in `data_dir`, as
+/// `backup-<date>/<under>`, readable only by the user. Where it went;
+/// nothing when there's no file.
+pub fn backup_file(file: &Path, under: &Path, data_dir: &Path) -> io::Result<Option<std::path::PathBuf>> {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let target = backup_dir(data_dir).join(under);
+    write_backup(&target, &bytes)?;
+    Ok(Some(target))
+}
+
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {

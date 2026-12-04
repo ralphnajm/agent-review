@@ -1,0 +1,79 @@
+# An MCP server added in a repo's settings is the app's own: kept in hub.db
+# with the value of its variable apart (a private file here; the keyring on a
+# desktop), and given to the repo's next session at launch, beside the app's
+# tools. The agent's account connectors stay in its sessions. Nothing is
+# written to the agent's files or the repo. Turned off, the next session
+# hasn't it.
+# The stand-in agent says which servers it was started with (`whichservers`),
+# and whether it loaded its account's connectors and its own files' servers.
+text Message Claude Code
+click 563 484                 # the repo chip in the message box
+text Repo settings
+mark
+click 590 420
+changed 472 70 200 30         # the settings, with the MCP servers first
+mark
+click 1170 85                 # Add
+changed 472 110 700 40
+type docs
+key Tab
+type npx -y docs-mcp
+click 530 207                 # Variable
+type TOKEN
+key Tab
+type s3cret-value
+shot form
+click 1165 249                # Add
+entity mcp_server name=docs scope.kind=repo transport.type=stdio transport.command=npx transport.env.0=TOKEN enabled=true
+# The value is in the private file, and nowhere in the app's data.
+file data/agent-hub/mcp-secrets.json s3cret-value
+sh test "$(stat -c %a "$XDG/data/agent-hub/mcp-secrets.json")" = 600
+sh ! grep -a -q s3cret-value "$HUB"
+# A short session of the agent says how it's doing.
+within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].name') || ' ' || json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => docs connected
+# That session has the agent's account connector too: the launch doesn't take it away.
+sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 1
+shot added
+# A new session in the repo is started with it.
+mark
+click 350 60                  # New chat, from the + menu: back to the thread
+text New bot
+click 296 93
+changed 472 70 200 30
+click 835 444
+type whichservers
+key Return
+item Servers: agent-hub, docs; connectors: on; own: none. docs: TOKEN=s3cret-value.
+# What the agent was given names the variable that holds the value, not the value.
+sh grep -q 'AGENT_HUB_MCP_SECRET_' "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json
+sh ! grep -r -q s3cret-value "$XDG_RUNTIME_DIR/agent-hub"
+sh test "$(stat -c %a "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json | sort -u)" = 600
+nolog s3cret-value
+# The agent's own files and the repo are as they were.
+sh test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.claude" && test ! -e "$PROJECT/.mcp.json" && test ! -e "$PROJECT/.claude"
+sh test -z "$(git -C "$PROJECT" status --porcelain)"
+# Turned off in the repo's settings, a new thread's session hasn't it.
+mark
+click 350 60                  # a new thread
+text New bot
+click 296 93
+changed 600 300 400 100
+click 563 484                 # the repo chip
+text Repo settings
+mark
+click 590 420
+changed 472 70 200 30
+mark
+click 1168 128                # its switch
+entity mcp_server name=docs enabled=false
+changed 1080 118 60 20        # Off
+shot off
+mark
+click 350 60                  # New chat, from the + menu: back to the thread
+text New bot
+click 296 93
+changed 472 70 200 30
+click 835 444
+type whichservers again
+key Return
+item Servers: agent-hub; connectors: on; own: none.
