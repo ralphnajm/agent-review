@@ -14,7 +14,8 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
     if let Some(branch) = &meta.branch {
         let _ = writeln!(out, "Branch: {branch}");
     }
-    for item in items {
+    // What the conversation doesn't show (a bot's fresh session) stays out of it.
+    for item in items.iter().filter(|item| !super::items::hidden(item)) {
         match item {
             Item::User { text, attachments, images, .. } => {
                 out.push_str("\n## The user\n\n");
@@ -39,15 +40,11 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
             Item::Notice { text } => {
                 let _ = writeln!(out, "\n_{text}_");
             }
-            // The handoff was the bot's note to itself.
-            Item::FreshSession { bot, .. } => {
-                let _ = writeln!(out, "\n_{}_", super::marks::fresh_session_label(bot));
-            }
             Item::Error { text, .. } => {
                 let _ = writeln!(out, "\nError: {text}");
             }
             // Its thinking was the agent's own working out.
-            Item::Thinking { .. } => {}
+            Item::Thinking { .. } | Item::FreshSession { .. } => {}
             Item::Compacted { .. } => out.push_str("\n_The conversation was summarized here._\n"),
         }
     }
@@ -101,6 +98,9 @@ mod tests {
                 origin: ar_agents::delivery::Origin::User,
                 cards: Vec::new(),
             },
+            // Where a bot's session gave way to a fresh one doesn't show, nor in the export.
+            Item::FreshSession { bot: "Keeper".into(), handoff: Some("Carry on.".into()) },
+            Item::Notice { text: "New session, from memory".into() },
             Item::Agent { text: "Done.".into() },
             Item::Notice { text: "Stopped".into() },
         ];

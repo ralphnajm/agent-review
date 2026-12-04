@@ -186,6 +186,8 @@ impl ChatView {
                     }));
                 };
                 match content {
+                    // Nothing shows of them to find.
+                    content if super::items::hidden(content) => {}
                     Item::Agent { .. } => {
                         if let Some(doc) = find.documents.get_mut(&item) {
                             doc.rendered = doc.state.read(cx).rendered_text();
@@ -194,11 +196,6 @@ impl ChatView {
                     }
                     Item::User { text, .. } | Item::Notice { text } => add(Part::Text, text),
                     Item::Thinking { text, .. } => add(Part::Text, text.trim()),
-                    Item::FreshSession { handoff, .. } => {
-                        if let Some(handoff) = handoff {
-                            add(Part::Text, handoff.trim());
-                        }
-                    }
                     Item::Error { text, hint } => {
                         add(Part::Text, text);
                         if let Some(hint) = hint {
@@ -210,7 +207,7 @@ impl ChatView {
                             add(Part::Text, output.trim_end());
                         }
                     }
-                    Item::Compacted { .. } => {}
+                    Item::Compacted { .. } | Item::FreshSession { .. } => {}
                 }
             }
         }

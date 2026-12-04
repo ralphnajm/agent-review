@@ -1,7 +1,7 @@
 # A bot whose session is full hands over to a fresh one out of sight: the app's
 # request and the bot's handoff never show as messages, the thread shows as
-# working meanwhile, and one quiet line marks the fresh session, opening to the
-# handoff it started with. A message sent during the handoff waits and reaches
+# working meanwhile, as in any turn, and nothing marks the fresh session: the
+# conversation just goes on. A message sent during the handoff waits and reaches
 # the fresh session. Nothing asks for a click: no Stopped notice, no Retry.
 # The stand-in's session says it's 90% full after a message with `fills`, and
 # writes its handoff slowly after one with `gradually`.
@@ -14,6 +14,9 @@ click 835 444
 type the cache fills gradually
 key Return
 item OK: the cache fills gradually
+# The conversation as it is before the handoff, empty below the reply.
+wait 300
+mark
 # The session it started in, to compare with the fresh one's.
 sh python3 -c "import os, sqlite3; print(sqlite3.connect('file:' + os.environ['HUB'] + '?mode=ro', uri=True).execute(\"SELECT json_extract(body, '$.session_id') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0'\").fetchone()[0])" > "$XDG/first-session" && grep -q . "$XDG/first-session"
 log Bot hands over to a fresh session
@@ -40,10 +43,8 @@ file data/agent-hub/bots/watcher/checkpoint.md Carry on: watch the index.
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND (body LIKE '%give way to a fresh one%' OR json_extract(body, '$.text') = 'Carry on: watch the index.') => 0
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') IN ('notice', 'error') => 0
 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle
+# The conversation goes on with no line where the session gave way, and no Retry:
+# the message sent meanwhile sits right below the fresh session's first reply
+# (a line there would push it down out of this region).
+changed 1080 482 110 22
 shot handed-over
-# The line opens to the handoff.
-mark
-click 650 279
-wait 500
-changed 472 290 700 60
-shot handoff-open

@@ -67,63 +67,6 @@ pub(super) fn render_thinking(
         .into_any_element()
 }
 
-/// What the conversation says where a bot's session gave way to a fresh one.
-pub(super) fn fresh_session_label(bot: &str) -> String {
-    if bot.is_empty() {
-        "Started a fresh session from memory".to_owned()
-    } else {
-        format!("{bot} started a fresh session from its memory")
-    }
-}
-
-/// Where a bot's session gave way to a fresh one: one quiet line, which opens
-/// to the handoff the bot wrote for the fresh session when it wrote one.
-pub(super) fn render_fresh_session(
-    bot: &str,
-    handoff: Option<&str>,
-    index: usize,
-    cx: &App,
-    view: &Entity<ChatView>,
-) -> gpui::AnyElement {
-    let theme = cx.theme();
-    let handoff = handoff.map(str::trim).filter(|handoff| !handoff.is_empty());
-    let chat = view.read(cx);
-    let open = handoff.is_some() && (chat.is_open(index, false) || chat.find_item() == Some(index));
-    let toggle = view.clone();
-    v_flex()
-        .gap_1()
-        .text(Text::Sm, cx)
-        .text_color(theme.muted_foreground)
-        .child(
-            h_flex()
-                .id(("fresh-session", index))
-                .gap_1p5()
-                .when(handoff.is_some(), |this| {
-                    this.cursor_pointer()
-                        .hover(|style| style.text_color(theme.foreground))
-                        .on_click(move |_, _, cx| toggle.update(cx, |this, cx| this.toggle(index, cx)))
-                })
-                .child(icon(IconName::Sunrise, IconSize::Sm))
-                .child(SharedString::from(fresh_session_label(bot)))
-                .when(handoff.is_some(), |this| {
-                    this.child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
-                }),
-        )
-        .when_some(handoff.filter(|_| open), |this, handoff| {
-            this.child(
-                div().ml(IconSize::Sm.px() / 2.).pl_3().border_l_1().border_color(theme.border).child(find::text(
-                    ("handoff-text", index),
-                    handoff,
-                    index,
-                    Part::Text,
-                    view,
-                    cx,
-                )),
-            )
-        })
-        .into_any_element()
-}
-
 /// A line across the conversation where it was compacted.
 pub(super) fn render_compacted(manual: bool, before: Option<u64>, after: Option<u64>, cx: &App) -> gpui::AnyElement {
     let theme = cx.theme();
