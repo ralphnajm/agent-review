@@ -168,8 +168,11 @@ impl WorkspaceView {
 
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let profile_name: SharedString =
-            self.operator.as_ref().map_or_else(|| "Profile".into(), |(_, profile)| profile.name.clone().into());
+        // The avatar opens the settings, the user's profile first.
+        let settings_label: SharedString = self
+            .operator
+            .as_ref()
+            .map_or_else(|| "Settings".into(), |(_, profile)| format!("{} · Settings", profile.name).into());
         let entry = |id, glyph, label, section, count, cx: &mut Context<Self>| {
             div()
                 .relative()
@@ -222,8 +225,9 @@ impl WorkspaceView {
                     .with_size(NAV_BUTTON_SIZE)
                     .size(NAV_BUTTON_SIZE)
                     .p_0()
-                    .accessibility_label(profile_name.clone())
-                    .tooltip(profile_name)
+                    .accessibility_label(settings_label.clone())
+                    .tooltip_with_action(settings_label, &OpenSettings, None)
+                    .selected(self.rail() == Rail::Settings)
                     .child(crate::ui::avatar::avatar(
                         self.operator.as_ref().map(|(_, profile)| profile),
                         IconSize::Xl,
@@ -232,21 +236,9 @@ impl WorkspaceView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_app_settings(window, cx);
                         if let Some(page) = &this.app_settings {
-                            page.update(cx, |page, cx| page.open_tab(Tab::Profile, window, cx));
+                            page.update(cx, |page, cx| page.open_tab(Tab::General, window, cx));
                         }
                     })),
-            )
-            .child(
-                Button::new("rail-settings")
-                    .ghost()
-                    .with_size(NAV_BUTTON_SIZE)
-                    .size(NAV_BUTTON_SIZE)
-                    .p_0()
-                    .child(icon(IconName::Settings, IconSize::Lg))
-                    .accessibility_label("Settings")
-                    .tooltip_with_action("Settings", &OpenSettings, None)
-                    .selected(self.rail() == Rail::Settings)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_app_settings(window, cx))),
             )
     }
 

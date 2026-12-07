@@ -22,7 +22,7 @@ nofile data/agent-hub/bots/keeper/instructions.md
 file data/agent-hub/trash/bots/keeper/instructions.md
 click 25 845
 text Search settings
-click 113 303
+click 113 273
 text Restore
 shot deleted
 click 1115 453

@@ -962,6 +962,12 @@ mod tests {
         assert!(state.bot_settings_open);
     }
 
+    #[test]
+    fn the_profile_tab_opens_general_where_the_profile_is() {
+        let state: UiState = serde_json::from_str(r#"{"settings_tab": "profile"}"#).unwrap();
+        assert_eq!(state.settings_tab, Tab::General);
+    }
+
     /// The UI state's rows as the app kept them before one Conversations section.
     fn rows_before_conversations(section: &str) -> serde_json::Map<String, serde_json::Value> {
         let rows = serde_json::json!({
