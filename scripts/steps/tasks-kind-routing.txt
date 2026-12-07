@@ -1,0 +1,25 @@
+# A bot's ticket with a kind and no agent starts with the agent the app picks, falling back
+# to Claude Code as Codex isn't on; Fable asked for at high effort runs at medium. The
+# task's page says what runs it in a quiet line under the agent.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Search conversations
+click 140 128
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the typo\", \"purpose\": \"A small fix.\", \"project\": \"$PROJECT\", \"kind\": \"small_fix\"}"
+entity task "title=Fix the typo" work_kind=small_fix assignee.type=bot assignee.id=watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+entity task "title=Fix the typo" status=in_development agent.kind=claude agent.effort=medium routed=fallback
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink sync\", \"purpose\": \"Open-ended.\", \"project\": \"$PROJECT\", \"kind\": \"design\", \"agent\": \"claude\", \"model\": \"fable\", \"effort\": \"high\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
+entity task "title=Rethink sync" status=in_development agent.kind=claude agent.model=fable agent.effort=medium routed=override
+click 25 105
+text Search tasks
+click 1030 203                # its card opens its page
+text Leave a comment…
+text Opus 5.5 · medium (small fix)
+shot page

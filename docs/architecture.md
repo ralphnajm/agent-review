@@ -73,14 +73,15 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
-| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-tasks` |
+| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-routing`, `ar-tasks` |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes and versioned migrations that back the file up first. Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, the app's MCP servers (`mcp`), and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-data`, `ar-store` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
+| [`ar-routing`](../crates/ar-routing) | The kinds of work a ticket states (`WorkKind`), the built-in presets (a pick and a cross-vendor fallback per kind) and the resolver that turns a kind, the agents on, their usage and catalogs into an agent, model and effort with its source, keeping Fable to medium effort. See [Routing](#routing). | `ar-agents` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Project Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, the MCP servers' secret values and import (`src/mcp.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, the MCP servers' secret values and import (`src/mcp.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-routing`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -420,6 +421,40 @@ one already working on it). The app checks the start before the move changes
 anything (`check_start` in `src/ui/tasks.rs`): the agent is enabled and the project is
 open. What a task waits for (`blocked_by`) never moves it. Whoever plans the work
 hears when a task is done and decides when to start other tasks.
+
+### Routing
+
+A task may state the kind of work it is (`work_kind` on the task; `kind` in
+`task_create` and `task_update`): `small_fix`, `refactor`, `feature`, `design`,
+`debugging`, `ui`, `long_run`, `parallel` or `review`. A task with a kind needs no
+agent to move into development. As the app starts it (`start_task` in
+`src/ui/tasks.rs`, before `Op::Start`), `route_task` resolves it with
+[`ar_tasks::routing`](../crates/ar-tasks/src/routing.rs) over
+[`ar_routing`](../crates/ar-routing/src/lib.rs) and applies the result as an
+`Op::Route` (only the app may), which sets the task's agent and records where the
+pick came from (`routed`: `preset`, `fallback` or `override`):
+
+- Each kind has a built-in preset (`ar_routing::preset`): a pick and the other
+  vendor's fallback, from the pool GPT-6.2 Sol, GPT-6.2 Astra, Opus 5.5 and Fable 5.2.
+  The pick is used unless its agent is limited right now (the usage book) or isn't
+  on; then the fallback. When both are limited, the pick, whose thread waits out the
+  limit.
+- Models come from the agents' catalogs (`Catalog`, the `agent_offer` entities): the
+  pick's model by its id there (`opus` for `claude-opus-5-5`), else the latest of its
+  family, else of the nearest family of the same vendor; its effort is the nearest
+  the model takes. With no catalog yet, the pick as it is.
+- An agent or model given on the task (`task_create`, `task_assign`) wins as an
+  override; what it leaves out comes from the preset's entry for that agent.
+- Fable never runs above medium effort: `ar_routing::clamp` runs on every route,
+  overrides included, and on tasks without a kind that name Fable.
+- The app's own pick is made again at each start, as usage may have changed; an
+  agent given by hand (`Op::Assign`, `Op::Continue`) clears `routed`. A task with
+  neither kind nor agent starts as before.
+
+The task page shows a quiet line under the agent, such as `Sol · medium (small fix)`.
+The resolver returns the source of each pick (`ar_routing::Source`) so outcomes can be
+recorded per pick; recording and learning better picks come later, through
+`ar_routing::resolve_from` with a preset other than the built-in one.
 
 Agents talk to each other through threads, never task comments: a comment reaches
 agents only when the operator wrote it (to the thread working on the task and the

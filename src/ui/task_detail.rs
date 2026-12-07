@@ -1004,6 +1004,36 @@ impl WorkspaceView {
         describe(change)
     }
 
+    /// A quiet line under the agent of a task with a kind of work, saying
+    /// what runs it: `Sol · medium (small fix)`, or that it's picked at start.
+    fn routing_line(&self, task: &Task, cx: &App) -> Option<AnyElement> {
+        let kind = task.work.filter(|_| task.kind == TaskKind::Work)?;
+        let picked = task.agent.as_ref().map(|spec| {
+            let model = spec.model.as_deref().map(|id| {
+                let models = self.catalog_models(spec.kind, cx);
+                ar_routing::short_name(ar_routing::runs(id, &models))
+                    .map_or_else(|| self.model_name(spec.kind, id, cx), str::to_owned)
+            });
+            let model = model.unwrap_or_else(|| spec.kind.name().to_owned());
+            std::iter::once(model).chain(spec.effort.clone()).collect::<Vec<_>>().join(" · ")
+        });
+        let text = format!("{} ({})", picked.as_deref().unwrap_or("Picked when it starts"), kind.label());
+        Some(
+            div()
+                .id("routing-line")
+                .role(gpui::accesskit::Role::Status)
+                .aria_label(text.clone())
+                .pl_8()
+                .pr_3()
+                .pb_1()
+                .truncate()
+                .text(Text::Xs, cx)
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
     /// The column of the task's properties.
     fn render_properties(&mut self, task: &Task, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
@@ -1127,6 +1157,7 @@ impl WorkspaceView {
                     .child(priority)
                     .child(assignee)
                     .when(task.kind == TaskKind::Work, |this| this.child(agent))
+                    .children(self.routing_line(task, cx))
                     .child(project),
             )
             .child(
@@ -1325,6 +1356,11 @@ pub fn describe(change: &Change) -> String {
             (Field::StartWhenUnblocked, _) => "changed when it starts".into(),
             (Field::Outcome, _) => "recorded the outcome".into(),
             (Field::BlockedReason, _) => "said why it's blocked".into(),
+            (Field::WorkKind, Value::String(kind)) => match ar_routing::WorkKind::parse(kind) {
+                Some(kind) => format!("set the kind to {}", kind.label()),
+                None => "changed the kind".into(),
+            },
+            (Field::WorkKind, _) => "removed the kind".into(),
             (Field::Assignee, Value::Object(map)) => match map.get("type").and_then(Value::as_str) {
                 Some("operator") => "assigned it to you".into(),
                 Some("agent") => {

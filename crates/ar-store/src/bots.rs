@@ -676,6 +676,11 @@ pub fn bot_prompt(
          context they need to decide, then pass on their answer to the thread.",
     );
     text.push_str(
+        "\n\nWhen you make work, give each task its kind of work and leave the agent, model and \
+         effort out: Agent Hub picks them from the kind when the task starts, by what works and what has room. \
+         Name an agent or model only for a specific reason; what you name wins.",
+    );
+    text.push_str(
         "\n\nYou hear about tasks assigned to you and work ready for your review. \
          Watch other tasks only when you need to act on their updates.",
     );
@@ -780,6 +785,7 @@ mod tests {
         assert!(prompt.contains("wait on you, not on the user") && prompt.contains("only real decisions"));
         assert!(prompt.contains("use thread_read without a thread"));
         assert!(prompt.contains("Watch other tasks only when you need to act"));
+        assert!(prompt.contains("give each task its kind of work and leave the agent, model and effort out"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
         // A session that gets the handoff as its first message doesn't get it twice.
