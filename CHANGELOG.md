@@ -190,6 +190,7 @@ same on Linux, macOS and Windows.
 
 ### Fixed
 - Unread dots and counts only include conversations you take part in. A bot’s worker thread starts counting when you send it a message.
+- A bot shows "Needs you" only when it asks you something in its own conversation, no longer because of its tasks: what its task threads ask goes to the bot, and a task the bot reviews isn't in Tasks › Waiting on me, even when its agent asks you for a review. Hover the bot to see what it asks, and click it to open on the question or request. A task thread you take part in shows "Needs you" on its own row when it asks you directly.
 - Clicking a review file or selecting it with J or K keeps it highlighted even when its diff cannot scroll to the top.
 - Project settings show the updated MCP server state as soon as the change completes, even when you toggle a server right after opening the page.
 - Escape closes a review as soon as it opens from a chat link, review card, ticket, or desktop notification.

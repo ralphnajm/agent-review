@@ -2111,7 +2111,19 @@ impl ThreadRunner {
 
     /// Whether its agent waits on the operator: a request that didn't go to its bot.
     pub fn asks_operator(&self) -> bool {
-        self.transcript.requests().any(|request| !self.routed.contains_key(&request.id))
+        self.operator_request().is_some()
+    }
+
+    /// The first request its agent waits on the operator for, if any, and
+    /// its item: one that didn't go to its bot.
+    pub fn operator_request(&self) -> Option<(usize, &ar_agents::PermissionRequest)> {
+        self.transcript.items.iter().enumerate().find_map(|(index, item)| match item {
+            Item::Tool(tool) => match &tool.status {
+                ToolStatus::Asking(request) if !self.routed.contains_key(&request.id) => Some((index, request)),
+                _ => None,
+            },
+            _ => None,
+        })
     }
 
     /// The bot its agent waits on, by name, when everything it asks went to that bot.

@@ -1,0 +1,64 @@
+# A bot shows "Needs you" only for what its own thread asks the user, never
+# for its tasks: a worker's permission request goes to the bot, and a task the
+# bot reviews waits on the bot, even with a review its worker asked of the
+# user. When the bot itself asks the user, its row
+# says what it asks, and clicking it opens on the question.
+# The bot Watcher comes from files kept before the data layer.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Search conversations
+click 140 135
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+# The bot's worker asks for permission: the request goes to the bot, which notes it.
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Probe the fixture\", \"purpose\": \"Ask permission to run a tool.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+log Asked the bot what its thread asks
+item A thread working for you waits on you.
+item Noted.
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t1%') AND body LIKE '%"asking":%' => 1
+# A task the bot reviews, handed in.
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Handed in\", \"purpose\": \"Done.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_review"}'
+entity task "title=Handed in" status=in_review review.type=bot
+# The worker asks the user for a review of the bot's task: still the bot's to review.
+sh python3 scripts/mcp-call.py "Task t1: Probe the fixture" request_review '{"title": "Look at the run", "summary": "Ran it."}' "on t1"
+entity task "title=Probe the fixture" status=in_review review.type=bot
+# The bot hears of both, and is done with them.
+item t1 (Probe the fixture) is in review
+entity thread "title=hello watcher" state=idle
+# Away from the bot, in a chat of the user's own.
+click 350 60
+text New chat
+click 296 92
+text Message Claude Code
+# Nothing to wait for: this checks the pill doesn't come.
+wait 500
+notext Needs you
+shot quiet
+# The bot asks the user a question in its own thread: its row says so.
+click 140 135
+text Message Claude Code
+click 835 795                 # The message box, below the conversation
+type which colour, a question
+key Return
+text Your own answer
+click 350 60
+text New chat
+click 296 92
+text Needs you
+notext Your own answer
+shot asks
+move 140 135
+wait 1000                     # The tooltip shows after a delay, and only in the shot
+shot tooltip
+# Clicking the row opens on the question, with the keys in it.
+click 140 135
+text Your own answer
+shot opened
+key 1 Return
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"asking":%' => 0
+notext Needs you

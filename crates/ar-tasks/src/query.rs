@@ -102,19 +102,24 @@ impl Tasks {
     /// requested of them (the reviews themselves are reached through their
     /// ticket), tasks blocked by hand that no bot looks after, and tasks
     /// whose thread needs them (`thread_needs_user`: failed, interrupted).
+    /// A bot's work never does: neither one assigned to a bot nor one a bot
+    /// reviews, whoever made it. What its agent asks goes to the bot.
     pub fn waiting_on_operator(&self, thread_needs_user: impl Fn(&ThreadRef) -> bool) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .all()
             .filter(|task| task.is_open() && !task.is_review())
             .filter(|task| {
+                let bots = matches!(task.assignee, Assignee::Bot { .. }) || matches!(task.review, Review::Bot { .. });
                 let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
                 let theirs = task.assignee == Assignee::Operator
                     && task.status != Status::Backlog
                     && !at_work
+                    && !(task.status == Status::InReview && bots)
                     && (task.agent.is_none() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
-                let review_requested = self
-                    .children(task.id)
-                    .any(|child| child.is_open() && child.is_review() && child.assignee == Assignee::Operator);
+                let review_requested = !bots
+                    && self
+                        .children(task.id)
+                        .any(|child| child.is_open() && child.is_review() && child.assignee == Assignee::Operator);
                 // Work nobody else reviews comes back to the operator too,
                 // unless it waits for a review its agent asked for: that
                 // review is what's waiting.

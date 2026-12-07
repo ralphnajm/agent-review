@@ -71,7 +71,8 @@ fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
 }
 
 impl WorkspaceView {
-    fn thread_participants<'a>(&'a self, project: &Path, id: &str, cx: &'a App) -> Option<&'a Participants> {
+    /// Who takes part in thread `id` of `project`, as its runner or its saved record has it.
+    pub(super) fn thread_participants<'a>(&'a self, project: &Path, id: &str, cx: &'a App) -> Option<&'a Participants> {
         self.runners
             .get(id)
             .map(|runner| runner.read(cx).participants())

@@ -279,11 +279,12 @@ impl WorkspaceView {
         active.into_iter().chain(done).map(|chat| (chat.at.project, chat.id)).collect()
     }
 
-    /// What a bot says it's at, in its row's tooltip and for the search.
-    fn bot_status(&self, bot: &Bot, needs_user: bool, cx: &App) -> String {
+    /// What a bot says it's at, in its row's tooltip and for the search:
+    /// what it asks the operator (`asks`), first.
+    fn bot_status(&self, bot: &Bot, asks: Option<String>, cx: &App) -> String {
         let home = self.bot_store.home(&bot.id);
-        if needs_user {
-            "Needs you".into()
+        if let Some(asks) = asks {
+            asks
         } else if self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy()) {
             "Working".into()
         } else if let Some(meta) = self.workspace.thread(&home, &bot.thread) {
@@ -313,11 +314,10 @@ impl WorkspaceView {
     }
 
     fn bot_keys(&self, query: &str, cx: &App) -> Vec<BotKey> {
-        let waiting = self.waiting_on_me(cx);
         self.bots
             .iter()
             .map(|bot| {
-                let status = self.bot_status(bot, self.bot_needs_operator(bot, &waiting, cx), cx);
+                let status = self.bot_status(bot, self.bot_asks(bot, cx), cx);
                 let matches = matches_query(query, &[&bot.name, &bot.purpose, &status]);
                 let tasks = self.tasks.tasks();
                 let workers = self
@@ -458,9 +458,9 @@ impl WorkspaceView {
 
     fn render_bot_row(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let waiting = self.waiting_on_me(cx);
-        let needs_user = self.bot_needs_operator(bot, &waiting, cx);
-        let status = self.bot_status(bot, needs_user, cx);
+        let asks = self.bot_asks(bot, cx);
+        let needs_user = asks.is_some();
+        let status = self.bot_status(bot, asks, cx);
         let busy = self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy());
         let home = self.bot_store.home(&bot.id);
         let workers = self.bot_workers(bot);
@@ -501,6 +501,10 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_bot(&bot_id, window, cx);
                 this.bot_focus.focus(window, cx);
+                // Its row says it needs the operator: it opens on what for.
+                if let Some(thread) = this.bots.iter().find(|bot| bot.id == bot_id).map(|bot| bot.thread.clone()) {
+                    this.show_operator_request(&thread, cx);
+                }
             }))
             .child(
                 div()
@@ -528,18 +532,7 @@ impl WorkspaceView {
                         .tint(theme.primary),
                 )
             })
-            .when(needs_user, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .px_1p5()
-                        .rounded_full()
-                        .bg(theme.warning)
-                        .text_color(theme.background)
-                        .text(Text::Xs, cx)
-                        .child("Needs you"),
-                )
-            })
+            .when(needs_user, |row| row.child(needs_you_pill("bot-needs-you", cx)))
             .when(unread, |row| row.child(super::notifications::unread_dot(cx)))
             .children(toggle)
             .context_menu(move |menu, _, _| {
@@ -573,6 +566,7 @@ impl WorkspaceView {
             self.workspace.thread(&thread.project, &thread.id).map_or(task.title.clone(), |meta| meta.title.clone());
         let selected = self.bot_side() && self.bot_settings.is_none() && self.open_worker.as_ref() == Some(thread);
         let unread = self.thread_unread_for_user(&thread.project, &thread.id, cx);
+        let asks = self.worker_asks(thread, &name, cx);
         let (glyph, color) = status_icon(task.status, cx);
         let (id, open) = (bot.to_owned(), thread.clone());
         h_flex()
@@ -587,9 +581,16 @@ impl WorkspaceView {
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_accent))
             .hover(|style| style.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_bot_worker(&id, open.clone(), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_bot_worker(&id, open.clone(), window, cx);
+                this.show_operator_request(&open.id, cx);
+            }))
+            .when_some(asks.clone(), |row, asks| {
+                row.tooltip(move |window, cx| Tooltip::new(asks.clone()).build(window, cx))
+            })
             .child(icon(glyph, IconSize::Sm).text_color(color))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
+            .when(asks.is_some(), |row| row.child(needs_you_pill("worker-needs-you", cx)))
             .when(unread, |row| row.child(super::notifications::unread_dot(cx)))
             .into_any_element()
     }
@@ -771,6 +772,22 @@ pub(super) fn state_mark(state: ThreadState, cx: &App) -> (IconName, gpui::Hsla,
         ThreadState::Done => (IconName::CircleCheck, theme.success, "Done"),
         ThreadState::Idle => (IconName::Circle, theme.muted_foreground, "Idle"),
     }
+}
+
+/// The pill a row shows when it waits on the operator.
+fn needs_you_pill(id: &'static str, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .role(gpui::accesskit::Role::Status)
+        .aria_label("Needs you")
+        .flex_none()
+        .px_1p5()
+        .rounded_full()
+        .bg(theme.warning)
+        .text_color(theme.background)
+        .text(Text::Xs, cx)
+        .child("Needs you")
 }
 
 #[cfg(test)]
