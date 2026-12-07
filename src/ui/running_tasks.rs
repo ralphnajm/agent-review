@@ -1,16 +1,16 @@
 //! The tasks a bot has running, from its thread: a pill above the message
 //! box ("3 tasks running") that opens a panel of them. Each row shows the
-//! task, its agent, what its thread is doing and for how long; clicking it
-//! opens the thread, and its button the task's page.
+//! task, its agent, what its thread is doing and for how long. Clicking a
+//! row or pressing Enter on the highlighted row opens its thread.
 
 use gpui::{
     AnyElement, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::popover::Popover;
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex};
 
 use super::assets::agent_icon;
 use super::conversations::state_mark;
@@ -225,7 +225,7 @@ impl WorkspaceView {
                 (icon(glyph, IconSize::Sm).text_color(color).into_any_element(), word.into(), color)
             }
         };
-        let (bot, thread, id) = (bot.to_owned(), row.thread, row.id);
+        let (bot, thread) = (bot.to_owned(), row.thread);
         let highlighted = index == self.running.highlighted;
         h_flex()
             .id(("running-task", index))
@@ -234,6 +234,7 @@ impl WorkspaceView {
             .gap_2()
             .rounded_md()
             .cursor_pointer()
+            .tooltip(|window, cx| Tooltip::new("Open thread").build(window, cx))
             .when(highlighted, |row| row.bg(theme.accent))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.running.highlighted != index {
@@ -286,18 +287,6 @@ impl WorkspaceView {
                             .child(div().flex_none().child("·"))
                             .child(div().flex_none().text_color(color).child(word)),
                     ),
-            )
-            .child(
-                Button::new(("running-task-page", index))
-                    .icon(icon(IconName::SquareKanban, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .tooltip("Open task")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.running.open = false;
-                        this.select_task(id, window, cx);
-                    })),
             )
             .into_any_element()
     }
