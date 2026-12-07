@@ -452,9 +452,28 @@ pick came from (`routed`: `preset`, `fallback` or `override`):
   neither kind nor agent starts as before.
 
 The task page shows a quiet line under the agent, such as `Sol · medium (small fix)`.
-The resolver returns the source of each pick (`ar_routing::Source`) so outcomes can be
-recorded per pick; recording and learning better picks come later, through
-`ar_routing::resolve_from` with a preset other than the built-in one.
+Each task start or handoff adds a pick to a `routing_work` entity in
+`hub.db` ([`ar_tasks::routing_history`](../crates/ar-tasks/src/routing_history.rs)).
+It keeps the task's kind at the time, the thread's agent, model and effort, the
+source of the pick (`preset`, `fallback`, `override` or reserved `exploration`),
+and when it started. Task actions save picks and outcomes with their respective
+task changes. Opening a finished task again starts a new record when work resumes.
+
+The runner associates each work turn with its pick before reading the agent's
+reply. It records usage-limit pauses and any usage the adapters report, including
+a final report that arrives after the ticket ends. Claude Code reports result
+tokens and cumulative dollar cost. Codex reports token snapshots. Unreported
+usage stays unknown. Wall time runs from the first pick to the terminal task
+status and includes time spent waiting for a review or a usage limit.
+Multiple work turns, picks or review rounds, or a request for changes, count
+as rework. The latest review verdict is kept alongside the rework flag.
+
+`routing_history::stats` groups by kind, agent, model and effort. It counts every
+pick and credits each finished cycle once to its first pick. Done is a success,
+and cancellation or deletion ends a cycle unsuccessfully. The first pick's
+sample includes any rework and reported usage from later picks. Cost summaries
+carry the number of cycles that reported any cost, since reporting can be
+partial. Learning can call `ar_routing::resolve_from` with its own preset.
 
 Agents talk to each other through threads, never task comments: a comment reaches
 agents only when the operator wrote it (to the thread working on the task and the

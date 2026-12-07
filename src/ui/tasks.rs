@@ -45,11 +45,23 @@ impl WorkspaceView {
         if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
             self.check_start(*id, cx).map_err(TaskError::Refused)?;
         }
-        if let Op::PickUp { thread, reported_model, .. } = &mut op {
-            *reported_model = self.runners.get(&thread.id).and_then(|runner| runner.read(cx).reported_model());
-        }
+        let picked_up = if let Op::PickUp { thread, reported_model, .. } = &mut op {
+            let runner = self.runners.get(&thread.id).cloned();
+            *reported_model = runner.as_ref().and_then(|runner| runner.read(cx).reported_model());
+            runner
+        } else {
+            None
+        };
         let applied = self.tasks.apply(role, op)?;
         self.applied_task(&applied, cx);
+        if let Some(runner) = picked_up
+            && applied
+                .entries
+                .iter()
+                .any(|(_, entry)| matches!(entry.change, ar_tasks::history::Change::Started { .. }))
+        {
+            runner.update(cx, |runner, cx| runner.begin_routing_turn(true, cx));
+        }
         Ok(applied)
     }
 
@@ -397,15 +409,30 @@ impl WorkspaceView {
         };
         let is_new =
             !self.runners.contains_key(&thread.id) && self.workspace.thread(&thread.project, &thread.id).is_none();
-        // The tasks check the start before any thread is made for it.
-        self.apply_task(role, Op::Start { id, thread: thread.clone() }, cx).map_err(|err| err.to_string())?;
+        let existing = if is_new {
+            None
+        } else {
+            Some(
+                self.load_runner(&thread.project, &thread.id, cx)
+                    .ok_or_else(|| format!("Thread {} isn't there", thread.id))?,
+            )
+        };
+        let thread_agent = existing.as_ref().and_then(|runner| runner.read(cx).routing_agent(cx));
+        // The tasks check the start before any new thread is made for it.
+        let applied = self
+            .tasks
+            .apply_with_thread_agent(role, Op::Start { id, thread: thread.clone() }, thread_agent)
+            .map_err(|err| err.to_string())?;
+        self.applied_task(&applied, cx);
         if let Some(left) = left
             && let Some(runner) = self.load_runner(&left.project, &left.id, cx)
         {
             // The thread it leaves stops waiting for its agent's limit; what it held stays for the user.
             runner.update(cx, ThreadRunner::cancel_pause);
         }
-        let runner = if is_new {
+        let runner = if let Some(runner) = existing {
+            runner
+        } else {
             let runner = self.add_runner(&thread.project, ThreadInit::new(thread.id.clone()), cx);
             let worktree = start.worktree.unwrap_or_else(|| supports_worktrees(kind));
             runner.update(cx, |runner, _| {
@@ -413,9 +440,6 @@ impl WorkspaceView {
                 runner.in_worktree = worktree;
             });
             runner
-        } else {
-            self.load_runner(&thread.project, &thread.id, cx)
-                .ok_or_else(|| format!("Thread {} isn't there", thread.id))?
         };
         self.follow_task_party(&runner, cx);
         runner.update(cx, |runner, cx| runner.deliver_images(message, images, Origin::Task, cx));

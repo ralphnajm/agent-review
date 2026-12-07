@@ -29,6 +29,7 @@ pub mod query;
 pub mod review_threads;
 pub mod reviews;
 pub mod routing;
+pub mod routing_history;
 pub mod sync;
 pub mod tasks;
 

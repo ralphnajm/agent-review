@@ -157,6 +157,8 @@ pub struct ThreadRunner {
     /// it stopped listening to isn't heard again, even for what it had
     /// already said (its exit, when the thread ended it).
     listening: u64,
+    routing_turn: Option<ar_tasks::routing_history::Turn>,
+    work_usage: ar_agents::WorkUsage,
     /// Whether the worktree of a done thread can be removed, once checked.
     worktree_removal: Option<Removal>,
     /// Follows the folder's reads for the removal check, while the thread is done.
@@ -403,6 +405,8 @@ impl ThreadRunner {
             resume_at: None,
             events_task: None,
             listening: 0,
+            routing_turn: None,
+            work_usage: ar_agents::WorkUsage::default(),
             worktree_removal: None,
             folder_watch: None,
             removing: None,
@@ -856,6 +860,40 @@ impl ThreadRunner {
             .or_else(|| self.agent_kind().and_then(|kind| self.catalog.read(cx).effort.get(&kind).cloned()))
     }
 
+    pub(crate) fn routing_agent(&self, cx: &App) -> Option<ar_tasks::AgentSpec> {
+        let kind = self.agent_kind()?;
+        let defaults = self.defaults();
+        let model = self
+            .current_model(cx)
+            .map(|model| model.id)
+            .or_else(|| self.reported_model())
+            .or_else(|| self.model_choice.clone())
+            .or(defaults.model);
+        Some(ar_tasks::AgentSpec { kind, model, effort: self.current_effort(cx) })
+    }
+
+    pub(crate) fn begin_routing_turn(&mut self, moves_from_review: bool, cx: &mut Context<Self>) {
+        if self.routing_turn.is_none()
+            && self.transcript.busy
+            && let Some(agent) = self.routing_agent(cx)
+        {
+            let thread = ar_tasks::ThreadRef { project: self.cwd.clone(), id: self.id.clone() };
+            match ar_tasks::routing_history::Turn::begin(&crate::data::hub(cx), &thread, &agent, moves_from_review) {
+                Ok(turn) => self.routing_turn = turn,
+                Err(err) => tracing::error!(thread = %self.id, "Could not record the task's turn: {err}"),
+            }
+        }
+    }
+
+    fn finish_routing_turn(&mut self, paused: bool, cx: &mut Context<Self>) {
+        let usage = std::mem::take(&mut self.work_usage);
+        if let Some(turn) = self.routing_turn.take()
+            && let Err(err) = turn.finish(&crate::data::hub(cx), usage, paused)
+        {
+            tracing::error!(thread = %self.id, "Could not record the task's usage: {err}");
+        }
+    }
+
     /// Sends the user's message. It goes first: what waited for the agent
     /// (held after a failed or stopped turn) goes after it. False when the
     /// session couldn't start, so the message stays with the user.
@@ -1268,6 +1306,7 @@ impl ThreadRunner {
             _ => return None,
         };
         // The agent picks the conversation up again from the rewind point, in a new process.
+        self.finish_routing_turn(false, cx);
         self.stop_listening();
         self.session = None;
         self.handoff = None;
@@ -1473,7 +1512,12 @@ impl ThreadRunner {
             self.transcript.push_user(text, labels, message.images, message.origin, message.cards);
         }
         match sent {
-            Ok(()) => cx.emit(running_event(message.origin)),
+            Ok(()) => {
+                if message.origin != Origin::Handoff {
+                    self.begin_routing_turn(message.origin != Origin::Thread, cx);
+                }
+                cx.emit(running_event(message.origin));
+            }
             Err(err) => {
                 self.transcript.busy = false;
                 changed = changed.min(self.push_error(format!("{err:#}")));
@@ -1648,6 +1692,11 @@ impl ThreadRunner {
                 book.update(cx, |book, cx| book.record(kind, update, cx));
             }
         }
+        if let Event::WorkUsage(usage) = event
+            && self.routing_turn.is_some()
+        {
+            self.work_usage.add(usage);
+        }
         if matches!(event, Event::TurnFinished { .. }) {
             self.refresh_usage(cx);
         }
@@ -1663,6 +1712,9 @@ impl ThreadRunner {
             }
             _ => None,
         };
+        if matches!(event, Event::TurnFinished { .. } | Event::Exited { .. }) {
+            self.finish_routing_turn(limited.is_some(), cx);
+        }
         let steps = self.delivery.observe(&event);
         let thread_event = match &event {
             Event::TurnFinished { .. } if self.stopping => Some(ThreadEvent::Interrupted),

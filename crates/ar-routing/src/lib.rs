@@ -164,6 +164,8 @@ pub enum Source {
     Fallback,
     /// The agent or model the ticket names.
     Override,
+    /// A later routing policy tried another pick to measure its results.
+    Exploration,
 }
 
 /// An agent the user has on, as the app last heard of it.

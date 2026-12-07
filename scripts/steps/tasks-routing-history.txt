@@ -1,0 +1,27 @@
+# A routed ticket incurs token usage, pauses, switches agents, and finishes.
+# Its local evidence follows those signals through the real task and thread tools.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 140 128
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\":\"Keep the notes\",\"project\":\"$PROJECT\",\"kind\":\"small_fix\",\"review\":\"none\"}"
+sql SELECT count(*) FROM entities WHERE kind = 'routing_work' => 0
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id":"t1","status":"in_development"}'
+sql SELECT json_extract(body, '$.task') || ' ' || json_extract(body, '$.picks[0].kind') || ' ' || json_extract(body, '$.picks[0].agent') || ' ' || json_extract(body, '$.picks[0].source') FROM entities WHERE kind = 'routing_work' => t1 small_fix codex preset
+sql SELECT json_extract(body, '$.picks[0].usage.tokens') FROM entities WHERE kind = 'routing_work' => 23947
+entity thread "title=Task t1: Keep the notes" state=idle
+sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread":"@Task t1: Keep the notes","message":"Reach the limit.","reply":false}'
+entity thread "title=Task t1: Keep the notes" state=paused
+sql SELECT json_extract(body, '$.picks[0].usage_limit_pauses') FROM entities WHERE kind = 'routing_work' => 1
+sh python3 scripts/mcp-call.py "hello watcher" thread_continue_with '{"thread":"@Task t1: Keep the notes","agent":"claude"}' "goes on with Claude"
+entity thread "title=Task t1: Keep the notes" agent=claude state=idle
+sql SELECT json_extract(body, '$.picks[1].source') FROM entities WHERE kind = 'routing_work' => override
+sql SELECT json_extract(body, '$.picks[1].usage.cost_usd_nanos') > 0 FROM entities WHERE kind = 'routing_work' => 1
+sh python3 scripts/mcp-call.py "Task t1: Keep the notes" task_complete '{"id":"t1","outcome":"The notes are ready."}'
+entity task id=t1 status=done
+sql SELECT json_extract(body, '$.outcome.succeeded') AND json_extract(body, '$.outcome.needed_rework') AND json_extract(body, '$.agent_swapped') AND json_extract(body, '$.outcome.wall_seconds') >= 0 FROM entities WHERE kind = 'routing_work' => 1

@@ -137,7 +137,7 @@ impl Action for ReviewAction {
             Self::Draft { review, draft: None } => tx.delete::<ReviewDraft>(&review.to_string()),
             Self::Answer { review, answer, done } => {
                 let op = Op::Answer { id: *review, answer: answer.clone() };
-                let result = crate::data::run(tx, &Role::Operator, op)?;
+                let result = crate::data::run(tx, &Role::Operator, &op, None)?;
                 tx.delete::<ReviewDraft>(&review.to_string());
                 *done.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
             }

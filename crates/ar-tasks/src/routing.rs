@@ -22,7 +22,7 @@ pub fn route(task: &Task, offered: &[Offered]) -> Option<Route> {
     let explicit = task
         .agent
         .as_ref()
-        .filter(|_| !matches!(task.routed, Some(Source::Preset | Source::Fallback)))
+        .filter(|_| !matches!(task.routed, Some(Source::Preset | Source::Fallback | Source::Exploration)))
         .map(|spec| Explicit { agent: spec.kind, model: spec.model.clone(), effort: spec.effort.clone() });
     match (task.work, explicit) {
         (Some(kind), explicit) => ar_routing::resolve(kind, explicit.as_ref(), offered),
