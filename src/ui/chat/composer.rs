@@ -420,7 +420,7 @@ impl ChatView {
             }));
 
         let thread = self.thread(cx);
-        let can_mark_done = !thread.is_done() && !thread.transcript.items.is_empty() && !thread.transcript.busy;
+        let can_mark_done = thread.can_mark_done() && !thread.transcript.items.is_empty();
         let landed = thread.removable_worktree().map(|landed| match landed {
             Landed::Merged(base) => format!("Remove worktree (merged into {base})"),
             Landed::Pushed => "Remove worktree (pushed)".to_owned(),
@@ -429,6 +429,7 @@ impl ChatView {
             Button::new("mark-done")
                 .icon(icon(IconName::CircleCheck, IconSize::Md))
                 .ghost()
+                .accessibility_label("Mark done")
                 .tooltip("Mark done")
                 .on_click(cx.listener(|this, _, _, cx| this.mark_done(cx)))
         });

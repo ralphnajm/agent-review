@@ -692,6 +692,7 @@ impl WorkspaceView {
             .or_else(|| self.deleted_bot_starting(&project, &thread.id).map(|_| "bot deleted".to_owned()));
         let workspace = cx.entity();
         let (open_project, open_id) = (project.clone(), id.clone());
+        let is_bot_home = self.bot_of_thread(&id).is_some();
         h_flex()
             .id(SharedString::from(format!("thread-{id}")))
             .mx_1()
@@ -742,13 +743,15 @@ impl WorkspaceView {
                     let thread = ThreadRef { project: project.clone(), id: id.clone() };
                     let picker = workspace.clone();
                     return menu
-                        .item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
-                            workspace.update(cx, |this, cx| {
-                                if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
-                                    this.mark_done(&project, &id, window, cx);
-                                }
-                            });
-                        }))
+                        .when(!is_bot_home, |menu| {
+                            menu.item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
+                                workspace.update(cx, |this, cx| {
+                                    if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
+                                        this.mark_done(&project, &id, window, cx);
+                                    }
+                                });
+                            }))
+                        })
                         .item(PopupMenuItem::new("Continue with…").on_click(move |_, window, cx| {
                             picker.update(cx, |this, cx| this.pick_continuation(&thread, None, window, cx));
                         }));

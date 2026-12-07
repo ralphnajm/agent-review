@@ -641,9 +641,14 @@ impl ThreadRunner {
         }
     }
 
+    /// Whether this thread can be archived as done.
+    pub fn can_mark_done(&self) -> bool {
+        self.bot.is_none() && !self.is_busy() && !self.is_done()
+    }
+
     /// Marks the thread done, archiving it; a new message reopens it.
     pub fn mark_done(&mut self, cx: &mut Context<Self>) {
-        if self.transcript.busy || self.is_done() {
+        if !self.can_mark_done() {
             return;
         }
         self.finished_at = Some(now());
