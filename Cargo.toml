@@ -21,6 +21,7 @@ ar-data = { path = "crates/ar-data" }
 ar-orbs = { path = "crates/ar-orbs" }
 ar-profiles = { path = "crates/ar-profiles" }
 ar-repo = { path = "crates/ar-repo" }
+ar-routing = { path = "crates/ar-routing" }
 ar-store = { path = "crates/ar-store" }
 ar-syntax = { path = "crates/ar-syntax" }
 ar-tasks = { path = "crates/ar-tasks" }

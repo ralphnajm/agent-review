@@ -115,7 +115,7 @@ impl Tasks {
                     && task.status != Status::Backlog
                     && !at_work
                     && !(task.status == Status::InReview && bots)
-                    && (task.agent.is_none() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
+                    && (!task.has_agent() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
                 // A review that waits on its author (changes requested) waits on nobody here.
                 let review_requested = !bots
                     && self

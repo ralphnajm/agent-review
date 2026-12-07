@@ -109,6 +109,8 @@ pub enum Field {
     StartWhenUnblocked,
     Outcome,
     BlockedReason,
+    /// The kind of work it is ([`ar_routing::WorkKind`]).
+    WorkKind,
 }
 
 /// Why a status moved by itself.

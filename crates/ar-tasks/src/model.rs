@@ -8,6 +8,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use ar_agents::AgentKind;
+use ar_routing::{Source, WorkKind};
 
 /// A task's id, `t42`: short, so people and agents can say it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,6 +59,15 @@ pub struct Task {
     pub assignee: Assignee,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
+    /// The kind of work it is, from which the app picks the agent, model and
+    /// effort it starts with ([`ar_routing`]); none for a task whose agent is
+    /// given by hand.
+    #[serde(default, rename = "work_kind", skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkKind>,
+    /// Where `agent` came from when the app picked it as the task started;
+    /// none when it was given and not resolved since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed: Option<Source>,
     #[serde(default)]
     pub status: Status,
     #[serde(default)]
@@ -120,6 +130,11 @@ impl Task {
     /// through the ticket it belongs to, not on its own.
     pub fn is_review(&self) -> bool {
         matches!(self.kind, TaskKind::Review(_))
+    }
+
+    /// Whether an agent does the work: it has one, or one is picked for its kind as it starts.
+    pub fn has_agent(&self) -> bool {
+        self.agent.is_some() || self.work.is_some()
     }
 }
 

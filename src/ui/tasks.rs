@@ -43,7 +43,7 @@ impl WorkspaceView {
             return Err(TaskError::Refused("Task watching is available in task threads and bots".into()));
         }
         if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
-            self.check_start(*id).map_err(TaskError::Refused)?;
+            self.check_start(*id, cx).map_err(TaskError::Refused)?;
         }
         if let Op::PickUp { thread, reported_model, .. } = &mut op {
             *reported_model = self.runners.get(&thread.id).and_then(|runner| runner.read(cx).reported_model());
@@ -288,13 +288,21 @@ impl WorkspaceView {
 
     /// Checks that a task's agent is enabled and its project is open before
     /// moving it into development.
-    fn check_start(&self, id: TaskId) -> Result<(), String> {
+    fn check_start(&self, id: TaskId, cx: &gpui::App) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
-        let Some(ar_tasks::AgentSpec { kind, .. }) = &task.agent else { return Ok(()) };
         if task.status == Status::InDevelopment || task.kind != ar_tasks::TaskKind::Work {
             return Ok(());
         }
-        if !self.agents.iter().any(|agent| agent.kind == *kind) {
+        // The agent its kind picks, or the one it was given.
+        let kind = match ar_tasks::routing::route(task, &self.offered(cx)) {
+            Some(route) => route.agent,
+            None if task.work.is_some() => return Err("None of your agents can take it: turn one on".into()),
+            None => match &task.agent {
+                Some(spec) => spec.kind,
+                None => return Ok(()),
+            },
+        };
+        if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
         let executing = task.threads.executing.is_some();
@@ -308,6 +316,41 @@ impl WorkspaceView {
         Ok(())
     }
 
+    /// The agents tasks can start with, for routing them by their kind: those
+    /// on, with their catalogs and whether their usage limit stops them now.
+    pub(crate) fn offered(&self, cx: &gpui::App) -> Vec<ar_routing::Offered> {
+        let catalog = self.catalog.read(cx);
+        let book = crate::usage::UsageBook::global(cx);
+        let book = book.as_ref().map(|book| book.read(cx));
+        let at = now();
+        self.agents
+            .iter()
+            .map(|agent| ar_routing::Offered {
+                agent: agent.kind,
+                limited: book.and_then(|book| book.status(agent.kind)).is_some_and(|status| status.is_limited(at)),
+                models: catalog.models.get(&agent.kind).cloned().unwrap_or_default(),
+                default_model: catalog.model.get(&agent.kind).cloned(),
+            })
+            .collect()
+    }
+
+    /// Gives task `id` the agent, model and effort it starts with, when its
+    /// kind of work picks them or Fable's limit lowers its effort
+    /// (`ar_tasks::routing`): the app's pick, made again at each start.
+    fn route_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
+        let offered = self.offered(cx);
+        if task.work.is_some() && ar_tasks::routing::route(task, &offered).is_none() {
+            return Err(format!("None of your agents can take {id}: turn one on"));
+        }
+        let Some(op) = ar_tasks::routing::route_op(task, &offered) else { return Ok(()) };
+        if let Op::Route { agent, source, .. } = &op {
+            let kind = task.work.map_or("no kind", ar_routing::WorkKind::name);
+            tracing::info!("Routing {id} ({kind}) to {agent:?}, from {source:?}");
+        }
+        self.apply_task(&Role::App, op, cx).map(|_| ()).map_err(|err| err.to_string())
+    }
+
     /// Starts task `id`'s agent on it: in a new thread, or in the one given or
     /// already working on it, with the task as its message, as `role`.
     /// Returns the thread.
@@ -318,6 +361,7 @@ impl WorkspaceView {
         start: &StartTask,
         cx: &mut Context<Self>,
     ) -> Result<ThreadRef, String> {
+        self.route_task(id, cx)?;
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
         let ar_tasks::AgentSpec { kind, model, effort } =
             task.agent.ok_or_else(|| format!("Assign {id} to an agent first"))?;

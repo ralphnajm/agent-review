@@ -250,6 +250,7 @@ impl Action for TaskAction {
             Op::Answer { .. } => "task.answer",
             Op::Continue { .. } => "task.continue",
             Op::SetIdle { .. } => "task.set_idle",
+            Op::Route { .. } => "task.route",
         }
     }
 

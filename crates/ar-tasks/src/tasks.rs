@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::Value;
 
+use ar_routing::{Source, WorkKind};
 use ar_store::threads::{ThreadMeta, ThreadState};
 
 use crate::history::{Cause, Change, Entry, Field};
@@ -39,6 +40,9 @@ pub struct NewTask {
     pub kind: TaskKind,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
+    /// The kind of work it is, from which the agent is picked as it starts
+    /// when it has none (or filled in when it has one without a model).
+    pub work: Option<WorkKind>,
     pub priority: Priority,
     pub parent: Option<TaskId>,
     pub blocked_by: Vec<TaskId>,
@@ -62,6 +66,7 @@ pub struct Edit {
     pub priority: Option<Priority>,
     pub review: Option<Review>,
     pub outcome: Option<Option<String>>,
+    pub work: Option<Option<WorkKind>>,
 }
 
 /// How an assignment changes the agent.
@@ -227,6 +232,13 @@ pub enum Op {
         id: TaskId,
         idle: bool,
     },
+    /// The agent the app picked for the task as it starts, from its kind of
+    /// work ([`crate::routing`]), and where the pick came from.
+    Route {
+        id: TaskId,
+        agent: AgentSpec,
+        source: Source,
+    },
 }
 
 impl Op {
@@ -257,7 +269,8 @@ impl Op {
             | Self::Complete { id, .. }
             | Self::Answer { id, .. }
             | Self::Continue { id, .. }
-            | Self::SetIdle { id, .. } => Some(*id),
+            | Self::SetIdle { id, .. }
+            | Self::Route { id, .. } => Some(*id),
         }
     }
 }
@@ -490,7 +503,7 @@ impl Tasks {
             .filter(|task| task.is_open() && task.assignee == assignee)
             .map(|task| Op::Assign {
                 id: task.id,
-                assignee: Some(if task.agent.is_some() { Assignee::Operator } else { Assignee::Unassigned }),
+                assignee: Some(if task.has_agent() { Assignee::Operator } else { Assignee::Unassigned }),
                 agent: AgentChange::Keep,
             })
             .collect()
@@ -573,10 +586,12 @@ impl Tasks {
 }
 
 /// Who reviews work by default. Plain work needs no separate review.
-fn default_review(assignee: &Assignee, agent: Option<&AgentSpec>) -> Review {
-    match (assignee, agent) {
-        (Assignee::Operator, Some(_)) => Review::Operator,
-        (Assignee::Bot { id }, Some(_)) => Review::Bot { id: id.clone() },
+/// Who reviews a task of `assignee` by default: the party whose agent does
+/// the work, when an agent does it (`by_agent`).
+fn default_review(assignee: &Assignee, by_agent: bool) -> Review {
+    match (assignee, by_agent) {
+        (Assignee::Operator, true) => Review::Operator,
+        (Assignee::Bot { id }, true) => Review::Bot { id: id.clone() },
         _ => Review::None,
     }
 }
@@ -669,7 +684,9 @@ impl Run<'_> {
                 if self.task(id)?.kind != TaskKind::Work {
                     return Err(Refused::Invalid(format!("{id} is a review")));
                 }
-                self.task_mut(id).agent = Some(agent);
+                let task = self.task_mut(id);
+                task.agent = Some(agent);
+                task.routed = None;
                 let reason = reason.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty());
                 self.record(id, Change::Continued { with, reason });
                 Ok(())
@@ -677,6 +694,16 @@ impl Run<'_> {
             // A mark the board shows, not a change worth a history entry.
             Op::SetIdle { id, idle } => {
                 self.task_mut_checked(id)?.idle = idle;
+                Ok(())
+            }
+            Op::Route { id, agent, source } => {
+                if self.task(id)?.kind != TaskKind::Work {
+                    return Err(Refused::Invalid(format!("{id} is a review")));
+                }
+                let task = self.task_mut(id);
+                task.routed = Some(source);
+                let from = task.agent.replace(agent.clone());
+                self.set_if_changed(id, Field::Agent, &from.as_ref(), &Some(&agent));
                 Ok(())
             }
         }
@@ -778,6 +805,7 @@ impl Run<'_> {
         let task = self.task(id)?;
         let mut party = assignee.unwrap_or_else(|| task.assignee.clone());
         let setting_agent = matches!(agent, AgentChange::Set(Some(_)));
+        let given = matches!(agent, AgentChange::Set(_));
         let mut agent = match agent {
             AgentChange::Keep => task.agent.clone(),
             AgentChange::Set(agent) => agent,
@@ -794,6 +822,10 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("{id} is a review")));
         }
         self.set_assignment(id, &party, agent.as_ref());
+        // An agent given by hand is no longer the app's pick.
+        if given {
+            self.task_mut(id).routed = None;
+        }
         Ok(())
     }
 
@@ -801,7 +833,8 @@ impl Run<'_> {
         let task = self.task_mut(id);
         let from_party = std::mem::replace(&mut task.assignee, party.clone());
         let from_agent = std::mem::replace(&mut task.agent, agent.cloned());
-        let review = task.review_follows_assignee.then(|| default_review(party, agent));
+        let by_agent = agent.is_some() || task.work.is_some();
+        let review = task.review_follows_assignee.then(|| default_review(party, by_agent));
         let from_review = review.as_ref().map(|review| std::mem::replace(&mut task.review, review.clone()));
         self.set_if_changed(id, Field::Assignee, &from_party, party);
         self.set_if_changed(id, Field::Agent, &from_agent.as_ref(), &agent);
@@ -881,7 +914,7 @@ impl Run<'_> {
             };
         }
         let id = TaskId(self.tasks.next);
-        if new.agent.is_some() {
+        if new.agent.is_some() || new.work.is_some() {
             if new.kind != TaskKind::Work {
                 return Err(Refused::Invalid("Review tasks don't run an agent".into()));
             }
@@ -889,7 +922,8 @@ impl Run<'_> {
         }
         self.tasks.next += 1;
         let review_follows_assignee = new.review.is_none();
-        let review = new.review.unwrap_or_else(|| default_review(&new.assignee, new.agent.as_ref()));
+        let review =
+            new.review.unwrap_or_else(|| default_review(&new.assignee, new.agent.is_some() || new.work.is_some()));
         let mut blocked_by = new.blocked_by;
         blocked_by.dedup();
         let task = Task {
@@ -900,6 +934,8 @@ impl Run<'_> {
             kind: new.kind,
             assignee: new.assignee,
             agent: new.agent,
+            work: new.work,
+            routed: None,
             status: if new.ready { Status::ToDo } else { Status::Backlog },
             priority: new.priority,
             created_by: self.actor.clone(),
@@ -1141,6 +1177,8 @@ impl Run<'_> {
             kind: TaskKind::Work,
             assignee: Assignee::Operator,
             agent: None,
+            work: None,
+            routed: None,
             status: Status::ToDo,
             priority: new.priority,
             created_by: self.actor.clone(),
@@ -1222,6 +1260,26 @@ impl Run<'_> {
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
             self.set_if_changed(id, Field::Outcome, &from, &outcome);
         }
+        if let Some(work) = edit.work {
+            self.set_work(id, work)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the kind of work `id` is; the reviewer follows when an agent
+    /// comes to do it that way.
+    fn set_work(&mut self, id: TaskId, work: Option<WorkKind>) -> Result<(), Refused> {
+        if work.is_some() && self.task(id)?.kind != TaskKind::Work {
+            return Err(Refused::Invalid(format!("{id} is a review")));
+        }
+        let task = self.task_mut(id);
+        let from = std::mem::replace(&mut task.work, work);
+        let review = task.review_follows_assignee.then(|| default_review(&task.assignee, task.has_agent()));
+        let from_review = review.as_ref().map(|review| std::mem::replace(&mut task.review, review.clone()));
+        self.set_if_changed(id, Field::WorkKind, &from, &work);
+        if let (Some(from), Some(to)) = (from_review, review) {
+            self.set_if_changed(id, Field::Review, &from, &to);
+        }
         Ok(())
     }
 
@@ -1236,7 +1294,7 @@ impl Run<'_> {
         if status == Status::InDevelopment
             && task.status != Status::InDevelopment
             && task.kind == TaskKind::Work
-            && task.agent.is_none()
+            && !task.has_agent()
             && !(self.actor == Actor::App && task.threads.executing.is_some())
         {
             return Err(Refused::Invalid(format!("Assign {id} to an agent first")));
@@ -1264,7 +1322,7 @@ impl Run<'_> {
     fn starts_agent(&self, task: &Task) -> bool {
         let by_executor =
             task.threads.executing.as_ref().is_some_and(|thread| self.actor == Actor::Agent { thread: thread.clone() });
-        task.kind == TaskKind::Work && task.agent.is_some() && self.actor != Actor::App && !by_executor
+        task.kind == TaskKind::Work && task.has_agent() && self.actor != Actor::App && !by_executor
     }
 
     fn set_parent(&mut self, id: TaskId, parent: Option<TaskId>) -> Result<(), Refused> {

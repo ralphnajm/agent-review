@@ -16,6 +16,7 @@
 //! - [`reviews`]: reviewed marks and review drafts in the data layer.
 //! - [`legacy`]: the tasks folder from before the data layer, imported once.
 //! - [`sync`]: keeping tasks and their threads in step.
+//! - [`routing`]: the agent a task starts with, picked from its kind of work.
 
 pub mod data;
 pub mod files;
@@ -27,6 +28,7 @@ pub mod permissions;
 pub mod query;
 pub mod review_threads;
 pub mod reviews;
+pub mod routing;
 pub mod sync;
 pub mod tasks;
 
@@ -37,6 +39,7 @@ mod review_tests;
 #[cfg(test)]
 mod tests;
 
+pub use ar_routing::WorkKind;
 pub use data::TaskAction;
 pub use files::FileStore;
 pub use model::{Actor, AgentSpec, Assignee, Priority, Review, Status, Task, TaskFile, TaskId, TaskKind, ThreadRef};

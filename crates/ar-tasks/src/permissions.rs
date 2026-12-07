@@ -78,6 +78,9 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
         _ if matches!(op, Op::WorkMerged { .. }) => {
             Err(Refused::NotAllowed("Only Agent Hub verifies a ticket's merge".into()))
         }
+        _ if matches!(op, Op::Route { .. }) => Err(Refused::NotAllowed(
+            "Agent Hub picks a task's agent from its kind as it starts; give the agent with task_assign instead".into(),
+        )),
         Role::Bot { id, projects } => admit_bot(tasks, id, projects, op),
         Role::Agent { thread } => admit_agent(tasks, thread, op),
     }
@@ -202,7 +205,7 @@ fn admit_agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> Res
 
 fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused> {
     match op {
-        Op::Delete { .. } | Op::Restore { .. } | Op::SetIdle { .. } | Op::WorkMerged { .. } => {
+        Op::Delete { .. } | Op::Restore { .. } | Op::SetIdle { .. } | Op::WorkMerged { .. } | Op::Route { .. } => {
             unreachable!("admit checked it")
         }
         Op::Create(new) => Ok(Op::Create(admit_agents_task(tasks, thread, new)?)),
