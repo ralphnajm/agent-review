@@ -1742,6 +1742,10 @@ impl ThreadRunner {
             bot.set_session_started(Some(now()));
         }
         if finished {
+            // A worktree turn can commit on its own branch or merge into the base checkout.
+            if self.folder.read(cx).info.worktree_of.is_some() {
+                self.folder.update(cx, Folder::refresh);
+            }
             cx.emit(ThreadEvent::TurnEnded {
                 last_reply: self.last_reply(),
                 more_waiting: self.delivery.is_busy(),

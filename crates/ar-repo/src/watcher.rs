@@ -33,13 +33,13 @@ impl Drop for WatchHandle {
 }
 
 /// Starts watching `repo`; `on_change` is called from a background thread.
-pub fn watch(repo: Repo, on_change: impl Fn() + Send + 'static) -> WatchHandle {
+pub fn watch(repo: Repo, common_dir: Option<PathBuf>, on_change: impl Fn() + Send + 'static) -> WatchHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let handle = WatchHandle { stop: Arc::clone(&stop) };
     std::thread::Builder::new()
         .name("repo-watcher".into())
         .spawn(move || {
-            if let Err(err) = run(&repo, &stop, &on_change) {
+            if let Err(err) = run(&repo, common_dir.as_deref(), &stop, &on_change) {
                 tracing::warn!("File watching disabled: {err}");
             }
         })
@@ -70,7 +70,7 @@ pub fn watch_dir(dir: PathBuf, on_change: impl Fn() + Send + 'static) -> WatchHa
     handle
 }
 
-fn run(repo: &Repo, stop: &AtomicBool, on_change: &dyn Fn()) -> notify::Result<()> {
+fn run(repo: &Repo, common_dir: Option<&Path>, stop: &AtomicBool, on_change: &dyn Fn()) -> notify::Result<()> {
     let (tx, rx) = channel();
     let mut watcher = notify::recommended_watcher(tx)?;
     let mut watched_dirs = BTreeSet::new();
@@ -79,6 +79,10 @@ fn run(repo: &Repo, stop: &AtomicBool, on_change: &dyn Fn()) -> notify::Result<(
     watcher.watch(&repo.git_dir, RecursiveMode::NonRecursive)?;
     // The reflog is appended on every commit, even when the index is untouched.
     let _ = watcher.watch(&repo.git_dir.join("logs"), RecursiveMode::NonRecursive);
+    if let Some(common_dir) = common_dir {
+        let _ = watcher.watch(common_dir, RecursiveMode::NonRecursive);
+        let _ = watcher.watch(&common_dir.join("refs"), RecursiveMode::Recursive);
+    }
     for dir in repo.watched_dirs().unwrap_or_default() {
         if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
             watched_dirs.insert(dir);
@@ -86,6 +90,18 @@ fn run(repo: &Repo, stop: &AtomicBool, on_change: &dyn Fn()) -> notify::Result<(
     }
 
     debounce(&rx, stop, on_change, |event| {
+        if is_write(event.kind)
+            && common_dir.is_some_and(|dir| {
+                event.paths.iter().any(|path| {
+                    path.strip_prefix(dir).is_ok_and(|inside| {
+                        inside == Path::new("packed-refs")
+                            || (inside.starts_with("refs") && inside.extension().is_none_or(|ext| ext != "lock"))
+                    })
+                })
+            })
+        {
+            return true;
+        }
         if !is_relevant(repo, event) {
             return false;
         }

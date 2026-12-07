@@ -358,8 +358,8 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore) -> Option<Stri
         }
     }
     text.push_str(
-        "\n\nCommit your work on your branch: reviews show committed work. Don't push, and merge only once its \
-         review is approved. When it's finished, call task_complete with a short summary of the outcome.",
+        "\n\nCommit your work on your branch: reviews show committed work. Don't push, and merge only when its \
+         review is approved or the operator asks for a merge. When it's finished, call task_complete with a short summary of the outcome.",
     );
     Some(text)
 }
@@ -408,12 +408,29 @@ pub fn answer_message(id: TaskId, request: &ReviewRequest) -> String {
 /// How the agent merges the approved work of review `id`: `branch` into `base`, as one commit.
 pub fn merge_instructions(id: TaskId, branch: &str, base: &str) -> String {
     format!(
+        "{} If it doesn't apply cleanly, don't merge: rebase {branch} on {base}, resolve the conflicts, commit, \
+         and call request_review again so the result is reviewed. Once merged, call review_answer with review \
+         \"{id}\", verdict \"merged\" and the commit's id.",
+        squash_instructions(branch, base)
+    )
+}
+
+/// What the operator asks of the agent when merging a ticket directly.
+pub fn merge_ticket_instructions(id: TaskId, branch: &str, base: &str) -> String {
+    format!(
+        "The operator asked you to merge {id}. {} Merge only the committed work on {branch}. If the change is already \
+         on {base}, report that without making another commit. If it doesn't apply cleanly, leave {base} unchanged and \
+         report the conflict. Once merged, call task_complete with id \"{id}\" and the commit's id in the commit field.",
+        squash_instructions(branch, base)
+    )
+}
+
+fn squash_instructions(branch: &str, base: &str) -> String {
+    format!(
         "Squash-merge {branch} into {base} as one commit with a proper message, then report the commit. Write the \
          message as this repository does (AGENTS.md or CLAUDE.md, its commit skill, `git log`). Make one commit on \
          {base} with the branch's whole change: `git merge --squash {branch}` in the checkout where {base} is checked \
-         out, then `git commit`. No merge commit, and don't push. If it doesn't apply cleanly, don't merge: rebase \
-         {branch} on {base}, resolve the conflicts, commit, and call request_review again so the result is reviewed. \
-         Once merged, call review_answer with review \"{id}\", verdict \"merged\" and the commit's id."
+         out, then `git commit`. No merge commit, and don't push."
     )
 }
 

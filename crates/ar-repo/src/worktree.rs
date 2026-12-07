@@ -7,7 +7,29 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
 
+use crate::files::WorkspaceInfo;
 use crate::git::{Repo, main_checkout};
+use crate::pinned;
+
+/// Whether a linked worktree has a committed change left to squash into its base.
+pub fn has_work_to_merge(info: &WorkspaceInfo) -> bool {
+    let check = || -> Option<bool> {
+        info.worktree_of.as_ref()?;
+        let branch = info.branch.as_deref()?;
+        let base = info.base_branch.as_deref().filter(|base| *base != branch)?;
+        let repo = Repo::discover(info.root.as_deref()?).ok()?;
+        let tip = repo.resolve(&format!("refs/heads/{base}")).ok()?;
+        let head = repo.head()?;
+        let fork = repo.merge_base(&tip, &head).ok()?;
+        Some(
+            fork != head
+                && !repo.blobs_between(&fork, &head).ok()?.is_empty()
+                && !repo.blobs_between(&tip, &head).ok()?.is_empty()
+                && pinned::landed(&repo.root, &fork, &head, base).is_none(),
+        )
+    };
+    check().unwrap_or_default()
+}
 
 /// Whether a worktree can go, and why.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -117,6 +139,26 @@ mod tests {
         run(&main, &["commit", "-qm", "a"]);
         run(&main, &["worktree", "add", "-q", "-b", "work", tree.to_str().unwrap()]);
         (dir, main, tree)
+    }
+
+    #[test]
+    fn only_committed_work_that_has_yet_to_land_can_merge() {
+        let (_dir, main, tree) = setup();
+        let can_merge = || has_work_to_merge(&WorkspaceInfo::of(&tree));
+        assert!(!can_merge());
+        std::fs::write(tree.join("b.txt"), "b\n").unwrap();
+        assert!(!can_merge());
+        run(&tree, &["add", "."]);
+        run(&tree, &["commit", "-qm", "b"]);
+        assert!(can_merge());
+        assert!(!has_work_to_merge(&WorkspaceInfo::of(&main)));
+
+        run(&main, &["merge", "--squash", "work"]);
+        run(&main, &["commit", "-qm", "Squash work"]);
+        std::fs::write(main.join("c.txt"), "c\n").unwrap();
+        run(&main, &["add", "."]);
+        run(&main, &["commit", "-qm", "Other work on base"]);
+        assert!(!can_merge());
     }
 
     #[test]

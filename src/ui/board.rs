@@ -928,7 +928,7 @@ impl WorkspaceView {
     }
 
     /// The board or the list, with the selected task's detail beside it.
-    pub(super) fn render_tasks_main(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tasks_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let deleted = self.board.scope == Scope::Deleted;
         let tasks = if deleted { Vec::new() } else { self.shown_tasks(cx) };

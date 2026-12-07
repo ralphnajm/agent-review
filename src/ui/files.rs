@@ -51,6 +51,7 @@ pub struct Folder {
     pub changes: Changes,
     /// For a linked worktree: whether it could be removed, as last read.
     pub removal: Option<ar_repo::worktree::Removal>,
+    pub has_work_to_merge: bool,
     /// Every file and folder, for finding them by name; read when first
     /// asked for, and again after files change.
     index: Option<Arc<[Entry]>>,
@@ -96,6 +97,7 @@ impl Folder {
             },
             changes: Changes::default(),
             removal: None,
+            has_work_to_merge: false,
             index: None,
             files: HashSet::new(),
             index_stale: false,
@@ -120,13 +122,15 @@ impl Folder {
         {
             let sender = self.changed.clone();
             let repo = Repo { root, git_dir, scope: None };
-            self.watch = Some(watcher::watch(repo, move || {
+            let common_dir = state.info.worktree_of.as_ref().map(|main| main.join(".git"));
+            self.watch = Some(watcher::watch(repo, common_dir, move || {
                 let _ = sender.try_send(());
             }));
         }
         self.info = state.info;
         self.changes = state.changes;
         self.removal = state.removal;
+        self.has_work_to_merge = state.has_work_to_merge;
         self.index_stale = true;
         cx.notify();
     }

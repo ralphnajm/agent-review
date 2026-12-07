@@ -16,7 +16,7 @@ use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 
 use super::attachments;
@@ -416,21 +416,10 @@ impl WorkspaceView {
         )
     }
 
-    /// The review link or, for work completed without a separate review, approval.
-    fn sidebar_review_action(&self, task: &Task, cx: &mut Context<Self>) -> Option<Button> {
+    /// Approval for work completed without a separate review.
+    fn sidebar_approve_action(&self, task: &Task, cx: &mut Context<Self>) -> Option<Button> {
         let id = task.id;
-        if let Some(review) = self.open_review_of(id).or_else(|| task.is_review().then_some(id)) {
-            return Some(
-                Button::new("open-review")
-                    .label("Open review")
-                    .child(icon(IconName::ArrowRight, IconSize::Sm))
-                    .link()
-                    .small()
-                    .min_h_7()
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_review(review, window, cx))),
-            );
-        }
-        (task.status == Status::InReview).then(|| {
+        (task.status == Status::InReview && !task.is_review() && self.open_review_of(id).is_none()).then(|| {
             Button::new("approve").label("Approve").primary().small().min_h_7().on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.task_op(Op::SetStatus { id, status: Status::Done, comment: Some("Approved".into()) }, cx);
@@ -439,29 +428,70 @@ impl WorkspaceView {
         })
     }
 
-    /// Merge, for a ticket whose open review is of work on a branch of its
-    /// own: its agent merges it without the review.
-    fn sidebar_merge_action(&self, task: &Task, cx: &mut Context<Self>) -> Option<Button> {
-        let id = self.open_review_of(task.id)?;
-        self.tasks.tasks().get(id)?.review_request()?.merges()?;
-        Some(
-            Button::new("merge-review")
-                .icon(icon(IconName::GitMerge, IconSize::Sm))
-                .label("Merge")
-                .outline()
-                .small()
-                .min_h_7()
-                .tooltip("Merge without review")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    use ar_tasks::model::{ReviewAnswer, Verdict};
-                    let answer = ReviewAnswer { verdict: Verdict::Merge, comment: None, line_comments: Vec::new() };
-                    this.answer_review(&crate::reviews::ReviewEvent::Answer { id, answer }, cx);
-                })),
-        )
+    /// Merge either the open review's branch or the ticket thread's worktree.
+    fn sidebar_merge_action(&mut self, task: &Task, cx: &mut Context<Self>) -> Option<Button> {
+        let button = Button::new("merge-review")
+            .icon(icon(IconName::GitMerge, IconSize::Sm))
+            .label("Merge")
+            .outline()
+            .small()
+            .min_h_7()
+            .tooltip("Merge without review");
+        if let Some(id) = self.open_review_of(task.id) {
+            self.tasks.tasks().get(id)?.review_request()?.merges()?;
+            return Some(button.on_click(cx.listener(move |this, _, _, cx| {
+                use ar_tasks::model::{ReviewAnswer, Verdict};
+                let answer = ReviewAnswer { verdict: Verdict::Merge, comment: None, line_comments: Vec::new() };
+                this.answer_review(&crate::reviews::ReviewEvent::Answer { id, answer }, cx);
+            })));
+        }
+        let id = task.id;
+        let (thread, _) = self.ticket_merge_request(task, cx)?;
+        let unavailable = self.runners.get(&thread.id).is_some_and(|runner| {
+            let runner = runner.read(cx);
+            runner.is_busy() || runner.is_held()
+        });
+        Some(button.disabled(unavailable).on_click(cx.listener(move |this, _, _, cx| this.merge_ticket(id, cx))))
+    }
+
+    fn ticket_merge_request(&mut self, task: &Task, cx: &mut Context<Self>) -> Option<(ThreadRef, String)> {
+        if task.is_review() || task.status == Status::Cancelled || self.tasks.tasks().review_of(task.id).is_some() {
+            return None;
+        }
+        let thread = task.threads.executing.as_ref()?;
+        let path = self.thread_folder(thread, cx);
+        let folder = self.folder(&path, cx);
+        let folder = folder.read(cx);
+        if !folder.has_work_to_merge {
+            return None;
+        }
+        let (branch, base) = (folder.info.branch.as_deref()?, folder.info.base_branch.as_deref()?);
+        Some((thread.clone(), ar_tasks::sync::merge_ticket_instructions(task.id, branch, base)))
+    }
+
+    fn merge_ticket(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
+        let Some((thread, text)) = self.ticket_merge_request(&task, cx) else { return };
+        let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) else {
+            self.board.error = Some("The thread working on this ticket is unavailable".into());
+            cx.notify();
+            return;
+        };
+        let card = self.task_card(id, text.clone());
+        runner.update(cx, |runner, cx| {
+            if !runner.is_busy() && !runner.is_held() {
+                runner.deliver_cards(text, ar_agents::delivery::Origin::Task, vec![card], cx);
+            }
+        });
     }
 
     /// Task `id`'s page: its text and activity, and its properties beside them.
-    pub(super) fn render_task_page(&self, id: TaskId, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_task_page(
+        &mut self,
+        id: TaskId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let task = self.tasks.tasks().get(id)?.clone();
         let theme = cx.theme().clone();
         let editing = self.board.editing.as_ref().filter(|editing| editing.id == id);
@@ -708,6 +738,9 @@ impl WorkspaceView {
         let prominent = review.awaits_reviewer() && review.assignee == Assignee::Operator;
         h_flex()
             .id(SharedString::from(format!("review-{id}")))
+            .role(gpui::accesskit::Role::Link)
+            .aria_label(if prominent { "Open review" } else { "Review" })
+            .aria_description(SharedString::from(format!("{id} {}", review.title)))
             .hover_card(Link::Review(id))
             .gap_2()
             .px_2()
@@ -972,7 +1005,7 @@ impl WorkspaceView {
     }
 
     /// The column of the task's properties.
-    fn render_properties(&self, task: &Task, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_properties(&mut self, task: &Task, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let id = task.id;
         let target = Target::Task(id);
@@ -1110,10 +1143,12 @@ impl WorkspaceView {
                     .child(add_blocking),
             )
             .child(
-                v_flex().gap_0p5().child(property_heading("Review", cx)).child(review).children(
-                    self.sidebar_review_action(task, cx).map(|action| {
-                        h_flex().px_3().gap_2().child(action).children(self.sidebar_merge_action(task, cx))
-                    }),
+                v_flex().gap_0p5().child(property_heading("Review", cx)).child(review).child(
+                    h_flex()
+                        .px_3()
+                        .gap_2()
+                        .children(self.sidebar_approve_action(task, cx))
+                        .children(self.sidebar_merge_action(task, cx)),
                 ),
             )
             .child(

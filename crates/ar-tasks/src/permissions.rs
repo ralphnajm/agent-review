@@ -75,6 +75,9 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
         _ if matches!(op, Op::SetIdle { .. }) => {
             Err(Refused::NotAllowed("Only Agent Hub marks a task's agent idle, following its thread".into()))
         }
+        _ if matches!(op, Op::WorkMerged { .. }) => {
+            Err(Refused::NotAllowed("Only Agent Hub verifies a ticket's merge".into()))
+        }
         Role::Bot { id, projects } => admit_bot(tasks, id, projects, op),
         Role::Agent { thread } => admit_agent(tasks, thread, op),
     }
@@ -199,7 +202,9 @@ fn admit_agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> Res
 
 fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused> {
     match op {
-        Op::Delete { .. } | Op::Restore { .. } | Op::SetIdle { .. } => unreachable!("admit checked it"),
+        Op::Delete { .. } | Op::Restore { .. } | Op::SetIdle { .. } | Op::WorkMerged { .. } => {
+            unreachable!("admit checked it")
+        }
         Op::Create(new) => Ok(Op::Create(admit_agents_task(tasks, thread, new)?)),
         Op::RequestReview { review, texts } => {
             Ok(Op::RequestReview { review: admit_agents_task(tasks, thread, review)?, texts })

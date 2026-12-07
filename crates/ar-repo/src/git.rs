@@ -301,6 +301,33 @@ impl Repo {
         self.rev_parse(&format!("{rev}^{{commit}}")).with_context(|| format!("{rev} is not a commit"))
     }
 
+    /// The abbreviated commit id as Git prints it in its log.
+    pub fn abbreviate(&self, id: &str) -> Result<String> {
+        check_id(id)?;
+        let output = self.command().args(["rev-parse", "--short", id]).output()?;
+        if !output.status.success() {
+            bail!("Could not abbreviate commit {id}");
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    /// Whether `commit` is the result of squash-merging `head` into its parent.
+    /// Git computes the merged tree without touching either checkout or index.
+    pub fn matches_squash(&self, commit: &str, head: &str) -> bool {
+        if check_id(commit).is_err() || check_id(head).is_err() {
+            return false;
+        }
+        let parent = format!("{commit}^");
+        let Some(tree) = self.rev_parse(&format!("{commit}^{{tree}}")) else { return false };
+        if self.rev_parse(&format!("{parent}^{{tree}}")).as_ref() == Some(&tree) {
+            return false;
+        }
+        self.command()
+            .args(["merge-tree", "--write-tree", &parent, head])
+            .output()
+            .is_ok_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == tree)
+    }
+
     /// What commit `id` alone is compared to: its parent, or nothing before the first commit.
     pub fn parent_or_empty(&self, id: &str) -> String {
         self.rev_parse(&format!("{id}^")).unwrap_or_else(|| EMPTY_TREE.to_owned())

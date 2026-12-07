@@ -29,6 +29,9 @@ pub struct GitState {
     /// where its work landed; none for a main checkout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removal: Option<Removal>,
+    /// The worktree has a committed change to merge into its base branch.
+    #[serde(default)]
+    pub has_work_to_merge: bool,
     /// When it was read (Unix seconds).
     pub at: i64,
 }
@@ -220,7 +223,8 @@ pub fn read_folder(folder: &Path, now: i64) -> GitState {
         info.root.as_deref().and_then(|root| ar_repo::git::Repo::discover(root).ok()).map(|repo| repo.git_dir);
     // A linked worktree: whether it could go, for a done thread's Remove worktree.
     let removal = info.worktree_of.is_some().then(|| ar_repo::worktree::removal(folder));
-    GitState { folder: folder.to_path_buf(), info, changes, git_dir, removal, at: now }
+    let has_work_to_merge = !changes.commits.is_empty() && ar_repo::worktree::has_work_to_merge(&info);
+    GitState { folder: folder.to_path_buf(), info, changes, git_dir, removal, has_work_to_merge, at: now }
 }
 
 /// Removes the worktree `folder`, as the connector does for the effect:

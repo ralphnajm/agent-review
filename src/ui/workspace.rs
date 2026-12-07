@@ -914,7 +914,19 @@ impl WorkspaceView {
 
     /// The model of the workspace `path`, made when first needed.
     pub(super) fn folder(&mut self, path: &Path, cx: &mut Context<Self>) -> Entity<Folder> {
-        self.folders.entry(path.to_path_buf()).or_insert_with(|| cx.new(|cx| Folder::new(path, cx))).clone()
+        self.folders
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let folder = cx.new(|cx| Folder::new(path, cx));
+                cx.observe(&folder, |this, _, cx| {
+                    if this.rail() == Rail::Tasks && this.task_page_open().is_some() {
+                        cx.notify();
+                    }
+                })
+                .detach();
+                folder
+            })
+            .clone()
     }
 
     /// Saves the thread's record through a thread action (made the first

@@ -191,6 +191,11 @@ pub enum Op {
         commit: String,
         subject: String,
     },
+    /// The app verified that a ticket's work was squash-merged without a review.
+    WorkMerged {
+        id: TaskId,
+        outcome: String,
+    },
     /// Sends the reviewer's comments on a review, with a verdict or
     /// without: approving ends it, requesting changes keeps it open.
     Answer {
@@ -232,6 +237,7 @@ impl Op {
             Self::ReviewComment { id, .. }
             | Self::PinReview { id, .. }
             | Self::ReviewMerged { id, .. }
+            | Self::WorkMerged { id, .. }
             | Self::Delete { id, .. }
             | Self::Restore { id, .. }
             | Self::Edit { id, .. }
@@ -602,6 +608,7 @@ impl Run<'_> {
                 Ok(())
             }
             Op::ReviewMerged { id, commit, subject } => self.review_merged(id, &commit, &subject),
+            Op::WorkMerged { id, outcome } => self.work_merged(id, &outcome),
             Op::ReviewComment { id, thread, text, resolve, path, line } => {
                 self.review_comment(id, thread, text, resolve, path, line)
             }
@@ -1022,9 +1029,29 @@ impl Run<'_> {
         self.record(id, Change::ReviewMerged { commit });
         self.move_to(id, Status::Done, None);
         if let Some(parent) = parent.filter(|parent| self.tasks.get(*parent).is_some_and(Task::is_open)) {
-            self.move_to(parent, Status::Done, Some(Cause::Reviewed { review: id }));
+            self.finish_merged_ticket(parent, Cause::Reviewed { review: id }, None);
         }
         Ok(())
+    }
+
+    fn work_merged(&mut self, id: TaskId, outcome: &str) -> Result<(), Refused> {
+        let task = self.task(id)?;
+        if task.is_review() || task.status == Status::Cancelled || self.tasks.review_of(id).is_some() {
+            return Err(Refused::Invalid(format!("{id} can't be recorded as merged without a review")));
+        }
+        let outcome = non_empty(outcome, "Say where the work was merged")?;
+        self.finish_merged_ticket(id, Cause::Completed, Some(outcome));
+        Ok(())
+    }
+
+    fn finish_merged_ticket(&mut self, id: TaskId, cause: Cause, outcome: Option<String>) {
+        if let Some(text) = outcome.filter(|text| self.tasks.tasks[&id].outcome.as_ref() != Some(text)) {
+            let outcome = Some(text.clone());
+            let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
+            self.set(id, Field::Outcome, &from, &outcome);
+            self.record(id, Change::Comment { text });
+        }
+        self.move_to(id, Status::Done, Some(cause));
     }
 
     /// The open review `id`, to change.

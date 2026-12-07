@@ -15,6 +15,7 @@ in the window, from its top left, in pixels:
     window                    wait for this window to be mapped and painted
     text some text            wait for a visible accessibility name matching the text
     notext some text          wait for it to be absent from the accessibility tree
+    textcount N some text     wait for exactly N matches in the accessibility tree
     move 120 40
     click 120 40              left button; `rclick` right, `dclick` double
     drag 100 200 300 200      press, move, release
@@ -502,7 +503,7 @@ def run(steps, window, out, name):
             except ValueError as err:
                 sys.exit(f"{source}:{number}: {original}: {err}")
         verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh ", "entity ",
-                                             "noentity ", "item ", "noitem ", "text ", "notext "))
+                                             "noentity ", "item ", "noitem ", "text ", "notext ", "textcount "))
         line = line.rstrip("\n") if verbatim else line.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
@@ -516,8 +517,10 @@ def run(steps, window, out, name):
                     lambda: None if viewable(window) and painted(window) else "the window isn't ready", timeout
                 ):
                     raise AssertionError(error)
-            elif verb in ("text", "notext"):
+            elif verb in ("text", "notext", "textcount"):
                 from gi.repository import GLib
+
+                count, label = rest.split(maxsplit=1) if verb == "textcount" else (None, rest)
 
                 def check():
                     try:
@@ -527,10 +530,13 @@ def run(steps, window, out, name):
                         return str(err)
                     if not names:
                         return "the app's accessibility tree isn't available"
-                    found = rest in names
+                    if count is not None:
+                        found = names.count(label)
+                        return None if found == int(count) else f"expected {count} of {label!r}, found {found}"
+                    found = label in names
                     if found == (verb == "text"):
                         return None
-                    return f"{rest!r} is {'still visible' if found else 'not visible'}"
+                    return f"{label!r} is {'still visible' if found else 'not visible'}"
                 if error := eventually(check, timeout):
                     raise AssertionError(error)
             elif verb == "move":
