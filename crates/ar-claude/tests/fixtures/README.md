@@ -15,6 +15,7 @@ personal data removed. `tests/fixtures.rs` decodes them.
 | `question.jsonl` | An AskUserQuestion, answered with its first option the way Agent Hub answers |
 | `usage.jsonl` | The answer to `get_usage` (with `skip_behaviors`), as the usage probe asks it in a session of its own |
 | `limit.jsonl` | A turn the plan's limit refused: `rate_limit_event` rejected, the API error message (`api_error: usage_limit_reached`) and the error result. Not recorded: a limit can't be reached on demand, so it's written from the stream-json schema in 2.1.332's binary, with the shapes of the recorded `rate_limit_event`s and of `error.jsonl` |
+| `spend-limit.jsonl` | The same refused by a Team member's own spend limit once the 5-hour window is used up (`overageDisabledReason: org_spend_cap_reached`, which Claude Code calls the "individual spend limit"). Written like `limit.jsonl`, with the message 2.1.335 wrote on a real refusal |
 
 Every session's turns write `rate_limit_event`s too (`reply.jsonl` has one): the
 5-hour and weekly windows as fractions, and the status of the one that limits.

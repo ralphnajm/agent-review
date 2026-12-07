@@ -1,5 +1,6 @@
-# A worker replies while its bot is busy. The reply waits without queue
-# controls, appears as a compact card, and replaces the redundant stop notice.
+# A worker replies while its bot is busy. The reply waits out of sight (no
+# queue row, nothing to take back with Up), appears as a compact card, and
+# replaces the redundant stop notice.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
 text Search conversations
@@ -19,14 +20,14 @@ click 835 795
 type go slow
 key Return
 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.text') = 'go slow' => 1
-within 18 text 1 update waiting
+within 18 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%Reply from thread%' => 1
+notext 1 update waiting
 notext Remove queued message
 notext Another thread
 notext Show more
-sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%Reply from thread%' => 1
 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'thread' => 0
 key Up
-text 1 update waiting
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%Reply from thread%' => 1
 key Down
 shot waiting
 # The agent still gets the full prompt including the worker's id and report.

@@ -1,0 +1,45 @@
+# A bot's turn is refused by its agent's usage limit: a Team member's own
+# spend limit, the usage credits spent with the 5-hour window. Its chat shows
+# the error once and the Paused bar. The usage read that follows says the
+# window is used up with credits that look as if they paid, which doesn't end
+# the pause. Task notices that come meanwhile wait out of sight until it goes
+# on: no turn, no other error, no "updates waiting" row.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Search conversations
+click 140 135
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Index the docs\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the build\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
+entity thread "title=Task t1: Index the docs" state=running
+entity thread "title=Task t2: Fix the build" state=running
+# The limit refuses the bot's turn.
+click 835 795                 # the message box, below the running tasks
+type spend limit
+key Return
+within 15 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => paused
+text Resume now
+# The usage read the refusal starts ends unseen; the pause must outlast it.
+wait 3000
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => paused
+# Both workers finish: their notices wait for the bot.
+sh python3 scripts/mcp-call.py "Task t1: Index the docs" task_complete '{"outcome": "Indexed"}'
+sh python3 scripts/mcp-call.py "Task t2: Fix the build" task_complete '{"outcome": "Fixed"}'
+entity task "title=Index the docs" status=in_review
+entity task "title=Fix the build" status=in_review
+within 10 sql SELECT sum(json_array_length(value, '$.cards')) FROM entities AS queue, json_each(queue.body, '$.items') WHERE queue.kind = 'thread_queue' AND queue.id = '19d0000000a-1-0' => 2
+# Nothing reached the agent: no notice in the conversation, one error, no queue row.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' => 0
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'error' => 1
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => paused
+text Resume now
+notext 1 update waiting
+notext 2 updates waiting
+shot paused-with-notices

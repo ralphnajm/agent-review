@@ -29,6 +29,10 @@ Each user message plays a recorded turn picked by a word in it:
                        "Answers: <question>=<answer>; …" with what the app answered
     thinking, subagent, error, limit, edit   the fixture of that name; with
                        `briefly`, the limit resets in 2 s rather than an hour
+    spend limit        spend-limit.jsonl: a member's own spend limit refuses the turn,
+                       and every turn of the session after it for an hour, even "Your
+                       usage limit has reset"; usage reads say the 5-hour window is
+                       used up, with usage credits that look as if they paid
     slow               a reply streamed a word every 0.4 s, for Stop and the queue
     busy               a Bash call of 20 s, then one of 4 s, then "Done.", and
                        "Noted: <…>" with the messages it took in meanwhile
@@ -131,6 +135,10 @@ class Session:
         self.answers = answers()
         state = os.environ.get("XDG_STATE_HOME")
         self.limit_file = Path(state) / "fake-claude-limit" if state else None
+        # Set by a message with `spend limit`: until then, the session refuses every turn
+        # (spend-limit.jsonl). The file has the usage reads say so too.
+        self.spend_file = Path(state) / "fake-claude-spend" if state else None
+        self.spend_until = 0
         # The servers it was given at launch: a file's, or the JSON itself.
         given = args[args.index("--mcp-config") + 1] if "--mcp-config" in args else "{}"
         if not given.lstrip().startswith("{"):
@@ -287,6 +295,13 @@ class Session:
                 limits["five_hour"]["utilization"] = 100
                 limits["five_hour"]["resets_at"] = datetime.fromtimestamp(reset, timezone.utc).isoformat()
                 limits["extra_usage"]["is_enabled"] = False
+        # A member's own spend limit: the window is used up, the credits look as if they paid.
+        if key == "usage" and self.spend_file and self.spend_file.exists():
+            reset = int(self.spend_file.read_text())
+            if reset > time.time():
+                limits = recorded["response"]["rate_limits"]
+                limits["five_hour"]["utilization"] = 100
+                limits["five_hour"]["resets_at"] = datetime.fromtimestamp(reset, timezone.utc).isoformat()
         if key == "context" and self.full:
             usage = dict(recorded["response"])
             usage["totalTokens"] = usage["maxTokens"] * 9 // 10
@@ -349,6 +364,12 @@ class Session:
             if self.limit_file:
                 self.limit_file.write_text(str(reset))
             lines = [json.loads(json.dumps(line).replace("1796144400", str(reset))) for line in lines]
+        if name == "spend-limit":
+            if self.spend_until <= time.time():
+                self.spend_until = int(time.time()) + 3600
+                if self.spend_file:
+                    self.spend_file.write_text(str(self.spend_until))
+            lines = [json.loads(json.dumps(line).replace("1796649000", str(self.spend_until))) for line in lines]
         recorded = next((line.get("session_id") for line in lines if line.get("session_id")), None)
         for line in lines:
             if line.get("type") == "control_response":
@@ -472,6 +493,8 @@ class Session:
     def turn(self, message):
         text = text_of(message)
         lowered = text.lower()
+        if "spend limit" in lowered or self.spend_until > time.time():
+            return self.replay("spend-limit")
         if text.startswith(CONTINUATION):
             return self.reply(carried_on(text).split(), 0.01)
         if text.startswith("Reply from thread ") and "**Checked:** the index is ready." in text:

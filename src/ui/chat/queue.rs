@@ -1,4 +1,4 @@
-//! The operator's queued messages and a count of the agent's waiting updates.
+//! The operator's queued messages; what the app delivers itself waits out of sight.
 //! Up takes back the operator's message for editing. A held queue can resume.
 
 use gpui::{
@@ -41,12 +41,12 @@ impl ChatView {
         self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty()
     }
 
-    /// The messages waiting for the agent, a line each, while there are any.
+    /// The messages the user queued for the agent, a line each, while there
+    /// are any. What the app delivers itself waits out of sight.
     pub(super) fn render_waiting(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let thread = self.thread(cx);
-        let (waiting, updates): (Vec<_>, Vec<_>) =
-            thread.waiting().into_iter().partition(|message| message.origin.is_user());
-        if waiting.is_empty() && updates.is_empty() {
+        let waiting = thread.queued();
+        if waiting.is_empty() {
             return None;
         }
         let held = thread.is_held();
@@ -59,21 +59,6 @@ impl ChatView {
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::resume)))
         };
-        let summary = (!updates.is_empty()).then(|| {
-            let count = updates.iter().map(|message| message.cards.len().max(1)).sum::<usize>();
-            let label = if count == 1 { "1 update waiting".into() } else { format!("{count} updates waiting") };
-            h_flex()
-                .id("waiting-updates")
-                .role(gpui::Role::Status)
-                .aria_label(label.clone())
-                .gap_2()
-                .pl_3()
-                .min_h(px(28.))
-                .text(Text::Sm, cx)
-                .text_color(theme.muted_foreground)
-                .child(label)
-                .when(held && waiting.is_empty(), |this| this.child(resume("resume-updates")))
-        });
         let rows = waiting.into_iter().enumerate().map(|(index, message)| {
             let attached = message.attachments.len() + message.images.len();
             let user = message.origin == Origin::User;
@@ -120,7 +105,7 @@ impl ChatView {
                         })),
                 )
         });
-        Some(v_flex().children(summary).children(rows))
+        Some(v_flex().children(rows))
     }
 }
 
