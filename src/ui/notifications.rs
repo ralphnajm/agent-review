@@ -1,6 +1,6 @@
 //! Unseen thread activity and desktop notifications. Requests and task
 //! updates notify the operator when they need to hear about them. Ordinary
-//! turns and bot requests only mark the thread unread.
+//! turns mark the thread unread for its participants.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -10,6 +10,7 @@ use gpui_component::ActiveTheme as _;
 
 use ar_agents::Prompt;
 use ar_agents::transcript::{Item, ToolStatus};
+use ar_store::threads::Participants;
 use ar_tasks::{Actor, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
@@ -20,8 +21,12 @@ pub(super) fn unread_dot(cx: &App) -> impl IntoElement {
     div().size(px(6.)).flex_none().rounded_full().bg(cx.theme().primary)
 }
 
-pub(super) fn thread_unread(project: &Path, id: &str) -> bool {
+fn thread_unread(project: &Path, id: &str) -> bool {
     super::places::store().read(|state| state.unread_threads.get(project).is_some_and(|ids| ids.contains(id)))
+}
+
+fn unread_for_user(participants: Option<&Participants>, unread: bool) -> bool {
+    unread && participants.is_some_and(Participants::has_operator)
 }
 
 /// What a desktop notification opens when it's clicked.
@@ -66,44 +71,36 @@ fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
 }
 
 impl WorkspaceView {
-    pub(super) fn unread_project_count(&self) -> usize {
-        let user_chats = self.user_chats();
-        super::places::store().read(|state| {
-            self.workspace
-                .projects()
-                .iter()
-                .filter_map(|project| state.unread_threads.get(project).map(|ids| (project, ids)))
-                .map(|(project, ids)| {
-                    self.workspace
-                        .threads(project)
-                        .iter()
-                        .filter(|thread| {
-                            ids.contains(&thread.id) && user_chats.contains(&thread.id, &thread.participants)
-                        })
-                        .count()
-                })
-                .sum()
-        })
+    fn thread_participants<'a>(&'a self, project: &Path, id: &str, cx: &'a App) -> Option<&'a Participants> {
+        self.runners
+            .get(id)
+            .map(|runner| runner.read(cx).participants())
+            .or_else(|| self.workspace.thread(project, id).map(|meta| &meta.participants))
     }
 
-    pub(super) fn bot_rail_count(&self, cx: &App) -> usize {
-        let unread = super::places::store().read(|state| {
-            let homes = self
-                .bots
-                .iter()
-                .filter(|bot| {
-                    state.unread_threads.get(&self.bot_store.home(&bot.id)).is_some_and(|ids| ids.contains(&bot.thread))
-                })
-                .count();
-            let workers = state
-                .unread_threads
-                .iter()
-                .flat_map(|(project, ids)| ids.iter().map(move |id| (project, id)))
-                .filter(|(project, id)| self.bot_starting(project, id).is_some())
-                .count();
-            homes + workers
+    pub(super) fn thread_unread_for_user(&self, project: &Path, id: &str, cx: &App) -> bool {
+        unread_for_user(self.thread_participants(project, id, cx), thread_unread(project, id))
+    }
+
+    pub(super) fn conversation_rail_count(&self, cx: &App) -> usize {
+        let (chats, bots) = super::places::store().read(|state| {
+            let mut chats = 0;
+            let mut bots = 0;
+            for (project, ids) in &state.unread_threads {
+                for id in ids {
+                    if !unread_for_user(self.thread_participants(project, id, cx), true) {
+                        continue;
+                    }
+                    if self.bot_of_thread(id).is_some() || self.bot_starting(project, id).is_some() {
+                        bots += 1;
+                    } else if self.workspace.projects().contains(project) {
+                        chats += 1;
+                    }
+                }
+            }
+            (chats, bots)
         });
-        if unread > 0 { unread } else { self.bots_needing_operator(cx) }
+        chats + if bots > 0 { bots } else { self.bots_needing_operator(cx) }
     }
 
     pub(super) fn visible_chat(&self) -> Option<&gpui::Entity<super::chat::ChatView>> {
@@ -173,7 +170,8 @@ impl WorkspaceView {
     ) {
         let reason = prompt_reason(request.prompt.as_ref());
         let bot_thread = self.route_request(runner, thread, request, cx);
-        if self.mark_unread(thread, cx) && bot_thread.is_none() {
+        self.mark_unread(thread, cx);
+        if bot_thread.is_none() && !self.thread_visible(thread, cx) {
             let title = self.thread_title(thread);
             self.desktop_notify(title, reason, Opens::Thread(thread.clone()), cx);
         }
@@ -212,16 +210,21 @@ impl WorkspaceView {
         }
     }
 
-    /// Marks `thread` unread, unless the user is looking at it; whether it did.
-    fn mark_unread(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) -> bool {
-        if self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.project && runner.id() == thread.id) {
-            return false;
+    fn thread_visible(&self, thread: &ThreadRef, cx: &App) -> bool {
+        self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.project && runner.id() == thread.id)
+    }
+
+    /// Records new activity for participating operators when the thread is out of view.
+    fn mark_unread(&self, thread: &ThreadRef, cx: &mut Context<Self>) {
+        if self.thread_visible(thread, cx)
+            || !unread_for_user(self.thread_participants(&thread.project, &thread.id, cx), true)
+        {
+            return;
         }
         super::places::store().update(|state| {
             state.unread_threads.entry(thread.project.clone()).or_default().insert(thread.id.clone());
         });
         cx.notify();
-        true
     }
 
     fn thread_title(&self, thread: &ThreadRef) -> String {
@@ -387,7 +390,7 @@ mod tests {
     use std::path::PathBuf;
 
     use ar_agents::AgentKind;
-    use ar_store::threads::{Participant, Participants};
+    use ar_store::threads::Participant;
     use ar_tasks::{Assignee, NewTask, Op, Role};
 
     use super::*;
@@ -405,6 +408,23 @@ mod tests {
             ..NewTask::default()
         };
         tasks.apply(role, Op::Create(new), 1).unwrap().created.unwrap()
+    }
+
+    #[test]
+    fn only_threads_the_operator_participates_in_are_unread_for_them() {
+        let chat = Participants::started_by(Participant::Operator);
+        let mut bot_home = chat.clone();
+        let bot = Participant::Bot("hubie".into());
+        bot_home.join(bot.clone());
+        let mut worker = Participants::started_by(bot);
+
+        assert!(unread_for_user(Some(&chat), true));
+        assert!(unread_for_user(Some(&bot_home), true));
+        assert!(!unread_for_user(Some(&worker), true));
+        worker.join(Participant::Operator);
+        assert!(unread_for_user(Some(&worker), true));
+        assert!(!unread_for_user(Some(&worker), false));
+        assert!(!unread_for_user(None, true));
     }
 
     #[test]

@@ -586,7 +586,7 @@ impl ThreadRunner {
 
     /// Adds `who` to the thread's participants, saving it when they're new.
     pub fn join(&mut self, who: Participant, cx: &mut Context<Self>) {
-        if self.task_party.is_none() && self.participants.join(who) {
+        if self.participants.join(who) {
             cx.emit(SaveThread);
         }
     }
@@ -599,11 +599,10 @@ impl ThreadRunner {
     ) -> Vec<ar_agents::PermissionRequest> {
         self.task_party.clone_from(&party);
         let Some(party) = party else { return Vec::new() };
-        let participants = Participants::started_by(party);
-        if self.participants == participants {
+        if self.participants.starter() == Some(&party) {
             return Vec::new();
         }
-        self.participants = participants;
+        self.participants = Participants::started_by(party);
         self.routed.clear();
         cx.emit(SaveThread);
         cx.notify();
@@ -2043,16 +2042,20 @@ impl ThreadRunner {
     }
 
     /// Answers the permission request of the tool call at `index`: the
-    /// operator does, and joins the thread.
+    /// operator does, and joins if the thread is not assigned to a task.
     pub fn answer(&mut self, index: usize, allow: bool, cx: &mut Context<Self>) {
-        self.join(Participant::Operator, cx);
+        if self.task_party.is_none() {
+            self.join(Participant::Operator, cx);
+        }
         self.reply(index, &Reply::Permission(allow), cx);
     }
 
     /// Answers what the agent asks through the tool call at `index`: its
-    /// questions, or its plan. The operator does, and joins the thread.
+    /// questions, or its plan. The operator joins if it is not assigned to a task.
     pub fn answer_prompt(&mut self, index: usize, answer: &PromptAnswer, cx: &mut Context<Self>) {
-        self.join(Participant::Operator, cx);
+        if self.task_party.is_none() {
+            self.join(Participant::Operator, cx);
+        }
         self.reply(index, &Reply::Prompt(answer.clone()), cx);
     }
 

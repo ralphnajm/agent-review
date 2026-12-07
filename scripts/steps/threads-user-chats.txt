@@ -1,6 +1,6 @@
 # Conversations lists the user's own chats. Starting a worker leaves that list
-# alone, even though its task thread is unread and can still be opened: from
-# the task, by searching, and under its bot.
+# alone. Its task thread can still be opened from the task, by searching,
+# and under its bot.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 text Search conversations
@@ -22,7 +22,6 @@ sh python3 scripts/mcp-call.py "my own chat" task_attach '{"id": "t1"}'
 mark
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Tidy the readme" status=in_development idle=true
-sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS project JOIN json_each(project.value) AS unread JOIN entities AS worker ON worker.id = unread.value WHERE ui.kind = 'ui_state' AND ui.id = 'unread_threads' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task t1: Tidy the readme' => 1
 # The chats below the bot are as they were (the times and the bot's row left out).
 unchanged 52 143 262 650
 shot user-chats

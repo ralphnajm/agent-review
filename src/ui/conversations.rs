@@ -33,7 +33,7 @@ use ar_store::threads::{Participant, Participants, ThreadMeta, ThreadState, rela
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{TaskId, Tasks, ThreadRef};
 
-/// Which threads the list of chats and its rail badge show: chats the
+/// Which threads the list of chats shows: chats the
 /// operator started, not the threads tasks run in (done or trashed ones too)
 /// nor bots' homes. Holds the threads left out; thread IDs are unique across
 /// projects.
@@ -464,8 +464,8 @@ impl WorkspaceView {
         let busy = self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy());
         let home = self.bot_store.home(&bot.id);
         let workers = self.bot_workers(bot);
-        let unread = super::notifications::thread_unread(&home, &bot.thread)
-            || workers.iter().any(|(thread, _, _)| super::notifications::thread_unread(&thread.project, &thread.id));
+        let unread = self.thread_unread_for_user(&home, &bot.thread, cx)
+            || workers.iter().any(|(thread, _, _)| self.thread_unread_for_user(&thread.project, &thread.id, cx));
         let group = SidebarGroup::Bot(bot.id.clone());
         let open = self.group_open(&group);
         let settings_open = self.bot_settings.as_ref().is_some_and(|settings| settings.bot() == bot.id);
@@ -572,7 +572,7 @@ impl WorkspaceView {
         let name =
             self.workspace.thread(&thread.project, &thread.id).map_or(task.title.clone(), |meta| meta.title.clone());
         let selected = self.bot_side() && self.bot_settings.is_none() && self.open_worker.as_ref() == Some(thread);
-        let unread = super::notifications::thread_unread(&thread.project, &thread.id);
+        let unread = self.thread_unread_for_user(&thread.project, &thread.id, cx);
         let (glyph, color) = status_icon(task.status, cx);
         let (id, open) = (bot.to_owned(), thread.clone());
         h_flex()
@@ -729,9 +729,7 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(relative_time(now(), timestamp))),
             )
-            .when(super::notifications::thread_unread(&project, &id), |row| {
-                row.child(super::notifications::unread_dot(cx))
-            })
+            .when(self.thread_unread_for_user(&project, &id, cx), |row| row.child(super::notifications::unread_dot(cx)))
             .context_menu(move |menu, window, cx| {
                 let menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone()));
                 if matches!(state, ThreadState::Done) {
