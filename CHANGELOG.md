@@ -50,6 +50,7 @@ same on Linux, macOS and Windows.
 
 
 ### Removed
+- Mark done from a bot’s home conversation, which stays open for ongoing work.
 - The New task button in the header of a thread that has no task. Create tasks from the Tasks board.
 - The Bots and automations tab in Settings and the limit on how many tasks a bot can run at once. The new bot form preselects the first enabled agent and uses that agent’s own model. Manage automations in each bot’s settings.
 

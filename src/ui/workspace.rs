@@ -656,6 +656,9 @@ impl WorkspaceView {
     /// Marks thread `id` of `project` done, archiving it. If it was open, the
     /// project's most recent other thread opens, or a new one.
     pub(super) fn mark_done(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bot_of_thread(id).is_some() {
+            return;
+        }
         if let Some(runner) = self.runners.get(id).cloned() {
             runner.update(cx, ThreadRunner::mark_done);
         } else {

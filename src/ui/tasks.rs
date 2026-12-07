@@ -396,7 +396,7 @@ impl WorkspaceView {
     /// Marks thread `id` of `project`, which isn't running, done in its saved record.
     pub(crate) fn mark_meta_done(&mut self, project: &Path, id: &str) {
         let Some(mut meta) = self.workspace.thread(project, id).cloned() else { return };
-        if meta.state == ar_store::threads::ThreadState::Done {
+        if self.bot_of_thread(id).is_some() || meta.state == ar_store::threads::ThreadState::Done {
             return;
         }
         meta.state = ar_store::threads::ThreadState::Done;
