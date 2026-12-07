@@ -351,14 +351,6 @@ impl ReviewRequest {
         }
         paths
     }
-
-    /// The version of `path` it asked to be reviewed (its git blob id), if known.
-    pub fn version(&self, path: &str) -> Option<&str> {
-        self.items.iter().find_map(|item| match item {
-            ReviewItem::File { path: p, version, .. } if p == path => version.as_deref(),
-            _ => None,
-        })
-    }
 }
 
 /// Something a review asks to look at.
@@ -372,8 +364,7 @@ pub enum ReviewItem {
         line: Option<u32>,
         #[serde(default)]
         diff: bool,
-        /// The git blob id of the file when the review was asked, so later
-        /// reviews tell what changed since.
+        /// An old review's saved blob id, retained when reading and writing its record.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
     },

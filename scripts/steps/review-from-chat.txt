@@ -1,6 +1,6 @@
 # An agent asks for a review from a plain chat: the review gets a ticket,
 # which the thread works on. The ticket opens the review on its own screen.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && printf 'Notes\n' > "$PROJECT/NOTES.md"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && printf 'Notes\n' > "$PROJECT/tips.md"
 click 835 444
 type hello there
 key Return
@@ -31,7 +31,7 @@ shot screen
 # The filter keeps the files with the text.
 click 200 104
 mark
-type notes
+type tips
 changed 60 125 280 130
 shot filtered
 key ctrl+a BackSpace

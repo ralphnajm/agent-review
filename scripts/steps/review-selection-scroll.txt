@@ -2,8 +2,8 @@
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 # setup: seq 70 | sed 's/^/Demo line /' > "$PROJECT/README.md" && seq 70 | sed 's/^/Code line /' > "$PROJECT/src/main.rs"
 text Filter files
-click 150 139
 move 800 520
+text Collapse README.md
 mark
 scroll 800 520 90
 changed 65 125 20 60

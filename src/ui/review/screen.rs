@@ -24,12 +24,13 @@ use gpui_component::diff::{
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 
 use super::status_chip;
-use crate::reviews::{Answer, Reviews, SincePrevious, text_of};
+use crate::reviews::{Answer, DELETED_VERSION, Reviews, ViewStatus};
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::icons::{IconName, icon};
@@ -40,7 +41,7 @@ use ar_repo::files::{BranchChanges, FileChange, WorkspaceInfo};
 use ar_repo::git::Commit;
 use ar_store::threads::relative_time;
 use ar_syntax::Language;
-use ar_tasks::model::{LineComment, ReviewItem, ReviewRequest};
+use ar_tasks::model::{LineComment, ReviewItem};
 use ar_tasks::{TaskId, ThreadRef};
 
 /// The width of the list of files.
@@ -63,52 +64,8 @@ pub enum ScreenTab {
     Files,
 }
 
-/// A file of the review, as the list shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewFile {
-    /// From the repository's top.
-    pub path: String,
-    /// How the work changed it; `None` for a file the agent listed that the work didn't change.
-    pub kind: Option<ChangeKind>,
-    pub additions: u32,
-    pub deletions: u32,
-    /// Whether the agent listed it in the review.
-    pub listed: bool,
-}
-
-/// The review's files: those the agent listed first, in its order, then
-/// everything else the work changed, in the order of the changes.
-pub fn order_files(changed: &[FileChange], listed: &[String]) -> Vec<ReviewFile> {
-    let mut files: Vec<ReviewFile> = Vec::new();
-    for path in listed {
-        if files.iter().any(|file| file.path == *path) {
-            continue;
-        }
-        let change = changed.iter().find(|change| change.path == *path);
-        files.push(ReviewFile {
-            path: path.clone(),
-            kind: change.map(|change| change.kind),
-            additions: change.map_or(0, |change| change.additions),
-            deletions: change.map_or(0, |change| change.deletions),
-            listed: true,
-        });
-    }
-    for change in changed {
-        if !files.iter().any(|file| file.path == change.path) {
-            files.push(ReviewFile {
-                path: change.path.clone(),
-                kind: Some(change.kind),
-                additions: change.additions,
-                deletions: change.deletions,
-                listed: false,
-            });
-        }
-    }
-    files
-}
-
 /// The files whose path has `query` in it, ignoring case.
-pub fn filter_files<'a>(files: &'a [ReviewFile], query: &str) -> Vec<&'a ReviewFile> {
+pub fn filter_files<'a>(files: &'a [FileChange], query: &str) -> Vec<&'a FileChange> {
     let query = query.trim().to_lowercase();
     files.iter().filter(|file| query.is_empty() || file.path.to_lowercase().contains(&query)).collect()
 }
@@ -180,7 +137,8 @@ struct Composer {
 /// What the work changed, as read last.
 #[derive(Default)]
 struct Loaded {
-    files: Vec<ReviewFile>,
+    files: Vec<FileChange>,
+    versions: HashMap<String, String>,
     commits: Vec<Commit>,
 }
 
@@ -217,6 +175,7 @@ pub struct ReviewScreen {
     pub tab: ScreenTab,
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
+    viewed: HashSet<String>,
     diff: Entity<DiffState>,
     filter: Entity<InputState>,
     /// The explicitly selected file or the file at the top of the diff.
@@ -253,7 +212,10 @@ impl ReviewScreen {
             input
         });
         let subscriptions = vec![
-            cx.observe(&reviews, |_, _, cx| cx.notify()),
+            cx.observe(&reviews, |this, _, cx| {
+                this.sync_viewed(cx);
+                cx.notify();
+            }),
             cx.observe(folder, |this, _, cx| this.load(cx)),
             cx.subscribe_in(&diff, window, |this, _, event: &DiffEvent, window, cx| {
                 if let DiffEvent::SelectionEnded(range) = event {
@@ -303,6 +265,7 @@ impl ReviewScreen {
             tab,
             mode: DiffMode::Split,
             loaded: None,
+            viewed: HashSet::new(),
             diff,
             filter,
             selected: None,
@@ -322,43 +285,15 @@ impl ReviewScreen {
         self.focus.focus(window, cx);
     }
 
-    /// The paths the agent listed, from the repository's top.
-    fn listed(&self, cx: &App) -> Vec<String> {
-        let prefix = self.folder.strip_prefix(&self.root).ok().filter(|prefix| !prefix.as_os_str().is_empty());
-        let files = self.reviews.read(cx).request(self.id).map_or_default(ReviewRequest::files);
-        files
-            .into_iter()
-            .map(|path| match prefix {
-                Some(prefix) => prefix.join(path).to_string_lossy().replace('\\', "/"),
-                None => path.to_owned(),
-            })
-            .collect()
-    }
-
     /// Reads what the work changed, in the background, and shows it.
     fn load(&mut self, cx: &mut Context<Self>) {
         let folder = self.folder.clone();
-        let root = self.root.clone();
-        let listed = self.listed(cx);
-        let work = cx.background_spawn(async move {
-            let read = ar_repo::files::branch_changes(&WorkspaceInfo::of(&folder));
-            read.map(|read| {
-                let BranchChanges { files: changes, patch, commits, .. } = read;
-                let files = order_files(&changes, &listed);
-                // Listed files the work didn't change show as they are.
-                let unchanged: Vec<(String, String)> = files
-                    .iter()
-                    .filter(|file| file.kind.is_none())
-                    .filter_map(|file| Some((file.path.clone(), text_of(&root, &file.path)?)))
-                    .collect();
-                (files, patch, unchanged, commits)
-            })
-        });
+        let work = cx.background_spawn(async move { ar_repo::files::branch_changes(&WorkspaceInfo::of(&folder)) });
         self.loading = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((files, patch, unchanged, commits)) => {
+                    Ok(BranchChanges { files, patch, commits, .. }) => {
                         let mut parsed: HashMap<String, DiffFile> = DiffFile::parse(&patch)
                             .unwrap_or_else(|err| {
                                 tracing::warn!("Couldn't read the review's diff: {err}");
@@ -367,52 +302,59 @@ impl ReviewScreen {
                             .into_iter()
                             .map(|file| (file.path().to_string(), file))
                             .collect();
-                        let mut unchanged: HashMap<String, String> = unchanged.into_iter().collect();
-                        let diffs: Vec<DiffFile> = files
+                        let diffs = files.iter().filter_map(|file| parsed.remove(&file.path)).collect();
+                        let reviews = this.reviews.read(cx);
+                        let versions = files
                             .iter()
                             .filter_map(|file| {
-                                parsed.remove(&file.path).or_else(|| {
-                                    unchanged
-                                        .remove(&file.path)
-                                        .map(|text| DiffFile::unchanged(file.path.clone(), &text))
-                                })
+                                let version = if file.kind == ChangeKind::Deleted {
+                                    DELETED_VERSION.to_owned()
+                                } else {
+                                    reviews.version(&this.root, &file.path)?
+                                };
+                                Some((file.path.clone(), version))
                             })
                             .collect();
-                        let first = this.loaded.is_none();
-                        set_files(&this.diff, diffs, cx);
-                        if first {
-                            // Files already viewed in this version start folded.
-                            let viewed = this.viewed_paths(&files, cx);
-                            this.diff.update(cx, |diff, cx| {
-                                for path in &viewed {
-                                    diff.set_file_collapsed(path, true, cx);
-                                }
-                            });
+                        if this.selected.as_ref().is_none_or(|path| !files.iter().any(|file| file.path == *path)) {
                             this.selected = files.first().map(|file| file.path.clone());
                         }
-                        this.loaded = Some(Ok(Loaded { files, commits }));
+                        set_files(&this.diff, diffs, cx);
+                        this.loaded = Some(Ok(Loaded { files, versions, commits }));
+                        this.sync_viewed(cx);
                     }
-                    Err(err) => this.loaded = Some(Err(format!("{err:#}"))),
+                    Err(err) => {
+                        this.loaded = Some(Err(format!("{err:#}")));
+                        this.viewed.clear();
+                    }
                 }
                 cx.notify();
             });
         });
     }
 
-    /// The paths of `files` the operator marked viewed as they are now.
-    fn viewed_paths(&self, files: &[ReviewFile], cx: &App) -> HashSet<String> {
-        let reviews = self.reviews.read(cx);
-        let Some(project) = reviews.get(self.id).and_then(|task| task.project.clone()) else {
-            return HashSet::new();
-        };
-        files
-            .iter()
-            .filter(|file| reviews.reviewed(&project, &self.root, &file.path).is_some())
-            .map(|file| file.path.clone())
-            .collect()
+    fn file_version(&self, path: &str) -> Option<&str> {
+        self.loaded.as_ref()?.as_ref().ok()?.versions.get(path).map(String::as_str)
     }
 
-    fn files(&self) -> &[ReviewFile] {
+    /// Keep automatic folding in step with Viewed changes, preserving manual folds on other files.
+    fn sync_viewed(&mut self, cx: &mut Context<Self>) {
+        let reviews = self.reviews.read(cx);
+        let viewed = self
+            .files()
+            .iter()
+            .filter(|file| {
+                reviews.viewed_status(self.id, &file.path, self.file_version(&file.path)) == ViewStatus::Viewed
+            })
+            .map(|file| file.path.clone())
+            .collect::<HashSet<_>>();
+        self.diff.update(cx, |diff, cx| {
+            diff.set_files_collapsed(viewed.difference(&self.viewed).cloned().map(SharedString::from), true, cx);
+            diff.set_files_collapsed(self.viewed.difference(&viewed).cloned().map(SharedString::from), false, cx);
+        });
+        self.viewed = viewed;
+    }
+
+    fn files(&self) -> &[FileChange] {
         match &self.loaded {
             Some(Ok(loaded)) => &loaded.files,
             _ => &[],
@@ -426,26 +368,21 @@ impl ReviewScreen {
 
     /// Marks the version of `path` now there viewed, folding it, or takes the mark back.
     pub fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
-        let (id, root) = (self.id, self.root.clone());
-        self.reviews.update(cx, |reviews, cx| reviews.set_reviewed(id, &root, path, viewed, cx));
-        self.diff.update(cx, |diff, cx| diff.set_file_collapsed(path, viewed, cx));
+        let Some(blob) = self.file_version(path).map(str::to_owned) else { return };
+        if blob != DELETED_VERSION && self.reviews.read(cx).keep_version(&self.root, path).as_deref() != Some(&blob) {
+            // The worktree changed since this diff was loaded. Read it again before marking it.
+            self.load(cx);
+            return;
+        }
+        let id = self.id;
+        self.reviews.update(cx, |reviews, cx| reviews.set_reviewed(id, path, blob, viewed, cx));
+        self.sync_viewed(cx);
         cx.notify();
     }
 
     fn toggle_viewed(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else { return };
-        let viewed = self.viewed_paths(std::slice::from_ref(&self.file(&path)), cx).contains(&path);
-        self.set_viewed(&path, !viewed, cx);
-    }
-
-    fn file(&self, path: &str) -> ReviewFile {
-        self.files().iter().find(|file| file.path == path).cloned().unwrap_or(ReviewFile {
-            path: path.to_owned(),
-            kind: None,
-            additions: 0,
-            deletions: 0,
-            listed: false,
-        })
+        self.set_viewed(&path, !self.viewed.contains(&path), cx);
     }
 
     /// Selects `path` and scrolls it as close to the top as the diff allows.
@@ -722,12 +659,16 @@ impl ReviewScreen {
             .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
             .child(div().flex_1())
             .when(total > 0, |this| {
+                let label = SharedString::from(format!("{viewed} / {total} viewed"));
                 this.child(
                     div()
+                        .id("review-viewed-count")
+                        .role(gpui::Role::Status)
+                        .aria_label(label.clone())
                         .px_2()
                         .text(Text::Xs, cx)
                         .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!("{viewed} / {total} viewed"))),
+                        .child(label),
                 )
             })
             .when(self.tab == ScreenTab::Files, |this| {
@@ -742,39 +683,28 @@ impl ReviewScreen {
     }
 
     /// The changed files: a filter, then each with its name, folder and counts.
-    fn render_file_list(&self, viewed: &HashSet<String>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_file_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let query = self.filter.read(cx).value().to_string();
         let files = self.files();
         let shown = filter_files(files, &query);
-        let sections = files.iter().any(|file| file.listed) && files.iter().any(|file| !file.listed);
         let reviews = self.reviews.read(cx);
         let comments = reviews.written(self.id);
         let mut list = v_flex().gap_px();
-        let mut listed_label = false;
-        let mut other_label = false;
         for (index, file) in shown.into_iter().enumerate() {
-            if sections && file.listed && !std::mem::replace(&mut listed_label, true) {
-                list = list.child(list_label("Asked to look at", cx));
-            }
-            if sections && !file.listed && !std::mem::replace(&mut other_label, true) {
-                list = list.child(list_label("Also changed", cx));
-            }
             let (dir, name) = split_path(&file.path);
-            let is_viewed = viewed.contains(&file.path);
+            let is_viewed = self.viewed.contains(&file.path);
             let selected = self.selected.as_deref() == Some(file.path.as_str());
             let count = comments.iter().filter(|comment| comment.path == file.path).count();
-            // In a follow-up, what changed since the round before.
-            let since = match reviews.since_previous(self.id, &file.path) {
-                Some(SincePrevious::New) => Some("new"),
-                Some(SincePrevious::Changed) => Some("changed"),
-                _ => None,
-            };
+            let changed =
+                reviews.viewed_status(self.id, &file.path, self.file_version(&file.path)) == ViewStatus::Changed;
             let path = file.path.clone();
-            let (glyph, color) = match file.kind {
-                _ if is_viewed => (IconName::CircleCheck, theme.success),
-                Some(kind) => (IconName::File, kind_color(kind, cx)),
-                None => (IconName::File, theme.muted_foreground),
+            let full_path = SharedString::from(path.clone());
+            let viewed_tip = if is_viewed { "Viewed" } else { "Not viewed yet · press v" };
+            let (glyph, color) = if is_viewed {
+                (IconName::CircleCheck, theme.success)
+            } else {
+                (IconName::File, kind_color(file.kind, cx))
             };
             list = list.child(
                 h_flex()
@@ -787,22 +717,40 @@ impl ReviewScreen {
                     .hover(|style| style.bg(theme.sidebar_accent.opacity(0.6)))
                     .when(selected, |this| this.bg(theme.sidebar_accent))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(&path, cx)))
-                    .child(icon(glyph, IconSize::Sm).text_color(color))
+                    .child(
+                        div()
+                            .id("viewed-status")
+                            .flex_none()
+                            .tooltip(move |window, cx| Tooltip::new(viewed_tip).build(window, cx))
+                            .child(icon(glyph, IconSize::Sm).text_color(color)),
+                    )
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_1p5()
                             .when(is_viewed, |this| this.opacity(0.6))
-                            .child(div().flex_none().child(SharedString::from(name)))
                             .child(
                                 div()
+                                    .id("file-name")
+                                    .flex_initial()
                                     .min_w_0()
                                     .truncate()
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(dir)),
-                            ),
+                                    .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
+                                    .child(SharedString::from(name)),
+                            )
+                            .when(!dir.is_empty(), |this| {
+                                // The folder takes the space left after the name's natural width.
+                                this.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text(Text::Xs, cx)
+                                        .text_color(theme.muted_foreground)
+                                        .child(SharedString::from(dir)),
+                                )
+                            }),
                     )
                     .when(count > 0, |this| {
                         this.child(
@@ -815,12 +763,17 @@ impl ReviewScreen {
                                 .child(SharedString::from(count.to_string())),
                         )
                     })
-                    .when_some(since, |this, since| {
-                        this.child(div().flex_none().text(Text::Xs, cx).text_color(theme.info).child(since))
-                    })
-                    .when(file.kind.is_none(), |this| {
+                    .when(changed, |this| {
                         this.child(
-                            div().flex_none().text(Text::Xs, cx).text_color(theme.muted_foreground).child("unchanged"),
+                            div()
+                                .id("changed-since-viewed")
+                                .role(gpui::Role::Status)
+                                .aria_label("Changed since you viewed")
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text(Text::Xs, cx)
+                                .text_color(theme.info)
+                                .child("Changed since you viewed"),
                         )
                     })
                     .child(line_counts(file.additions, file.deletions, cx)),
@@ -1182,13 +1135,12 @@ impl ReviewScreen {
 impl Render for ReviewScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let viewed = self.viewed_paths(self.files(), cx);
         let content = match self.tab {
             ScreenTab::Overview => self.render_overview(cx),
             ScreenTab::Files => h_flex()
                 .size_full()
-                .child(self.render_file_list(&viewed, cx))
-                .child(div().flex_1().min_w_0().h_full().child(self.render_files(&viewed, cx)))
+                .child(self.render_file_list(cx))
+                .child(div().flex_1().min_w_0().h_full().child(self.render_files(&self.viewed, cx)))
                 .into_any_element(),
         };
         v_flex()
@@ -1203,7 +1155,7 @@ impl Render for ReviewScreen {
             .on_key_down(cx.listener(Self::on_key))
             .bg(theme.background)
             .text(Text::Sm, cx)
-            .child(self.render_tabs(viewed.len(), cx))
+            .child(self.render_tabs(self.viewed.len(), cx))
             .child(div().flex_1().min_h_0().child(content))
             .when(self.overall_open && self.open(cx), |this| this.child(self.render_overall(cx)))
     }
@@ -1237,17 +1189,6 @@ fn centered(text: &'static str, cx: &App) -> AnyElement {
         .text_color(cx.theme().muted_foreground)
         .child(text)
         .into_any_element()
-}
-
-fn list_label(text: &'static str, cx: &App) -> impl IntoElement {
-    div()
-        .px_2()
-        .pt_2()
-        .pb_1()
-        .text(Text::Xs, cx)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
 }
 
 /// A titled part of the overview.
@@ -1449,32 +1390,9 @@ mod tests {
     }
 
     #[test]
-    fn the_files_asked_about_come_first_then_the_rest_of_the_changes() {
-        let changed = [
-            change("a.rs", ChangeKind::Modified),
-            change("b.rs", ChangeKind::Added),
-            change("c.rs", ChangeKind::Deleted),
-        ];
-        let listed = ["c.rs".to_owned(), "notes.md".to_owned(), "c.rs".to_owned()];
-        let files = order_files(&changed, &listed);
-        let paths: Vec<_> = files.iter().map(|file| (file.path.as_str(), file.listed, file.kind)).collect();
-        assert_eq!(
-            paths,
-            [
-                ("c.rs", true, Some(ChangeKind::Deleted)),
-                ("notes.md", true, None),
-                ("a.rs", false, Some(ChangeKind::Modified)),
-                ("b.rs", false, Some(ChangeKind::Added)),
-            ]
-        );
-        assert_eq!((files[0].additions, files[1].additions), (2, 0));
-    }
-
-    #[test]
     fn the_filter_keeps_the_paths_with_the_text() {
         let changed = [change("src/ui/Review.rs", ChangeKind::Modified), change("README.md", ChangeKind::Modified)];
-        let files = order_files(&changed, &[]);
-        let shown = |query| filter_files(&files, query).into_iter().map(|f| f.path.as_str()).collect::<Vec<_>>();
+        let shown = |query| filter_files(&changed, query).into_iter().map(|f| f.path.as_str()).collect::<Vec<_>>();
         assert_eq!(shown("review"), ["src/ui/Review.rs"]);
         assert_eq!(shown("  "), ["src/ui/Review.rs", "README.md"]);
         assert_eq!(shown("nothing").len(), 0);

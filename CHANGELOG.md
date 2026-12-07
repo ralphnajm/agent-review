@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- Reviews show one list of changed files. Files you marked Viewed stay checked and collapsed on the same ticket until their content changes, then reopen with a “Changed since you viewed” label.
 - Agents can pick up an open ticket in the conversation they already have. The ticket moves to In development, keeps its assignee when it has one, and follows that conversation through review.
 - Filing a task no longer subscribes its creator to updates or wakes the agent in a personal chat. Bots and task threads can opt in with `watch: true` in `task_create` or `task_update` and unsubscribe with `watch: false` in `task_update`. Existing bot-created tasks keep their creator subscribed.
 - Recognizable older task completion, cancellation and review updates in personal chats appear as quiet lines.
@@ -190,6 +191,7 @@ same on Linux, macOS and Windows.
 
 ### Fixed
 - Unread dots and counts only include conversations you take part in. A bot’s worker thread starts counting when you send it a message.
+- Long filenames in reviews shorten before reaching tags or counts.
 - Clicking a review file or selecting it with J or K keeps it highlighted even when its diff cannot scroll to the top.
 - Project settings show the updated MCP server state as soon as the change completes, even when you toggle a server right after opening the page.
 - Escape closes a review as soon as it opens from a chat link, review card, ticket, or desktop notification.
