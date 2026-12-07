@@ -2,7 +2,7 @@
 //!
 //! A chat the operator starts and a bot's home thread include the operator.
 //! A task's executing thread works for the task's assignee. In other threads,
-//! the operator joins by writing or answering.
+//! the operator joins by writing or answering. Writing also joins a task thread.
 //! What a thread's agent asks (questions, a plan, a tool to run) goes to its
 //! participants: the operator if they're one, else its bot ([`asked_of`]).
 //! Who may decide it from another thread: that bot, or the agent that
@@ -31,9 +31,9 @@ pub(crate) fn write_task_party(tx: &mut Tx<'_>, thread: &ThreadRef, assignee: &A
     if let Some(mut stored) = tx.read().get::<StoredThread>(&thread.id).map_err(crate::data::invalid)?
         && stored.project_key == thread_data::project_key(&thread.project)
     {
-        let participants = Participants::started_by(task_party(assignee));
-        if stored.meta.participants != participants {
-            stored.meta.participants = participants;
+        let party = task_party(assignee);
+        if stored.meta.participants.starter() != Some(&party) {
+            stored.meta.participants = Participants::started_by(party);
             tx.put(&stored);
         }
     }
@@ -137,8 +137,8 @@ fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Participants
                 .filter(|_| !homes.contains(&thread.meta.id))
                 .map(|task| task_party(&task.assignee))
                 .or_else(|| thread.meta.participants.is_empty().then_some(Participant::Operator));
-            let participants = Participants::started_by(party?);
-            (thread.meta.participants != participants).then_some((thread, participants))
+            let party = party?;
+            (thread.meta.participants.starter() != Some(&party)).then(|| (thread, Participants::started_by(party)))
         })
         .collect())
 }

@@ -1,6 +1,6 @@
 # Desktop notifications only for what newly needs the user: a question in a
 # thread they're a participant of, and a task newly waiting on them. A bot's
-# worker asking its bot, and a turn ending, only mark the thread unread.
+# worker asking its bot stays quiet. A turn ending can mark a chat unread.
 # The bot Watcher comes from files kept before the data layer.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # The user talks to the bot in its thread: they're its participant.

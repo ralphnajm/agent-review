@@ -211,7 +211,7 @@ impl WorkspaceView {
                 IconName::MessagesSquare,
                 "Conversations",
                 Rail::Conversations,
-                self.unread_project_count() + self.bot_rail_count(cx),
+                self.conversation_rail_count(cx),
                 cx,
             ))
             .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
