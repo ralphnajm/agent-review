@@ -2804,16 +2804,24 @@ mod handoff_tests {
     #[test]
     fn a_fresh_read_of_the_agents_usage_saying_it_takes_work_ends_a_pause() {
         let mut bench = Bench::new();
-        bench.cx.update(|cx| drop(UsageBook::init_without_connectors(cx)));
+        let book = bench.cx.update(|cx| {
+            crate::data::use_hub(std::sync::Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
+            UsageBook::init_without_connectors(cx)
+        });
         hit_the_limit(&mut bench);
+        // Pausing doesn't wait for the CLI's rejected usage report to reach the book.
+        // Finish that write and its notifications before recording newer usage.
+        bench.cx.run_until_parked();
+        assert!(book.read_with(&bench.cx, |book, _| {
+            book.status(AgentKind::Claude).is_some_and(|status| status.is_limited(now()))
+        }));
         bench.update(|runner, _| runner.pause.as_mut().unwrap().since -= 60);
-        assert!(bench.read(|runner| runner.pause().is_some()));
         // The agent's usage, read again, says it's no longer limited: an hour before the reset it gave.
         let update = ar_agents::usage::UsageUpdate { limited: Some(false), ..Default::default() };
-        let record = ar_data::usage::UsageAction::Record { agent: AgentKind::Claude, update };
-        bench.cx.update(|cx| {
-            crate::data::apply(ar_data::Actor::Connector { name: ar_data::usage::key(AgentKind::Claude) }, record, cx);
-        });
+        book.update(&mut bench.cx, |book, cx| book.record(AgentKind::Claude, update, cx));
+        // The usage observation alone clears the pause, without advancing the clock.
+        bench.cx.run_until_parked();
+        assert!(bench.read(|runner| runner.pause().is_none()), "fresh usage did not clear the pause");
         bench.wait("the thread to go on", went_on);
     }
 
