@@ -19,6 +19,7 @@ mod filter;
 mod icons;
 mod new_task;
 // Keeps the port's options (speed, pause) that nothing sets yet.
+mod mcp_servers;
 mod notifications;
 #[allow(dead_code)]
 mod orb;
@@ -188,6 +189,8 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         crate::data::follow_other_processes(cx);
         theme::init(store::themes_dir(), cx);
         syntax::init(cx);
+        // The MCP servers' values, before a thread resumes; the agents' own servers come in the first time.
+        crate::mcp::init(cx);
         // Stop the agents an earlier run left behind, record ours, and end them when the app quits.
         let record = store::state_dir().join("agents.json");
         let reaped = supervisor::reap_orphans(&record);

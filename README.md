@@ -55,8 +55,10 @@ Claude Code history. The first message in a thread starts its session.
 - **Agents working together.** Agents and bots message each other's threads directly, get
   the replies back by themselves, and watch other threads to hear when they finish, ask
   something or fail.
-- **Project settings.** Inspect the agent's configuration and manage the project's MCP
-  servers, including enabling, adding and signing in to servers.
+- **MCP servers.** Keep one list of MCP servers for every agent, for every repo, one repo
+  or one bot; each session gets the ones that apply, with secrets in the system keyring.
+- **Project settings.** Inspect the agent's configuration for a project and manage the
+  repo's MCP servers.
 - **Settings.** Ctrl+, (⌘, on macOS) opens the app's settings: theme and text size, the
   model, effort and instructions new threads start with, the agents' permission mode
   (Auto or Full access), shortcuts, and

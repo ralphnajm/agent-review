@@ -35,7 +35,7 @@ pub mod usage;
 pub use action::{Action, Actor, Applied, Change, Changes, Effect, Op, Refused, Tx};
 pub use entity::{Entity, Reader, SeqItem};
 pub use hub::{Error, Hub};
-pub use legacy::backup_folder;
+pub use legacy::{backup_file, backup_folder};
 pub use rusqlite::types::ToSql;
 
 #[cfg(test)]

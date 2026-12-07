@@ -7,6 +7,7 @@ mod config;
 mod connectors;
 mod data;
 mod logging;
+mod mcp;
 mod projects;
 mod reviews;
 mod runner;
@@ -33,6 +34,17 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    // `agent-hub --mcp-env …` starts an MCP server for a session, with the values the
+    // agent's configuration only names (see `ar_agents::mcp`); it becomes the server.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == ar_agents::mcp::LAUNCHER_FLAG) {
+        let args: Vec<String> = std::env::args_os().skip(2).map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let err = match ar_agents::mcp::Launcher::parse(args) {
+            Ok(launcher) => launcher.run().to_string(),
+            Err(err) => err,
+        };
+        eprintln!("agent-hub: {err}");
+        return ExitCode::FAILURE;
     }
     // `agent-hub [path]` opens the project in `path`, or else the first of the user's projects.
     let project = match std::env::args_os().nth(1).map(PathBuf::from) {

@@ -1,5 +1,5 @@
 //! The parts of the settings tabs the app draws itself, after the tab's
-//! declared settings: each project's setup and reviewed marks, the deleted
+//! declared settings: the MCP servers, each project's setup and reviewed marks, the deleted
 //! bots to restore, and who the user is.
 
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 use super::page::{PageEvent, SettingsPage};
 use super::store;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::mcp_servers::{McpServersView, Place};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_profiles::{Avatar, GithubStatus, Profile};
@@ -30,12 +31,19 @@ impl SettingsPage {
     /// What the app draws in `tab` after its settings.
     pub(super) fn render_sections(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.tab {
+            Tab::Agents => self.render_servers(cx),
             Tab::Projects => self.render_projects(window, cx),
             Tab::Tasks => Self::render_reviewed(cx),
             Tab::Profile => self.render_profiles(cx),
             Tab::Storage => Self::render_deleted_bots(cx),
             _ => Vec::new(),
         }
+    }
+
+    /// The MCP servers every repo's and bot's sessions get.
+    fn render_servers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let view = self.servers_view.get_or_insert_with(|| cx.new(|cx| McpServersView::new(Place::Everywhere, cx)));
+        vec![column(div().pt_6().child(view.clone())).into_any_element()]
     }
 
     /// The project chosen in the Projects tab: the one picked, or the first.

@@ -77,6 +77,8 @@ pub struct SettingsPage {
     /// The project picked in the Projects tab, and its setup.
     pub(super) project: Option<PathBuf>,
     pub(super) project_view: Option<Entity<crate::ui::project_settings::ProjectSettingsView>>,
+    /// The MCP servers every repo's sessions get, in the Agents tab.
+    pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
     search: Entity<InputState>,
     query: String,
     /// The agents installed, enabled or not.
@@ -179,6 +181,7 @@ impl SettingsPage {
             profiles_asked: std::collections::HashSet::new(),
             project: None,
             project_view: None,
+            servers_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
             search,
             query: String::new(),

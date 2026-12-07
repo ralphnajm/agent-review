@@ -80,6 +80,9 @@ unset AT_SPI_BUS_ADDRESS
 export XDG_RUNTIME_DIR="$run"
 export XDG_CONFIG_HOME="$xdg/config" XDG_DATA_HOME="$xdg/data"
 export XDG_STATE_HOME="$xdg/state" XDG_CACHE_HOME="$xdg/cache"
+# The MCP servers' secret values go in a file there: the private session bus has no
+# unlocked keyring, and starting one would wait on a prompt nobody sees.
+export AGENT_HUB_SECRETS=${AGENT_HUB_SECRETS:-file}
 socket="$(basename "$run")-wayland"
 
 bus=""

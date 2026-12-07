@@ -14,6 +14,11 @@ keeps its own), `skills/list`, `mcpServerStatus/list`, `account/rateLimits/read`
 and `turn/interrupt`. Each `turn/start` plays a turn picked by a word in its
 message:
 
+    whichservers    the reply "Servers: <names>; off: <names>." with the MCP servers of
+                    the thread's settings (`config.mcp_servers`): those on, then those
+                    turned off, as Codex's own are; then for each with environment
+                    variables or headers "<server>: <NAME>=<value>, …", the values as
+                    its process has them
     limit           the turn fails at the plan's usage limit (`usageLimitExceeded`),
                     after an `account/rateLimits/updated` saying the 5-hour window
                     is used up for an hour; `account/rateLimits/read` says the same
@@ -62,6 +67,28 @@ def carried_on(text):
     return f"Carrying on after {previous}. Already done, not redone: {said[-1] if said else 'nothing yet'}"
 
 
+def which_servers(servers):
+    """The thread's MCP servers and their values, as the process has them."""
+    def held(variable):
+        return os.environ.get(variable, "<unset>")
+
+    on = sorted(name for name, server in servers.items() if server.get("enabled", True))
+    off = sorted(name for name, server in servers.items() if not server.get("enabled", True))
+    said = "Servers: " + ", ".join(on) + "; off: " + (", ".join(off) or "none") + "."
+    for name in on:
+        server = servers[name]
+        values = dict(server.get("env_http_headers", {}))
+        # A program's variables are set by the app's launcher: `--mcp-env NAME=VARIABLE … -- command`.
+        args = server.get("args", [])
+        if "--mcp-env" in args and "--" in args:
+            for pair in args[args.index("--mcp-env") + 1:args.index("--")]:
+                key, _, variable = pair.partition("=")
+                values[key] = variable
+        if values:
+            said += f" {name}: " + ", ".join(f"{key}={held(variable)}" for key, variable in sorted(values.items())) + "."
+    return said
+
+
 class Server:
     def __init__(self):
         state = os.environ.get("XDG_STATE_HOME")
@@ -71,6 +98,8 @@ class Server:
         self.buffer = b""
         self.thread = None
         self.model = DEFAULT_MODEL
+        # The MCP servers of the thread's settings.
+        self.servers = {}
 
     def emit(self, line):
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", **line}) + "\n")
@@ -129,6 +158,7 @@ class Server:
         if self.threads_file:
             self.threads_file.write_text(json.dumps({**folders, self.thread: folder}))
         self.model = params.get("model") or DEFAULT_MODEL
+        self.servers = (params.get("config") or {}).get("mcp_servers", {})
         return {"thread": {"id": self.thread, "environments": [{"cwd": folder}]},
                 "model": self.model, "reasoningEffort": "medium"}
 
@@ -141,8 +171,13 @@ class Server:
             result = recorded("reply", 2)
         elif method in ("thread/start", "thread/resume"):
             result = self.open_thread(params)
-        elif method in ("skills/list", "mcpServerStatus/list"):
+        elif method == "skills/list":
             result = {"data": []}
+        elif method == "mcpServerStatus/list":
+            result = {"data": [
+                {"name": name, "runtimeStatus": "ready" if server.get("enabled", True) else "disabled",
+                 "authStatus": "unsupported", "tools": {"ping": {}} if server.get("enabled", True) else {}}
+                for name, server in sorted(self.servers.items())]}
         elif method == "account/rateLimits/read":
             limits = self.rate_limits()
             result = {"ordinaryUsageAllowed": self.limited_until() is None, "rateLimits": limits,
@@ -185,6 +220,8 @@ class Server:
             return completed("failed", {
                 "message": "You've hit your usage limit. Try again when it resets.",
                 "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None})
+        elif "whichservers" in lowered:
+            words, pause = which_servers(self.servers).split(), 0.01
         elif "slow" in lowered:
             words, pause = ["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4
         else:

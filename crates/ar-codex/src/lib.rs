@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 mod config;
+pub mod mcp;
 pub mod usage;
 pub mod wire;
 
@@ -105,27 +106,25 @@ impl Adapter for CodexAdapter {
         config::project_config(project, home)
     }
 
-    fn set_mcp_enabled(
-        &self,
-        project: &Path,
-        home: &Path,
-        server: &ar_agents::config::ConfiguredServer,
-        enabled: bool,
-    ) -> anyhow::Result<()> {
-        config::set_server_enabled(project, home, server, enabled)
+    fn own_mcp_servers(&self, project: Option<&Path>, home: &Path) -> Vec<ar_agents::mcp::Found> {
+        config::own_servers(project, home)
     }
 
-    fn add_mcp_server(
+    fn mcp_config_files(&self, project: Option<&Path>, home: &Path) -> Vec<PathBuf> {
+        config::mcp_files(project, home)
+    }
+
+    fn sign_in_mcp(
         &self,
         agent: &DetectedAgent,
         project: &Path,
-        server: &ar_agents::config::NewServer,
+        server: &str,
+        options: &StartOptions,
     ) -> anyhow::Result<()> {
-        config::add_mcp_server(agent, project, server)
-    }
-
-    fn sign_in_mcp(&self, agent: &DetectedAgent, project: &Path, name: &str) -> anyhow::Result<()> {
-        config::sign_in_mcp(agent, project, name)
+        let Some(server) = options.mcp_servers.iter().find(|given| given.name == server) else {
+            anyhow::bail!("There's no MCP server named {server}.");
+        };
+        config::sign_in_mcp(agent, project, server)
     }
 
     fn hint(&self, error: &str) -> Option<String> {
@@ -173,7 +172,13 @@ impl Adapter for CodexAdapter {
                 Err(err) => tracing::warn!("Couldn't make a worktree for Codex, so it works in the project: {err:#}"),
             }
         }
-        Session::start(agent, Box::new(Codex::new(options.clone(), folder)), cwd, options)
+        let mut protocol = Codex::new(options.clone(), folder);
+        // A thread given only the app's MCP servers turns off those of Codex's own files.
+        if options.without_own_mcp {
+            let home = std::env::home_dir().unwrap_or_default();
+            protocol.own_servers = config::own_server_names(&[cwd, &protocol.folder], &home);
+        }
+        Session::start(agent, Box::new(protocol), cwd, options)
     }
 }
 
@@ -208,6 +213,9 @@ pub struct Codex {
     /// What the session offers, as far as Codex has said.
     skills: Vec<wire::Skill>,
     servers: Vec<wire::McpServerStatus>,
+    /// The MCP servers Codex's own files name, which the thread turns off
+    /// when it's given only the app's.
+    own_servers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,20 +255,12 @@ impl Codex {
     /// Opens the session's thread: a new one, or the one it resumes.
     fn open_thread(&mut self) -> String {
         let mut config = serde_json::Map::new();
-        // The app's tools, allowed without asking: they only look, and show.
-        let servers: serde_json::Map<String, Value> = self
-            .options
-            .mcp_servers
-            .iter()
-            .map(|(name, server)| {
-                let mut server = server.clone();
-                if let Some(server) = server.as_object_mut() {
-                    server.remove("type");
-                    server.insert("default_tools_approval_mode".into(), json!("approve"));
-                }
-                (name.clone(), server)
-            })
-            .collect();
+        // The thread's MCP servers: the app's tools and the user's, as the app keeps
+        // them, with those of Codex's own files turned off.
+        let plan = ar_agents::mcp::Plan::from_env(&self.options.mcp_servers);
+        let servers = mcp::overrides(&plan, self.options.mcp_launcher.as_deref(), &self.own_servers, &|name| {
+            std::env::var(name).ok()
+        });
         if !servers.is_empty() {
             config.insert("mcp_servers".into(), Value::Object(servers));
         }
@@ -451,9 +451,15 @@ impl Codex {
                 },
             })
             .collect();
+        // Codex still lists the servers of its own files the thread turned off: they aren't its.
+        let given = |name: &str| {
+            !self.own_servers.iter().any(|own| own == name)
+                || self.options.mcp_servers.iter().any(|server| config::server_name(&server.name) == name)
+        };
         let mcp_servers = self
             .servers
             .iter()
+            .filter(|server| given(&server.name))
             .map(|server| McpServer {
                 name: server.name.clone(),
                 status: match (server.runtime_status.as_deref(), server.auth_status.as_str()) {
@@ -716,6 +722,11 @@ impl Codex {
 impl Protocol for Codex {
     fn args(&self, _options: &StartOptions) -> Vec<OsString> {
         vec!["app-server".into()]
+    }
+
+    /// The values the thread's MCP settings name by variable.
+    fn env(&self, options: &StartOptions) -> Vec<(String, ar_agents::mcp::Secret)> {
+        ar_agents::mcp::Plan::from_env(&options.mcp_servers).env
     }
 
     fn handshake(&mut self) -> Vec<String> {

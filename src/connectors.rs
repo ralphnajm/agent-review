@@ -11,13 +11,15 @@ use std::time::{Duration, Instant};
 
 use ar_agents::usage::UsageStatus;
 use ar_agents::{
-    Adapter, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
+    Adapter, Capabilities, DetectedAgent, Event, McpStatus, ModelOption, Readiness, SlashCommand, StartOptions,
+    Subagent,
 };
-use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest, ConfigChange, ProjectConfigAction};
+use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
 use ar_data::usage::{AgentUsage, UsageAction, UsageRefresh, key as usage_key};
 use ar_data::{Action, Effect, Entity as _};
 use ar_store::git_data::{self, GitAction, GitRequest};
+use ar_store::mcp::{self as mcp_data, McpAction, McpServer, McpSignIn};
 
 use crate::agents;
 use crate::clock::now;
@@ -30,6 +32,9 @@ const QUIET: Duration = Duration::from_hours(1);
 const AFTER_RESET: i64 = 15;
 /// How long a session asked what the agent offers has to say it.
 const PROBE: Duration = Duration::from_secs(30);
+/// How long that session's MCP servers have to start, and how often it's asked how they're doing.
+const MCP_SETTLE: Duration = Duration::from_secs(15);
+const MCP_ASK: Duration = Duration::from_millis(500);
 
 /// One agent's CLI, pulled from by the sync engine.
 pub struct AgentConnector {
@@ -145,7 +150,9 @@ impl AgentConnector {
     /// Asks the agent, in a short session in `project`, what it offers.
     fn probe(&self, project: &Path, ctx: &Context<'_>) -> Probe {
         let mut probe = Probe::default();
-        let session = match self.adapter.launch(&self.agent, project, &StartOptions::default()) {
+        // With the MCP servers a thread there would get, so it says how they're doing.
+        let options = session_options(project, ctx);
+        let session = match self.adapter.launch(&self.agent, project, &options) {
             Ok(session) => session,
             Err(err) => {
                 tracing::warn!("Couldn't ask {} what it offers: {err:#}", self.agent.kind.name());
@@ -166,6 +173,40 @@ impl AgentConnector {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+        // How its MCP servers are doing, once they've started or failed to. An agent that's
+        // asked says so each time; another says by itself as they start.
+        let expected: Vec<&str> =
+            options.mcp_servers.iter().filter(|server| !server.trusted).map(|server| server.name.as_str()).collect();
+        let started = |offered: Option<&Capabilities>| {
+            expected.iter().all(|name| {
+                offered.is_some_and(|offered| {
+                    offered.mcp_servers.iter().any(|server| server.name == *name && server.status != McpStatus::Pending)
+                })
+            })
+        };
+        let settled = Instant::now() + MCP_SETTLE;
+        'settling: while !started(probe.capabilities.as_ref()) && Instant::now() < settled && !ctx.is_stopping() {
+            let _ = session.request_mcp_status();
+            let again = Instant::now() + MCP_ASK;
+            loop {
+                match events.try_recv() {
+                    Ok(Event::Capabilities(offered)) => {
+                        probe.capabilities = Some(offered);
+                        if started(probe.capabilities.as_ref()) {
+                            break 'settling;
+                        }
+                    }
+                    Ok(Event::Exited { .. }) | Err(async_channel::TryRecvError::Closed) => break 'settling,
+                    Ok(_) => {}
+                    Err(async_channel::TryRecvError::Empty) => {
+                        if Instant::now() >= again {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
                 }
             }
         }
@@ -221,37 +262,39 @@ impl Connector for AgentConnector {
         Some(Duration::from_secs(u64::try_from(self.usage_due(self.refresh_generation(ctx), ctx) - now()).unwrap_or(0)))
     }
 
-    /// Carries out a change to a project's setup the user asked for (an MCP
-    /// server turned on or off, added, signed in to) through the agent's CLI;
-    /// what came of it is recorded, and the setup read again.
+    /// Signs the user in to an MCP server (in their browser) through the
+    /// agent, which is given the server as a session there would be; how it
+    /// went is recorded (the settings then ask again how the servers are doing).
     fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
-        if effect.kind != catalog::SETUP_CHANGE {
+        if effect.kind != mcp_data::SIGN_IN {
             return Ok(Outcome::Rejected { message: format!("{} doesn't do {}", self.agent.kind.name(), effect.kind) });
         }
-        let asked: catalog::SetupChange = serde_json::from_value(effect.payload.clone())
-            .map_err(|err| SyncError::Failed(format!("Unreadable change: {err}")))?;
-        let (agent, project) = (&self.agent, asked.project.as_path());
-        let home = std::env::home_dir().unwrap_or_default();
-        let done = match &asked.change {
-            ConfigChange::SetEnabled { server, enabled } => {
-                self.adapter.set_mcp_enabled(project, &home, server, *enabled)
+        let asked: McpSignIn = serde_json::from_value(effect.payload.clone())
+            .map_err(|err| SyncError::Failed(format!("Unreadable sign-in: {err}")))?;
+        let options = session_options(&asked.project, ctx);
+        // The agent knows the server by its name.
+        let name = ctx.read(|read| read.get::<McpServer>(&asked.server))?.map(|server| server.name);
+        let result = match name {
+            Some(name) => {
+                self.adapter.sign_in_mcp(&self.agent, &asked.project, &name, &options).map_err(|err| format!("{err:#}"))
             }
-            ConfigChange::Add { server } => self.adapter.add_mcp_server(agent, project, server),
-            ConfigChange::SignIn { name } => self.adapter.sign_in_mcp(agent, project, name),
+            None => Err("The server is gone".to_owned()),
         };
-        let result = done.map_err(|err| format!("{err:#}"));
         let failed = result.as_ref().err().cloned();
-        let config = self.adapter.project_config(project, &home);
-        let finished = ProjectConfigAction::Finished {
-            agent: agent.kind,
-            project: asked.project,
-            change: asked.change,
-            result,
-            config: Box::new(config),
-        };
-        ctx.apply(&finished)?;
+        let (agent, project) = (self.agent.kind, asked.project);
+        ctx.apply(&McpAction::SignedIn { agent, server: asked.server, project, result })?;
         Ok(failed.map_or(Outcome::Done, |message| Outcome::Rejected { message }))
     }
+}
+
+/// What a session in `project` starts with, as far as its MCP servers go:
+/// the user's for the project (a bot's own, in its home), and no others.
+fn session_options(project: &Path, ctx: &Context<'_>) -> StartOptions {
+    let mut options = StartOptions::default();
+    let bot = crate::mcp::bot_of(project);
+    let servers = ctx.read(mcp_data::all).unwrap_or_default();
+    crate::mcp::for_session(&mut options, &servers, project, bot.as_deref());
+    options
 }
 
 /// When usage read at `read_at` is due again (Unix seconds): every few

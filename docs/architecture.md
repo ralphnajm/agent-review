@@ -70,17 +70,17 @@ The dependencies column lists direct dependencies within this workspace.
 | Crate | Owns | Depends on |
 | --- | --- | --- |
 | [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, filesystem watching, and worktree inspection and removal. Git reads use `git --no-optional-locks`. | None |
-| [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, and message delivery. | None |
-| [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, Claude configuration and MCP settings, typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
-| [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
+| [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
+| [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
+| [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-tasks` |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes and versioned migrations that back the file up first. Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
-| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, and durable file helpers. | `ar-agents`, `ar-repo` |
+| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, the app's MCP servers (`mcp`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events. | `ar-agents`, `ar-data`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Project Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, and the MCP server entry point. | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, the MCP servers' secret values and import (`src/mcp.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -151,7 +151,7 @@ its script) isn't wired to the UI yet; when it is, it belongs in a connector's e
    without opening a chat view.
 2. The first message starts a session through the selected adapter. A saved session ID
    lets the adapter resume the conversation. The runner supplies model and effort
-   selections, the MCP server configuration, and the thread's scratch directory.
+   selections, the MCP servers (the app's own tools and the user's, see [MCP servers](#mcp-servers)), and the thread's scratch directory.
    A new session can ask Claude Code to create a worktree. The runner follows
    workspace changes and the file viewer uses that folder.
 3. [`Session`](../crates/ar-agents/src/lib.rs) handles process I/O. The Claude adapter
@@ -377,6 +377,64 @@ process ID there. A second launch finds the lock held, sends `Activate` (with th
 project it was given) to the running app's endpoint, which brings its window to the
 front and opens that project, and exits without touching the app's files.
 
+## MCP servers
+
+The MCP servers agents use are Agent Hub's own list, one for every agent
+([`ar_store::mcp`](../crates/ar-store/src/mcp.rs)): `mcp_server` entities in `hub.db`, changed by
+`McpAction`s that only the operator (or the app for them) may apply. A server has a name
+(letters, digits, `-`, `_`; `agent-hub` is the app's own), a transport (a program with arguments,
+environment variables and a folder, or an `http`/`sse` URL with headers), whether it's on, and a
+scope: every repo, one repo, or one bot. The app never writes `~/.claude.json`, `.mcp.json`,
+`.claude/settings*.json` or `config.toml`.
+
+**Which session gets which.** `ar_store::mcp::applying` picks the servers of a session: those of
+every repo, of the repo the thread works in, and, for a bot's own thread, the bot's. Of servers with
+one name the closest scope wins (bot, then repo, then every repo), and it's given only if it's on,
+so a repo can replace or turn off one of every repo's. A bot's task threads run in a repo and get
+that repo's servers, not the bot's. The runner works this out each time it starts or resumes a
+session (`src/mcp.rs::for_session`), so a change reaches new sessions and a thread's next resume;
+running sessions are left alone.
+
+**Secret values.** The values of environment variables and headers are all treated as secrets.
+`hub.db` holds only their names; the values are one item in the system keyring (the Secret Service
+on Linux through `oo7`, GPUI's credentials elsewhere), read at startup only once a server has one.
+Without a keyring they are in `mcp-secrets.json` in the data folder, readable only by the user, and
+the settings say so (`AGENT_HUB_SECRETS=file` forces the file, as the headless checks do). Values
+never go into an action, an effect, a log line or a configuration file: a session's
+[`Plan`](../crates/ar-agents/src/mcp.rs) gives each value a variable of the agent's own process
+(`AGENT_HUB_MCP_SECRET_<n>`), set as the agent starts, and what the agent is given names the
+variable. A value may refer to the app's environment as `${NAME}` or `${NAME:-default}`, as
+`.mcp.json` does.
+
+| Agent | How a session gets the servers | The agent's own configuration |
+| --- | --- | --- |
+| Claude Code | `--mcp-config <file>`: a JSON file per session under the runtime folder (`$XDG_RUNTIME_DIR/agent-hub/mcp/`, mode 0600, removed with the session), with `"${AGENT_HUB_MCP_SECRET_n}"` for each value, which Claude Code expands | Every server named in Claude Code's own files (the user's and the projects' in `~/.claude.json`, and `.mcp.json` in the folder or above it) and not given is denied by name for the session: `--settings '{"deniedMcpServers":[{"serverName":…}]}'`. One with a given server's name isn't denied, which would keep the given one out too: Claude Code starts the given one in its place. The claude.ai account's connectors and plugins' servers stay; `--strict-mcp-config` would drop them with the files' servers |
+| Codex | `config.mcp_servers` of `thread/start` and `thread/resume`: headers as `env_http_headers` (the variable's name) | Every server named in the user's or the project's `config.toml` and not given is sent with `enabled = false` for the thread |
+
+Where an agent's configuration can't say something, the server is started through the app's
+launcher, `agent-hub --mcp-env [--cwd DIR] NAME=VARIABLE… -- command args`, which sets each `NAME`
+from `VARIABLE`, removes the variables and becomes the server: for a program's environment under
+Codex (which forwards only same-named variables, `env_vars`) and for a program's folder under
+Claude Code.
+
+**Status and sign-in.** How a server is doing (connected, failed, needs sign-in) comes from the
+agents: the catalog's short session in a folder is started with the servers a thread there would
+get, and waits a moment for them to start (Claude Code is asked with the `mcp_status` control
+request; Codex says by itself). Signing in to a remote server goes through the agent, which keeps
+the tokens: `McpAction::SignIn` queues an effect for the agent's connector, which records
+`SignedIn` with how it went. Codex signs in with `codex mcp login`, given the server with `-c`
+overrides. Claude Code's `claude mcp login` only knows servers in its own files, so the app starts
+a short session given the server alone (`--strict-mcp-config`) and asks it to authenticate
+(`mcp_authenticate`), opening the page it answers with in the browser.
+
+**The agents' own servers.** At the first start the servers of the agents' files (Claude Code's
+user, project and local scopes; Codex's user and project `config.toml`) are brought into the list
+once (`ar_store::mcp::plan_import`), after those files are copied to `backup-<date>/mcp/` with
+their whole paths (as they were, values included, readable only by the user): the user's become every repo's, a project's its repo's, with their values moved
+to the keyring and on or off as they were. Two agents' identical servers become one; the same name
+with a different setup gets the agent's name added. Later, a server that shows up in an agent's
+file and isn't known (`mcp_seen` holds the keys dealt with) is offered as a row to import or leave.
+
 ## Usage limits
 
 Each adapter reads its agent's plan usage from the CLI, never from a web page, as
@@ -393,104 +451,9 @@ commands, skills, subagents, MCP servers) and the project's setup as its files s
 asks with `catalog.ask`, which puts a `CatalogRequest`; the agent's connector pulls on it, answering an
 offer with a short session in the project and a setup from the agent's files, and retires the request
 unless it was asked again meanwhile. The workspace's `Catalog` and the project settings follow these
-entities through `Live` queries, so what an agent said last time shows at once on start. Changes to a project's MCP servers (on or off, added, signed in to) are `ProjectConfigAction`s:
-each records a `setup_change` (pending) and queues an effect for the agent's connector, which makes
-the change through the agent's CLI and records it done or failed; the project settings view shows
-which servers are changing and what failed from those entities, and reads the setup again once one
-finishes.
-
-Usage lives in the data layer ([`ar_data::usage`](../crates/ar-data/src/usage.rs): one
-`AgentUsage` entity per agent, its `UsageStatus` with the last read's error and whether the CLI
-answers reads), written by usage actions as the agent's connector. Each enabled agent is a
-connector on the sync engine ([`src/connectors.rs`](../src/connectors.rs)) whose pull reads its
-usage: at start, every 5 minutes (hourly when it has no plan data), 15 seconds after a window
-resets, and when `usage.refresh` changes that agent's `UsageRefresh` entity after a turn or while
-a paused thread waits for its limit to reset. Each turn's updates are recorded as they come. The app's [`UsageBook`](../src/usage.rs) follows the entities through a `Live` query ([`src/data.rs`](../src/data.rs)). A `Live` query hears
-this process's commits as they're made; other processes' (the tool server agents call, another
-build) reach it when the hub catches up (`Hub::catch_up`: one `PRAGMA data_version` check every
-3 seconds while a window of the app is focused, replaying the change log since). It reads
-again after every commit that changes them; the status bar and Settings > Agents read that
-local copy, and the `usage_status` tool reads `hub.db` read-only. The first start with the data layer imports `usage.json` once (after copying it to
-`backup-<date>/`) and leaves the file as it was. A turn the limit refuses pauses its thread (`ThreadState::Paused`, with the reset time
-in its metadata): its delivery holds, and at the reset (or, without one, once a read says
-the agent takes work again) it delivers "carry on" before what waited. It looks at the wall
-clock every 30 seconds rather than sleeping until the reset, since timers stand still while
-the machine sleeps, and it follows the `UsageBook`, so a read since the pause saying the agent
-takes work lets it go on at once (before the reset only if going on early wasn't refused
-already). A message delivered to it goes on with it if the limit is gone by then, and
-`thread_send` or moving its task to `in_development` again has it go on as Resume now does
-when the agent's usage says it isn't limited, else answers with the reset time. The
-conversation shows the app's prompts ("carry on" after a limit, a restart or a turn cut
-short; `Origin::App` user items matched by their text, with the time they were sent) as a line, not a message. Tasks tell their
-watchers, naming `thread_continue_with`, so a bot can carry the thread on with an agent that
-has room; the operator does the same from the paused banner (see
-[Continuing a thread with another agent](#continuing-a-thread-with-another-agent)). Either
-way the pause is forgotten and the thread stops waiting for the limit.
-
-## Settings
-
-The settings live in one typed struct, `ar_data::settings::Settings`, kept in `hub.db` as one
-`settings` entity per top-level group (`appearance`, `agent_defaults`, `shortcuts`…). The
-settings store (`ar_data::settings::store::Store`, `crate::data::settings()` in the app) reads
-them through the hub and writes each change as one action, committed at once: the app changes
-its own state (projects, window) with `Store::update` as `Actor::App`; the settings page changes
-one setting at a time by id with `Store::set` and `Store::reset` as `Actor::Operator`. An edit
-applies to the latest committed settings and writes only the groups it changed, so two
-instances keep each other's changes. The app follows the settings through a `Live` query
-(`ui::settings::init`): each commit, from this process or (once the hub catches up) another,
-takes effect (theme, text
-size, shortcuts) and reaches the views that subscribe (`ui::settings::changes`) as the ids of the
-settings that changed.
-
-Where the user left the app (`ar_data::ui_state::UiState`) is kept the same way, one
-`ui_state` entity per area (`projects`, `sidebar`, `pane_widths`, `scroll`…), through
-`ui_state::UiStore`. Rare changes commit at once (`UiStore::update`); frequent ones (the places
-noted on each draw, scrolling, dragging a pane's edge) change the window's copy at once and
-are coalesced into one action once they settle for 500 ms (`update_debounced`, `scrolled`),
-and on quit. The store follows other instances' commits through a `Live` query, keeping its
-own changes still settling. Rows an earlier version wrote are brought up to date as they're
-read (`Snapshot::upgrade`), and the next change writes them back: the Threads and Bots sections,
-for one, became Conversations this way (`ui_state::one_conversations_section`).
-
-### Conversations
-
-The rail's Conversations section (`src/ui/conversations.rs`) lists the bots first, then the
-operator's own chats (`UserChats`: not the threads tasks run in, nor bots' homes) from every
-repo as one list, most recent first, with the done ones in a Done group at the end; one search
-covers both, and finds task threads too. A bot's row opens its home thread, and its task
-threads open under it while it's opened (`SidebarGroup::Bot`, kept in the sidebar's
-`expanded`). Chats keep their repo (the thread's project) in their records; only the list
-doesn't group by it. The main area shows the open chat (`UiState::chat`, one for every repo)
-or, in its place, the bot shown (`UiState::bot`, `WorkspaceView::bot_side`). A new chat picks
-its repo in the message box, which moves its draft to the other repo
-(`WorkspaceView::move_new_chat`); once sent, the repo is fixed.
-
-The first start with these in the hub imports `settings.json` and `ui-state.json` once, after
-copying each to `backup-<date>/` in the data folder, migrating them from any version (settings
-up to 3, UI state up to 9); an `imported` entity marks each as done. The files are left in
-place and no longer read or written.
-
-What the page shows is declared in `ar_store::settings::schema`: each setting's id (its path
-in the file, such as `appearance.theme`), tab, group, label, description, kind (toggle,
-choice, number with a range, text, path, list, shortcut, action, read-only info) and default.
-The page in `src/ui/settings/` draws each kind's control, searches labels and descriptions,
-and shows only the tabs with settings. To add a setting, add its field to `Settings` (with a
-migration if an existing field changes) and its `Def` to `schema::build`; a new tab shows once
-it has one. Actions and info rows get their behaviour and values in `SettingsPage::act` and
-`SettingsPage::info`, and a choice whose options the app only knows as it runs names a
-`Source` that `SettingsPage::options` lists.
-
-### List filters
-
-`src/ui/filter/` filters any list: a list describes its fields (`Field`: a key, a label, an
-icon, a kind: choices, toggle, dates or text) and implements `Subject` for its items (their
-values in each field, their times, their text). `filter::matches` checks an item against a
-`FilterSet` (every clause, any of a clause's values, or none when negated); `menu::FilterMenu`
-is the filter button's menu with its submenus, `chips::chips` the removable chips, and
-`quick` a section's quick filters (defaults plus pinned sets). The sets live in the UI state
-by view (`ui_state::TASKS_BOARD`), the quick filters by section. Tasks'
-fields, values and default quick filters are in `src/ui/task_filters.rs`; a thread or bot list
-adds its own the same way.
+entities through `Live` queries, so what an agent said last time shows at once on start. A project's
+setup is read only: the MCP servers are the app's own (see [MCP servers](#mcp-servers)), and the app
+never writes an agent's files.
 
 ## Storage and versions
 
@@ -514,7 +477,9 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread's project is the bot's folder | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there) and no longer written | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, git state and profiles; other domains move in one at a time | `PRAGMA user_version` 4 |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state and profiles; other domains move in one at a time | `PRAGMA user_version` 4 |
+| `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
+| `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/` | File-specific |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |

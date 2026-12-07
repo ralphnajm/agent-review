@@ -9,6 +9,7 @@ pub mod durable;
 pub mod git_data;
 pub mod instance;
 pub mod links;
+pub mod mcp;
 pub mod policy;
 pub mod reviewed;
 pub mod settings;

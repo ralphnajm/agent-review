@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use base64::Engine as _;
 
 pub mod config;
+pub mod mcp;
 pub mod usage;
 pub mod wire;
 
@@ -85,62 +86,22 @@ impl Adapter for ClaudeAdapter {
         config::project_config(project, home)
     }
 
-    fn set_mcp_enabled(
-        &self,
-        project: &Path,
-        home: &Path,
-        server: &ar_agents::config::ConfiguredServer,
-        enabled: bool,
-    ) -> anyhow::Result<()> {
-        config::set_server_enabled(project, home, server, enabled)
-            .map_err(|err| anyhow::anyhow!("Couldn't change Claude Code's settings: {err}"))
+    fn own_mcp_servers(&self, project: Option<&Path>, home: &Path) -> Vec<ar_agents::mcp::Found> {
+        config::own_servers(project, home)
     }
 
-    fn add_mcp_server(
+    fn mcp_config_files(&self, project: Option<&Path>, home: &Path) -> Vec<PathBuf> {
+        config::mcp_files(project, home)
+    }
+
+    fn sign_in_mcp(
         &self,
         agent: &DetectedAgent,
         project: &Path,
-        server: &ar_agents::config::NewServer,
+        server: &str,
+        options: &StartOptions,
     ) -> anyhow::Result<()> {
-        let output = std::process::Command::new(&agent.path)
-            .args(config::add_args(server))
-            .current_dir(project)
-            .stdin(std::process::Stdio::null())
-            .output()?;
-        if output.status.success() {
-            return Ok(());
-        }
-        let said = String::from_utf8_lossy(if output.stderr.is_empty() { &output.stdout } else { &output.stderr });
-        anyhow::bail!("{}", said.trim())
-    }
-
-    fn sign_in_mcp(&self, agent: &DetectedAgent, project: &Path, name: &str) -> anyhow::Result<()> {
-        // Claude Code opens the browser and waits for the sign-in to come back.
-        let mut child = std::process::Command::new(&agent.path)
-            .args(["mcp", "login", name])
-            .current_dir(project)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-        loop {
-            if let Some(status) = child.try_wait()? {
-                if status.success() {
-                    return Ok(());
-                }
-                let mut said = String::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
-                }
-                anyhow::bail!("{}", if said.trim().is_empty() { "The sign-in didn't finish." } else { said.trim() });
-            }
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                anyhow::bail!("The sign-in took too long.");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
+        mcp::sign_in(agent, project, server, options)
     }
 
     fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<ar_agents::usage::UsageUpdate>> {
@@ -162,7 +123,33 @@ impl Adapter for ClaudeAdapter {
         {
             tracing::warn!("Couldn't keep Claude Code's worktrees out of git status: {err:#}");
         }
-        ar_agents::Session::start(agent, self.protocol(), cwd, options)
+        // The session's MCP servers go in a file of its own, which only the user can
+        // read and which goes with the session.
+        let mut protocol = Claude::default();
+        if let (Some(dir), false) = (&options.runtime_dir, options.mcp_servers.is_empty()) {
+            let plan = ar_agents::mcp::Plan::from_env(&options.mcp_servers);
+            let config = mcp::config(&plan, options.mcp_launcher.as_deref()).to_string();
+            match ar_agents::mcp::write_private(&dir.join("mcp"), "claude", config.as_bytes()) {
+                Ok(file) => protocol.mcp_config = Some(file),
+                Err(err) => tracing::warn!("Couldn't write the session's MCP servers to a file: {err}"),
+            }
+        }
+        // A session given the app's MCP servers leaves out those of Claude Code's own
+        // files, in the project or in the worktree a resumed session goes back into.
+        if options.without_own_mcp {
+            let home = std::env::home_dir().unwrap_or_default();
+            let worktree = options.worktree.as_ref().map(|name| cwd.join(".claude/worktrees").join(name));
+            let folders: Vec<&Path> = std::iter::once(cwd).chain(worktree.as_deref()).collect();
+            protocol.own_servers = config::own_server_names(&folders, &home);
+        }
+        let file = protocol.mcp_config.clone();
+        let session = ar_agents::Session::start(agent, Box::new(protocol), cwd, options);
+        match (&session, file) {
+            (Ok(session), Some(file)) => session.remove_at_end(file),
+            (Err(_), Some(file)) => drop(std::fs::remove_file(file)),
+            (_, None) => {}
+        }
+        session
     }
 
     fn hint(&self, error: &str) -> Option<String> {
@@ -204,6 +191,12 @@ pub struct Claude {
     /// The work the agent started that hasn't ended, by task id: subagents,
     /// and commands it runs in the background, which outlast its turn.
     running: HashSet<String>,
+    /// The file the session's MCP servers were written to, if they were
+    /// ([`mcp::config`]); they're passed as an argument otherwise.
+    mcp_config: Option<PathBuf>,
+    /// The names of the MCP servers in Claude Code's own files, which a
+    /// session given the app's servers leaves out ([`mcp::denying`]).
+    own_servers: Vec<String>,
 }
 
 /// Claude Code's name for `mode`.
@@ -265,10 +258,21 @@ impl Protocol for Claude {
         if let (Some(name), None) = (&options.worktree, &options.resume) {
             args.extend([OsString::from("--worktree"), OsString::from(name)]);
         }
-        // Added to the user's own MCP servers, which stay.
+        // The session's MCP servers: the app's tools and the user's, as the app keeps them.
         if !options.mcp_servers.is_empty() {
-            let servers: serde_json::Map<String, Value> = options.mcp_servers.iter().cloned().collect();
-            args.extend([OsString::from("--mcp-config"), OsString::from(json!({"mcpServers": servers}).to_string())]);
+            let config = self.mcp_config.clone().map_or_else(
+                || {
+                    let plan = ar_agents::mcp::Plan::from_env(&options.mcp_servers);
+                    OsString::from(mcp::config(&plan, options.mcp_launcher.as_deref()).to_string())
+                },
+                PathBuf::into_os_string,
+            );
+            args.extend([OsString::from("--mcp-config"), config]);
+        }
+        // Not the ones in Claude Code's own files, which the app's list took in. Its
+        // account's connectors stay, which `--strict-mcp-config` would drop with them.
+        if let Some(settings) = mcp::denying(&self.own_servers, &options.mcp_servers) {
+            args.extend([OsString::from("--settings"), OsString::from(settings.to_string())]);
         }
         // The extra folders, such as the thread's scratch pad, are the agent's own to read and write.
         let mut allowed = options.allowed_tools.clone();
@@ -282,6 +286,11 @@ impl Protocol for Claude {
             args.extend([OsString::from("--allowedTools"), OsString::from(allowed.join(","))]);
         }
         args
+    }
+
+    /// The values the session's MCP configuration names by variable.
+    fn env(&self, options: &StartOptions) -> Vec<(String, ar_agents::mcp::Secret)> {
+        ar_agents::mcp::Plan::from_env(&options.mcp_servers).env
     }
 
     fn handshake(&mut self) -> Vec<String> {
@@ -386,6 +395,10 @@ impl Protocol for Claude {
         vec![control_request(CONTEXT, &json!({"subtype": "get_context_usage", "detail": "summary"}))]
     }
 
+    fn request_mcp_status(&mut self) -> Vec<String> {
+        vec![control_request(MCP_STATUS, &json!({"subtype": "mcp_status"}))]
+    }
+
     fn decode(&mut self, line: &str) -> Decoded {
         let Ok(message) = serde_json::from_str::<Message>(line) else {
             tracing::debug!(line, "Claude Code wrote a line the adapter can't read");
@@ -477,6 +490,14 @@ impl Protocol for Claude {
                         && let Some(id) = self.steered.remove(uuid)
                     {
                         decoded.events.push(Event::Steered { id, taken: false });
+                    }
+                    return decoded;
+                }
+                // How the MCP servers are doing now, as asked.
+                if answer.response.request_id == MCP_STATUS {
+                    if answer.response.subtype == "success" {
+                        self.offers.mcp_status(read(answer.response.response));
+                        decoded.events.push(Event::Capabilities(self.offers.capabilities()));
                     }
                     return decoded;
                 }
@@ -725,6 +746,17 @@ impl Offers {
             .collect();
     }
 
+    /// Takes how the MCP servers are doing now, and their tools, from the answer to `mcp_status`.
+    fn mcp_status(&mut self, status: wire::McpStatus) {
+        self.tools.retain(|tool| !tool.starts_with("mcp__"));
+        self.mcp_servers.clear();
+        for server in status.mcp_servers {
+            let prefix = format!("mcp__{}__", mcp_tool_server(&server.name));
+            self.tools.extend(server.tools.iter().map(|tool| format!("{prefix}{}", tool.name)));
+            self.mcp_servers.push(wire::McpServer { name: server.name, status: server.status, source: server.source });
+        }
+    }
+
     fn describe_commands(&mut self, commands: Vec<wire::Command>) {
         if !commands.is_empty() {
             self.commands = commands;
@@ -786,10 +818,7 @@ impl Offers {
             .mcp_servers
             .iter()
             .map(|server| {
-                // Claude Code names an MCP tool `mcp__<server>__<tool>`, with the server's name made safe.
-                let safe: String =
-                    server.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-                let prefix = format!("mcp__{safe}__");
+                let prefix = format!("mcp__{}__", mcp_tool_server(&server.name));
                 McpServer {
                     name: server.name.clone(),
                     status: match server.status.as_str() {
@@ -954,6 +983,7 @@ const SET_EFFORT: &str = "set-effort";
 /// Answered with the mode, then a `status` message that reports it.
 const SET_PERMISSION_MODE: &str = "set-permission-mode";
 const CONTEXT: &str = "context";
+const MCP_STATUS: &str = "mcp-status";
 const INTERRUPT: &str = "interrupt";
 /// Asking back a message sent into the turn, followed by its uuid.
 const RECALL: &str = "recall-";
@@ -987,6 +1017,11 @@ fn read<T: serde::de::DeserializeOwned + Default>(body: Value) -> T {
 }
 
 /// The events in the answer to one of the app's requests.
+/// Claude Code names an MCP tool `mcp__<server>__<tool>`, with the server's name made safe.
+fn mcp_tool_server(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+}
+
 fn decode_response(response: wire::Response) -> Option<Event> {
     if response.subtype != "success" {
         return None;
@@ -1307,6 +1342,42 @@ mod tests {
     }
 
     #[test]
+    fn says_how_the_mcp_servers_are_doing_when_asked() {
+        let mut claude = Claude::default();
+        let asked: Value = serde_json::from_str(&claude.request_mcp_status()[0]).unwrap();
+        assert_eq!(asked["request"]["subtype"], "mcp_status");
+        // As Claude Code 2.1.335 answers.
+        let answer = json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": asked["request_id"],
+        "response": {"mcpServers": [
+            {"name": "docs", "status": "connected", "transport": "stdio", "scope": "dynamic",
+             "source": "dynamic", "tools": [{"name": "search"}, {"name": "read"}]},
+            {"name": "issues", "status": "needs-auth", "transport": "http", "source": "dynamic"},
+            {"name": "files", "status": "pending", "source": "dynamic"},
+        ]}}});
+        let [Event::Capabilities(offered)] = &claude.decode(&answer.to_string()).events[..] else {
+            panic!("expected what it offers")
+        };
+        let servers: Vec<_> = offered
+            .mcp_servers
+            .iter()
+            .map(|server| (server.name.as_str(), server.status, server.tools.len()))
+            .collect();
+        assert_eq!(
+            servers,
+            [
+                ("docs", McpStatus::Connected, 2),
+                ("issues", McpStatus::NeedsSignIn, 0),
+                ("files", McpStatus::Pending, 0)
+            ]
+        );
+        // A CLI that doesn't know the request says nothing.
+        let unknown = json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": asked["request_id"], "error": "Unsupported control request subtype"}});
+        assert_eq!(claude.decode(&unknown.to_string()).events, []);
+    }
+
+    #[test]
     fn follows_the_agent_into_a_worktree_and_back() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().canonicalize().unwrap();
@@ -1332,20 +1403,73 @@ mod tests {
     }
 
     #[test]
+    fn a_session_keeps_the_accounts_connectors_and_leaves_out_the_servers_of_claudes_own_files() {
+        let given = |name: &str| ar_agents::mcp::Server {
+            name: name.into(),
+            transport: ar_agents::mcp::Transport::Stdio {
+                command: "x".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                cwd: None,
+            },
+            trusted: false,
+        };
+        let options = StartOptions {
+            mcp_servers: vec![given("agent-hub"), given("notes")],
+            without_own_mcp: true,
+            ..StartOptions::default()
+        };
+        // Claude Code's own files have `notes` too, `docs`, and a name it could never match.
+        let claude = Claude { own_servers: vec![" odd".into(), "docs".into(), "notes".into()], ..Claude::default() };
+        let args = claude.args(&options);
+        let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+        // Loading only what's given would drop the claude.ai account's connectors.
+        assert!(!args.contains(&"--strict-mcp-config"));
+        assert!(args.contains(&"--mcp-config"));
+        // The files' servers are denied by name, but for the one a given server stands in for.
+        let settings = args.windows(2).find(|pair| pair[0] == "--settings").map(|pair| pair[1]).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(settings).unwrap(),
+            json!({"deniedMcpServers": [{"serverName": "docs"}]})
+        );
+        // With none of its own to leave out, Claude Code's settings are left alone.
+        let args = Claude::default().args(&options);
+        assert!(!args.iter().any(|arg| arg == "--settings" || arg == "--strict-mcp-config"));
+    }
+
+    #[test]
     fn resumes_with_the_model_and_effort() {
-        let args = Claude::default().args(&StartOptions {
+        let options = StartOptions {
             resume: Some("abc".into()),
             model: Some("opus".into()),
             effort: None,
-            mcp_servers: vec![("tools".into(), json!({"type": "stdio", "command": "x"}))],
+            mcp_servers: vec![ar_agents::mcp::Server {
+                name: "tools".into(),
+                transport: ar_agents::mcp::Transport::Stdio {
+                    command: "x".into(),
+                    args: Vec::new(),
+                    env: vec![("TOKEN".into(), ar_agents::mcp::Secret::new("t-secret"))],
+                    cwd: None,
+                },
+                trusted: true,
+            }],
+            without_own_mcp: true,
+            mcp_launcher: None,
+            runtime_dir: None,
             allowed_tools: vec!["mcp__tools__a".into(), "mcp__tools__b".into()],
             system_prompt: Some("You're in Agent Hub.".into()),
             extra_dirs: vec![PathBuf::from("/scratch/t1")],
             worktree: None,
             resume_at: Some("m1".into()),
             permission_mode: Some(PermissionMode::FullAccess),
-        });
+        };
+        let args = Claude::default().args(&options);
+        // The secret is the process's, never an argument.
+        assert!(!args.iter().any(|arg| arg.to_string_lossy().contains("t-secret")));
+        let env = Claude::default().env(&options);
+        assert_eq!((env[0].0.as_str(), env[0].1.expose()), ("AGENT_HUB_MCP_SECRET_0", "t-secret"));
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+        assert!(!args.contains(&"--settings"));
         assert!(args.windows(2).any(|pair| pair == ["--permission-mode", "bypassPermissions"]));
         assert!(args.windows(2).any(|pair| pair == ["--resume", "abc"]));
         assert!(args.windows(2).any(|pair| pair == ["--resume-session-at", "m1"]));
@@ -1354,6 +1478,11 @@ mod tests {
         let config: Value =
             serde_json::from_str(args[args.iter().position(|a| *a == "--mcp-config").unwrap() + 1]).unwrap();
         assert_eq!(config["mcpServers"]["tools"]["command"], "x");
+        assert_eq!(config["mcpServers"]["tools"]["env"]["TOKEN"], "${AGENT_HUB_MCP_SECRET_0}");
+        // Written to a file of the session's, the file is what's passed.
+        let filed = Claude { mcp_config: Some(PathBuf::from("/run/mcp/claude-1.json")), ..Claude::default() };
+        let args = filed.args(&options);
+        assert!(args.windows(2).any(|pair| pair == ["--mcp-config", "/run/mcp/claude-1.json"]));
         assert!(args.windows(2).any(|pair| pair
             == [
                 "--allowedTools",

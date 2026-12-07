@@ -1503,12 +1503,12 @@ impl ThreadRunner {
         let _ = std::fs::create_dir_all(&scratch);
         self.fresh_session = self.transcript.session_id.is_none();
         let defaults = self.defaults();
-        let options = StartOptions {
+        let mut options = StartOptions {
             resume: self.transcript.session_id.clone(),
             model: self.model_choice.clone().or(defaults.model),
             effort: self.effort_choice.clone().or(defaults.effort),
             permission_mode: Some(permission_mode()),
-            mcp_servers: tools.map(|tools| (mcp::SERVER_NAME.to_owned(), tools)).into_iter().collect(),
+            mcp_servers: tools.into_iter().collect(),
             allowed_tools: mcp::tool_names(role)
                 .iter()
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
@@ -1525,7 +1525,12 @@ impl ThreadRunner {
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),
             resume_at: self.resume_at.take(),
+            ..StartOptions::default()
         };
+        // The user's MCP servers for where the thread works (a bot's own, for its thread),
+        // as they are now: a change reaches a thread at its next session.
+        let bot = self.bot.as_ref().map(|bot| bot.id.as_str());
+        crate::mcp::for_session(&mut options, &crate::mcp::servers(&crate::data::hub(cx)), &self.cwd, bot);
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));
             self.changed(changed, cx);

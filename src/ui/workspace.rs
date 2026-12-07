@@ -1168,16 +1168,13 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// The settings to show: those of the open project, with what its sessions said they offer.
+    /// The settings to show: those of the open project.
     fn shown_settings(&self, cx: &mut Context<Self>) -> Option<Entity<ProjectSettingsView>> {
         let settings = self.project_settings.clone()?;
         let project = settings.read(cx).project().to_path_buf();
         if self.workspace.active() != Some(project.as_path()) {
             return None;
         }
-        let kind = settings.read(cx).agent_kind();
-        let live = self.catalog.read(cx).capabilities.get(&(kind, project.clone())).cloned();
-        settings.update(cx, |settings, cx| settings.set_live(live, cx));
         Some(settings)
     }
 
