@@ -12,6 +12,8 @@ use gpui_component::text::TextView;
 
 use self::references::Reference;
 use super::ChatView;
+use crate::ui::hover_card::{self, Place, Target};
+use crate::ui::workspace::WorkspaceView;
 use ar_repo::links;
 
 /// The scheme of the links the app makes to files: `ar-file:src/main.rs#L12`.
@@ -63,16 +65,17 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
 /// chat search. An explicit Markdown link must pass the same check as an ID.
 pub(super) fn chat_links(text: TextView, view: &gpui::Entity<ChatView>) -> TextView {
     let workspace = view.downgrade();
+    let hovered = view.downgrade();
     let view = view.clone();
-    text.link(move |link, cx| {
+    text.link_tooltip(move |url, _, cx| {
+        let target = hovered.upgrade().and_then(|view| hover_target(url, view.read(cx).folder.read(cx).path()));
+        hover_card::text_link_probe(target, cx)
+    })
+    .link(move |link, cx| {
         let url = &link.url;
         if Reference::is_internal(url) {
-            let reference = Reference::from_url(url)?;
             let workspace = workspace.upgrade()?.read(cx).workspace.as_ref()?.upgrade()?;
-            let task = workspace.read(cx).tasks.tasks().get(reference.id())?;
-            if !reference.matches(task) {
-                return None;
-            }
+            return is_live(url, workspace.read(cx)).then(|| link.clone());
         }
         Some(link.clone())
     })
@@ -87,6 +90,68 @@ pub(super) fn chat_links(text: TextView, view: &gpui::Entity<ChatView>) -> TextV
             cx.open_url(url);
         }
     })
+}
+
+/// What the link to `url` in a chat of the folder `folder` shows a card of.
+fn hover_target(url: &str, folder: &Path) -> Option<Target> {
+    if Reference::is_internal(url) {
+        return Some(match Reference::from_url(url)? {
+            Reference::Ticket(id) => Target::Ticket(id),
+            Reference::Review(id) => Target::Review(id),
+        });
+    }
+    let (path, line) = parse_url(url)?;
+    Some(Target::File { folder: folder.to_path_buf(), path, line })
+}
+
+/// Whether the internal link to `url` points at a ticket or review there is.
+fn is_live(url: &str, workspace: &WorkspaceView) -> bool {
+    Reference::from_url(url).is_some_and(|reference| {
+        workspace.tasks.tasks().get(reference.id()).is_some_and(|task| reference.matches(task))
+    })
+}
+
+/// `markdown` (a ticket's text, say) with its ticket and review references made links.
+pub(crate) fn link_references(markdown: &str) -> String {
+    link_markdown(markdown, Path::new("/"), |_| false)
+}
+
+/// Ticket text's references, as [`link_references`] made them: links while
+/// what they point at is there (plain text otherwise), with its hover card.
+/// They open with [`open_internal`].
+pub(crate) fn task_text_links(text: TextView) -> TextView {
+    text.link_tooltip(|url, _, cx| {
+        let target = Reference::from_url(url).map(|reference| match reference {
+            Reference::Ticket(id) => Target::Ticket(id),
+            Reference::Review(id) => Target::Review(id),
+        });
+        hover_card::text_link_probe(target, cx)
+    })
+    .link(|link, cx| {
+        if !Reference::is_internal(&link.url) {
+            return Some(link.clone());
+        }
+        let workspace = hover_card::workspace(cx)?;
+        is_live(&link.url, workspace.read(cx)).then(|| link.clone())
+    })
+}
+
+/// Opens the ticket or review an internal link points at; whether `url` is one.
+pub(crate) fn open_internal(url: &str, window: &mut Window, cx: &mut App) -> bool {
+    if !Reference::is_internal(url) {
+        return false;
+    }
+    if let (Some(reference), Some(workspace)) = (Reference::from_url(url), hover_card::workspace(cx)) {
+        workspace.update(cx, |workspace, cx| {
+            if is_live(url, workspace) {
+                match reference {
+                    Reference::Ticket(id) => workspace.select_task(id, window, cx),
+                    Reference::Review(id) => workspace.open_review(id, window, cx),
+                }
+            }
+        });
+    }
+    true
 }
 
 fn open_reference(reference: Reference, view: &gpui::Entity<ChatView>, window: &mut Window, cx: &mut App) {
@@ -269,12 +334,32 @@ pub(super) fn linked_text(
     };
     let ranges: Vec<Range<usize>> = links.iter().map(|link| link.range.clone()).collect();
     let styled = StyledText::new(text.to_owned()).with_highlights(ranges.iter().map(|range| (range.clone(), style)));
+    let folder = view.read(cx).folder.read(cx).path().to_path_buf();
+    let targets: Vec<(Range<usize>, Target)> = links
+        .iter()
+        .filter_map(|link| {
+            let (path, line) = parse_url(&link.url)?;
+            Some((link.range.clone(), Target::File { folder: folder.clone(), path, line }))
+        })
+        .collect();
+    let hovered: std::rc::Rc<std::cell::RefCell<Option<Target>>> = std::rc::Rc::default();
     let view = view.clone();
-    InteractiveText::new(id, styled).on_click(ranges, move |index, _, cx| {
-        if let Some((path, line)) = parse_url(&links[index].url) {
-            view.update(cx, |this, cx| this.reveal(path, line, cx));
-        }
-    })
+    InteractiveText::new(id, styled)
+        .on_click(ranges, move |index, _, cx| {
+            if let Some((path, line)) = parse_url(&links[index].url) {
+                view.update(cx, |this, cx| this.reveal(path, line, cx));
+            }
+        })
+        .on_hover(move |index, event, window, cx| {
+            let target = index.and_then(|at| targets.iter().find(|(range, _)| range.contains(&at))).map(|(_, t)| t);
+            let before = hovered.replace(target.cloned());
+            if let Some(before) = before.filter(|before| Some(before) != target) {
+                hover_card::leave(&before, window, cx);
+            }
+            if let Some(target) = target {
+                hover_card::enter(target.clone(), Place::Pointer(event.position), window, cx);
+            }
+        })
 }
 
 #[cfg(test)]

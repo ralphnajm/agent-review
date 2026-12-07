@@ -295,7 +295,7 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn open_linked_thread(
+    pub(crate) fn open_linked_thread(
         &mut self,
         thread: ThreadRef,
         window: &mut Window,

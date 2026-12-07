@@ -24,6 +24,7 @@ mod updates;
 
 pub use items::activity_orb;
 use items::{render_activity, render_carry_on, render_item};
+pub(crate) use links::{link_references, open_internal, task_text_links};
 pub(super) use picker::effort_label;
 
 use std::path::{Path, PathBuf};

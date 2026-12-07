@@ -1,0 +1,91 @@
+# Hover cards: a ticket, review, file and thread link in a chat, then the
+# ticket's relations on its page, each show their card after a short rest.
+# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000c-1-0 "Show the links" "" idle "I made t1 and asked for Review t2 of src/main.rs."
+# env: AR_TEST_THREAD=19e0000000c-1-0
+item I made t1
+sh python3 scripts/mcp-call.py "Show the links" request_review '{"title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1},{"type":"file","path":"README.md"}]}' "on t1"
+sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t1","purpose":"Links should show what they point at.\n\nA card opens after a short rest on a link.","priority":"high"}'
+sh python3 scripts/mcp-call.py "Show the links" task_create "{\"title\": \"Write the card tests\", \"parent\": \"t1\", \"project\": \"$PROJECT\"}"
+sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t3","add_blocked_by":["t1"]}'
+sh python3 scripts/mcp-call.py "Show the links" task_comment '{"id":"t3","text":"Starts once Review t2 is approved."}'
+wait 1500
+shot chat
+move 533 182                  # the ticket link
+text Ticket t1 Check the greeting · In review
+shot ticket
+move 1000 600
+notext Ticket t1 Check the greeting · In review
+move 688 182                  # the review link
+text Review t2 Check the greeting · Open
+shot review
+move 790 182                  # the file link
+text File src/main.rs · Modified
+shot file
+key Escape
+notext File src/main.rs · Modified
+# A thread's message in another chat links back to it.
+click 350 60
+text New chat
+click 296 92
+click 835 444
+type second thread
+key Return
+item OK: second thread
+sh python3 scripts/mcp-call.py "Show the links" thread_send '{"thread":"@second thread","message":"The greeting is ready for review.","reply":false}' "Sent to thread"
+item The greeting is ready
+wait 500
+shot second
+move 580 286                  # the message's thread
+text Thread Show the links · In review
+shot thread
+# On the task page: the parent, then the ticket's subtask, review and thread.
+click 25 105                  # Tasks
+text Search tasks
+click 807 135                 # t3's card
+text Leave a comment…
+move 690 372                  # history: marked it blocked by t1
+text Ticket t1 Check the greeting · In review
+shot page-history
+key Escape
+notext Ticket t1 Check the greeting · In review
+move 535 452                  # the comment's Review t2
+text Review t2 Check the greeting · Open
+shot page-comment
+key Escape
+notext Review t2 Check the greeting · Open
+move 1140 315                 # Relations: blocked by t1
+text Ticket t1 Check the greeting · In review
+shot page-relation
+key Escape
+notext Ticket t1 Check the greeting · In review
+move 560 84                   # Subtask of t1
+text Ticket t1 Check the greeting · In review
+shot page-parent
+click 560 84
+text Open review
+notext Ticket t1 Check the greeting · In review
+move 640 256                  # the review row
+text Review t2 Check the greeting · Open
+shot page-review
+# Escape closes the card, and only it: the page stays.
+key Escape
+notext Review t2 Check the greeting · Open
+text Open review
+move 530 348                  # the subtask row
+text Ticket t3 Write the card tests · To do
+shot page-subtask
+move 1000 700
+notext Ticket t3 Write the card tests · To do
+move 490 466                  # the thread row
+text Thread Show the links · In review
+shot page-thread
+# The review screen's top bar links its thread and ticket.
+click 945 19                  # Open review
+text Filter files
+move 1005 19                  # its thread
+text Thread Show the links · In review
+shot top-thread
+move 1037 19                  # its ticket
+text Ticket t1 Check the greeting · In review
+notext Thread Show the links · In review
+shot top-ticket
