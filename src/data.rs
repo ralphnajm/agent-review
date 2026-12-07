@@ -90,6 +90,12 @@ pub fn open() -> Result<(), Error> {
         Ok(moved) => tracing::info!(moved, "Put the reviews from before on tickets"),
         Err(err) => tracing::error!("Could not put the reviews from before on tickets: {err}"),
     }
+    // The follow-up reviews from before a ticket had one review become part of it.
+    match ar_tasks::data::merge_review_chains(&hub) {
+        Ok(0) => {}
+        Ok(rewritten) => tracing::info!(rewritten, "Made the follow-up reviews from before one review a ticket"),
+        Err(err) => tracing::error!("Could not make the follow-up reviews from before one review a ticket: {err}"),
+    }
     // After a crash the running threads are still marked as running.
     recover_running(&hub);
     prune(&hub);

@@ -40,9 +40,9 @@
 #   AR_TEST_CARRY_ON=1     ... cut short and going on, as with its Continue
 #   AR_TEST_REVIEW="title|summary|path:line,path"   the open thread's agent asks for a review
 #                          of those files, and it opens (debug builds); with AR_TEST_FOLLOW_UP=1
-#                          it follows up on one answered with changes requested, with
-#                          AR_TEST_PREVIOUS=t2 on that review; AR_TEST_TASKS=1 shows the
-#                          Tasks view instead
+#                          the user first requests changes and the agent asks again, which
+#                          updates the same review; AR_TEST_TASKS=1 shows the Tasks view
+#                          instead
 #   AR_TEST_THEME=light    the app starts in the light (or dark) theme (debug builds)
 #   AR_TEST_TIMING=1       the file view logs how long it takes to lay out the rows it shows (debug builds)
 #   AR_TEST_USAGE=1        made-up usage in the status bar and Settings (Codex limited)

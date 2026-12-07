@@ -44,6 +44,13 @@ Each user message plays a recorded turn picked by a word in it:
     whoami             the reply "I am <name>.", the bot its system prompt says it is,
                        or "I am nobody's bot."
     whereami           the reply "I am in <folder>.", the folder the session runs in
+    Squash-merge <branch> into <base> … review "<id>"
+                       (an approved review's answer, ar_tasks::sync::merge_instructions)
+                       it merges the branch into the base branch as one commit in
+                       its folder and reports the commit with Agent Hub's
+                       review_answer tool: the reply "Merged as <commit>. <the
+                       tool's answer>", or "Couldn't merge: <why>" (it doesn't
+                       merge a branch with `conflict` in its name)
     whichservers       the reply "Servers: <names>; connectors: on; own: none.": the
                        servers of --mcp-config, whether its account's connectors are
                        loaded (on, off), and the servers of its own files it loaded,
@@ -80,6 +87,7 @@ import os
 from pathlib import Path
 import re
 import select
+import subprocess
 import sys
 import time
 import uuid
@@ -249,6 +257,42 @@ class Session:
             servers.append({"name": CONNECTOR, "status": "connected", "source": "claudeai",
                             "tools": [{"name": "ping"}]})
         return {"mcpServers": servers}
+
+    def call_tool(self, tool, arguments):
+        """Calls `tool` of the tool server Agent Hub gave the session; its answer."""
+        server = next((server for server in self.servers.values() if "--mcp-tools" in server.get("args", [])), None)
+        if server is None:
+            return "Agent Hub gave no tools."
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
+        ]
+        done = subprocess.run([server["command"], *server["args"]], capture_output=True, text=True, timeout=60,
+                              input="".join(json.dumps(request) + "\n" for request in requests),
+                              env={**os.environ, **server.get("env", {})})
+        for line in done.stdout.splitlines():
+            answer = json.loads(line) if line.strip() else {}
+            if answer.get("id") == 2:
+                return "".join(part.get("text", "") for part in answer.get("result", {}).get("content", []))
+        return done.stderr.strip() or "No answer."
+
+    def squash(self, branch, base, review):
+        """Merges `branch` into `base` as one commit, as an approved review asks, and reports it."""
+        def git(*args):
+            identity = ["-c", "user.name=Demo", "-c", "user.email=demo@example.com"]
+            done = subprocess.run(["git", *identity, *args], cwd=self.cwd, capture_output=True, text=True, check=True)
+            return done.stdout.strip()
+        if "conflict" in branch:
+            return f"Couldn't merge: {branch} doesn't apply to {base}."
+        try:
+            git("checkout", "-q", base)
+            git("merge", "--squash", "-q", branch)
+            git("commit", "-qm", f"Merge the work of {branch}")
+            commit = git("rev-parse", "HEAD")
+        except subprocess.CalledProcessError as err:
+            return f"Couldn't merge: {err.stderr.strip()}"
+        answer = self.call_tool("review_answer", {"review": review, "verdict": "merged", "commit": commit})
+        return f"Merged as {commit[:7]}. {answer}"
 
     def which_servers(self):
         """The servers it was given and their values, as its process has them."""
@@ -499,6 +543,10 @@ class Session:
             return self.reply(carried_on(text).split(), 0.01)
         if text.startswith("Reply from thread ") and "**Checked:** the index is ready." in text:
             return self.reply(["Noted."], 0.01)
+        merge = re.search(r"Squash-merge (\S+) into (\S+) as one commit", text)
+        review = re.search(r'review_answer with review "(\w+)"', text)
+        if merge and review:
+            return self.reply(self.squash(merge.group(1), merge.group(2), review.group(1)).split(), 0.01)
         if "status-for-bot" in lowered:
             return self.reply([
                 "**Checked:** the index is ready.",

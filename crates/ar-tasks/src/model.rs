@@ -152,6 +152,9 @@ impl TaskFile {
     }
 }
 
+// A task is kept on its own, by id, never in a row of kinds: boxing the
+// review would add an allocation and save nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TaskKind {
@@ -313,7 +316,10 @@ impl Review {
     }
 }
 
-/// What a review task asks to look at.
+/// A ticket's review, as a pull request: what it asks to look at, the
+/// conversation on it (comment threads and what happened, in order) and who
+/// it waits on. It stays open through the author's updates until it's
+/// approved or cancelled.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewRequest {
     #[serde(default)]
@@ -327,15 +333,37 @@ pub struct ReviewRequest {
     /// finished task), rather than letting its work go on.
     #[serde(default)]
     pub completes_parent: bool,
-    /// The review this one follows up on, once its comments were addressed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous: Option<TaskId>,
-    /// The comments of the reviews before it, still open: shown on this
-    /// one until the operator resolves them or answers it.
+    /// Who it waits on while it's open.
+    #[serde(default, skip_serializing_if = "WaitingOn::is_reviewer")]
+    pub waiting_on: WaitingOn,
+    /// The comment threads on it, in the order they were started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub carried: Vec<LineComment>,
+    pub threads: Vec<CommentThread>,
+    /// What happened to it, oldest first: asked, updated, answered, threads resolved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline: Vec<ReviewEvent>,
+    /// What the work changed when it was last asked for: what the review
+    /// shows, whatever happens to the branch since. None for a review asked
+    /// before reviews kept one, until the app takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<ReviewSnapshot>,
+    /// The commit its work became on the base branch, once it was merged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<MergeCommit>,
+    /// The follow-up reviews of before reviews stayed open, made part of
+    /// this one: their ids still open it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<TaskId>,
+    /// The answer that ended it: approved, or a choice.
     #[serde(default)]
     pub answer: Option<ReviewAnswer>,
+    /// The review this one followed up on, before reviews stayed open
+    /// through updates: only in records not merged yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<TaskId>,
+    /// The comments carried over from the reviews before it: as `previous`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<LineComment>,
 }
 
 impl ReviewRequest {
@@ -351,6 +379,299 @@ impl ReviewRequest {
         }
         paths
     }
+
+    pub fn thread(&self, id: u64) -> Option<&CommentThread> {
+        self.threads.iter().find(|thread| thread.id == id)
+    }
+
+    /// The threads not resolved yet, outdated ones included.
+    pub fn open_threads(&self) -> impl Iterator<Item = &CommentThread> {
+        self.threads.iter().filter(|thread| !thread.resolved)
+    }
+
+    /// The files its work changed when it was last asked for.
+    pub fn changed_files(&self) -> &[ReviewFile] {
+        self.snapshot.as_ref().map_or(&[], |snapshot| snapshot.files.as_slice())
+    }
+
+    /// The branch its work is on and the branch that left, when approving it
+    /// means merging one into the other: its work is commits on a branch of
+    /// its own.
+    pub fn merges(&self) -> Option<(&str, &str)> {
+        let snapshot = self.snapshot.as_ref()?;
+        let (branch, base) = (snapshot.branch.as_deref()?, snapshot.base_branch.as_deref()?);
+        (branch != base && snapshot.head != snapshot.base).then_some((branch, base))
+    }
+
+    /// Whether it was approved (or its merge asked for) and its work isn't merged yet.
+    pub fn awaits_merge(&self) -> bool {
+        self.merged.is_none() && self.merges().is_some() && self.answer.as_ref().is_some_and(|a| a.verdict.merges())
+    }
+
+    /// When something last happened to it (it was asked for, updated or
+    /// answered, or something was said in a thread), in Unix seconds; none
+    /// for one from before reviews kept what happened to them.
+    pub fn last_activity(&self) -> Option<i64> {
+        let said = self.threads.iter().flat_map(|thread| &thread.comments).map(|comment| comment.at);
+        self.timeline.iter().map(|event| event.at).chain(said).max()
+    }
+
+    /// The number the next thread gets.
+    pub(crate) fn next_thread(&self) -> u64 {
+        self.threads.iter().map(|thread| thread.id).max().unwrap_or(0) + 1
+    }
+}
+
+/// Who an open review waits on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingOn {
+    /// Whoever reviews it: it was asked for, or updated since.
+    #[default]
+    Reviewer,
+    /// Whoever asked for it: changes were requested.
+    Author,
+}
+
+impl WaitingOn {
+    // By reference, as serde calls it.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_reviewer(&self) -> bool {
+        *self == Self::Reviewer
+    }
+}
+
+/// Where a review stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewState {
+    /// Open, and the reviewer's turn.
+    WaitingOnReviewer,
+    /// Open, changes requested: the author is at work on them.
+    ChangesRequested,
+    Approved,
+    /// Ended by its work being merged without an answer.
+    Merged,
+    /// Answered with one of its choices.
+    Chose(String),
+    Cancelled,
+    /// Ended without an approval, before reviews stayed open through updates.
+    Closed,
+}
+
+impl ReviewState {
+    pub fn label(&self) -> String {
+        match self {
+            Self::WaitingOnReviewer => "Review requested".into(),
+            Self::ChangesRequested => "Changes requested".into(),
+            Self::Approved => "Approved".into(),
+            Self::Merged => "Merged".into(),
+            Self::Chose(choice) => choice.clone(),
+            Self::Cancelled => "Cancelled".into(),
+            Self::Closed => "Closed".into(),
+        }
+    }
+
+    /// Whether it still takes comments and an answer.
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::WaitingOnReviewer | Self::ChangesRequested)
+    }
+}
+
+impl Task {
+    /// The review it is, if it's one.
+    pub fn review_request(&self) -> Option<&ReviewRequest> {
+        match &self.kind {
+            TaskKind::Review(request) => Some(request),
+            TaskKind::Work => None,
+        }
+    }
+
+    /// Where it stands as a review; none for work.
+    pub fn review_state(&self) -> Option<ReviewState> {
+        let request = self.review_request()?;
+        Some(match (self.status, request.answer.as_ref().map(|answer| &answer.verdict)) {
+            (Status::Cancelled, _) => ReviewState::Cancelled,
+            (Status::Done, Some(Verdict::Approved)) => ReviewState::Approved,
+            (Status::Done, Some(Verdict::Merge)) => ReviewState::Merged,
+            (Status::Done, Some(Verdict::Chose(choice))) => ReviewState::Chose(choice.clone()),
+            (Status::Done, _) => ReviewState::Closed,
+            _ if request.waiting_on == WaitingOn::Author => ReviewState::ChangesRequested,
+            _ => ReviewState::WaitingOnReviewer,
+        })
+    }
+
+    /// Whether it's an open review that waits on its reviewer.
+    pub fn awaits_reviewer(&self) -> bool {
+        !self.deleted && self.review_state() == Some(ReviewState::WaitingOnReviewer)
+    }
+}
+
+/// What a review shows, pinned when it was asked for or last updated: the
+/// head commit of the work's branch against where it left its base branch.
+/// Rebasing, resetting or merging the branch afterwards doesn't change or
+/// empty the review: the app keeps the head alive with a ref of its own
+/// (`refs/agent-hub/reviews/<id>/head`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSnapshot {
+    /// The commit the changes are compared with: where the work left its base branch.
+    pub base: String,
+    /// The work's head commit.
+    pub head: String,
+    /// The branch the work is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The branch the work left, such as `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// The files that differ, with their versions at the head.
+    pub files: Vec<ReviewFile>,
+    /// The work's commits since its base, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<ReviewCommit>,
+    /// When it was taken, in Unix seconds.
+    pub at: i64,
+}
+
+/// A file a review's work changed, as it was when the review was last asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewFile {
+    pub path: String,
+    /// Its git blob id, or "deleted" for a file the work deleted.
+    pub blob: String,
+}
+
+/// The one commit a review's work became on its base branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeCommit {
+    pub commit: String,
+    pub subject: String,
+    /// When it was reported, in Unix seconds.
+    pub at: i64,
+}
+
+impl MergeCommit {
+    pub fn short_id(&self) -> &str {
+        self.commit.get(..7).unwrap_or(&self.commit)
+    }
+}
+
+/// A commit of a review's work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewCommit {
+    pub id: String,
+    pub subject: String,
+    /// Unix seconds.
+    pub time: i64,
+}
+
+/// A conversation on a review: on a line or a range of lines of a file, on
+/// a file, or on the review as a whole. Whoever reviews and whoever asked
+/// both reply in it and resolve it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentThread {
+    /// Its number in its review, from 1: how replies name it.
+    pub id: u64,
+    /// The file it's on; none for a thread on the review as a whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The line, numbered in the file as it was when written (or, on the
+    /// old side, as it was before the work); none for a whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// The last line, when it's on a range of lines from `line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    /// Whether it's on the old side of a diff: a removed line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old_side: bool,
+    /// The lines it was written on, as they were then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// What was said, oldest first; never empty.
+    pub comments: Vec<ThreadComment>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolved: bool,
+    /// Its lines changed in an update since it was written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outdated: bool,
+}
+
+impl CommentThread {
+    /// Where it is: as [`LineComment::place`], or "the review" for one on the whole.
+    pub fn place(&self) -> String {
+        let Some(path) = &self.path else { return "the review".into() };
+        place(path, self.line, self.end_line, self.old_side)
+    }
+
+    /// The last line it's on: `end_line`, or else `line`.
+    pub fn last_line(&self) -> Option<u32> {
+        self.end_line.or(self.line)
+    }
+
+    /// Resolved, or outdated: shown folded away.
+    pub fn is_settled(&self) -> bool {
+        self.resolved || self.outdated
+    }
+}
+
+/// One comment in a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadComment {
+    pub by: Actor,
+    /// Unix seconds.
+    pub at: i64,
+    pub text: String,
+}
+
+/// Something that happened to a review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewEvent {
+    /// Unix seconds.
+    pub at: i64,
+    pub by: Actor,
+    #[serde(flatten)]
+    pub what: ReviewChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ReviewChange {
+    /// It was asked for.
+    Requested,
+    /// Its author changed the work and asked again: what they said changed,
+    /// and the files that did since it was last asked for.
+    Updated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<String>,
+    },
+    /// Its reviewer sent their comments, with a verdict or (`Verdict::Commented`) without.
+    Submitted {
+        verdict: Verdict,
+        /// The comment on the whole.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
+        /// The threads it started.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        threads: Vec<u64>,
+    },
+    /// A thread was started outside a reviewer's answer.
+    Commented {
+        thread: u64,
+    },
+    Resolved {
+        thread: u64,
+    },
+    Reopened {
+        thread: u64,
+    },
+    /// Its work is in the base branch as this commit.
+    Merged {
+        commit: String,
+        subject: String,
+    },
+    Cancelled,
 }
 
 /// Something a review asks to look at.
@@ -397,6 +718,36 @@ pub enum Verdict {
     ChangesRequested,
     /// One of the request's choices.
     Chose(String),
+    /// Comments sent without a verdict: the review stands as it did.
+    Commented,
+    /// Merge the work without a review.
+    Merge,
+    /// Closed without merging: the work was dropped, or something else replaced it.
+    Closed,
+}
+
+impl Verdict {
+    /// Whether it ends the review.
+    pub fn ends(&self) -> bool {
+        matches!(self, Self::Approved | Self::Chose(_) | Self::Merge | Self::Closed)
+    }
+
+    /// Whether it asks for the work to be merged into its base branch.
+    pub fn merges(&self) -> bool {
+        matches!(self, Self::Approved | Self::Merge)
+    }
+
+    /// As a review's answer reads: "approved", "changes requested".
+    pub fn label(&self) -> String {
+        match self {
+            Self::Approved => "approved".into(),
+            Self::ChangesRequested => "changes requested".into(),
+            Self::Chose(choice) => format!("chose {choice}"),
+            Self::Commented => "comments".into(),
+            Self::Merge => "merge without review".into(),
+            Self::Closed => "closed".into(),
+        }
+    }
 }
 
 /// A comment on a line of a file, or on the file as a whole.
@@ -414,7 +765,11 @@ pub struct LineComment {
     #[serde(default)]
     pub old_side: bool,
     pub text: String,
-    /// The review it was first made in, when it was carried over from one.
+    /// The lines it's on, as they were when it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The review it was first made in, when it was carried over from one
+    /// (before reviews stayed open through updates).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<TaskId>,
 }
@@ -423,18 +778,22 @@ impl LineComment {
     /// Where it is: `path:line`, `path:first-last`, `path (removed line n)`,
     /// `path (removed lines n-m)`, or the path.
     pub fn place(&self) -> String {
-        let (Some(line), old_side) = (self.line, self.old_side) else { return self.path.clone() };
-        match (self.end_line.filter(|end| *end != line), old_side) {
-            (None, false) => format!("{}:{line}", self.path),
-            (Some(end), false) => format!("{}:{line}-{end}", self.path),
-            (None, true) => format!("{} (removed line {line})", self.path),
-            (Some(end), true) => format!("{} (removed lines {line}-{end})", self.path),
-        }
+        place(&self.path, self.line, self.end_line, self.old_side)
     }
 
     /// The last line it's on: `end_line`, or else `line`.
     pub fn last_line(&self) -> Option<u32> {
         self.end_line.or(self.line)
+    }
+}
+
+fn place(path: &str, line: Option<u32>, end_line: Option<u32>, old_side: bool) -> String {
+    let Some(line) = line else { return path.to_owned() };
+    match (end_line.filter(|end| *end != line), old_side) {
+        (None, false) => format!("{path}:{line}"),
+        (Some(end), false) => format!("{path}:{line}-{end}"),
+        (None, true) => format!("{path} (removed line {line})"),
+        (Some(end), true) => format!("{path} (removed lines {line}-{end})"),
     }
 }
 
@@ -485,6 +844,7 @@ mod tests {
             end_line,
             old_side,
             text: "x".into(),
+            code: None,
             from: None,
         };
         assert_eq!(comment(Some(4), None, false).place(), "src/a.rs:4");

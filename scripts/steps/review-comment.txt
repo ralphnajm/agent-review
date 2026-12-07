@@ -1,7 +1,8 @@
 # A review the agent asked for: comment on a line of one of its files and
 # on the review as a whole, then request changes; the comments are kept as
-# a draft until then, and the answer with them reaches the agent's thread.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs"
+# a draft until then, and the answer with them reaches the agent's thread,
+# each comment a thread it can reply in. The review stays open.
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 text Approve
 # README.md's line 3: the comment box opens below it. The diff viewer
@@ -17,12 +18,13 @@ sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%Sa
 text Request changes · 1
 shot added
 # A comment on the whole counts too, and Ctrl+Enter answers.
-click 991 19
+click 901 19
 type Nearly there.
 text Request changes · 2
 shot overall
 key ctrl+Return
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: changes requested\n\nNearly there.\n\n- README.md:3: Say what the checks cover.%' => 1
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: changes requested\n\nNearly there. (thread 1)\n\n- README.md:3 (thread 2): Say what the checks cover.%' => 1
+entity task id=t2 status=to_do kind.waiting_on=author
 # Answered: the draft is gone.
 sql select count(*) from entities where kind = 'review_draft' => 0
 shot answered

@@ -1,41 +1,43 @@
-# Viewed carries across review rounds on one ticket until the marked content changes.
+# Viewed carries through a review's updates until the marked content changes.
 # setup: mkdir -p "$PROJECT/tests/payment_requests/integration" && printf 'assert original_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && git -C "$PROJECT" add tests && git -C "$PROJECT" -c user.name=Demo -c user.email=demo@example.com commit -qm "Add payment test"
-# setup: printf '\nKeep this version.\n' >> "$PROJECT/README.md" && printf 'assert first_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py"
+# setup: printf '\nKeep this version.\n' >> "$PROJECT/README.md" && printf 'assert first_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Change the payment test"
 click 835 444
 type review the demo
 key Return
 item OK: review the demo
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Round one","items":[{"type":"file","path":"src/main.rs"}]}' "Review t2"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"The payment test"}' "Review t2"
 click 26 105
 click 1166 19
 entity task id=t2 kind.type=review parent=t1
 click 520 105
 text Open review
-click 1087 418                # Open review in the sidebar
+click 700 218
 text Filter files
 text 0 / 2 viewed
 key v j v
 text 2 / 2 viewed
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND json_extract(body, '$.review') = 't2' AND json_extract(body, '$.reviewed') = 1 => 2
-shot round-one
-# Request a second round through the agent after answering the first.
-click 1069 19
+shot asked
+# The user requests changes; the agent changes the test, adds a file and asks
+# again: the same review, with what's unchanged still viewed.
+click 982 19                  # comment on the whole
 type Please update the payment test.
 text Request changes · 1
 key ctrl+Return
-entity task id=t2 kind.answer.verdict.type=changes_requested
+entity task id=t2 kind.waiting_on=author
 sh printf 'assert second_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py"
-sh printf '\n// New in this round.\n' >> "$PROJECT/src/main.rs"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the update","summary":"Round two","previous_review_id":"t2"}' "Review t3"
-entity task id=t3 kind.type=review parent=t1
-text Open review
-click 1087 418                # Open the second round from the sidebar
+sh printf '\n// New in the update.\n' >> "$PROJECT/src/main.rs"
+sh scripts/commit-work.sh "$PROJECT" "Update the payment test"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Updated the payment test"}' "Review t2 on t1 is updated"
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1
+text Review requested
+click 700 218
 text Filter files
 text 1 / 3 viewed
 text Changed since you viewed
 text Expand README.md
 text Collapse tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py
-shot round-two
+shot updated
 # The truncated name's tooltip shows the full path.
 mark
 move 107 200

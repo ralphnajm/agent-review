@@ -153,6 +153,15 @@ impl Hub {
         self.path.as_deref()
     }
 
+    /// Copies the database beside itself as it is now, before a change to
+    /// what it holds that its schema's version doesn't cover: the copy's
+    /// path, or none for a database in memory.
+    pub fn backup(&self) -> Result<Option<PathBuf>, Error> {
+        let Some(path) = &self.path else { return Ok(None) };
+        let conn = self.writer();
+        Ok(Some(migrate::backup(&conn, path, migrate::version(&conn)?)?))
+    }
+
     fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }

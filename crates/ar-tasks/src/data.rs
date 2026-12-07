@@ -225,6 +225,10 @@ impl Action for TaskAction {
     fn name(&self) -> &'static str {
         match &self.op {
             Op::Create(_) => "task.create",
+            Op::RequestReview { .. } => "task.request_review",
+            Op::PinReview { .. } => "task.pin_review",
+            Op::ReviewMerged { .. } => "task.review_merged",
+            Op::ReviewComment { .. } => "task.review_comment",
             Op::Delete { .. } => "task.delete",
             Op::Restore { .. } => "task.restore",
             Op::Edit { .. } => "task.edit",
@@ -341,6 +345,48 @@ pub fn ticket_reviews(hub: &ar_data::Hub) -> Result<usize, Error> {
     Ok(orphans)
 }
 
+/// Makes each chain of follow-up reviews kept from before a ticket had one
+/// review one review ([`crate::review_threads::merge_chains`]), as the app starts.
+pub struct MergeReviewChains;
+
+impl Action for MergeReviewChains {
+    fn name(&self) -> &'static str {
+        "task.merge_review_chains"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
+        if *tx.actor() != ar_data::Actor::App {
+            return Err(DataRefused::NotAllowed("Only Agent Hub merges follow-up reviews".into()));
+        }
+        ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
+        let mut tasks = load(&tx.read()).map_err(invalid)?;
+        let before = tasks.clone();
+        let merged = crate::review_threads::merge_chains(&mut tasks);
+        write(tx, &before, &tasks, &Applied::default())?;
+        for (old, _) in &merged.removed {
+            tx.delete::<Task>(&old.to_string());
+            // What was written on a round that's over went with its answer.
+            tx.delete::<crate::reviews::ReviewDraft>(&old.to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Makes the follow-up reviews kept from before part of one review per
+/// chain, in one action, after backing the data up beside itself; how many
+/// reviews it rewrote. Safe at every start: once rewritten, there are none.
+pub fn merge_review_chains(hub: &ar_data::Hub) -> Result<usize, Error> {
+    let legacy =
+        hub.read(|read| Ok(load(read)?.records().filter(|task| crate::review_threads::is_legacy(task)).count()))?;
+    if legacy > 0 {
+        if let Some(backup) = hub.backup()? {
+            tracing::info!("Backed up the data layer as {} before merging follow-up reviews", backup.display());
+        }
+        hub.apply(&ar_data::Actor::App, &MergeReviewChains)?;
+    }
+    Ok(legacy)
+}
+
 /// The tasks' refusal, as the data layer's.
 pub fn refused(refused: Refused) -> DataRefused {
     match refused {
@@ -430,5 +476,69 @@ mod migration_tests {
             ..Filter::default()
         };
         assert_eq!(hub.read(|read| select(read, &Role::Operator, &filter)).unwrap(), std::slice::from_ref(task));
+    }
+
+    #[test]
+    fn follow_up_reviews_become_one_review_once_after_a_backup() {
+        #[derive(Debug)]
+        struct BeforeReviewsStayedOpen;
+
+        impl Action for BeforeReviewsStayedOpen {
+            fn name(&self) -> &'static str {
+                "test.old_reviews"
+            }
+
+            fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
+                let author = json!({"type": "agent", "thread": {"project": "/work/app", "id": "a"}});
+                tx.put(&CombinedAssignment(json!({
+                    "id": "t1", "title": "Fix login", "project": "/work/app", "status": "in_review",
+                    "created_by": {"type": "operator"}, "created": 1, "updated": 2
+                })));
+                let changes = json!({
+                    "verdict": {"type": "changes_requested"},
+                    "line_comments": [{"path": "a.rs", "line": 4, "text": "Check for None"}]
+                });
+                for (id, previous, status, answer) in [
+                    (2, None, "done", Some(changes.clone())),
+                    (3, Some("t2"), "done", Some(changes.clone())),
+                    (4, Some("t3"), "done", Some(changes)),
+                    (5, Some("t4"), "to_do", None),
+                ] {
+                    tx.put(&CombinedAssignment(json!({
+                        "id": format!("t{id}"), "title": "Login fix", "project": "/work/app", "parent": "t1",
+                        "kind": {"type": "review", "summary": "", "previous": previous, "answer": answer},
+                        "assignee": {"type": "operator"}, "status": status, "created_by": author,
+                        "created": id * 10, "updated": id * 10 + 5
+                    })));
+                }
+                Ok(())
+            }
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let hub = ar_data::Hub::open(&folder.path().join("hub.db")).unwrap();
+        hub.apply(&ar_data::Actor::App, &BeforeReviewsStayedOpen).unwrap();
+        let backups = || {
+            let names = std::fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name());
+            names.filter(|name| name.to_string_lossy().ends_with(".bak")).count()
+        };
+        assert_eq!(backups(), 0);
+
+        assert_eq!(merge_review_chains(&hub).unwrap(), 4);
+        assert_eq!(backups(), 1);
+        let tasks = hub.read(load).unwrap();
+        let reviews: Vec<&Task> = tasks.reviews_of(TaskId(1));
+        assert_eq!(reviews.iter().map(|task| task.id).collect::<Vec<_>>(), [TaskId(5)]);
+        let request = reviews[0].review_request().unwrap();
+        assert_eq!(request.aliases, [TaskId(2), TaskId(3), TaskId(4)]);
+        assert_ne!(request.timeline, Vec::new());
+        // The ids the follow-ups had still name it.
+        for old in [2, 3, 4] {
+            assert_eq!(tasks.review(TaskId(old)).map(|task| task.id), Some(TaskId(5)));
+        }
+
+        // Nothing is left to rewrite: no second backup.
+        assert_eq!(merge_review_chains(&hub).unwrap(), 0);
+        assert_eq!(backups(), 1);
     }
 }

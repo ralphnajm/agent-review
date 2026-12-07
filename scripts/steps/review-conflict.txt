@@ -1,0 +1,34 @@
+# Approved work that no longer applies to its base isn't merged: the agent
+# says so, rebases, updates the review and asks again, so the user sees the
+# resolution before it lands. (The fake agent can't merge a branch with
+# "conflict" in its name.)
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more" conflict-work
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review t2 is open for the operator on t1"
+click 26 105
+click 1166 19
+entity task id=t2 kind.type=review parent=t1
+click 520 105
+text Open review
+click 700 218
+text Filter files
+click 1134 19                 # Approve
+entity task id=t2 kind.answer.verdict.type=approved
+within 30 item Couldn't merge: conflict-work doesn't apply to main.
+# Nothing landed, and the ticket is with its agent.
+sh test "$(git -C "$PROJECT" rev-list --count main)" = 1
+entity task id=t1 status=in_development
+text Approved
+shot approved
+# The agent resolves it on its branch and asks again: the approval is void.
+sh printf '\nRebased on main.\n' >> "$PROJECT/README.md"
+sh scripts/commit-work.sh "$PROJECT" "Resolve the conflict" conflict-work
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Rebased on main and resolved the conflict in README.md."}' "Review t2 on t1 is updated"
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.id') = 't2' AND json_extract(body, '$.kind.answer') IS NULL AND json_extract(body, '$.kind.waiting_on') IS NULL => 1
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1
+text Review requested
+sh test "$(git -C "$PROJECT" rev-list --count main)" = 1
+shot asked-again

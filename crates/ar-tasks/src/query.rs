@@ -116,10 +116,11 @@ impl Tasks {
                     && !at_work
                     && !(task.status == Status::InReview && bots)
                     && (task.agent.is_none() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
+                // A review that waits on its author (changes requested) waits on nobody here.
                 let review_requested = !bots
                     && self
                         .children(task.id)
-                        .any(|child| child.is_open() && child.is_review() && child.assignee == Assignee::Operator);
+                        .any(|child| child.awaits_reviewer() && child.assignee == Assignee::Operator);
                 // Work nobody else reviews comes back to the operator too,
                 // unless it waits for a review its agent asked for: that
                 // review is what's waiting.
@@ -127,7 +128,7 @@ impl Tasks {
                     || task.status == Status::InReview
                         && (task.review == Review::Operator
                             || (task.review == Review::None && !matches!(task.assignee, Assignee::Bot { .. })))
-                        && !self.children(task.id).any(|child| child.is_open() && child.is_review());
+                        && self.open_review_of(task.id).is_none();
                 let stuck = task.status == Status::Blocked
                     && task.blocked_reason.is_some()
                     && !matches!(task.assignee, Assignee::Bot { .. });

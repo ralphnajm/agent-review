@@ -142,6 +142,78 @@ sizes and Clear (the app's own folders, off the UI thread), and reading the proj
 the file tree, file views and diffs (the user's files, shown as they are). The updater (curl and
 its script) isn't wired to the UI yet; when it is, it belongs in a connector's effect.
 
+## Reviews
+
+A ticket has one review, like a pull request: a child task of kind `review`
+(`ReviewRequest` in [`ar_tasks::model`](../crates/ar-tasks/src/model.rs)) that stays open
+through its author's updates until it's approved, merged, closed or cancelled. There are no
+rounds. `Op::RequestReview` on a ticket whose review is open (or approved and not merged yet)
+updates that review in place: same id, the new summary, what it shows pinned again, and it
+waits on its reviewer again. A ticket whose review is over gets a new one; the ticket's page
+shows the current one as a row and folds the ones before under "Earlier reviews".
+
+- **State.** `waiting_on` (reviewer or author), `answer` (the last verdict) and `merged` give
+  the `ReviewState`: review requested, changes requested, approved, merged, closed, cancelled.
+  `Op::Answer` with `ChangesRequested` or `Commented` keeps the review open; `Approved`,
+  `Closed` and cancelling end it. Only a review that waits on the operator is highlighted in
+  the UI; changes requested, with the agent working, is neutral.
+- **Threads.** Comments are `CommentThread`s, numbered per review from 1, on a line or a range
+  of lines of a file, on a file, or on the review as a whole, each with the lines it was written
+  on. The reviewer's comments are a draft (`review_draft`) until an answer sends them, each
+  starting a thread. Either side replies, resolves and reopens (`Op::ReviewComment`: the
+  thread cards of the review screen, the `review_comment` tool). An update marks a thread
+  `outdated` when its lines no longer read as they did (`RequestReview::texts` has the files as
+  they are now); it stays, folded, with the code it was written on. Resolved threads fold too.
+- **Timeline.** What happens is a `ReviewEvent` in `timeline`: asked, updated (with the files
+  that changed since), every answer, threads started, resolved and reopened, merged, cancelled.
+  The Overview tab of the review screen shows it in order, each thread under the event that
+  started it; earlier verdicts are history there. The Files tab shows the diff with the threads
+  under their lines.
+- **What it shows.** A review shows committed work on a branch. `ar_repo::pinned::pin` takes
+  the branch's head commit and where it left its base branch, and refuses while tracked files
+  have uncommitted changes ("Commit your work to <branch> first; reviews show committed
+  work."). Both are kept in the review's `ReviewSnapshot` (with the branch, its base branch,
+  each file's blob id and the commits), and the head is kept alive by a ref of the app's own
+  in the repository, `refs/agent-hub/reviews/<id>/head`, so a rebase, a reset, a merge or
+  `git gc` afterwards never empties an open review. An update pins again. The screen reads
+  `pinned::changes(root, base, head)`, never the working tree, so a merged or closed review
+  still shows what was reviewed. Viewed marks are by blob id and carry over updates.
+- **Merging.** Approving work on a branch of its own doesn't finish the ticket yet: the answer
+  the agent gets (`sync::merge_instructions`) tells it to squash-merge the branch into its base
+  as one commit (no merge commit, no push) and to report the commit with `review_answer`
+  (`verdict: "merged"`). The app checks that the commit is on the base branch and isn't a merge
+  (`report_merge` in [`src/ui/review/mod.rs`](../src/ui/review/mod.rs)) and applies
+  `Op::ReviewMerged`: the review is over, the ticket done, and the timeline says "Merged as
+  <short id>: <subject>". When the branch doesn't apply, the agent doesn't merge: it rebases,
+  commits and calls `request_review` again, which voids the approval, so the reviewer sees the
+  resolution first. "Merge" on the ticket and on the review screen (`Verdict::Merge`) asks for
+  the same without a review. When the thread that asked is gone, the app starts one in the
+  project for the ticket's agent to do the merge.
+- **Following the branch.** At startup and every minute the app looks at the open reviews
+  (`follow_review_branches`): when a pinned head is in its base branch, or a commit with the
+  same change is (`pinned::landed`, by ancestry or patch id), the review closes as merged with
+  that commit, whoever merged it.
+- **Answers given in chat.** An agent that isn't the reviewer records an answer the user gave
+  in its conversation with `review_answer` (`approve`, `request_changes`, `close`, with the
+  user's words in `note`); the timeline says "Approved by you in chat (recorded by <agent>)".
+  A bot answers the reviews of the tickets it reviews as the operator does, and replies and
+  resolves with `review_comment`.
+- **Who hears what.** An answer goes to the thread that asked, with each comment's thread
+  number, file and line. A reply in a thread reaches the other side: the agent as a message,
+  the operator as a desktop notification ("The agent replied") unless the review is on screen.
+  Nothing prompts in a chat the user isn't part of ([Participants and notifications](#participants-and-notifications)).
+
+Reviews kept as follow-up chains (one task a round, each naming the one before) are made one
+review per chain at startup (`ar_tasks::data::merge_review_chains`, one action, after copying
+the database beside itself as `hub.db.v<version>-<unix seconds>.bak`): the newest review of a
+chain stays, with its id; the older ids are its `aliases`, so links, `review_get` and the
+ticket's history still open it; their comments become threads (resolved where a later round
+no longer carried them, outdated otherwise) and their answers timeline events. Reviews from
+before they were pinned recorded their files' blob ids: `pinned::recover` finds the commit
+that had them among every branch, remote and reflog (so one a rebase dropped is found), or
+builds one from the blobs on the base branch as it was then, and such a review whose work is
+in its base branch closes as merged with its diff still showing.
+
 ## Sessions and message delivery
 
 1. [`WorkspaceView`](../src/ui/workspace.rs) owns the running threads and subscribes
@@ -322,7 +394,10 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, change or assign a task, comment, report an outcome for review, or link a thread, subject to task permissions: agents and bots may change any task they see (a bot, those of its projects; an agent, its project's), and only a task's reviewer or the operator moves reviewed work to done. |
 | `task_add_file` | Copies a file (a path, relative to the caller's project) into a task's files, on its own or with a comment that embeds it. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
-| `request_review` | Asks the operator to review something (files, diffs, links, text) as a review task; the answer comes back to the thread. |
+| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review, or updates the one already open (same id). Refused while tracked files have uncommitted changes. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
+| `review_list`, `review_get` | List the reviews the caller sees with their state, open threads and last update, and read one: what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline. An id a follow-up review had before still reads the review it became part of. |
+| `review_comment` | Replies in a review's thread, resolves it or opens it again, or starts a thread; for the author and the reviewer (a bot that reviews) alike. |
+| `review_answer` | A bot's answer to a review of a ticket it reviews; an agent's record of the answer the user gave in its conversation (`approve`, `request_changes`, `close`, with their words in `note`); and the report of the squash-merge of approved work (`merged`, with the commit). |
 | `thread_list`, `thread_read` | List the other threads the caller may reach (its project's; a bot's, those of its projects) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |

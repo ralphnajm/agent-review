@@ -37,7 +37,7 @@ use super::workspace::WorkspaceView;
 use ar_agents::AgentKind;
 use ar_repo::files::FileChange;
 use ar_store::threads::{ThreadState, relative_time};
-use ar_tasks::model::Verdict;
+use ar_tasks::model::ReviewState;
 use ar_tasks::{AgentSpec, Assignee, Priority, Status, TaskId, TaskKind, Tasks, ThreadRef};
 
 /// How long the pointer rests on a link before its card opens.
@@ -556,8 +556,15 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
         let title = tasks.get(parent).map_or("Deleted", |parent| parent.title.as_str());
         facts.push(fact("Parent", format!("{parent} {title}")));
     }
-    if let Some(review) = tasks.open_review_of(id) {
-        facts.push(fact("Review", format!("{} · Round {}", review.id, tasks.review_round(review.id))));
+    if let Some(review) = tasks.review_of(id)
+        && let Some((state, request)) = review.review_state().zip(review.review_request())
+    {
+        let threads = match request.open_threads().count() {
+            0 => String::new(),
+            1 => " · 1 open thread".to_owned(),
+            open => format!(" · {open} open threads"),
+        };
+        facts.push(fact("Review", format!("{} · {}{threads}", review.id, state.label())));
     }
     Card {
         kind: Kind::Ticket,
@@ -576,50 +583,48 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
 pub struct ReviewFacts {
     /// Lines added and removed in its files, where its folder's changes are known.
     pub lines: Option<(u32, u32)>,
-    /// The comments still open on it.
-    pub open_comments: usize,
     /// The agent of the thread that asked for it.
     pub requester: Option<String>,
 }
 
 /// The card of review `id`.
 pub fn review_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, facts: &ReviewFacts, now: i64) -> Card {
-    let Some(task) = tasks.get_including_deleted(id).filter(|task| task.is_review()) else {
+    let known = tasks.get_including_deleted(id).filter(|task| task.is_review());
+    // By its own id, or by that of a follow-up that's part of it now.
+    let Some(task) = known.or_else(|| tasks.review(id)) else {
         return deleted(Kind::Review, Some(id.to_string()), None);
     };
+    let id = task.id;
     if task.deleted {
         return deleted(Kind::Review, Some(id.to_string()), Some(&task.title));
     }
     let TaskKind::Review(request) = &task.kind else { unreachable!("filtered on reviews") };
-    let answer = request.answer.as_ref().map(|answer| &answer.verdict);
-    let (label, tone) = match (task.status, answer) {
-        (Status::Cancelled, _) => ("Cancelled".to_owned(), Tone::Muted),
-        (_, Some(Verdict::Approved)) => ("Approved".to_owned(), Tone::Success),
-        (_, Some(Verdict::ChangesRequested)) => ("Changes requested".to_owned(), Tone::Warning),
-        (_, Some(Verdict::Chose(choice))) => (choice.clone(), Tone::Success),
-        _ => ("Open".to_owned(), Tone::Accent),
-    };
+    let review_state = task.review_state().unwrap_or(ReviewState::Closed);
+    // Only a review that waits on the operator stands out.
+    let waits_on_you = review_state == ReviewState::WaitingOnReviewer && task.assignee == Assignee::Operator;
+    let (label, tone) = (review_state.label(), if waits_on_you { Tone::Accent } else { Tone::Muted });
     let mut lines = Vec::new();
     if let Some(ticket) = task.parent {
         let title = tasks.get(ticket).map_or("Deleted", |ticket| ticket.title.as_str());
         lines.push(fact("Ticket", format!("{ticket} {title}")));
     }
-    lines.push(fact("Round", tasks.review_round(id).to_string()));
-    let files = request.files().len();
+    let files = if request.snapshot.is_some() { request.changed_files().len() } else { request.files().len() };
     if files > 0 {
         lines.push(fact("Files", format!("{files} {}", if files == 1 { "file" } else { "files" })));
     }
-    if facts.open_comments > 0 {
-        lines.push(fact("Comments", format!("{} open", facts.open_comments)));
+    let open_threads = request.open_threads().count();
+    if open_threads > 0 {
+        lines.push(fact("Threads", format!("{open_threads} open")));
     }
-    let waiting = match (task.is_open(), answer) {
-        (true, _) => Some((names.assignee)(&task.assignee)),
-        (false, Some(Verdict::ChangesRequested)) => facts.requester.clone(),
+    let waiting = match review_state {
+        ReviewState::WaitingOnReviewer => Some((names.assignee)(&task.assignee)),
+        ReviewState::ChangesRequested => facts.requester.clone(),
         _ => None,
     };
     if let Some(waiting) = waiting {
         lines.push(fact("Waiting on", waiting));
     }
+    let updated = request.last_activity().unwrap_or(task.created);
     Card {
         kind: Kind::Review,
         id: Some(id.to_string()),
@@ -628,7 +633,7 @@ pub fn review_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, facts: &ReviewF
         facts: lines,
         excerpt: None,
         lines: facts.lines.filter(|(added, removed)| added + removed > 0),
-        footer: Some(format!("Asked {}", ago(now, task.created))),
+        footer: Some(format!("Updated {}", ago(now, updated))),
     }
 }
 
@@ -766,9 +771,7 @@ impl WorkspaceView {
                 let requester = requester
                     .and_then(|thread| self.workspace.thread(&thread.project, &thread.id))
                     .map(|meta| meta.agent.name().to_owned());
-                let facts =
-                    ReviewFacts { lines, open_comments: self.reviews.read(cx).open_comments(*id).len(), requester };
-                review_card(*id, tasks, &names, &facts, now)
+                review_card(*id, tasks, &names, &ReviewFacts { lines, requester }, now)
             }
             Target::Thread(thread) => thread_card(self.thread_facts(thread, cx).as_ref(), now),
             Target::File { folder, path, line } => {
@@ -984,7 +987,7 @@ mod tests {
     }
 
     #[test]
-    fn a_review_card_shows_its_round_files_comments_and_who_it_waits_on() {
+    fn a_review_card_shows_its_state_files_open_threads_and_who_it_waits_on() {
         let mut tasks = Tasks::default();
         let ticket = create(&mut tasks, work("Greet by name"));
         let request = ReviewRequest {
@@ -1005,18 +1008,47 @@ mod tests {
             },
         );
         let (assignee, agent) = names();
-        let facts = ReviewFacts { lines: Some((12, 3)), open_comments: 2, requester: Some("Claude Code".into()) };
+        let facts = ReviewFacts { lines: Some((12, 3)), requester: Some("Claude Code".into()) };
         let card = review_card(review, &tasks, &Names { assignee: &assignee, agent: &agent }, &facts, 1_060);
         assert_eq!(card.kind, Kind::Review);
         assert_eq!((card.id.as_deref(), card.title.as_str()), (Some("t2"), "Check the greeting"));
-        assert_eq!(card.state, Some(state("Open", Tone::Accent)));
+        assert_eq!(card.state, Some(state("Review requested", Tone::Accent)));
         assert_eq!(fact_of(&card, "Ticket"), Some("t1 Greet by name"));
-        assert_eq!(fact_of(&card, "Round"), Some("1"));
+        assert_eq!(fact_of(&card, "Round"), None);
         assert_eq!(fact_of(&card, "Files"), Some("2 files"));
-        assert_eq!(fact_of(&card, "Comments"), Some("2 open"));
+        assert_eq!(fact_of(&card, "Threads"), None);
         assert_eq!(fact_of(&card, "Waiting on"), Some("You"));
         assert_eq!(card.lines, Some((12, 3)));
-        assert_eq!(card.footer.as_deref(), Some("Asked 1m ago"));
+        assert_eq!(card.footer.as_deref(), Some("Updated 1m ago"));
+        // Its ticket's card says where its review stands.
+        let names = Names { assignee: &assignee, agent: &agent };
+        assert_eq!(fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"), Some("t2 · Review requested"));
+
+        // Changes requested with a comment: the author's turn, an open thread, and nothing stands out.
+        let comment = ar_tasks::model::LineComment {
+            path: "src/main.rs".into(),
+            line: Some(3),
+            end_line: None,
+            old_side: false,
+            text: "Handle no name".into(),
+            code: None,
+            from: None,
+        };
+        let answer = ar_tasks::model::ReviewAnswer {
+            verdict: ar_tasks::model::Verdict::ChangesRequested,
+            comment: None,
+            line_comments: vec![comment],
+        };
+        tasks.apply(&Role::Operator, Op::Answer { id: review, answer }, 1_030).unwrap();
+        let card = review_card(review, &tasks, &names, &facts, 1_150);
+        assert_eq!(card.state, Some(state("Changes requested", Tone::Muted)));
+        assert_eq!(fact_of(&card, "Threads"), Some("1 open"));
+        assert_eq!(fact_of(&card, "Waiting on"), Some("Claude Code"));
+        assert_eq!(card.footer.as_deref(), Some("Updated 2m ago"));
+        assert_eq!(
+            fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"),
+            Some("t2 · Changes requested · 1 open thread")
+        );
         // A ticket isn't a review.
         let names = Names { assignee: &assignee, agent: &agent };
         assert_eq!(review_card(ticket, &tasks, &names, &facts, 1_060).state, Some(state("Deleted", Tone::Muted)));

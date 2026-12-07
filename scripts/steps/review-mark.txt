@@ -2,7 +2,7 @@
 # in path order: mark each viewed (each folds
 # away), then approve it; the marks are kept and the answer reaches the
 # agent's thread.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs"
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 text Approve
 text Collapse README.md

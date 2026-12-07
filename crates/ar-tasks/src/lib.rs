@@ -12,6 +12,7 @@
 //! - [`history`]: what happened to a task.
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
 //! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
+//! - [`review_threads`]: a review's comment threads through its updates.
 //! - [`reviews`]: reviewed marks and review drafts in the data layer.
 //! - [`legacy`]: the tasks folder from before the data layer, imported once.
 //! - [`sync`]: keeping tasks and their threads in step.
@@ -24,12 +25,15 @@ pub mod model;
 pub mod participants;
 pub mod permissions;
 pub mod query;
+pub mod review_threads;
 pub mod reviews;
 pub mod sync;
 pub mod tasks;
 
 #[cfg(test)]
 mod data_tests;
+#[cfg(test)]
+mod review_tests;
 #[cfg(test)]
 mod tests;
 

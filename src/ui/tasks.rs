@@ -162,6 +162,19 @@ impl WorkspaceView {
                     let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
                     self.queue_bot_notice(&id, task, text, cx);
                 }
+                // An agent's reply in a review's thread reaches its reviewer as other
+                // review activity does: a notification that opens the review.
+                Effect::Notify { task, to: Actor::Operator, text } => {
+                    tracing::info!("For the operator: {text}");
+                    let replied =
+                        self.tasks.history(task).last().is_some_and(|entry| {
+                            matches!(entry.change, ar_tasks::history::Change::ThreadComment { .. })
+                        });
+                    let shown = self.review_screen.as_ref().is_some_and(|screen| screen.read(cx).id == task);
+                    if replied && !shown {
+                        self.notify_task(task, "The agent replied", cx);
+                    }
+                }
                 Effect::Notify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
                 Effect::Stalled { task, thread, to, text } => {
                     if let Actor::Bot { id } = to {
@@ -225,12 +238,44 @@ impl WorkspaceView {
 
     /// Sends `text` to the agent of `thread`, as soon as it can take it.
     fn deliver(&mut self, thread: &ThreadRef, task: TaskId, text: String, cx: &mut Context<Self>) {
-        if let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) {
+        let runner = self.load_runner(&thread.project, &thread.id, cx).or_else(|| self.merging_thread(task, cx));
+        if let Some(runner) = runner {
             let card = self.task_card(task, text.clone());
             runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Task, vec![card], cx));
         } else {
             tracing::warn!("Couldn't reach thread {}: it isn't there", thread.id);
         }
+    }
+
+    /// A new thread to merge the work of review `task`, when it waits to be
+    /// merged and the thread that asked for it is gone: its ticket's agent
+    /// (or else the first there is), in the review's project.
+    fn merging_thread(&mut self, task: TaskId, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
+        let tasks = self.tasks.tasks();
+        let review = tasks.get(task)?;
+        if !review.review_request()?.awaits_merge() {
+            return None;
+        }
+        let project = review.project.clone().filter(|project| self.workspace.projects().contains(project))?;
+        let ticket = review.parent.and_then(|ticket| tasks.get(ticket));
+        let spec = ticket
+            .and_then(|ticket| ticket.agent.clone())
+            .filter(|spec| self.agents.iter().any(|agent| agent.kind == spec.kind));
+        let ar_tasks::AgentSpec { kind, model, effort } = match spec {
+            Some(spec) => spec,
+            None => ar_tasks::AgentSpec { kind: self.agents.first()?.kind, model: None, effort: None },
+        };
+        let thread = ThreadRef { project: project.clone(), id: new_thread_id(now_millis()) };
+        let runner = self.add_runner(&project, ThreadInit::new(thread.id.clone()), cx);
+        // In the project's folder, where the base branch is checked out.
+        runner.update(cx, |runner, _| {
+            runner.choose(kind, model, effort);
+            runner.in_worktree = false;
+        });
+        if let Err(err) = self.apply_task(&Role::App, Op::Attach { id: task, thread, executing: false }, cx) {
+            tracing::warn!("Couldn't attach the merging thread to review {task}: {err}");
+        }
+        Some(runner)
     }
 
     pub(super) fn task_card(&self, id: TaskId, text: String) -> MessageCard {
@@ -374,6 +419,7 @@ impl WorkspaceView {
         };
         match call {
             Call::Review(new) => self.request_review(&role, &caller, new, cx),
+            Call::ReviewMerged { review, commit } => self.report_merge(&role, &caller, review, &commit, cx),
             _ => Err("The app couldn't carry out this call".into()),
         }
     }

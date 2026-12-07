@@ -1,7 +1,7 @@
 # syntax-dark.txt in the light theme: a review's side-by-side diff, a code
 # block in the chat, a 10,000-line file scrolled through and a unified diff,
 # highlighted in the light theme's colors.
-# setup: for i in 1 2 3 4 5 6 7 8; do cat "$ROOT/src/ui/files.rs"; done > "$PROJECT/src/big.rs" && git -C "$PROJECT" add -A && git -C "$PROJECT" -c user.name=Demo -c user.email=demo@example.com commit -qm "A big file" && printf 'fn main() {\n    let greeting = "hello"; // say it\n    println!("{greeting}, demo");\n}\n' > "$PROJECT/src/main.rs" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000b-1-0 "Show some code" "" idle "$(printf 'The entry point, `src/main.rs`:\n\n```rust\nfn main() {\n    let count: u32 = 42; // the answer\n    println!("{count} lines");\n}\n```\n\nThe big file is `src/big.rs`.')"
+# setup: for i in 1 2 3 4 5 6 7 8; do cat "$ROOT/src/ui/files.rs"; done > "$PROJECT/src/big.rs" && git -C "$PROJECT" add -A && git -C "$PROJECT" -c user.name=Demo -c user.email=demo@example.com commit -qm "A big file" && printf 'fn main() {\n    let greeting = "hello"; // say it\n    println!("{greeting}, demo");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" && printf 'fn extra() -> u32 {\n    let answer = 42; // not committed\n    answer\n}\n' > "$PROJECT/src/extra.rs" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000b-1-0 "Show some code" "" idle "$(printf 'The entry point, `src/main.rs`:\n\n```rust\nfn main() {\n    let count: u32 = 42; // the answer\n    println!("{count} lines");\n}\n```\n\nThe big file is `src/big.rs`.')"
 # env: AR_TEST_THREAD=19e0000000b-1-0
 # env: AR_TEST_REVIEW=Check the code|Highlighted|src/main.rs:2
 # env: AR_TEST_TIMING=1
@@ -18,7 +18,7 @@ within 30 log highlighted=true
 shot file
 scroll 800 500 150
 shot scrolled
-click 941 123                 # main.rs in the changes: its diff
+click 941 123                 # extra.rs, not committed yet, in the changes: its diff
 text Diff
 shot unified
 click 508 97                  # side by side

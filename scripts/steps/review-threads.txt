@@ -1,0 +1,91 @@
+# One review per ticket, like a pull request: the user comments and requests
+# changes, the agent replies in a thread and pushes an update to the same
+# review, the user resolves the thread, the comment on lines that changed
+# shows as outdated, and approving ends it: the agent squash-merges the
+# branch and the ticket is done.
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Greet by name"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets by name now."}' "Review t2 is open for the operator on t1"
+click 26 105
+click 1166 19
+entity task id=t2 kind.type=review parent=t1
+click 520 105
+text Open review
+text Review requested
+click 700 218
+text Filter files
+# The diff viewer prepares its highlights off the UI thread, and a click on a
+# line number while they arrive is lost (gpui-component); nothing tells when
+# they're in.
+wait 1000
+# A comment on line 7, then one on line 3 above it.
+click 847 261
+text Add
+type Say hi instead?
+key ctrl+Return
+text Request changes · 1
+click 847 173
+text Add
+type Greet the user by their name.
+key ctrl+Return
+text Request changes · 2
+shot commented
+# Requesting changes keeps the review open: it waits on its author now, and
+# nothing on the ticket stands out.
+key ctrl+Return
+entity task id=t2 status=to_do kind.waiting_on=author
+text Changes requested
+shot changes-requested
+# The agent replies in the thread on line 7, changes line 3 and asks again:
+# the same review, updated, and the user's turn again.
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"t2","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review t2"
+sh printf 'fn main() {\n    println!("demo, changed");\n    greet(&signed_in());\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs"
+sh scripts/commit-work.sh "$PROJECT" "Greet the signed-in user"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets the signed-in user now."}' "Review t2 on t1 is updated"
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1
+text Review requested
+shot ticket-review
+click 700 218
+text Filter files
+text Claude Code: Kept hello: it matches the README.
+text Thread on src/main.rs:3 · Outdated
+wait 1000
+shot files-thread
+# The user resolves the thread the agent answered: it folds away.
+click 1227 594
+sql SELECT json_extract(body, '$.kind.threads[0].resolved') FROM entities WHERE kind = 'task' AND json_extract(body, '$.id') = 't2' => 1
+text Thread on src/main.rs:7 · Resolved
+# The outdated thread unfolds with the lines it was written on.
+click 760 163
+text You: Greet the user by their name.
+shot outdated
+# The Overview is the review's conversation, in order.
+click 102 61
+text Claude Code asked for a review
+text You requested changes
+text Claude Code updated the review · 1 file changed
+text You resolved the thread on src/main.rs:7
+shot overview
+# Approving ends it: the agent squash-merges the branch into main as one
+# commit and reports it, and the ticket is done with its one review.
+click 1134 19
+within 30 entity task id=t1 status=done
+entity task id=t2 status=done kind.answer.verdict.type=approved
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1
+sql SELECT json_extract(body, '$.kind.merged.subject') FROM entities WHERE kind = 'task' AND json_extract(body, '$.id') = 't2' => Merge the work of work
+sh test "$(git -C "$PROJECT" rev-list --count main)" = 2
+sh test -z "$(git -C "$PROJECT" rev-list --merges main)"
+text Approved
+shot approved
+# The finished review still opens on what was reviewed, and says how it ended.
+click 700 212
+text Filter files
+text Collapse src/main.rs
+notext Approve
+click 102 61
+text You approved
+text Approved
+shot merged

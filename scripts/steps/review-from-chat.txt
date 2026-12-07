@@ -1,6 +1,6 @@
 # An agent asks for a review from a plain chat: the review gets a ticket,
 # which the thread works on. The ticket opens the review on its own screen.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && printf 'Notes\n' > "$PROJECT/tips.md"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && printf 'Notes\n' > "$PROJECT/tips.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 click 835 444
 type hello there
 key Return
@@ -75,7 +75,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 click 1222 101
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 shot viewed
-# The overview: the summary, the round, the commits.
+# The overview: the summary, the timeline, the commits.
 click 102 61
 shot overview
 click 170 61
