@@ -158,7 +158,7 @@ impl Adapter for ClaudeAdapter {
             "Sign Claude Code in: run `claude auth login` in a terminal, then send your message again."
         } else if error.contains("selected model") {
             "Pick another model from the model menu, then send your message again."
-        } else if ["usage limit", "rate limit", "session limit", "weekly limit"]
+        } else if ["usage limit", "rate limit", "session limit", "weekly limit", "spend limit"]
             .iter()
             .any(|limit| error.contains(limit))
         {

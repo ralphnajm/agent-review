@@ -73,10 +73,70 @@ pub(crate) fn from_api_error(turn: &wire::Turn) -> Option<UsageUpdate> {
             _ => None,
         })
         .collect();
+    let text = text.join("\n");
     update.limited = Some(true);
-    update.limited_until = info.and_then(|info| info.resets_at);
-    update.reason = Some(text.join("\n")).filter(|text| !text.trim().is_empty());
+    // As the limit says, else as its message does ("your 5-hour limit resets 2:10pm (Europe/Berlin)").
+    update.limited_until =
+        info.and_then(|info| info.resets_at).or_else(|| reset_in_text(&text, jiff::Timestamp::now()));
+    update.reason = Some(text).filter(|text| !text.trim().is_empty());
     Some(update)
+}
+
+/// When the limit a refusal's message names resets, in Unix seconds: the
+/// time after its last "resets ", with the time zone in brackets after it,
+/// such as "resets 2:10pm (Europe/Berlin)" or "resets Dec 9, 5pm (UTC)". A
+/// time without a date is the next one after `now`.
+pub(crate) fn reset_in_text(text: &str, now: jiff::Timestamp) -> Option<i64> {
+    let after = &text[text.rfind("resets ")? + "resets ".len()..];
+    let (when, zone) = after.split_once('(')?;
+    let zone = jiff::tz::TimeZone::get(zone.split_once(')')?.0.trim()).ok()?;
+    let when = when.trim();
+    let (date, time) = match when.rsplit_once(", ").or_else(|| when.rsplit_once(" at ")) {
+        Some((date, time)) => (Some(date), time),
+        None => (None, when),
+    };
+    let (hour, minute) = clock(time)?;
+    let today = now.to_zoned_datetime(zone.clone()).date();
+    let day = match date {
+        Some(date) => month_day(date, today)?,
+        None => today,
+    };
+    let at = |day: jiff::civil::Date| {
+        day.at(hour, minute, 0, 0).to_zoned_datetime(zone.clone()).ok().map(|at| at.timestamp())
+    };
+    let mut reset = at(day)?;
+    if date.is_none() && reset <= now {
+        reset = at(day.tomorrow().ok()?)?;
+    }
+    Some(reset.as_second())
+}
+
+/// The hour and minute of a time such as `2:10pm`, `5pm` or `14:10`.
+fn clock(time: &str) -> Option<(i8, i8)> {
+    let time = time.trim().to_ascii_lowercase();
+    let (time, pm) = match (time.strip_suffix("pm"), time.strip_suffix("am")) {
+        (Some(time), _) => (time.trim(), Some(true)),
+        (_, Some(time)) => (time.trim(), Some(false)),
+        _ => (time.as_str(), None),
+    };
+    let (hour, minute) = time.split_once(':').unwrap_or((time, "0"));
+    let (hour, minute): (i8, i8) = (hour.parse().ok()?, minute.parse().ok()?);
+    let hour = match pm {
+        Some(true) if hour < 12 => hour + 12,
+        Some(false) if hour == 12 => 0,
+        _ => hour,
+    };
+    ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some((hour, minute))
+}
+
+/// The day of a date such as `Dec 9`: this year's, or next year's once it has passed.
+fn month_day(date: &str, today: jiff::civil::Date) -> Option<jiff::civil::Date> {
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let (month, day) = date.trim().split_once(' ')?;
+    let month = MONTHS.iter().position(|name| month.to_ascii_lowercase().starts_with(name))?;
+    let (month, day) = (i8::try_from(month + 1).ok()?, day.trim().parse::<i8>().ok()?);
+    let this_year = jiff::civil::Date::new(today.year(), month, day).ok()?;
+    if this_year >= today { Some(this_year) } else { jiff::civil::Date::new(today.year() + 1, month, day).ok() }
 }
 
 /// Every window of the answer to `get_usage`; `None` when the plan has no
@@ -121,14 +181,22 @@ pub(crate) fn from_get_usage(usage: wire::Usage) -> Option<UsageUpdate> {
             ..Credits::default()
         }
     });
-    // A window used up stops work, unless credits pay for more.
+    // A window used up stops work, unless credits pay for more. Whether they
+    // do, the answer can't say for sure: a Team member's own spend limit
+    // isn't in it. Then it doesn't say, and what the last turn said stands.
     let full = windows.iter().any(|window| window.used_percent >= 100.0);
-    let limited = full && !credits.as_ref().is_some_and(Credits::available);
+    let limited = if !full {
+        Some(false)
+    } else if credits.as_ref().is_some_and(Credits::available) {
+        None
+    } else {
+        Some(true)
+    };
     Some(UsageUpdate {
         plan: usage.subscription_type,
         windows,
         complete: true,
-        limited: Some(limited),
+        limited,
         credits,
         ..UsageUpdate::default()
     })
@@ -205,5 +273,43 @@ mod tests {
             info(r#"{"status":"rejected","resetsAt":1800000000,"overageStatus":"allowed","isUsingOverage":true}"#);
         let update = from_rate_limit(&paid);
         assert_eq!((update.limited, update.limited_until), (Some(false), None));
+    }
+
+    fn get_usage(five_hour: f64, extra_usage: &str) -> UsageUpdate {
+        let json = format!(
+            r#"{{"rate_limits_available":true,"rate_limits":{{
+                "five_hour":{{"utilization":{five_hour},"resets_at":"2026-12-07T13:10:00+00:00"}},
+                "extra_usage":{extra_usage}}}}}"#
+        );
+        from_get_usage(serde_json::from_str(&json).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_used_up_window_with_credits_that_may_not_pay_leaves_the_limit_as_it_was() {
+        let credits = r#"{"is_enabled":true,"monthly_limit":2000,"used_credits":500,"utilization":25}"#;
+        // A Team member's own spend limit isn't in the answer: whether the credits pay, it can't say.
+        assert_eq!(get_usage(100.0, credits).limited, None);
+        assert_eq!(get_usage(60.0, credits).limited, Some(false));
+        let spent = r#"{"is_enabled":true,"monthly_limit":2000,"used_credits":2000,"utilization":100}"#;
+        assert_eq!(get_usage(100.0, spent).limited, Some(true));
+        assert_eq!(get_usage(100.0, r#"{"is_enabled":false}"#).limited, Some(true));
+    }
+
+    #[test]
+    fn a_refusals_message_says_when_its_limit_resets() {
+        let at = |time: &str| time.parse::<jiff::Timestamp>().unwrap();
+        let now = at("2026-12-07T09:23:00Z");
+        let spend = "You've hit your individual spend limit · run /usage-credits to ask your admin for a higher \
+                     limit · your 5-hour limit resets 2:10pm (Europe/Berlin)";
+        assert_eq!(reset_in_text(spend, now), Some(at("2026-12-07T13:10:00Z").as_second()));
+        // A time already past today is tomorrow's.
+        let session = "You've hit your session limit · resets 5am (UTC)";
+        assert_eq!(reset_in_text(session, now), Some(at("2026-12-08T05:00:00Z").as_second()));
+        let weekly = "You've hit your weekly limit · resets Dec 9, 5pm (UTC)";
+        assert_eq!(reset_in_text(weekly, now), Some(at("2026-12-09T17:00:00Z").as_second()));
+        let next_year = "You've hit your weekly limit · resets Jan 2 at 12am (UTC)";
+        assert_eq!(reset_in_text(next_year, now), Some(at("2027-01-02T00:00:00Z").as_second()));
+        assert_eq!(reset_in_text("Overloaded", now), None);
+        assert_eq!(reset_in_text("resets soon (Nowhere/Land)", now), None);
     }
 }

@@ -32,8 +32,8 @@ fn decode(name: &str) -> (Vec<Event>, Vec<String>) {
 
 #[test]
 fn every_recorded_line_is_a_message() {
-    for name in ["reply", "tool", "error", "thinking", "subagent", "compact", "mcp-edit", "question", "usage", "limit"]
-    {
+    let recorded = ["reply", "tool", "error", "thinking", "subagent", "compact", "mcp-edit", "question", "usage"];
+    for name in recorded.into_iter().chain(["limit", "spend-limit"]) {
         for (number, line) in lines(name).iter().enumerate() {
             let parsed = serde_json::from_str::<Message>(line);
             assert!(parsed.is_ok(), "{name}.jsonl:{}: {}", number + 1, parsed.unwrap_err());
@@ -317,4 +317,27 @@ fn a_turn_the_limit_refused_says_until_when() {
     assert!(status.is_limited(1_796_130_000));
     assert_eq!(status.limited_until(1_796_130_000), Some(1_796_144_400));
     assert_eq!(status.used_percent(1_796_130_000), Some(100.0));
+}
+
+#[test]
+fn a_turn_a_members_spend_limit_refused_is_limited_until_its_window_resets() {
+    let (events, _) = decode("spend-limit");
+    let updates = usage_updates(&events);
+    // Usage credits ran out with the 5-hour window: the turn is refused, not paid for.
+    assert!(updates.iter().all(|update| update.limited == Some(true)), "{updates:#?}");
+    let refused = updates.iter().find(|update| update.reason.is_some()).expect("the API error's update");
+    // 2026-12-07 14:10 in Europe/Berlin, as the message says.
+    assert_eq!(refused.limited_until, Some(1_796_649_000));
+    assert!(refused.reason.as_deref().is_some_and(|reason| reason.contains("individual spend limit")));
+    let error = events.iter().find_map(|event| match event {
+        Event::TurnFinished { error: Some(error) } => Some(error.clone()),
+        _ => None,
+    });
+    let hint = error.and_then(|error| ar_agents::Adapter::hint(&ar_claude::ClaudeAdapter, &error));
+    assert!(hint.is_some_and(|hint| hint.contains("limit is reached")));
+    let mut status = UsageStatus::new(ar_agents::AgentKind::Claude);
+    for update in updates {
+        status.apply(update, 1_796_635_000);
+    }
+    assert_eq!(status.limited_until(1_796_635_000), Some(1_796_649_000));
 }

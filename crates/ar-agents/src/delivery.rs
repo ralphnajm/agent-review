@@ -181,7 +181,8 @@ pub struct Delivery {
     sent: Vec<Sent>,
     /// Set by a turn that failed or was stopped; nothing is sent until released.
     paused: bool,
-    /// The agent refused a message during this turn: the rest waits for the turn to finish.
+    /// The agent refused a message during this turn, or the turn is one
+    /// message's alone ([`Self::deliver_alone`]): the rest waits for the turn to finish.
     refused: bool,
     /// The caller has the session for a turn of its own: nothing is sent until it gives it back.
     reserved: bool,
@@ -236,6 +237,19 @@ impl Delivery {
     pub fn deliver_first(&mut self, message: Queued) -> Vec<Step> {
         self.paused = false;
         self.queue.push_front(message);
+        self.flush()
+    }
+
+    /// Sends `message` ahead of what waits, releasing a pause, in a turn of
+    /// its own: what waits goes once that turn has finished, and stays held
+    /// if it fails. Returns what to do now.
+    pub fn deliver_alone(&mut self, message: Queued) -> Vec<Step> {
+        self.paused = false;
+        self.queue.push_front(message);
+        // It starts a turn that nothing else goes into.
+        if matches!(self.session, Session::None | Session::Idle) && !self.reserved {
+            self.refused = true;
+        }
         self.flush()
     }
 
@@ -602,6 +616,27 @@ mod tests {
         let first = from("go", Origin::App);
         assert_eq!(delivery.deliver_first(first.clone()), [Step::Send(first)]);
         assert_eq!(delivery.observe(&finished(None)), [Step::Send(message("b"))]);
+    }
+
+    #[test]
+    fn what_waits_goes_after_a_message_alone_only_once_its_turn_went_well() {
+        let mut delivery = Delivery::default();
+        delivery.set_steering(Steering::AtOnce);
+        delivery.deliver(message("a"));
+        delivery.stopped();
+        delivery.observe(&finished(Some("Usage limit")));
+        delivery.deliver(from("t1", Origin::Task));
+        delivery.deliver(from("t2", Origin::Task));
+        // Nothing goes into its turn; refused again, what waits stays held.
+        let go = from("go", Origin::App);
+        assert_eq!(delivery.deliver_alone(go.clone()), [Step::Send(go.clone())]);
+        assert_eq!(delivery.observe(&finished(Some("Usage limit"))), []);
+        assert!(delivery.is_paused());
+        assert_eq!(ids(&delivery), ["t1", "t2"]);
+        // Once its turn finishes well, what waits goes, as it would with the agent.
+        assert_eq!(delivery.deliver_alone(go.clone()), [Step::Send(go)]);
+        let after = delivery.observe(&finished(None));
+        assert_eq!(after, [Step::Send(from("t1", Origin::Task)), Step::Steer(from("t2", Origin::Task))]);
     }
 
     #[test]
