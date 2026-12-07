@@ -21,7 +21,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::bots::{Access, Bot, NewBot};
 use ar_store::threads::{Participant, new_thread_id};
 use ar_store::ui_state::SidebarGroup;
-use ar_tasks::{Assignee, Status, Task, TaskId, ThreadRef};
+use ar_tasks::{Assignee, Status, Task, ThreadRef};
 
 /// A bot being made.
 pub struct BotForm {
@@ -185,34 +185,35 @@ impl WorkspaceView {
         }
     }
 
-    fn home_needs_operator(&self, bot: &Bot, cx: &App) -> bool {
-        let home = self.bot_store.home(&bot.id);
-        self.runners.get(&bot.thread).map_or_else(
-            || self.workspace.thread(&home, &bot.thread).is_some_and(|thread| thread.state.needs_user()),
-            |runner| {
-                let runner = runner.read(cx);
-                runner.state().needs_user() || runner.asks_operator()
-            },
-        )
+    /// What a bot needs the operator for, as its row's tooltip says it: only
+    /// a request its own thread asks them (a question, a plan or a
+    /// permission). Its tasks never do: a ticket waiting on them shows in
+    /// Tasks, and what its workers ask goes to the bot.
+    pub(super) fn bot_asks(&self, bot: &Bot, cx: &App) -> Option<String> {
+        let runner = self.runners.get(&bot.thread)?.read(cx);
+        let (_, request) = runner.operator_request()?;
+        Some(super::requests::asks_line(&bot.name, request))
     }
 
-    /// Whether the bot needs the operator: its own thread waits on them, or
-    /// one of its tasks does. What its workers ask goes to the bot, unless
-    /// the bot couldn't take it.
-    pub(super) fn bot_needs_operator(&self, bot: &Bot, waiting: &[TaskId], cx: &App) -> bool {
-        self.home_needs_operator(bot, cx)
-            || self.bot_tasks(bot).iter().any(|task| {
-                waiting.contains(&task.id)
-                    || task.threads.executing.as_ref().is_some_and(|thread| {
-                        let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
-                        runner.is_some_and(ThreadRunner::asks_operator)
-                    })
-            })
+    /// What a bot's task thread needs the operator for, as its row's tooltip
+    /// says it: a request that reaches them in a thread they take part in.
+    pub(super) fn worker_asks(&self, thread: &ThreadRef, name: &str, cx: &App) -> Option<String> {
+        let runner = self.runners.get(&thread.id)?.read(cx);
+        let request = runner.operator_request().map(|(_, request)| request);
+        let participants = self.thread_participants(&thread.project, &thread.id, cx);
+        super::requests::worker_asks(request, participants).map(|request| super::requests::asks_line(name, request))
     }
 
     pub(super) fn bots_needing_operator(&self, cx: &App) -> usize {
-        let waiting = self.waiting_on_me(cx);
-        self.bots.iter().filter(|bot| self.bot_needs_operator(bot, &waiting, cx)).count()
+        self.bots.iter().filter(|bot| self.bot_asks(bot, cx).is_some()).count()
+    }
+
+    /// Shows the request `thread`'s chat waits on the operator for, if it
+    /// has one open: scrolled to, and a questionnaire focused.
+    pub(super) fn show_operator_request(&self, thread: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.get(thread) {
+            chat.update(cx, crate::ui::chat::ChatView::show_operator_request);
+        }
     }
 
     pub(super) fn restore_worker(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {

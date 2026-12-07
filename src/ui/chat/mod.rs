@@ -487,6 +487,21 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Shows what its agent waits on the operator for, if anything: scrolled
+    /// to, with the keys in the questionnaire when it asks questions.
+    pub fn show_operator_request(&mut self, cx: &mut Context<Self>) {
+        let Some((index, request)) = self.runner.read(cx).operator_request() else { return };
+        let questions = matches!(request.prompt, Some(ar_agents::Prompt::Questions { .. }));
+        self.scroller.update(cx, |scroller, cx| {
+            if index < scroller.item_count() {
+                scroller.scroll_to_item(index, cx);
+            }
+        });
+        // The questionnaire, in the message box's place, takes the keys once drawn.
+        self.refocus_input |= questions;
+        cx.notify();
+    }
+
     /// Opens review `id` on its own screen.
     pub fn open_review(this: &Entity<Self>, id: ar_tasks::TaskId, window: &mut Window, cx: &mut App) {
         if let Some(workspace) = this.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {

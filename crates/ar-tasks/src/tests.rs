@@ -637,6 +637,29 @@ fn what_waits_on_the_operator() {
     assert!(!waiting.contains(&later) && !waiting.contains(&bots_review));
 }
 
+#[test]
+fn a_bots_work_never_waits_on_the_operator() {
+    let mut tasks = Tasks::default();
+    let planner = Assignee::Bot { id: "planner".into() };
+    // Filed for a bot from the operator's own chat.
+    let chat = Role::Agent { thread: thread("chat") };
+    let filed = create(&mut tasks, &chat, NewTask { assignee: planner.clone(), ..new("Filed") });
+    set(&mut tasks, &Role::Operator, filed, Status::ToDo).unwrap();
+    // A bot's task whose worker asks the operator for a review: the bot reviews it.
+    let work = create(&mut tasks, &bot(), NewTask { assignee: planner, agent: Some(agent()), ..new("Work") });
+    assert_eq!(tasks.get(work).unwrap().review, Review::Bot { id: "planner".into() });
+    tasks.apply(&bot(), Op::Start { id: work, thread: thread("w") }, 1).unwrap();
+    create(&mut tasks, &Role::Agent { thread: thread("w") }, review_request("Look at it", None));
+    assert_eq!(status(&tasks, work), Status::InReview);
+    // The operator's own task, handed in for a bot's review.
+    let review = Some(Review::Bot { id: "planner".into() });
+    let mine = create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::Operator, review, ..new("Mine") });
+    set(&mut tasks, &Role::Operator, mine, Status::InReview).unwrap();
+
+    let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| true).iter().map(|t| t.id).collect();
+    assert!(!waiting.contains(&filed) && !waiting.contains(&work) && !waiting.contains(&mine), "{waiting:?}");
+}
+
 fn review_request(title: &str, previous: Option<TaskId>) -> NewTask {
     let request = ReviewRequest { summary: "Look".into(), previous, ..ReviewRequest::default() };
     NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, project: None, ..new(title) }

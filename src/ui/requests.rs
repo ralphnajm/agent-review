@@ -103,3 +103,78 @@ impl WorkspaceView {
         Ok(format!("{done}: request {request} of thread {id}. Its agent carries on."))
     }
 }
+
+/// What a worker's row shows it waits on the operator for: a request that
+/// reaches them, in a thread they take part in. Otherwise it's its bot's.
+pub(super) fn worker_asks<'a>(
+    request: Option<&'a PermissionRequest>,
+    participants: Option<&ar_store::threads::Participants>,
+) -> Option<&'a PermissionRequest> {
+    request.filter(|_| participants.is_some_and(ar_store::threads::Participants::has_operator))
+}
+
+/// What `name` asks the operator in `request`, as its row's tooltip says it.
+pub(super) fn asks_line(name: &str, request: &PermissionRequest) -> String {
+    match &request.prompt {
+        Some(ar_agents::Prompt::Questions { questions }) => {
+            let first = questions.first().map_or(request.summary.trim(), |question| question.question.trim());
+            match questions.len() {
+                0 | 1 => format!("{name} asks: {first}"),
+                n => format!("{name} asks: {first} (and {} more)", n - 1),
+            }
+        }
+        Some(ar_agents::Prompt::Plan { .. }) => format!("{name} asks you to approve a plan"),
+        None => match request.summary.trim() {
+            "" => format!("{name} asks to use {}", request.tool),
+            summary => format!("{name} asks to use {}: {summary}", request.tool),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ar_agents::{Choice, Prompt, Question, ToolKind};
+    use ar_store::threads::{Participant, Participants};
+
+    use super::*;
+
+    fn request(prompt: Option<Prompt>, summary: &str) -> PermissionRequest {
+        PermissionRequest {
+            id: "r1".into(),
+            tool_call_id: None,
+            tool: "Bash".into(),
+            kind: ToolKind::Run,
+            summary: summary.into(),
+            input: String::new(),
+            always: None,
+            prompt,
+        }
+    }
+
+    fn question(text: &str) -> Question {
+        let options = vec![Choice { label: "Yes".into(), description: String::new() }];
+        Question { question: text.into(), header: String::new(), options, multiple: false }
+    }
+
+    #[test]
+    fn a_bots_worker_asking_permission_doesnt_need_the_operator() {
+        let permission = request(None, "cargo test");
+        let mut worker = Participants::started_by(Participant::Bot("hubie".into()));
+        assert_eq!(worker_asks(Some(&permission), Some(&worker)), None, "it's its bot's to decide");
+        // Once the operator takes part in it, it asks them on its own row.
+        worker.join(Participant::Operator);
+        assert_eq!(worker_asks(Some(&permission), Some(&worker)), Some(&permission));
+        assert_eq!(worker_asks(None, Some(&worker)), None);
+    }
+
+    #[test]
+    fn what_a_bot_asks_the_operator_says_what_it_is() {
+        let asks = request(Some(Prompt::Questions { questions: vec![question("Keep connectors?")] }), "");
+        assert_eq!(asks_line("Hubie", &asks), "Hubie asks: Keep connectors?");
+        let two = Prompt::Questions { questions: vec![question("Keep connectors?"), question("Which port?")] };
+        assert_eq!(asks_line("Hubie", &request(Some(two), "")), "Hubie asks: Keep connectors? (and 1 more)");
+        let plan = request(Some(Prompt::Plan { plan: "1. Do it".into() }), "");
+        assert_eq!(asks_line("Hubie", &plan), "Hubie asks you to approve a plan");
+        assert_eq!(asks_line("Hubie", &request(None, "cargo test")), "Hubie asks to use Bash: cargo test");
+    }
+}
