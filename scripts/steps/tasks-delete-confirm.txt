@@ -1,5 +1,5 @@
-# Deleting a task asks first; confirmed, it moves to Recently deleted (marked
-# deleted on disk), and Restore brings it back.
+# A task without subtasks still asks before deleting from its page.
+# Confirming moves it to Recently deleted, and Restore brings it back.
 click 25 105
 text Search tasks
 click 1103 19                 # + in the title bar
@@ -8,18 +8,16 @@ type Remove the old logs
 key ctrl+Return
 entity task "title=Remove the old logs"
 notext Task title
-mark
-click 392 19                  # back to the board
-changed 694 106 155 45
-mark
-rclick 780 135
-changed 780 142 90 30
-click 830 152                 # Delete
+text Delete task
+shot sidebar-delete
+click 1081 834                # Delete task at the foot of the sidebar
+text Delete task?
 text Cancel
+notext Delete with subtasks
 shot confirm
 # Not before it is confirmed.
 entity task "title=Remove the old logs" deleted=false
-click 825 514                 # Delete in the confirmation
+click 825 532                 # Delete in the confirmation
 entity task "title=Remove the old logs" deleted=true
 click 143 272                 # Recently deleted
 text Restore
@@ -31,9 +29,20 @@ click 116 62                  # All tasks: back on the board
 changed 694 106 155 45
 click 780 135                 # its card opens its page, selecting it
 key Delete                    # asks again
-text Cancel
+text Delete task?
 shot confirm-key
-click 751 514                 # Cancel
-notext Cancel
+click 751 532                 # Cancel
+notext Delete task?
 entity task "title=Remove the old logs" deleted=false
 shot kept
+# The board's context menu also asks first.
+click 405 19                  # Tasks breadcrumb
+text Search tasks
+mark
+rclick 780 135
+changed 780 142 90 30
+click 830 152                 # Delete
+text Delete task?
+click 751 532                 # Cancel
+notext Delete task?
+entity task "title=Remove the old logs" deleted=false

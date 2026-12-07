@@ -15,10 +15,12 @@ entity task id=t1 kind.type=work status=in_review assignee.type=operator
 entity task id=t2 kind.type=review parent=t1
 sql SELECT count(*) FROM entities t, entities r WHERE t.kind = 'task' AND r.kind = 'task' AND json_extract(t.body, '$.id') = 't1' AND json_extract(r.body, '$.id') = 't2' AND json_extract(t.body, '$.threads.executing.id') = json_extract(r.body, '$.threads.attached[0].id') => 1
 click 520 105
-# Its page lists the review; the open one opens the review's screen.
+# Both the sidebar link and the open review in the ticket body open its screen.
 text Open review
-shot ticket
-click 700 218
+notext Cancel task
+notext Approve
+shot sidebar-review
+click 1087 418                # Open review in the sidebar
 text Approve
 text Filter files
 key Escape
@@ -61,5 +63,6 @@ click 170 61
 key ctrl+Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: approved%' => 1
 entity task id=t2 kind.answer.verdict.type=approved
-text Cancel task
+text Leave a comment…
+notext Cancel task
 shot approved

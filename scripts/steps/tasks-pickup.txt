@@ -1,4 +1,5 @@
-# A personal chat picks up a ticket and completes it for review in the same conversation.
+# A personal chat completes a ticket without requesting a separate review.
+# The operator approves it from the ticket's properties sidebar.
 click 835 444
 type Investigate the layout
 key Return
@@ -12,3 +13,15 @@ sh python3 scripts/mcp-call.py "Investigate the layout" task_complete '{"outcome
 entity task "title=Fix the layout" status=in_review "outcome=Fixed the layout in this conversation."
 entity thread "title=Investigate the layout" state=idle
 sql SELECT count(*) FROM entities WHERE kind = 'thread' => 1
+click 26 105
+text Search tasks
+click 1166 19                 # switch to the task list
+click 520 105                 # open the ticket
+text Approve
+notext Open review
+notext Cancel task
+shot sidebar-approve
+click 1080 418                # Approve in the sidebar's Review section
+entity task id=t1 status=done
+entity task_entry task=t1 actor.type=operator change.type=comment change.text=Approved
+notext Approve
