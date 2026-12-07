@@ -783,12 +783,8 @@ impl WorkspaceView {
         let meta = self.workspace.thread(&thread.project, &thread.id)?;
         let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
         let now = crate::clock::now();
-        let paused_until = runner
-            .and_then(crate::runner::ThreadRunner::pause)
-            .or(meta.paused)
-            .and_then(|pause| pause.until)
-            .filter(|until| *until > now)
-            .map(|until| crate::usage::clock_time(until, now));
+        let paused_until =
+            self.paused_until(Some(meta), &thread.id, cx).map(|until| crate::usage::clock_time(until, now));
         Some(ThreadFacts {
             title: meta.title.clone(),
             agent: meta.agent,
