@@ -194,6 +194,7 @@ pub struct Codex {
     thread: Option<String>,
     /// The turn running, to interrupt it.
     turn: Option<String>,
+    reported_tokens: Option<u64>,
     /// Messages sent before the thread was open, to start turns with once it is.
     waiting: Vec<Vec<Value>>,
     /// The app's messages sent into the running turn, by the id of the request that sent each.
@@ -562,9 +563,22 @@ impl Codex {
             }
             "thread/tokenUsage/updated" => {
                 let usage: wire::TokenUsage = serde_json::from_value(params).unwrap_or_default();
+                let last = usage.token_usage.last.total_tokens;
+                let tokens = match usage.token_usage.total.total_tokens {
+                    Some(total) => {
+                        let previous = self.reported_tokens.replace(total);
+                        previous.and_then(|previous| total.checked_sub(previous)).or(last)
+                    }
+                    None => last,
+                };
+                if self.turn.is_some()
+                    && let Some(tokens) = tokens
+                {
+                    events.push(Event::WorkUsage(ar_agents::WorkUsage { tokens: Some(tokens), cost_usd_nanos: None }));
+                }
                 if let Some(max) = usage.token_usage.model_context_window {
                     events.push(Event::ContextUsage(ContextUsage {
-                        used: usage.token_usage.last.total_tokens,
+                        used: last.unwrap_or_default(),
                         max,
                         categories: Vec::new(),
                     }));
@@ -1094,6 +1108,32 @@ mod tests {
             (full["approvalPolicy"].clone(), full["sandboxPolicy"].clone()),
             (json!("never"), json!({"type": "dangerFullAccess"}))
         );
+    }
+
+    #[test]
+    fn reports_deltas_from_cumulative_token_snapshots_during_the_turn() {
+        let mut codex = Codex::default();
+        let mut notify = |method, params| {
+            let mut decoded = Decoded::default();
+            codex.notified(method, params, &mut decoded);
+            decoded.events
+        };
+        let usage = |total, last| {
+            json!({"tokenUsage": {
+                "total": {"totalTokens": total}, "last": {"totalTokens": last}
+            }})
+        };
+        // Codex can report the resumed thread's tokens before the new turn.
+        assert_eq!(notify("thread/tokenUsage/updated", usage(100, 25)), []);
+        notify("turn/started", json!({"turn": {"id": "turn"}}));
+        for (total, last, expected) in [(140, 40, 40), (160, 20, 20), (160, 20, 0)] {
+            assert_eq!(
+                notify("thread/tokenUsage/updated", usage(total, last)),
+                [Event::WorkUsage(ar_agents::WorkUsage { tokens: Some(expected), cost_usd_nanos: None })],
+            );
+        }
+        notify("turn/completed", json!({"turn": {"id": "turn"}}));
+        assert_eq!(notify("thread/tokenUsage/updated", usage(160, 20)), []);
     }
 
     #[test]

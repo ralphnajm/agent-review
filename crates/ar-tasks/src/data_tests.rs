@@ -553,3 +553,289 @@ fn reviews_kept_from_before_tickets_are_put_on_tickets_once() {
     assert_eq!(data::ticket_reviews(&hub).unwrap(), 0);
     assert_eq!(load(&hub).len(), 2);
 }
+
+mod routing_evidence {
+    use ar_agents::{AgentKind, WorkUsage};
+    use ar_routing::{Source, WorkKind};
+
+    use crate::routing_history::{self, ReviewResult, Turn, Work};
+    use crate::{AgentChange, AgentSpec};
+
+    use super::*;
+
+    fn spec(agent: AgentKind) -> AgentSpec {
+        let model = match agent {
+            AgentKind::Claude => ar_routing::OPUS,
+            AgentKind::Codex => ar_routing::SOL,
+        };
+        AgentSpec { kind: agent, model: Some(model.into()), effort: Some("medium".into()) }
+    }
+
+    fn ticket(hub: &Hub) -> TaskId {
+        create(
+            hub,
+            &Role::Operator,
+            NewTask {
+                work: Some(WorkKind::SmallFix),
+                agent: Some(spec(AgentKind::Codex)),
+                review: Some(Review::None),
+                ..work("Fix it")
+            },
+        )
+    }
+
+    fn start(hub: &Hub, task: TaskId, thread: &ThreadRef, source: Source) {
+        let agent = spec(AgentKind::Codex);
+        apply(hub, &Role::App, Op::Route { id: task, agent, source }).unwrap();
+        apply(hub, &Role::Operator, Op::Start { id: task, thread: thread.clone() }).unwrap();
+    }
+
+    fn status(hub: &Hub, id: TaskId, status: Status) {
+        apply(hub, &Role::Operator, Op::SetStatus { id, status, comment: None }).unwrap();
+    }
+
+    fn records(hub: &Hub, id: TaskId) -> Vec<Work> {
+        hub.read(|read| routing_history::for_task(read, id)).unwrap()
+    }
+
+    fn ask(hub: &Hub, id: TaskId, worker: &ThreadRef) -> TaskId {
+        let role = Role::Agent { thread: worker.clone() };
+        let review = NewTask {
+            title: "Check it".into(),
+            parent: Some(id),
+            kind: TaskKind::Review(ReviewRequest { completes_parent: true, ..ReviewRequest::default() }),
+            assignee: Assignee::Operator,
+            ..NewTask::default()
+        };
+        apply(hub, &role, Op::RequestReview { review, texts: std::collections::BTreeMap::new() })
+            .unwrap()
+            .0
+            .review
+            .unwrap()
+    }
+
+    fn answer(hub: &Hub, review: TaskId, verdict: Verdict) {
+        let answer = ReviewAnswer { verdict, comment: None, line_comments: vec![] };
+        hub.apply(&DataActor::Operator, &ReviewAction::answer(review, answer)).unwrap();
+    }
+
+    #[test]
+    fn only_a_committed_start_creates_a_pick_and_a_late_report_stays_with_its_cycle() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = folder.path().join("hub.db");
+        let hub = Hub::open(&db).unwrap();
+        let task = ticket(&hub);
+        let thread = thread("worker");
+        let agent = spec(AgentKind::Codex);
+        apply(&hub, &Role::App, Op::Route { id: task, agent: agent.clone(), source: Source::Preset }).unwrap();
+        assert!(records(&hub, task).is_empty());
+        let op = Op::Start { id: task, thread: thread.clone() };
+        let action = TaskAction::new(Role::Operator, op);
+        assert!(hub.apply(&DataActor::App, &action).is_err());
+        assert!(records(&hub, task).is_empty());
+        hub.apply(&DataActor::Operator, &action).unwrap();
+        let turn = Turn::begin(&hub, &thread, &agent, true).unwrap().unwrap();
+        let before = records(&hub, task).pop().unwrap();
+        let pick = &before.picks[0];
+        assert_eq!(pick.route.kind, Some(WorkKind::SmallFix));
+        assert_eq!(pick.route.model, agent.model);
+        assert_eq!(pick.route.effort, agent.effort);
+        assert_eq!(pick.source, Source::Preset);
+        assert_eq!(pick.thread, thread);
+        assert_eq!(before.turns, 1);
+        assert_eq!(before.outcome, None);
+
+        apply(&hub, &Role::Agent { thread: thread.clone() }, Op::Complete { id: task, outcome: "Fixed".into() })
+            .unwrap();
+        status(&hub, task, Status::ToDo);
+        start(&hub, task, &thread, Source::Fallback);
+        let usage = WorkUsage { tokens: Some(123), cost_usd_nanos: Some(456) };
+        turn.finish(&hub, usage, false).unwrap();
+        drop(hub);
+
+        let reopened = Hub::open(&db).unwrap();
+        let rows = records(&reopened, task);
+        assert_eq!(rows.len(), 2);
+        let outcome = rows[0].outcome.unwrap();
+        assert!(outcome.succeeded && !outcome.needed_rework);
+        assert_eq!(outcome.wall_seconds, outcome.finished_at - pick.at);
+        assert_eq!(rows[0].picks[0].usage, usage);
+        assert_eq!(rows[1].picks[0].usage, WorkUsage::default());
+        assert_eq!(rows[1].picks[0].source, Source::Fallback);
+        assert_eq!(rows[1].outcome, None);
+    }
+
+    #[test]
+    fn records_approval_changes_and_cancellation_and_counts_review_rounds_once() {
+        let hub = Hub::in_memory().unwrap();
+        for (verdict, expected, rounds, rework) in [
+            (Verdict::Approved, ReviewResult::Approved, 1, false),
+            (Verdict::ChangesRequested, ReviewResult::ChangesRequested, 1, true),
+            (Verdict::Closed, ReviewResult::Cancelled, 1, false),
+            (Verdict::Commented, ReviewResult::Approved, 2, true),
+        ] {
+            let task = ticket(&hub);
+            let thread = thread(&format!("worker-{task}"));
+            start(&hub, task, &thread, Source::Preset);
+            let review = ask(&hub, task, &thread);
+            if verdict == Verdict::Commented {
+                // A revised submission while already in review is its own round.
+                assert_eq!(ask(&hub, task, &thread), review);
+                answer(&hub, review, Verdict::Approved);
+            } else {
+                answer(&hub, review, verdict.clone());
+            }
+            match verdict {
+                Verdict::ChangesRequested => status(&hub, task, Status::Done),
+                Verdict::Closed => status(&hub, task, Status::Cancelled),
+                _ => {}
+            }
+            let work = records(&hub, task).pop().unwrap();
+            assert_eq!(work.review_rounds, rounds);
+            assert_eq!(work.review, Some(expected));
+            let outcome = work.outcome.unwrap();
+            assert_eq!(outcome.succeeded, expected != ReviewResult::Cancelled);
+            assert_eq!(outcome.needed_rework, rework);
+        }
+    }
+
+    #[test]
+    fn retains_requested_changes_when_the_review_is_later_approved() {
+        let hub = Hub::in_memory().unwrap();
+        let task = ticket(&hub);
+        let thread = thread("worker");
+        start(&hub, task, &thread, Source::Preset);
+        let review = ask(&hub, task, &thread);
+        answer(&hub, review, Verdict::ChangesRequested);
+        assert!(records(&hub, task)[0].outcome.is_none());
+        assert_eq!(ask(&hub, task, &thread), review);
+        answer(&hub, review, Verdict::Approved);
+        let work = records(&hub, task).pop().unwrap();
+        assert_eq!(work.review, Some(ReviewResult::Approved));
+        assert_eq!(work.review_rounds, 2);
+        assert!(work.outcome.unwrap().needed_rework);
+    }
+
+    #[test]
+    fn more_than_one_work_turn_counts_as_rework_without_another_pick() {
+        let hub = Hub::in_memory().unwrap();
+        let task = ticket(&hub);
+        let thread = thread("worker");
+        start(&hub, task, &thread, Source::Preset);
+        for _ in 0..2 {
+            Turn::begin(&hub, &thread, &spec(AgentKind::Codex), true)
+                .unwrap()
+                .unwrap()
+                .finish(&hub, WorkUsage::default(), false)
+                .unwrap();
+        }
+        status(&hub, task, Status::Done);
+        let work = records(&hub, task).pop().unwrap();
+        assert_eq!(work.picks.len(), 1);
+        assert!(work.outcome.unwrap().needed_rework);
+    }
+
+    #[test]
+    fn records_pauses_additional_turns_and_agent_swaps() {
+        let hub = Hub::in_memory().unwrap();
+        for switch_in_place in [true, false] {
+            let task = ticket(&hub);
+            let thread = thread(&format!("worker-{task}"));
+            let codex = spec(AgentKind::Codex);
+            let claude = spec(AgentKind::Claude);
+            start(&hub, task, &thread, Source::Preset);
+            Turn::begin(&hub, &thread, &codex, true)
+                .unwrap()
+                .unwrap()
+                .finish(&hub, WorkUsage::default(), true)
+                .unwrap();
+            Turn::begin(&hub, &thread, &codex, true)
+                .unwrap()
+                .unwrap()
+                .finish(&hub, WorkUsage::default(), false)
+                .unwrap();
+            if switch_in_place {
+                apply(
+                    &hub,
+                    &Role::App,
+                    Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None },
+                )
+                .unwrap();
+            } else {
+                apply(
+                    &hub,
+                    &Role::Operator,
+                    Op::Assign { id: task, assignee: None, agent: AgentChange::Set(Some(claude.clone())) },
+                )
+                .unwrap();
+                assert!(records(&hub, task)[0].agent_swapped);
+                apply(
+                    &hub,
+                    &Role::Operator,
+                    Op::Start { id: task, thread: ThreadRef { id: format!("second-{task}"), ..thread.clone() } },
+                )
+                .unwrap();
+            }
+            status(&hub, task, Status::Done);
+            let work = records(&hub, task).pop().unwrap();
+            assert_eq!(work.picks.len(), 2);
+            assert_eq!(work.picks[0].usage_limit_pauses, 1);
+            assert_eq!(work.picks[1].source, Source::Override);
+            assert_eq!(work.picks[1].route.agent, claude.kind);
+            assert_eq!(work.turns, 2);
+            assert!(work.agent_swapped);
+            assert!(work.outcome.unwrap().needed_rework);
+        }
+    }
+
+    #[test]
+    fn groups_fixture_tickets_by_kind_agent_model_and_effort() {
+        let hub = Hub::in_memory().unwrap();
+        let codex = spec(AgentKind::Codex);
+        let claude = spec(AgentKind::Claude);
+        for (n, terminal) in [Some(Status::Done), Some(Status::Cancelled), None].into_iter().enumerate() {
+            let task = ticket(&hub);
+            let thread = thread(&format!("worker-{task}"));
+            start(&hub, task, &thread, Source::Preset);
+            let turn = Turn::begin(&hub, &thread, &codex, true).unwrap().unwrap();
+            turn.finish(&hub, WorkUsage { tokens: Some(100), cost_usd_nanos: None }, false).unwrap();
+            if n == 0 {
+                apply(
+                    &hub,
+                    &Role::App,
+                    Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None },
+                )
+                .unwrap();
+                let turn = Turn::begin(&hub, &thread, &claude, true).unwrap().unwrap();
+                turn.finish(&hub, WorkUsage { tokens: Some(50), cost_usd_nanos: Some(250_000_000) }, false).unwrap();
+            }
+            if let Some(terminal) = terminal {
+                status(&hub, task, terminal);
+            }
+        }
+        let groups = hub.read(routing_history::stats).unwrap();
+        assert_eq!(groups.len(), 2);
+        let chosen = &groups[&routing_history::Route {
+            kind: Some(WorkKind::SmallFix),
+            agent: codex.kind,
+            model: codex.model,
+            effort: codex.effort,
+        }];
+        assert_eq!((chosen.picks, chosen.count, chosen.cost_samples), (3, 2, 1));
+        assert_eq!(chosen.success_rate(), Some(0.5));
+        assert_eq!(chosen.rework_rate(), Some(0.5));
+        assert_eq!(chosen.mean_reported_cost_usd(), Some(0.25));
+        assert_eq!(chosen.usage.tokens, Some(250));
+
+        let replacement = &groups[&routing_history::Route {
+            kind: Some(WorkKind::SmallFix),
+            agent: claude.kind,
+            model: claude.model,
+            effort: claude.effort,
+        }];
+        assert_eq!((replacement.picks, replacement.count), (1, 0));
+        assert_eq!(replacement.success_rate(), None);
+        assert_eq!(replacement.rework_rate(), None);
+        assert_eq!(replacement.mean_reported_cost_usd(), None);
+    }
+}

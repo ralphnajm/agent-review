@@ -543,6 +543,7 @@ impl Transcript {
             // The app keeps the usage and the thread its mode, and the delivery follows a message sent
             // into the turn (which joins the conversation as it's taken in): the conversation doesn't change.
             Event::WorkspaceChanged { .. }
+            | Event::WorkUsage(_)
             | Event::Usage(_)
             | Event::PermissionMode(_)
             | Event::Steered { .. }

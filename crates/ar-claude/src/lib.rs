@@ -178,6 +178,7 @@ impl Adapter for ClaudeAdapter {
 /// The stream-json protocol of one session.
 #[derive(Debug, Default)]
 pub struct Claude {
+    reported_cost_usd_nanos: u64,
     /// The calls of the worktree tools waiting for their results, by id:
     /// whether each enters a worktree or leaves it.
     worktree_calls: HashMap<String, bool>,
@@ -466,6 +467,16 @@ impl Protocol for Claude {
                 decoded.events.extend(under(parent, events));
             }
             Message::Result(result) => {
+                let cost_usd_nanos = result.total_cost_usd.map(|total| {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let total = (total * 1_000_000_000.0).round() as u64;
+                    let previous = std::mem::replace(&mut self.reported_cost_usd_nanos, total);
+                    total.checked_sub(previous).unwrap_or(total)
+                });
+                let tokens = result.usage.as_ref().map(wire::TurnUsage::tokens);
+                if tokens.is_some() || cost_usd_nanos.is_some() {
+                    decoded.events.push(Event::WorkUsage(ar_agents::WorkUsage { tokens, cost_usd_nanos }));
+                }
                 let error = result.is_error.then(|| match result.result.filter(|text| !text.is_empty()) {
                     Some(text) => text,
                     None => result.subtype.replace('_', " "),
@@ -1830,6 +1841,26 @@ mod tests {
         assert_eq!(
             decode(&result).events,
             [Event::ToolResult { id: "toolu_1".into(), output: "done".into(), is_error: true }]
+        );
+    }
+
+    #[test]
+    fn reports_turn_tokens_and_only_the_new_cost_from_each_result() {
+        let mut claude = Claude::default();
+        let usage: Vec<_> = include_str!("../tests/fixtures/2.1.332/compact.jsonl")
+            .lines()
+            .flat_map(|line| claude.decode(line).events)
+            .filter_map(|event| match event {
+                Event::WorkUsage(usage) => Some(usage),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            usage,
+            [
+                ar_agents::WorkUsage { tokens: Some(38_500), cost_usd_nanos: Some(2_696_370) },
+                ar_agents::WorkUsage { tokens: Some(0), cost_usd_nanos: Some(1_877_065) },
+            ],
         );
     }
 

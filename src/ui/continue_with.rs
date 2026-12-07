@@ -126,16 +126,23 @@ impl WorkspaceView {
         })?;
         if let Some(id) = task {
             let agent = AgentSpec { kind: to.agent, model: to.model.clone(), effort: to.effort.clone() };
-            let follow = |role: &Role, this: &mut Self, cx: &mut Context<Self>| {
+            let thread_agent = runner.read(cx).routing_agent(cx);
+            let follow = |role: &Role, this: &mut Self| {
                 let op =
                     Op::Continue { id, agent: agent.clone(), with: mark.with.clone(), reason: mark.reason.clone() };
-                this.apply_task(role, op, cx)
+                this.tasks.apply_with_thread_agent(role, op, thread_agent.clone())
             };
             // The thread went on; its task follows whoever asked, as the app if they can't change it.
-            if let Err(err) = follow(role, self, cx)
-                && let Err(err) = follow(&Role::App, self, cx).map_err(|again| format!("{err}; {again}"))
+            match follow(role, self).or_else(|err| follow(&Role::App, self).map_err(|again| format!("{err}; {again}")))
             {
-                tracing::warn!("Couldn't move task {id} to the agent thread {} goes on with: {err}", thread.id);
+                Ok(applied) => {
+                    // The handoff is already sent, but its routing pick is only committed now.
+                    runner.update(cx, |runner, cx| runner.begin_routing_turn(true, cx));
+                    self.applied_task(&applied, cx);
+                }
+                Err(err) => {
+                    tracing::warn!("Couldn't move task {id} to the agent thread {} goes on with: {err}", thread.id);
+                }
             }
         }
         Ok(mark)

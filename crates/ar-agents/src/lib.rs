@@ -290,6 +290,30 @@ pub struct ModelOption {
     pub efforts: Vec<String>,
 }
 
+/// Usage reported for work performed, separate from the size of its context.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkUsage {
+    pub tokens: Option<u64>,
+    /// Billionths of a US dollar, to keep small API charges without rounding each turn to cents.
+    pub cost_usd_nanos: Option<u64>,
+}
+
+impl WorkUsage {
+    pub fn add(&mut self, usage: Self) {
+        if let Some(tokens) = usage.tokens {
+            self.tokens = Some(self.tokens.unwrap_or_default().saturating_add(tokens));
+        }
+        if let Some(cost) = usage.cost_usd_nanos {
+            self.cost_usd_nanos = Some(self.cost_usd_nanos.unwrap_or_default().saturating_add(cost));
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub fn cost_usd(self) -> Option<f64> {
+        self.cost_usd_nanos.map(|nanos| nanos as f64 / 1_000_000_000.0)
+    }
+}
+
 /// How much of the context window the conversation takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextUsage {
@@ -339,7 +363,11 @@ pub enum Event {
     /// The agent is ready; `id` resumes the conversation later. `folder` is
     /// where it works, when it says: another than it was started in when it
     /// made a worktree for the session, or went back to the one it made.
-    Started { id: String, model: Option<String>, folder: Option<PathBuf> },
+    Started {
+        id: String,
+        model: Option<String>,
+        folder: Option<PathBuf>,
+    },
     /// The agent began a new block of reply text.
     TextStarted,
     /// More of the current block of reply text.
@@ -347,25 +375,39 @@ pub enum Event {
     /// The agent called a tool.
     ToolCall(ToolCall),
     /// A tool call finished.
-    ToolResult { id: String, output: String, is_error: bool },
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
+    },
     /// The agent asks whether it may call a tool; answer with [`Session::answer`].
     PermissionRequest(PermissionRequest),
     /// The agent finished its turn and waits for the next message.
-    TurnFinished { error: Option<String> },
+    TurnFinished {
+        error: Option<String>,
+    },
     /// The agent's process ended.
-    Exited { error: Option<String> },
+    Exited {
+        error: Option<String>,
+    },
     /// The models the user can pick.
     Models(Vec<ModelOption>),
     /// The model and effort in use, as far as the agent says.
-    Settings { model: Option<String>, effort: Option<String> },
+    Settings {
+        model: Option<String>,
+        effort: Option<String>,
+    },
     /// The mode the agent works in, as it says; it may change it by itself,
     /// such as when a plan it made is approved.
     PermissionMode(PermissionMode),
     /// How full the context window is; ask with [`Session::request_context_usage`].
     ContextUsage(ContextUsage),
+    WorkUsage(WorkUsage),
     /// The agent moved to work in another folder, such as a git worktree it
     /// made; `None` when it went back to where the session started.
-    WorkspaceChanged { folder: Option<PathBuf> },
+    WorkspaceChanged {
+        folder: Option<PathBuf>,
+    },
     /// The agent's plan for its work, whole, as it set or updated it.
     Plan(Vec<PlanStep>),
     /// What the session offers: commands, skills, subagents and MCP servers;
@@ -379,28 +421,48 @@ pub enum Event {
     /// The conversation was summarized to free up context.
     Compacted(Compaction),
     /// A subagent started on the task the tool call `tool_call_id` gave it.
-    SubagentStarted { tool_call_id: String, subagent: Option<String>, description: String },
+    SubagentStarted {
+        tool_call_id: String,
+        subagent: Option<String>,
+        description: String,
+    },
     /// What a subagent is doing now.
-    SubagentProgress { tool_call_id: String, description: String },
+    SubagentProgress {
+        tool_call_id: String,
+        description: String,
+    },
     /// A subagent finished; `error` says why when it failed.
-    SubagentFinished { tool_call_id: String, error: Option<String> },
+    SubagentFinished {
+        tool_call_id: String,
+        error: Option<String>,
+    },
     /// Something a subagent did (its text, tool calls and results), under the
     /// tool call that started it.
-    Subagent { tool_call_id: String, event: Box<Event> },
+    Subagent {
+        tool_call_id: String,
+        event: Box<Event>,
+    },
     /// What the agent said about its plan's usage limits: the windows it
     /// reported, and whether it refuses work until one resets.
     Usage(usage::UsageUpdate),
     /// The agent wrote a message the conversation can later be rewound to,
     /// dropping what came after it; `id` names it ([`StartOptions::resume_at`]).
-    Checkpoint { id: String },
+    Checkpoint {
+        id: String,
+    },
     /// The message `id`, sent into the running turn ([`Session::steer`]),
     /// was taken in (`taken`), or given back unread, as asked
     /// ([`Session::recall`]) or because the agent couldn't take it now.
-    Steered { id: String, taken: bool },
+    Steered {
+        id: String,
+        taken: bool,
+    },
     /// How many pieces of work the agent started are still going on outside
     /// its turn, such as commands it runs in the background; when one ends,
     /// the agent takes up its work again by itself. Said each time it changes.
-    BackgroundWork { running: usize },
+    BackgroundWork {
+        running: usize,
+    },
 }
 
 /// What a session offers the user and the agent.

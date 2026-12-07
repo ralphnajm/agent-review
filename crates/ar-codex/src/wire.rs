@@ -278,6 +278,8 @@ pub struct TokenUsage {
 pub struct Usage {
     #[serde(default)]
     pub last: Tokens,
+    #[serde(default)]
+    pub total: Tokens,
     pub model_context_window: Option<u64>,
 }
 
@@ -285,7 +287,7 @@ pub struct Usage {
 #[serde(rename_all = "camelCase")]
 pub struct Tokens {
     #[serde(default)]
-    pub total_tokens: u64,
+    pub total_tokens: Option<u64>,
 }
 
 /// `item/commandExecution/requestApproval`.

@@ -343,6 +343,26 @@ pub struct TurnResult {
     #[serde(default)]
     pub is_error: bool,
     pub result: Option<String>,
+    pub total_cost_usd: Option<f64>,
+    pub usage: Option<TurnUsage>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct TurnUsage {
+    pub input_tokens: u64,
+    pub cache_creation_input_tokens: u64,
+    pub cache_read_input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+impl TurnUsage {
+    pub fn tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.cache_creation_input_tokens)
+            .saturating_add(self.cache_read_input_tokens)
+            .saturating_add(self.output_tokens)
+    }
 }
 
 /// Something Claude Code asks the app, such as whether a tool may run.

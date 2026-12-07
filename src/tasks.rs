@@ -107,7 +107,16 @@ impl TaskBook {
 
     /// Applies `op` for `role`: one task action, committed before it returns.
     pub fn apply(&mut self, role: &Role, op: Op) -> Result<Applied, TaskError> {
-        let action = TaskAction::new(role.clone(), op);
+        self.apply_with_thread_agent(role, op, None)
+    }
+
+    pub fn apply_with_thread_agent(
+        &mut self,
+        role: &Role,
+        op: Op,
+        agent: Option<ar_tasks::AgentSpec>,
+    ) -> Result<Applied, TaskError> {
+        let action = TaskAction::new(role.clone(), op).with_thread_agent(agent);
         let committed = self.hub.apply(&stored::actor(role), &action)?;
         self.done(committed.changes.seq, action.take())
     }

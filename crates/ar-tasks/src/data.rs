@@ -206,13 +206,21 @@ pub fn actor(role: &Role) -> ar_data::Actor {
 pub struct TaskAction {
     pub role: Role,
     pub op: Op,
+    thread_agent: Option<crate::AgentSpec>,
     /// What it did and the tasks after it, once it applied.
     done: Mutex<Option<(Applied, Tasks)>>,
 }
 
 impl TaskAction {
     pub fn new(role: Role, op: Op) -> Self {
-        Self { role, op, done: Mutex::new(None) }
+        Self { role, op, thread_agent: None, done: Mutex::new(None) }
+    }
+
+    /// The agent of a thread reused for this start or continuation.
+    #[must_use]
+    pub fn with_thread_agent(mut self, agent: Option<crate::AgentSpec>) -> Self {
+        self.thread_agent = agent;
+        self
     }
 
     /// What it did and the tasks after it, once applied (and committed).
@@ -255,7 +263,7 @@ impl Action for TaskAction {
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
-        let done = run(tx, &self.role, self.op.clone())?;
+        let done = run(tx, &self.role, &self.op, self.thread_agent.as_ref())?;
         *self.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
         Ok(())
     }
@@ -263,7 +271,12 @@ impl Action for TaskAction {
 
 /// Applies `op` for `role` in `tx`: the tasks as the transaction sees them,
 /// changed by the rules, and what changed written back.
-pub(crate) fn run(tx: &mut Tx<'_>, role: &Role, op: Op) -> Result<(Applied, Tasks), DataRefused> {
+pub(crate) fn run(
+    tx: &mut Tx<'_>,
+    role: &Role,
+    op: &Op,
+    thread_agent: Option<&crate::AgentSpec>,
+) -> Result<(Applied, Tasks), DataRefused> {
     if !acts_as(tx.actor(), role) {
         return Err(DataRefused::NotAllowed(format!("{:?} can't act on the tasks as {role:?}", tx.actor())));
     }
@@ -272,7 +285,7 @@ pub(crate) fn run(tx: &mut Tx<'_>, role: &Role, op: Op) -> Result<(Applied, Task
     let mut tasks = load(&tx.read()).map_err(invalid)?;
     let before = tasks.clone();
     let applied = tasks
-        .apply_with_threads(role, op, tx.now(), |thread| {
+        .apply_with_threads(role, op.clone(), tx.now(), |thread| {
             Ok(tx
                 .read()
                 .get::<StoredThread>(&thread.id)
@@ -282,6 +295,7 @@ pub(crate) fn run(tx: &mut Tx<'_>, role: &Role, op: Op) -> Result<(Applied, Task
         })
         .map_err(refused)?;
     write(tx, &before, &tasks, &applied)?;
+    crate::routing_history::follow_task(tx, &before, &tasks, &applied, op, thread_agent)?;
     Ok((applied, tasks))
 }
 
