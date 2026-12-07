@@ -115,7 +115,7 @@ impl WorkspaceView {
         let mut staged: Vec<Staged> = Vec::new();
         for item in clipped {
             let kept = match &item {
-                Clipped::Image(image, _) => {
+                Clipped::Image(image) => {
                     store.stage_bytes(&draft, &files::pasted_name(image.media_type, now()), &image.data)
                 }
                 Clipped::Path(path) => store.stage_copy(&draft, path),

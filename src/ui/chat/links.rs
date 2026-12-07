@@ -4,7 +4,7 @@ mod references;
 
 use std::fmt::Write as _;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, ElementId, HighlightStyle, Hsla, InteractiveText, Rgba, StyledText, UnderlineStyle, Window, px};
 use gpui_component::ActiveTheme as _;
@@ -18,6 +18,8 @@ use ar_repo::links;
 
 /// The scheme of the links the app makes to files: `ar-file:src/main.rs#L12`.
 const SCHEME: &str = "ar-file:";
+/// The scheme of links to files outside the workspace, which open with the system's app.
+const FILE_SCHEME: &str = "file://";
 
 /// A link found in conversation text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,18 @@ pub(super) fn find_message_links(text: &str, folder: &Path, is_file: impl Fn(&st
     links
 }
 
+/// The references in a message's `text` to the `images` sent with it, `[Image 2]`
+/// for the second, as links that open them.
+pub(super) fn image_links(text: &str, images: &[PathBuf]) -> Vec<Link> {
+    super::attached::references(text)
+        .into_iter()
+        .filter_map(|(range, number)| {
+            let path = images.get(number - 1)?;
+            Some(Link { range, url: format!("{FILE_SCHEME}{}", path.display()) })
+        })
+        .collect()
+}
+
 fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
@@ -86,6 +100,8 @@ pub(super) fn chat_links(text: TextView, view: &gpui::Entity<ChatView>) -> TextV
             }
         } else if let Some((path, line)) = parse_url(url) {
             view.update(cx, |this, cx| this.reveal(path, line, cx));
+        } else if let Some(path) = url.strip_prefix(FILE_SCHEME) {
+            cx.open_with_system(Path::new(path));
         } else {
             cx.open_url(url);
         }

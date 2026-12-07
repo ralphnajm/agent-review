@@ -2,6 +2,7 @@
 //! where files and images can be attached. Before the first message the box
 //! shows in the middle; sending it moves the box down.
 
+mod attached;
 mod composer;
 mod export;
 mod find;
@@ -31,9 +32,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, ImageSource,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -46,7 +47,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::transcript::Transcript;
-use ar_agents::{Attachment, DetectedAgent, ModelOption};
+use ar_agents::{DetectedAgent, ModelOption};
 use ar_store::threads::Draft;
 
 /// The width of the conversation and the message box.
@@ -58,12 +59,6 @@ const DRAFT_PAUSE: Duration = Duration::from_millis(400);
 const COMPOSER_RADIUS: f32 = 10.;
 /// The corner radius of a tool call's card.
 const TOOL_RADIUS: f32 = 6.;
-
-/// An attachment of the message being written, with its preview if it's an image.
-struct Pending {
-    attachment: Attachment,
-    preview: Option<ImageSource>,
-}
 
 /// One thread on screen: its [`ThreadRunner`]'s conversation, and the
 /// message box.
@@ -88,7 +83,6 @@ pub struct ChatView {
     refocus_input: bool,
     /// Whether the plan above the message box is folded away.
     plan_folded: bool,
-    attachments: Vec<Pending>,
     input: Entity<TextareaState>,
     /// The `@` picker, while a reference is being typed.
     mention: Option<mention::Mention>,
@@ -261,7 +255,6 @@ impl ChatView {
             seen_messages: 0,
             refocus_input: false,
             plan_folded: false,
-            attachments: Vec::new(),
             input,
             mention: None,
             mention_dismissed: None,
@@ -335,11 +328,7 @@ impl ChatView {
         if !self.box_is_empty(cx) {
             return;
         }
-        // Typed in, as the chips need.
-        self.input.update(cx, |input, cx| input.insert(draft.text, window, cx));
-        let images = draft.images.into_iter().filter(|path| path.exists());
-        self.attach_paths(draft.attachments.into_iter().chain(images), cx);
-        self.chip_paths(window, cx);
+        self.set_message(draft.text, &draft.attachments, &draft.images, window, cx);
     }
 
     /// Writes `text` in the message box, as typing would (a test hook).
@@ -358,9 +347,8 @@ impl ChatView {
     }
 
     fn save_draft(&mut self, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().to_string();
-        let Some((attachments, images)) = self.message_files(cx) else { return };
-        let draft = Draft { text, attachments, images, answering: self.answering(), ..Draft::default() };
+        let (text, images) = attached::message(&self.input.read(cx).content());
+        let draft = Draft { text, images, answering: self.answering(), ..Draft::default() };
         let started = self.thread(cx).meta(cx).is_some();
         if let Err(err) = self.thread(cx).save_draft(started, &draft) {
             tracing::error!("Could not keep the message being written: {err}");
@@ -371,10 +359,8 @@ impl ChatView {
     /// new chat to go on in another repo.
     pub fn take_draft(&mut self, cx: &mut Context<Self>) -> Draft {
         self.draft_save = None;
-        let text = self.input.read(cx).value().to_string();
-        let (attachments, images) = self.message_files(cx).unwrap_or_default();
-        self.attachments.clear();
-        Draft { text, attachments, images, ..Draft::default() }
+        let (text, images) = attached::message(&self.input.read(cx).content());
+        Draft { text, images, ..Draft::default() }
     }
 
     pub fn set_workspace(&mut self, workspace: gpui::WeakEntity<crate::ui::workspace::WorkspaceView>) {
@@ -543,8 +529,7 @@ impl ChatView {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
-        !empty && !self.agents.is_empty() && self.agent_enabled(cx)
+        !self.box_is_empty(cx) && !self.agents.is_empty() && self.agent_enabled(cx)
     }
 
     /// Whether the thread's agent is on; one the user turned off keeps its threads readable but takes no messages.
@@ -558,41 +543,17 @@ impl ChatView {
         if !self.can_send(cx) {
             return;
         }
-        let text = self.input.read(cx).value().trim().to_owned();
-        let Some((files, images)) = self.message_files(cx) else { return };
+        // The files it names are in its text; its images go along with it.
+        let (text, images) = attached::message(&self.input.read(cx).content());
+        let text = text.trim().to_owned();
         // While a turn runs, the message goes at the earliest point the agent can take it in.
         let busy = self.transcript(cx).busy && self.thread(cx).has_session();
         if busy {
-            self.runner.update(cx, |runner, cx| runner.queue_user(text, files, images, cx));
-            self.attachments.clear();
+            self.runner.update(cx, |runner, cx| runner.queue_user(text, Vec::new(), images, cx));
             self.input.update(cx, |input, cx| input.clean(window, cx));
-        } else if self.runner.update(cx, |runner, cx| runner.send_user(text, files, images, cx)) {
-            self.attachments.clear();
+        } else if self.runner.update(cx, |runner, cx| runner.send_user(text, Vec::new(), images, cx)) {
             self.input.update(cx, |input, cx| input.clean(window, cx));
         }
-    }
-
-    /// The message's attachments: the files it names, and its images, which
-    /// pasted ones are saved to the thread's scratch pad for. `None`, after
-    /// an error in the thread, when an image couldn't be saved.
-    fn message_files(&self, cx: &mut Context<Self>) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
-        let folder = self.thread(cx).scratch().join("attachments");
-        let (mut files, mut images) = (Vec::new(), Vec::new());
-        for pending in &self.attachments {
-            match &pending.attachment {
-                Attachment::Path(path) if pending.preview.is_some() => images.push(path.clone()),
-                Attachment::Path(path) => files.push(path.clone()),
-                Attachment::Image(image) => match save_image(&folder, image) {
-                    Ok(path) => images.push(path),
-                    Err(err) => {
-                        let error = format!("Could not keep the image with the thread: {err}");
-                        self.runner.update(cx, |runner, cx| runner.show_error(error, cx));
-                        return None;
-                    }
-                },
-            }
-        }
-        Some((files, images))
     }
 
     fn answer(&mut self, index: usize, allow: bool, cx: &mut Context<Self>) {

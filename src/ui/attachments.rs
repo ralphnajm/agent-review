@@ -35,8 +35,8 @@ const IMAGE_HEIGHT: f32 = 420.;
 
 /// What the clipboard holds to attach.
 pub enum Clipped {
-    /// An image, such as a screenshot, with its preview.
-    Image(Image, Arc<gpui::Image>),
+    /// An image, such as a screenshot.
+    Image(Image),
     /// A file, copied, or pasted as its path.
     Path(PathBuf),
 }
@@ -51,7 +51,7 @@ pub fn clipboard(cx: &App) -> Vec<Clipped> {
             ClipboardEntry::Image(image) => {
                 if let Some(media_type) = media_type(image.format) {
                     let data = Image { media_type, data: image.bytes.clone() };
-                    clipped.push(Clipped::Image(data, Arc::new(image.clone())));
+                    clipped.push(Clipped::Image(data));
                 }
             }
             ClipboardEntry::ExternalPaths(external) => {

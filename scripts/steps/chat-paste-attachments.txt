@@ -1,0 +1,34 @@
+# Pasted and dropped files go in the message where the cursor is: two pasted
+# screenshots as [Image 1] and [Image 2], a pasted path in the project as
+# @src/main.rs, and a file from elsewhere dropped on the box as @its/path. The
+# draft keeps them through a restart, and the agent gets the text with the
+# images sent along in that order.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: mkdir -p "$PROJECT/../inbox" && magick -size 480x270 gradient:'#2f5fd0-#8a4fe0' -gravity center -fill white -pointsize 40 -annotate 0 'Before' "$PROJECT/../inbox/before.png" && magick -size 480x270 gradient:'#d05f2f-#e0a84f' -gravity center -fill white -pointsize 40 -annotate 0 'After' "$PROJECT/../inbox/after.png"
+# setup: printf 'file://%s/src/main.rs\n' "$PROJECT" > "$PROJECT/../inbox/path.txt" && printf 'Notes\n' > "$PROJECT/../inbox/notes.txt"
+click 835 444
+type compare
+copy image/png $PROJECT/../inbox/before.png
+key ctrl+v
+type with
+copy image/png $PROJECT/../inbox/after.png
+key ctrl+v
+type and look at
+copy UTF8_STRING $PROJECT/../inbox/path.txt
+key ctrl+v
+type and
+drop 835 444 $PROJECT/../inbox/notes.txt
+# The draft is the text with its references, and the images in their order.
+sql SELECT json_extract(body, '$.draft.text') LIKE 'compare [Image 1] with [Image 2] and look at @src/main.rs and @/%/inbox/notes.txt ' FROM entities WHERE kind = 'thread_draft' => 1
+sql SELECT json_array_length(body, '$.draft.images') FROM entities WHERE kind = 'thread_draft' => 2
+shot composer
+# Back after a restart, with the chips.
+restart
+sql SELECT json_extract(body, '$.draft.text') LIKE 'compare [Image 1] with [Image 2]%' FROM entities WHERE kind = 'thread_draft' => 1
+shot restored
+click 835 444
+key ctrl+End Return
+# The agent got the text that names them, and the images went with it.
+item OK: compare [Image 1] with [Image 2] and look at @src/main.rs and @/
+sql SELECT json_array_length(body, '$.images') FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%compare [Image 1]%' AND body NOT LIKE '%OK: %' => 2
+shot sent
