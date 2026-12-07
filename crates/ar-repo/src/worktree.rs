@@ -83,6 +83,27 @@ pub fn remove(folder: &Path) -> Result<PathBuf> {
     if !matches!(removal(folder), Removal::Safe(_)) {
         bail!("{} has work that isn't merged or pushed", folder.display());
     }
+    remove_checkout(folder)
+}
+
+/// A chat's clean worktree can also go if all its commits stay on its local branch.
+pub fn can_remove_for_deleted_chat(folder: &Path) -> bool {
+    match removal(folder) {
+        Removal::Safe(_) => true,
+        Removal::NotLanded => Repo::discover(folder).ok().and_then(|repo| repo.branch()).is_some(),
+        Removal::Uncommitted | Removal::NotWorktree => false,
+    }
+}
+
+/// Removes a deleted chat's worktree, checking it again just before asking git.
+pub fn remove_for_deleted_chat(folder: &Path) -> Result<PathBuf> {
+    if !can_remove_for_deleted_chat(folder) {
+        bail!("{} has uncommitted changes or commits without a branch", folder.display());
+    }
+    remove_checkout(folder)
+}
+
+fn remove_checkout(folder: &Path) -> Result<PathBuf> {
     let main = main_checkout(folder).context("It isn't in a git repository")?;
     // An agent locks the worktrees it makes while it might use them.
     let _ = git(&main, &["worktree", "unlock"], Some(folder));
@@ -181,6 +202,24 @@ mod tests {
         run(&main, &["worktree", "lock", tree.to_str().unwrap()]);
         assert_eq!(remove(&tree).unwrap().canonicalize().unwrap(), main.canonicalize().unwrap());
         assert!(!tree.exists());
+    }
+
+    #[test]
+    fn deleting_a_chat_can_remove_its_clean_worktree_with_local_commits() {
+        let (_dir, main, tree) = setup();
+        std::fs::write(tree.join("b.txt"), "b\n").unwrap();
+        assert!(!can_remove_for_deleted_chat(&tree));
+        assert!(remove_for_deleted_chat(&tree).is_err());
+        run(&tree, &["add", "."]);
+        run(&tree, &["commit", "-qm", "b"]);
+        let head = git_out(&tree, &["rev-parse", "HEAD"]).unwrap();
+        run(&tree, &["checkout", "--detach"]);
+        assert!(!can_remove_for_deleted_chat(&tree));
+        run(&tree, &["checkout", "work"]);
+        assert_eq!(removal(&tree), Removal::NotLanded);
+        remove_for_deleted_chat(&tree).unwrap();
+        assert!(!tree.exists());
+        assert_eq!(git_out(&main, &["rev-parse", "work"]), Some(head));
     }
 
     #[test]

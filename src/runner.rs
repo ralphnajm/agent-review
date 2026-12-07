@@ -2283,6 +2283,22 @@ impl ThreadRunner {
         cx.notify();
     }
 
+    /// Stops the process group before its chat's files and records are removed.
+    /// No exit or delayed save from this session should reach the deleted chat.
+    pub fn stop_for_delete(&mut self, cx: &mut Context<Self>) {
+        self.stop_listening();
+        self.stream_save = None;
+        // Session's drop stops the supervised process group synchronously.
+        self.session = None;
+        let _ = self.delivery.stopped();
+        self.delivery.ended();
+        self.background_work = 0;
+        if self.transcript.busy {
+            let first = self.transcript.stopped();
+            self.changed(first, cx);
+        }
+    }
+
     pub fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
         self.model_choice = Some(id.to_owned());
         if let Some(session) = &self.session

@@ -1,0 +1,49 @@
+# Cancel leaves the chat intact. Confirming stops a running agent, opens
+# the previous chat and removes the transcript, queue, draft and scratch pad.
+click 835 444
+type keep this chat
+key Return
+item OK: keep this chat
+click 350 60
+text New chat
+click 296 92
+click 835 444
+type go slow
+key Return
+item slowly: step 1.
+click 835 795
+type queued for deletion
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' => 1
+click 835 795
+type draft for deletion
+sql SELECT count(*) FROM entities WHERE kind = 'thread_draft' => 1
+sh python3 -c 'import json, os; from pathlib import Path; xdg = Path(os.environ["XDG"]); agents = json.loads((xdg / "state/agent-hub/agents.json").read_text())["agents"]; assert len(agents) == 2; (xdg / "agent-pid").write_text(str(agents[-1]["pid"]))'
+rclick 180 131
+text Delete
+key Up Return
+text Delete this chat?
+text Its messages are removed for good.
+shot confirm
+key Escape
+notext Delete this chat?
+entity thread "title=go slow" state=running
+rclick 180 131
+text Delete
+key Up Return
+text Delete this chat?
+key Tab Return
+notext Delete this chat?
+noentity thread "title=go slow"
+noentity thread_queue
+noentity thread_draft
+noitem go slow
+item OK: keep this chat
+sql SELECT json_extract(chat.body, '$.title') FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' => keep this chat
+sh ! kill -0 "$(cat "$XDG/agent-pid")" && test "$(find "$XDG/data/agent-hub/threads" -name '*.scratch' | wc -l)" -eq 1
+restart
+item OK: keep this chat
+noentity thread "title=go slow"
+noentity thread_queue
+noentity thread_draft
+noitem go slow

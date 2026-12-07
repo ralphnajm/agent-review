@@ -361,6 +361,11 @@ impl Tasks {
         self.tasks.values()
     }
 
+    /// Whether a ticket links to this thread, including tickets that can be restored.
+    pub fn links_thread(&self, thread: &ThreadRef) -> bool {
+        self.records().any(|task| task.has_thread(thread))
+    }
+
     /// The stored records, to rewrite in a migration.
     pub(crate) fn records_mut(&mut self) -> &mut BTreeMap<TaskId, Task> {
         &mut self.tasks
