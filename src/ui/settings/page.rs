@@ -30,6 +30,9 @@ use ar_store::settings::schema::{self, Def, Kind, Tab};
 /// The widest the settings read.
 pub(super) const COLUMN: f32 = 720.;
 
+/// The group of General the user's profile shows under, after its settings.
+const PROFILE: &str = "Profile";
+
 /// A text field of a text or path setting.
 pub(super) enum Field {
     Line(Entity<InputState>),
@@ -292,7 +295,11 @@ impl SettingsPage {
                             || schema::of_tab(def.tab).nth(at - 1).map(|before| &before.group) != Some(&shown.group))
                 })
                 .count();
-            self.scroll.scroll_to_item(1 + groups + index);
+            // The profile, drawn after the Profile group, comes before the groups that follow it.
+            let profile = schema::of_tab(def.tab)
+                .take(index)
+                .any(|before| before.group.as_deref() == Some(PROFILE) && before.group != def.group);
+            self.scroll.scroll_to_item(1 + groups + usize::from(profile) + index);
         }
         cx.notify();
     }
@@ -531,6 +538,9 @@ impl SettingsPage {
         let mut group: Option<&str> = None;
         for def in schema::of_tab(self.tab) {
             if def.group.is_some() && def.group.as_deref() != group {
+                if group == Some(PROFILE) {
+                    children.push(self.render_profile(cx));
+                }
                 group = def.group.as_deref();
                 children.push(Self::render_group(def, cx));
             }
@@ -543,6 +553,9 @@ impl SettingsPage {
                     .child(self.render_row(def, window, cx))
                     .into_any_element(),
             );
+        }
+        if group == Some(PROFILE) {
+            children.push(self.render_profile(cx));
         }
         children.extend(self.render_sections(window, cx));
         if self.tab == Tab::Keyboard {
@@ -613,7 +626,6 @@ fn tab_icon(tab: Tab) -> IconName {
         Tab::Tasks => IconName::SquareKanban,
         Tab::Keyboard => IconName::Keyboard,
         Tab::Storage => IconName::HardDrive,
-        Tab::Profile => IconName::CircleUser,
         Tab::About => IconName::Info,
     }
 }

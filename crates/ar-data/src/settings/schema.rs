@@ -24,7 +24,8 @@ use super::Settings;
 #[serde(rename_all = "snake_case")]
 pub enum Tab {
     #[default]
-    #[serde(alias = "automations")] // Where Settings opened before the tab was removed.
+    // Where Settings opened before those tabs were removed (Profile is in General now).
+    #[serde(alias = "automations", alias = "profile")]
     General,
     Appearance,
     Agents,
@@ -34,12 +35,11 @@ pub enum Tab {
     Tasks,
     Keyboard,
     Storage,
-    Profile,
     About,
 }
 
 impl Tab {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Appearance,
         Self::Agents,
@@ -47,7 +47,6 @@ impl Tab {
         Self::Integrations,
         Self::Tasks,
         Self::Keyboard,
-        Self::Profile,
         Self::Storage,
         Self::About,
     ];
@@ -62,7 +61,6 @@ impl Tab {
             Self::Tasks => "Tasks and reviews",
             Self::Keyboard => "Keyboard",
             Self::Storage => "Storage",
-            Self::Profile => "Profile",
             Self::About => "About",
         }
     }
@@ -340,8 +338,12 @@ fn choice(value: impl Into<Value>, label: &str) -> Choice {
 }
 
 fn build() -> Vec<Def> {
-    use Tab::{About, Agents, Appearance, General, Keyboard, Profile, Storage, Tasks};
+    use Tab::{About, Agents, Appearance, General, Keyboard, Storage, Tasks};
     let mut defs = vec![
+        // First in General; the page draws who the user is under it.
+        Def::new("profile.refresh", General, "GitHub account", Kind::Action { button: "Refresh" })
+            .describe("Who you are on GitHub, from the GitHub CLI's sign-in")
+            .group("Profile"),
         Def::new(
             "general.on_start",
             General,
@@ -351,11 +353,14 @@ fn build() -> Vec<Def> {
                 choice("default_project", "The default project"),
             ]),
         )
-        .describe("Which project opens when the app starts"),
+        .describe("Which project opens when the app starts")
+        .group("Startup and notifications"),
         Def::new("general.default_project", General, "Default project", Kind::Pick(Source::Projects))
-            .describe("The project opened on start; the first one when unset"),
+            .describe("The project opened on start; the first one when unset")
+            .group("Startup and notifications"),
         Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)
-            .describe("When a thread or task needs your input"),
+            .describe("When a thread or task needs your input")
+            .group("Startup and notifications"),
         Def::new(
             "appearance.theme",
             Appearance,
@@ -421,10 +426,6 @@ fn build() -> Vec<Def> {
         Def::new("reviews.open_first_file", Tasks, "Open reviews on their files", Kind::Toggle)
             .describe("Opening a review shows its files and their changes, rather than its overview")
             .group("Reviews"),
-    );
-    defs.push(
-        Def::new("profile.refresh", Profile, "GitHub account", Kind::Action { button: "Refresh" })
-            .describe("Who you are on GitHub, from the GitHub CLI's sign-in"),
     );
     for (id, label, keys) in shortcuts() {
         let rebindable = !id.starts_with("fixed.");
@@ -548,7 +549,6 @@ mod tests {
                 Tab::Projects,
                 Tab::Tasks,
                 Tab::Keyboard,
-                Tab::Profile,
                 Tab::Storage,
                 Tab::About
             ]

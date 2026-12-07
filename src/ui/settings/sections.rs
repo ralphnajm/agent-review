@@ -34,7 +34,6 @@ impl SettingsPage {
             Tab::Agents => self.render_servers(cx),
             Tab::Projects => self.render_projects(window, cx),
             Tab::Tasks => Self::render_reviewed(cx),
-            Tab::Profile => self.render_profiles(cx),
             Tab::Storage => Self::render_deleted_bots(cx),
             _ => Vec::new(),
         }
@@ -169,6 +168,12 @@ impl SettingsPage {
             rows.push(column(row(&name, &description, clear.into_any_element(), cx)).into_any_element());
         }
         rows
+    }
+
+    /// Who the user is, under the profile's settings in General: one
+    /// element, so a search's jump counts it as one.
+    pub(super) fn render_profile(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex().w_full().children(self.render_profiles(cx)).into_any_element()
     }
 
     fn render_profiles(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
