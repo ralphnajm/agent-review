@@ -9,7 +9,7 @@ use super::marks::{
 use super::tool::render_tool;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -31,9 +31,12 @@ use ar_orbs::{OrbSize, OrbState};
 use ar_repo::hash;
 
 /// A message of the user's, with clickable references.
-fn user_text(text: &str, index: usize, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
+fn user_text(text: &str, images: &[PathBuf], index: usize, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
     let folder = view.read(cx).folder.read(cx);
-    let found = links::find_message_links(text, folder.path(), |path| folder.has_file(path));
+    let mut found = links::find_message_links(text, folder.path(), |path| folder.has_file(path));
+    // Its references to the images sent with it open them.
+    found.extend(links::image_links(text, images));
+    found.sort_by_key(|link| link.range.start);
     if found.is_empty() {
         // Code the user fenced is highlighted as it is in the agent's messages.
         let styles = ar_syntax::fenced_blocks(text)
@@ -258,7 +261,7 @@ pub(super) fn render_item(
                                         .rounded_lg()
                                         .bg(theme.secondary)
                                         .text_color(theme.secondary_foreground)
-                                        .child(user_text(text, index, cx, view)),
+                                        .child(user_text(text, images, index, cx, view)),
                                 ),
                         )
                     }),

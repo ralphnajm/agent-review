@@ -178,7 +178,7 @@ lines show plain.
 
 - **Title bar** (Surface, 40px): thread and workspace on the left; panel toggle and window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is
   the only bar.
-- **Message box** (Raised, radius 10): attachments as chips, the text, then a row with
+- **Message box** (Raised, radius 10): the text, with attachments and references as chips in it, then a row with
   **+** on the left and a round accent **Send** on the right. Beside **+**, a regular chat's repo
   chip: before the first message it picks the repo, then the branch or a new worktree; after, one
   chip shows "repo · branch" and opens the folder. A bot's conversation has none.

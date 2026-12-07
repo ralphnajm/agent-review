@@ -30,15 +30,14 @@ impl ChatView {
 
     /// Puts `message` in the message box, with its files and images.
     pub(super) fn restore_message(&mut self, message: Queued, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |input, cx| {
-            input.set_value(message.text, window, cx);
-            input.focus(window, cx);
-        });
-        self.attach_paths(message.attachments.into_iter().chain(message.images), cx);
+        self.set_message(message.text, &message.attachments, &message.images, window, cx);
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.draft_changed(cx);
     }
 
+    /// Whether nothing is written: what's attached is in the text.
     pub(super) fn box_is_empty(&self, cx: &gpui::App) -> bool {
-        self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty()
+        self.input.read(cx).value().trim().is_empty()
     }
 
     /// The messages the user queued for the agent, a line each, while there

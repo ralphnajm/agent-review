@@ -7,12 +7,13 @@
 //! The picker groups what it finds by kind, so tasks and bots can join later.
 
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{
     Enter, Escape, IndentInline, InlineToken, InlineTokenContext, InlineTokenSpan, MoveDown, MoveUp,
@@ -500,10 +501,17 @@ impl ChatView {
         cx.notify();
     }
 
-    /// What a click on a chip does: a file opens in the viewer.
+    /// What a click on a chip does: a file of the workspace opens in the
+    /// viewer, an image or a file elsewhere with the system's app.
     pub(super) fn chip_clicked(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(path) = id.strip_prefix(Kind::File.id_prefix()) {
-            self.reveal(path.to_owned(), None, cx);
+        if let Some(path) = id.strip_prefix(super::attached::IMAGE) {
+            cx.open_with_system(Path::new(path));
+        } else if let Some(path) = id.strip_prefix(Kind::File.id_prefix()) {
+            if Path::new(path).is_absolute() {
+                cx.open_with_system(Path::new(path));
+            } else {
+                self.reveal(path.to_owned(), None, cx);
+            }
         }
     }
 
@@ -521,22 +529,15 @@ impl ChatView {
     }
 
     /// Turns the box's `@path` words that name a file or folder into chips,
-    /// as when a message is put back in the box.
+    /// as when a message is put back in the box: a path in the workspace, or
+    /// an absolute one.
     pub(super) fn chip_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.folder.read(cx).path().to_path_buf();
         self.input.update(cx, |input, cx| {
             let message = input.value().to_string();
             let tokens: Vec<Range<usize>> = input.tokens().iter().map(InlineTokenSpan::range).collect();
             // From the end, so the earlier ranges stay put.
-            let words: Vec<(usize, &str)> = message
-                .split(' ')
-                .scan(0, |at, word| {
-                    let start = *at;
-                    *at += word.len() + 1;
-                    Some((start, word))
-                })
-                .collect();
-            for (start, word) in words.into_iter().rev() {
+            for (start, word) in words(&message).into_iter().rev() {
                 if tokens.iter().any(|token| token.contains(&start)) {
                     continue;
                 }
@@ -544,9 +545,17 @@ impl ChatView {
                 if path.is_empty() {
                     continue;
                 }
-                let Ok(meta) = std::fs::metadata(folder.join(path)) else { continue };
-                let kind = if meta.is_dir() { Kind::Folder } else { Kind::File };
-                let chip = Suggestion::new(kind, path).chip();
+                let full = folder.join(path);
+                if !full.exists() {
+                    continue;
+                }
+                let chip = if Path::new(path).is_absolute() {
+                    // Kept as written, which is how the agent got it.
+                    let chip = path_chip(&folder, &full);
+                    InlineToken::new(chip.id().clone(), word.to_owned()).with_label(chip.label().clone())
+                } else {
+                    path_chip(&folder, &full)
+                };
                 let _ = input.replace_range_with_token(start..start + word.len(), chip, window, cx);
             }
         });
@@ -684,10 +693,59 @@ fn render_named(suggestion: &Suggestion, cx: &App) -> impl IntoElement + use<> {
         })
 }
 
+/// The chip of the file or folder at `path`, attached to the message:
+/// `@relative/path` in the workspace at `folder`, as when picked with `@`,
+/// and `@/absolute/path` elsewhere.
+pub(super) fn path_chip(folder: &Path, path: &Path) -> InlineToken {
+    let kind = if path.is_dir() { Kind::Folder } else { Kind::File };
+    if let Ok(relative) = path.strip_prefix(folder)
+        && !relative.as_os_str().is_empty()
+    {
+        return Suggestion::new(kind, &relative.to_string_lossy()).chip();
+    }
+    let shown = path.display().to_string();
+    let name = path.file_name().map_or_else(|| shown.clone(), |name| name.to_string_lossy().into_owned());
+    let (text, label) = match kind {
+        Kind::Folder => (format!("@{}/", shown.trim_end_matches('/')), format!("{name}/")),
+        _ => (format!("@{shown}"), name),
+    };
+    InlineToken::new(format!("{}{shown}", kind.id_prefix()), text).with_label(label)
+}
+
+/// The words of `text`, split at whitespace, with where each starts.
+fn words(text: &str) -> Vec<(usize, &str)> {
+    let mut words = Vec::new();
+    let mut start = None;
+    for (at, character) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        match (character.is_whitespace(), start) {
+            (true, Some(from)) => {
+                words.push((from, &text[from..at]));
+                start = None;
+            }
+            (false, None) => start = Some(at),
+            _ => {}
+        }
+    }
+    words
+}
+
 /// A chip in the message box, with the icon of what it stands for and its name.
 pub(super) fn render_chip(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let kind = Kind::of_chip(token.token().id()).unwrap_or(Kind::File);
+    let id = token.token().id();
+    // An image shows itself; the rest, the icon of what they are.
+    let mark = match id.strip_prefix(super::attached::IMAGE) {
+        Some(path) => gpui::img(std::path::PathBuf::from(path))
+            .flex_none()
+            .size(IconSize::Md.px())
+            .rounded_sm()
+            .object_fit(gpui::ObjectFit::Cover)
+            .into_any_element(),
+        None => icon(Kind::of_chip(id).unwrap_or(Kind::File).icon(), IconSize::Sm)
+            .flex_none()
+            .text_color(theme.muted_foreground)
+            .into_any_element(),
+    };
     h_flex()
         .gap_1()
         .px_1()
@@ -698,7 +756,7 @@ pub(super) fn render_chip(token: &InlineTokenContext, _: &mut Window, cx: &mut A
         .border_color(if token.is_selected() { theme.ring } else { theme.border })
         .bg(if token.is_selected() { theme.selection } else { theme.secondary })
         .text_color(theme.foreground)
-        .child(icon(kind.icon(), IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+        .child(mark)
         .child(div().min_w_0().truncate().child(token.token().label().clone()))
 }
 
@@ -707,6 +765,35 @@ mod tests {
     use super::*;
     use ar_agents::AgentKind;
     use ar_store::threads::ThreadState;
+
+    #[test]
+    fn splits_words_at_whitespace() {
+        assert_eq!(words("look at\n@a.rs  @b/\t"), [(0, "look"), (5, "at"), (8, "@a.rs"), (15, "@b/")]);
+        assert_eq!(words(" "), []);
+    }
+
+    #[test]
+    fn chips_attached_paths_inside_the_workspace_and_out() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/board.rs"), "").unwrap();
+        let chip = path_chip(dir.path(), &dir.path().join("src/board.rs"));
+        assert_eq!(
+            (chip.id().as_ref(), chip.text().as_ref(), chip.label().as_ref()),
+            ("file:src/board.rs", "@src/board.rs", "board.rs")
+        );
+        let chip = path_chip(dir.path(), &dir.path().join("src"));
+        assert_eq!((chip.text().as_ref(), chip.label().as_ref()), ("@src/", "src/"));
+        let outside = tempfile::tempdir().unwrap();
+        let notes = outside.path().join("notes.txt");
+        std::fs::write(&notes, "").unwrap();
+        let chip = path_chip(dir.path(), &notes);
+        assert_eq!(chip.id().as_ref(), format!("file:{}", notes.display()));
+        assert_eq!(
+            (chip.text().as_ref(), chip.label().as_ref()),
+            (format!("@{}", notes.display()).as_str(), "notes.txt")
+        );
+    }
 
     #[test]
     fn finds_what_is_being_typed() {

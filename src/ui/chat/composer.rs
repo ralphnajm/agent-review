@@ -1,14 +1,14 @@
 //! The message box, its attachments, and what shows above it: the welcome, the plan, readiness.
 
-use super::mention::render_chip;
-use super::{COLUMN, COMPOSER_RADIUS, ChatView, Pending, TOOL_RADIUS};
+use super::mention::{path_chip, render_chip};
+use super::{COLUMN, COMPOSER_RADIUS, ChatView, TOOL_RADIUS, attached, save_image};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, Context, ExternalPaths, FontWeight, ImageSource,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, ease_out_quint, img, prelude::FluentBuilder as _, px,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, Context, ExternalPaths, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ease_out_quint, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea};
@@ -23,7 +23,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::WorkspaceView;
-use ar_agents::{Attachment, Readiness, StepStatus};
+use ar_agents::{Readiness, StepStatus};
 use ar_repo::worktree::Landed;
 
 impl ChatView {
@@ -387,38 +387,6 @@ impl ChatView {
         // and what shows above it steps aside; both come back as they were.
         let questionnaire = self.render_questionnaire(window, cx);
         let answering = questionnaire.is_some();
-        let attachments =
-            h_flex().flex_wrap().gap_2().children(self.attachments.iter().enumerate().map(|(index, pending)| {
-                let remove = Button::new(("remove-attachment", index))
-                    .icon(icon(IconName::X, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .tooltip("Remove")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.attachments.remove(index);
-                        this.draft_changed(cx);
-                        cx.notify();
-                    }));
-                let thumbnail = match &pending.preview {
-                    Some(preview) => img(preview.clone()).size_8().rounded_sm().into_any_element(),
-                    None => icon(IconName::File, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
-                };
-                h_flex()
-                    .gap_1p5()
-                    .pl_1p5()
-                    .pr_0p5()
-                    .py_1()
-                    .max_w(px(220.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .text(Text::Sm, cx)
-                    .child(thumbnail)
-                    .child(div().min_w_0().truncate().child(SharedString::from(pending.attachment.label())))
-                    .child(remove)
-            }));
-
         let thread = self.thread(cx);
         let can_mark_done = thread.can_mark_done() && !thread.transcript.items.is_empty();
         let landed = thread.removable_worktree().map(|landed| match landed {
@@ -454,8 +422,8 @@ impl ChatView {
                             .rounded_full()
                             .tooltip("Attach files")
                             .on_click(cx.listener(|_, _, window, cx| {
-                                attachments::pick(window, cx, |this: &mut Self, paths, _, cx| {
-                                    this.attach_paths(paths, cx);
+                                attachments::pick(window, cx, |this: &mut Self, paths, window, cx| {
+                                    this.attach_paths(paths, window, cx);
                                 });
                             })),
                     )
@@ -560,10 +528,9 @@ impl ChatView {
                         .capture_action(cx.listener(Self::history_down))
                         .capture_action(cx.listener(Self::escape_stops))
                         .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
-                        .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                            this.attach_paths(paths.paths().to_vec(), cx);
+                        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                            this.attach_paths(paths.paths().to_vec(), window, cx);
                         }))
-                        .when(!self.attachments.is_empty(), |this| this.child(attachments))
                         .child(Textarea::new(&self.input).appearance(false).large().token(render_chip).on_token_click(
                             {
                                 let view = cx.entity();
@@ -587,34 +554,94 @@ impl ChatView {
         workspace.update(cx, |workspace, cx| workspace.render_running_tasks(&bot, cx))
     }
 
-    pub(super) fn attach_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
-        for path in paths {
-            if self.attachments.iter().any(|pending| pending.attachment == Attachment::Path(path.clone())) {
-                continue;
+    /// Attaches the files at `paths` to the message: each a chip at the
+    /// cursor, which refers to it in the text (see [`attached`]).
+    pub(super) fn attach_paths(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self.folder.read(cx).path().to_path_buf();
+        self.input.update(cx, |input, cx| {
+            for path in paths {
+                let token = if attachments::is_image(&path) {
+                    attached::image_token(&path, attached::number_for(&path, input.tokens()))
+                } else {
+                    path_chip(&folder, &path)
+                };
+                // A space apart from the words around it.
+                let value = input.value();
+                if value[..input.cursor()].ends_with(|c: char| !c.is_whitespace()) {
+                    input.insert(" ", window, cx);
+                }
+                if let Err(err) = input.replace_with_token(token, window, cx) {
+                    tracing::warn!("Could not add {} to the message: {err:?}", path.display());
+                    continue;
+                }
+                let value = input.value();
+                if !value[input.cursor()..].starts_with(char::is_whitespace) {
+                    input.insert(" ", window, cx);
+                }
             }
-            let preview = attachments::is_image(&path).then(|| ImageSource::from(path.clone()));
-            self.attachments.push(Pending { attachment: Attachment::Path(path), preview });
-        }
+            input.focus(window, cx);
+        });
         self.draft_changed(cx);
         cx.notify();
     }
 
-    /// Attaches the images and files on the clipboard; leaves other pastes to the message box.
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+    /// Puts a message back in the box, as kept or sent: `text` with its
+    /// references to `images` and files as chips. `files` the text doesn't
+    /// name, attached before references were written, go at its end.
+    pub(super) fn set_message(
+        &mut self,
+        mut text: String,
+        files: &[PathBuf],
+        images: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for file in files {
+            let shown = file.display().to_string();
+            if !text.contains(&shown) {
+                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                    text.push(' ');
+                }
+                text.push('@');
+                text.push_str(&shown);
+            }
+        }
+        let content = attached::with_images(&text, images);
+        self.input.update(cx, |input, cx| {
+            input.set_value(content, window, cx);
+            attachments::cursor_to_end(input, window, cx);
+        });
+        self.chip_paths(window, cx);
+    }
+
+    /// Attaches the images and files on the clipboard, where the cursor is;
+    /// leaves other pastes to the message box. A pasted image is kept in the
+    /// thread's scratch pad.
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let clipped = attachments::clipboard(cx);
         if clipped.is_empty() {
             return;
         }
         cx.stop_propagation();
+        let folder = self.thread(cx).scratch().join("attachments");
         let mut paths = Vec::new();
         for item in clipped {
             match item {
-                Clipped::Image(image, preview) => self
-                    .attachments
-                    .push(Pending { attachment: Attachment::Image(image), preview: Some(preview.into()) }),
+                Clipped::Image(image) => match save_image(&folder, &image) {
+                    Ok(path) => paths.push(path),
+                    Err(err) => {
+                        let error = format!("Could not keep the image with the thread: {err}");
+                        self.runner.update(cx, |runner, cx| runner.show_error(error, cx));
+                    }
+                },
                 Clipped::Path(path) => paths.push(path),
             }
         }
-        self.attach_paths(paths, cx);
+        self.attach_paths(paths, window, cx);
     }
 }

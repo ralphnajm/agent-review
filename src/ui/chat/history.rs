@@ -2,7 +2,9 @@
 //! thread's earlier messages, Escape stops the agent, and the box takes the
 //! focus when asked.
 
-use super::ChatView;
+use std::path::PathBuf;
+
+use super::{ChatView, attached};
 
 use gpui::{Context, Window};
 use gpui_component::input::{Escape, MoveDown, MoveUp};
@@ -10,13 +12,18 @@ use gpui_component::input::{Escape, MoveDown, MoveUp};
 use ar_agents::transcript::Item;
 
 impl ChatView {
-    /// The user's messages in the thread, oldest first.
-    fn sent(&self, cx: &gpui::App) -> Vec<String> {
+    /// The user's messages in the thread, oldest first: each as it shows
+    /// in the box, and its images.
+    fn sent(&self, cx: &gpui::App) -> Vec<(String, Vec<PathBuf>)> {
         self.transcript(cx)
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::User { text, origin, .. } if origin.is_user() && !text.trim().is_empty() => Some(text.clone()),
+                Item::User { text, images, origin, .. }
+                    if origin.is_user() && !(text.trim().is_empty() && images.is_empty()) =>
+                {
+                    Some((attached::with_images(text, images).text().to_string(), images.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -36,13 +43,14 @@ impl ChatView {
         }
         let sent = self.sent(cx);
         let current = self.input.read(cx).value().to_string();
-        let recalled = self.history_at.filter(|at| sent.get(*at) == Some(&current));
+        let recalled = self.history_at.filter(|at| sent.get(*at).is_some_and(|(text, _)| *text == current));
         if !current.is_empty() && recalled.is_none() {
             return;
         }
         let Some(at) = recalled.map_or(sent.len().checked_sub(1), |at| Some(at.saturating_sub(1))) else { return };
         cx.stop_propagation();
-        self.recall(at, &sent[at], window, cx);
+        let (text, images) = sent[at].clone();
+        self.recall(at, text, &images, window, cx);
     }
 
     /// Down on a recalled message goes to the next one, and past the last to
@@ -53,20 +61,21 @@ impl ChatView {
         }
         let sent = self.sent(cx);
         let current = self.input.read(cx).value().to_string();
-        let Some(at) = self.history_at.filter(|at| sent.get(*at) == Some(&current)) else { return };
+        let Some(at) = self.history_at.filter(|at| sent.get(*at).is_some_and(|(text, _)| *text == current)) else {
+            return;
+        };
         cx.stop_propagation();
-        if let Some(next) = sent.get(at + 1) {
-            self.recall(at + 1, &next.clone(), window, cx);
+        if let Some((text, images)) = sent.get(at + 1).cloned() {
+            self.recall(at + 1, text, &images, window, cx);
         } else {
             self.history_at = None;
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
 
-    fn recall(&mut self, at: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn recall(&mut self, at: usize, text: String, images: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         self.history_at = Some(at);
-        let text = text.to_owned();
-        self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.set_message(text, &[], images, window, cx);
         cx.notify();
     }
 
