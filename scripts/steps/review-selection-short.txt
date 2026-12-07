@@ -1,22 +1,25 @@
 # Both files fit in the viewport. The file-list highlight follows clicks and J/K.
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
-text Filter files
+# The filter is visible while the diff is still loading. Wait for both expanded files.
+text Collapse README.md
 text Collapse src/main.rs
+window
 move 800 520
 mark
 click 150 170
 move 800 520
 changed 65 125 20 60
-unchanged 360 85 400 320
+# Compare the headers and line-number gutter. Code colors can arrive after this frame.
+unchanged 360 85 40 320
 key k
 restored 65 125 20 60
 key j
 changed 65 125 20 60
-unchanged 360 85 400 320
+unchanged 360 85 40 320
 # The diff cannot move, so a wheel notch leaves the selection where it is.
 scroll 800 520 1
 changed 65 125 20 60
-unchanged 360 85 400 320
+unchanged 360 85 40 320
 key v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
