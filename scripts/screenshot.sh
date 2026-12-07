@@ -43,6 +43,8 @@
 #                          it follows up on one answered with changes requested, with
 #                          AR_TEST_PREVIOUS=t2 on that review; AR_TEST_TASKS=1 shows the
 #                          Tasks view instead
+#   AR_TEST_THEME=light    the app starts in the light (or dark) theme (debug builds)
+#   AR_TEST_TIMING=1       the file view logs how long it takes to lay out the rows it shows (debug builds)
 #   AR_TEST_USAGE=1        made-up usage in the status bar and Settings (Codex limited)
 #   AR_TEST_SETTINGS=tab   the settings open on that tab (its label's start: general, agents...)
 #   AR_TEST_SETTINGS_SEARCH=text   ... with text in their search box (debug builds)

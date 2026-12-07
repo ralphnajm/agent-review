@@ -62,6 +62,16 @@ Hover adds white 4% to a layer; pressed adds 8%. Selected uses the accent at 15%
 Text on the accent is `#0B1220`. Meaning colors are for icons, small text and thin borders;
 never for large fills.
 
+### Code
+
+Code is highlighted wherever it shows (files, diffs, reviews, code blocks, tool output), all
+through one highlighter (`ar-syntax`, colored in `ui::syntax`), in the theme's
+`highlight.syntax` colors: keywords magenta, functions blue, types cyan, strings green,
+numbers and constants amber, comments muted and italic; variables and punctuation keep the
+text color. Every color reads on the code background and on the added and removed line
+tints, which stay as they are underneath. Unknown languages, very large files and very long
+lines show plain.
+
 ## Glass in GPUI
 
 - The window uses `WindowBackgroundAppearance::Blurred` where the platform blurs behind

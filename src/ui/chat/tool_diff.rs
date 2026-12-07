@@ -8,8 +8,13 @@ use gpui_base::SelectableText;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::ui::sizes::{SizeExt as _, Text};
+use crate::ui::syntax;
 use ar_agents::FileEdit;
 use ar_repo::align::{Run, runs};
+use ar_syntax::Language;
+use ar_syntax::rows::{self as syntax_row, RowHighlights};
+use gpui::EntityId;
+use std::rc::Rc;
 
 /// Unchanged lines kept around a change; the rest fold into a gap.
 const CONTEXT: usize = 2;
@@ -50,19 +55,29 @@ pub(super) fn render_counts(edits: &[FileEdit], cx: &App) -> impl IntoElement {
         })
 }
 
-/// The edits' lines, removed and added, with a little unchanged text around them.
-pub(super) fn render_edits(edits: &[FileEdit], index: usize, cx: &App) -> impl IntoElement {
+/// The edits' lines, removed and added, with a little unchanged text around
+/// them, highlighted in their files' languages; `view` hears when highlights
+/// that took a while are ready.
+pub(super) fn render_edits(edits: &[FileEdit], index: usize, view: EntityId, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let all: Vec<Row> = edits
-        .iter()
-        .enumerate()
-        .flat_map(|(index, edit)| {
-            // Edits of one call are apart in the file.
-            let gap = (index > 0).then_some(Row::Gap(0));
-            gap.into_iter().chain(rows(edit))
-        })
-        .collect();
-    let hidden = all.len().saturating_sub(MAX_ROWS);
+    // Each row, with its edit's highlights and its place in them.
+    let mut all: Vec<(Row, Option<Rc<RowHighlights>>, usize)> = Vec::new();
+    let mut total = 0;
+    for (at, edit) in edits.iter().enumerate() {
+        // Edits of one call are apart in the file.
+        if at > 0 {
+            all.push((Row::Gap(0), None, 0));
+        }
+        let mut rows = rows(edit);
+        total += rows.len();
+        // Only the rows that show are highlighted.
+        rows.truncate(MAX_ROWS.saturating_sub(all.len()));
+        let highlights = Language::for_path(&edit.path.to_string_lossy())
+            .and_then(|language| syntax::rows(language, &syntax_rows(&rows), view, cx))
+            .map(Rc::new);
+        all.extend(rows.into_iter().enumerate().map(|(at, row)| (row, highlights.clone(), at)));
+    }
+    let hidden = (total + edits.len().saturating_sub(1)).saturating_sub(MAX_ROWS);
     v_flex()
         .id(("tool-diff", index))
         .rounded(px(4.))
@@ -71,7 +86,12 @@ pub(super) fn render_edits(edits: &[FileEdit], index: usize, cx: &App) -> impl I
         .font_family(theme.mono_font_family.clone())
         .text(Text::Sm, cx)
         .overflow_hidden()
-        .children(all.into_iter().take(MAX_ROWS).enumerate().map(|(index, row)| render_row(row, index, cx)))
+        .children(
+            all.into_iter()
+                .take(MAX_ROWS)
+                .enumerate()
+                .map(|(index, (row, highlights, at))| render_row(row, highlights.as_deref(), at, index, cx)),
+        )
         .when(hidden > 0, |this| {
             this.child(
                 div()
@@ -82,9 +102,10 @@ pub(super) fn render_edits(edits: &[FileEdit], index: usize, cx: &App) -> impl I
         })
 }
 
-fn render_row(row: Row, index: usize, cx: &App) -> gpui::AnyElement {
+fn render_row(row: Row, highlights: Option<&RowHighlights>, at: usize, index: usize, cx: &App) -> gpui::AnyElement {
     let theme = cx.theme();
     let line = |sign: &'static str, text: String, background: Option<Hsla>| {
+        let (shown, styles) = syntax::line(&text, syntax::row_runs(highlights, at), &theme.highlight_theme);
         h_flex()
             .px_2()
             .when_some(background, gpui::Styled::bg)
@@ -93,7 +114,7 @@ fn render_row(row: Row, index: usize, cx: &App) -> gpui::AnyElement {
                 div()
                     .min_w_0()
                     .whitespace_nowrap()
-                    .child(SelectableText::new(("changed-text", index), text.replace('\t', "    "))),
+                    .child(SelectableText::new(("changed-text", index), shown).highlights(styles)),
             )
             .into_any_element()
     };
@@ -103,6 +124,18 @@ fn render_row(row: Row, index: usize, cx: &App) -> gpui::AnyElement {
         Row::Added(text) => line("+", text, Some(theme.success.opacity(0.14))),
         Row::Gap(_) => div().h(px(1.)).my_1().bg(theme.border).into_any_element(),
     }
+}
+
+/// Rows as the highlighter sees them.
+fn syntax_rows(rows: &[Row]) -> Vec<syntax_row::Row<'_>> {
+    rows.iter()
+        .map(|row| match row {
+            Row::Same(text) => syntax_row::Row::Both(text),
+            Row::Removed(text) => syntax_row::Row::Old(text),
+            Row::Added(text) => syntax_row::Row::New(text),
+            Row::Gap(_) => syntax_row::Row::Break,
+        })
+        .collect()
 }
 
 /// One edit as rows: its changes, with up to [`CONTEXT`] unchanged lines

@@ -1,0 +1,19 @@
+[package]
+name = "ar-syntax"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Syntax highlighting for the code the app shows: languages, highlight names and their cache"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The syntect and syntax collection gpui-component's diff and text views use, with the same
+# features, so they're built once.
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

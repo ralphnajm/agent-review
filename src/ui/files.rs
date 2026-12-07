@@ -30,6 +30,7 @@ use crate::data::Live;
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::Split;
+use crate::ui::syntax;
 
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::{Actor, Entity as _};
@@ -39,6 +40,8 @@ use ar_repo::files::{self, Changes, Contents, Entry, WorkspaceInfo};
 use ar_repo::git::Repo;
 use ar_repo::watcher::{self, WatchHandle};
 use ar_store::git_data::{self, GitAction, GitState};
+use ar_syntax::Language;
+use ar_syntax::rows::{self as syntax_row, RowHighlights, cached_rows, highlight_rows};
 
 /// A workspace folder, its branch and what changed there, kept up to date:
 /// as the git connector last read them (`ar_store::git_data`), read again when
@@ -239,6 +242,8 @@ const ROW_HEIGHT: f32 = 22.;
 /// One side of a side-by-side row: a line of the version before or of the one now.
 #[derive(Debug, Clone)]
 struct Half {
+    /// The row of the unified view it is, for its highlights.
+    row: usize,
     kind: LineKind,
     /// Its number on its side.
     number: Option<u32>,
@@ -269,12 +274,13 @@ impl SplitRow {
 /// Lays `rows` out side by side: unchanged lines beside themselves, and each
 /// run of removed lines beside the added lines that follow it.
 fn split_rows(rows: &[Row]) -> Vec<SplitRow> {
-    fn flush(run: &mut Vec<DiffLine>, out: &mut Vec<SplitRow>) {
+    fn flush(run: &mut Vec<DiffLine>, at: &mut Vec<usize>, out: &mut Vec<SplitRow>) {
         for (old, new) in ar_repo::split::pairs(run) {
             let half = |index: Option<usize>, left: bool| {
                 index.map(|index| {
                     let line = &run[index];
                     Half {
+                        row: at[index],
                         kind: line.kind,
                         number: if left { line.old_no.or(line.new_no) } else { line.new_no },
                         new: line.new_no,
@@ -285,25 +291,28 @@ fn split_rows(rows: &[Row]) -> Vec<SplitRow> {
             out.push(SplitRow::Pair(half(old, true), half(new, false)));
         }
         run.clear();
+        at.clear();
     }
     let mut out = Vec::with_capacity(rows.len());
     let mut run = Vec::new();
-    for row in rows {
+    let mut at = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
         match row {
             Row::Line { kind, old, new, text } => {
                 run.push(DiffLine { kind: *kind, old_no: *old, new_no: *new, text: text.clone() });
+                at.push(index);
             }
             Row::Hunk(header) => {
-                flush(&mut run, &mut out);
+                flush(&mut run, &mut at, &mut out);
                 out.push(SplitRow::Hunk(header.clone()));
             }
             Row::Note(note) => {
-                flush(&mut run, &mut out);
+                flush(&mut run, &mut at, &mut out);
                 out.push(SplitRow::Note(note));
             }
         }
     }
-    flush(&mut run, &mut out);
+    flush(&mut run, &mut at, &mut out);
     out
 }
 
@@ -312,7 +321,9 @@ struct OpenFile {
     mode: Mode,
     /// The way the user asked to see it, if they picked one; else the diff when there is one.
     requested: Option<Mode>,
-    rows: Rc<Vec<Row>>,
+    rows: Arc<Vec<Row>>,
+    /// The rows' syntax highlights, once ready.
+    highlights: Option<Arc<RowHighlights>>,
     /// The same rows side by side.
     split: Rc<Vec<SplitRow>>,
     /// Whether any row is added or removed, so that a side-by-side layout means something.
@@ -343,6 +354,8 @@ pub struct FilesPanel {
     subscription: Subscription,
     /// The commits whose authors were asked for last.
     authors_of: Vec<String>,
+    /// Highlighting the open file, off the UI thread.
+    highlighting: Option<Task<()>>,
 }
 
 impl FilesPanel {
@@ -363,6 +376,7 @@ impl FilesPanel {
             want_focus: false,
             subscription,
             authors_of: Vec::new(),
+            highlighting: None,
         };
         this.look_up_authors(cx);
         this
@@ -470,7 +484,26 @@ impl FilesPanel {
         let has_changes =
             rows.iter().any(|row| matches!(row, Row::Line { kind: LineKind::Added | LineKind::Removed, .. }));
         let split = Rc::new(split_rows(&rows));
-        self.open = Some(OpenFile { path, mode, requested, rows: Rc::new(rows), split, has_changes, line });
+        let rows = Arc::new(rows);
+        // Highlighted at once when this version was before, else off the UI thread.
+        let language = syntax_language(&path, &rows);
+        let highlights = language.and_then(|language| cached_rows(language, &syntax_rows(&rows)).map(Arc::new));
+        self.highlighting = None;
+        if let (Some(language), None) = (language, &highlights) {
+            let shown = rows.clone();
+            let work = cx.background_spawn(async move { highlight_rows(language, &syntax_rows(&shown)) });
+            let shown = rows.clone();
+            self.highlighting = Some(cx.spawn(async move |this, cx| {
+                let highlights = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(open) = this.open.as_mut().filter(|open| Arc::ptr_eq(&open.rows, &shown)) {
+                        open.highlights = Some(Arc::new(highlights));
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        self.open = Some(OpenFile { path, mode, requested, rows, highlights, split, has_changes, line });
         cx.notify();
     }
 
@@ -898,10 +931,16 @@ impl FilesPanel {
         let (list, split) = match layout {
             Layout::Unified => {
                 let rows = open.rows.clone();
+                let highlights = open.highlights.clone();
                 // A file without changes has only its lines' numbers now.
                 let old_numbers = open.has_changes || open.mode != Mode::File;
                 let list = uniform_list("file-lines", rows.len(), move |range, _, cx| {
-                    range.map(|index| render_row(&rows[index], line, old_numbers, index, cx)).collect()
+                    let started = std::time::Instant::now();
+                    let shown = range
+                        .map(|index| render_row(&rows[index], highlights.as_deref(), line, old_numbers, index, cx))
+                        .collect();
+                    log_timing(started, highlights.is_some());
+                    shown
                 });
                 (list, None)
             }
@@ -909,14 +948,18 @@ impl FilesPanel {
                 let split = Split::diff(self.view_width, window, cx);
                 let old_width = split.width;
                 let rows = open.split.clone();
+                let highlights = open.highlights.clone();
                 let list = uniform_list("file-pairs", rows.len(), move |range, _, cx| {
                     range
                         .map(|index| match &rows[index] {
-                            SplitRow::Hunk(header) => render_row(&Row::Hunk(header.clone()), None, true, index, cx),
-                            SplitRow::Note(note) => render_row(&Row::Note(note), None, true, index, cx),
+                            SplitRow::Hunk(header) => {
+                                render_row(&Row::Hunk(header.clone()), None, None, true, index, cx)
+                            }
+                            SplitRow::Note(note) => render_row(&Row::Note(note), None, None, true, index, cx),
                             SplitRow::Pair(old, new) => {
-                                let side =
-                                    |half: Option<&Half>, id: &'static str| render_half(half, line, (id, index), cx);
+                                let side = |half: Option<&Half>, id: &'static str| {
+                                    render_half(half, highlights.as_deref(), line, (id, index), cx)
+                                };
                                 h_flex()
                                     .w_full()
                                     .h(px(ROW_HEIGHT))
@@ -1060,7 +1103,13 @@ impl Render for FilesPanel {
 
 /// One side of a side-by-side row: blank where that side has no line; `highlight` is the line the view
 /// was opened at.
-fn render_half(half: Option<&Half>, highlight: Option<u32>, id: (&'static str, usize), cx: &App) -> AnyElement {
+fn render_half(
+    half: Option<&Half>,
+    highlights: Option<&RowHighlights>,
+    highlight: Option<u32>,
+    id: (&'static str, usize),
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let Some(half) = half else {
         return div().size_full().bg(theme.muted.opacity(0.4)).into_any_element();
@@ -1087,13 +1136,20 @@ fn render_half(half: Option<&Half>, highlight: Option<u32>, id: (&'static str, u
                 .child(SharedString::from(half.number.map_or_default(|n| n.to_string()))),
         )
         .child(div().w(px(14.)).flex_none().text_color(theme.muted_foreground).child(sign))
-        .child(div().whitespace_nowrap().child(SelectableText::new(id, half.text.replace('\t', "    "))))
+        .child(div().whitespace_nowrap().child(code_line(id, &half.text, highlights, half.row, cx)))
         .into_any_element()
 }
 
 /// A row of the unified view; `old_numbers` shows the lines' numbers before beside those now, and
 /// `highlight` is the line the view was opened at.
-fn render_row(row: &Row, highlight: Option<u32>, old_numbers: bool, index: usize, cx: &App) -> AnyElement {
+fn render_row(
+    row: &Row,
+    highlights: Option<&RowHighlights>,
+    highlight: Option<u32>,
+    old_numbers: bool,
+    index: usize,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let number = |n: Option<u32>| {
         div()
@@ -1129,14 +1185,54 @@ fn render_row(row: &Row, highlight: Option<u32>, old_numbers: bool, index: usize
                 .when(old_numbers, |this| this.child(number(*old)))
                 .child(number(*new))
                 .child(div().w(px(14.)).flex_none().text_color(theme.muted_foreground).child(sign))
-                .child(
-                    div()
-                        .whitespace_nowrap()
-                        .child(SelectableText::new(("file-text", index), text.replace('\t', "    "))),
-                )
+                .child(div().whitespace_nowrap().child(code_line(("file-text", index), text, highlights, index, cx)))
                 .into_any_element()
         }
     }
+}
+
+/// A test hook (debug builds): with `AR_TEST_TIMING` set, logs how long the
+/// rows shown took to lay out, to measure scrolling a large file.
+fn log_timing(started: std::time::Instant, highlighted: bool) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("AR_TEST_TIMING").is_some() {
+        tracing::info!(micros = started.elapsed().as_micros(), highlighted, "file rows laid out");
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (started, highlighted);
+}
+
+/// A line of code, selectable, with row `row`'s highlights.
+fn code_line(
+    id: (&'static str, usize),
+    text: &str,
+    highlights: Option<&RowHighlights>,
+    row: usize,
+    cx: &App,
+) -> SelectableText {
+    let (shown, styles) = syntax::line(text, syntax::row_runs(highlights, row), &cx.theme().highlight_theme);
+    SelectableText::new(id, shown).highlights(styles)
+}
+
+/// The language to highlight a file's rows in: by its name, else by its first line.
+fn syntax_language(path: &str, rows: &[Row]) -> Option<Language> {
+    let first = rows.iter().find_map(|row| match row {
+        Row::Line { new: Some(1), text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    Language::detect(path, first.unwrap_or_default())
+}
+
+/// The rows as the highlighter sees them: each hunk's sides, apart.
+fn syntax_rows(rows: &[Row]) -> Vec<syntax_row::Row<'_>> {
+    rows.iter()
+        .map(|row| match row {
+            Row::Line { kind: LineKind::Added, text, .. } => syntax_row::Row::New(text),
+            Row::Line { kind: LineKind::Removed, text, .. } => syntax_row::Row::Old(text),
+            Row::Line { kind: LineKind::Context, text, .. } => syntax_row::Row::Both(text),
+            Row::Hunk(_) | Row::Note(_) => syntax_row::Row::Break,
+        })
+        .collect()
 }
 
 /// A changed file as diff rows.

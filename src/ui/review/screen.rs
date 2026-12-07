@@ -11,10 +11,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, Pixels, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
+    StyledText, Subscription, Task, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -34,10 +34,12 @@ use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::syntax;
 use ar_repo::changes::ChangeKind;
 use ar_repo::files::{BranchChanges, FileChange, WorkspaceInfo};
 use ar_repo::git::Commit;
 use ar_store::threads::relative_time;
+use ar_syntax::Language;
 use ar_tasks::model::{LineComment, ReviewItem, ReviewRequest};
 use ar_tasks::{TaskId, ThreadRef};
 
@@ -1101,8 +1103,9 @@ impl ReviewScreen {
                 TextView::markdown("review-summary", SharedString::from(request.summary.clone())).selectable(true),
             ));
         }
+        let entity = cx.entity_id();
         let items: Vec<AnyElement> =
-            request.items.iter().enumerate().filter_map(|(index, item)| render_item(index, item, cx)).collect();
+            request.items.iter().enumerate().filter_map(|(index, item)| render_item(index, item, entity, cx)).collect();
         if !items.is_empty() {
             body = body.child(section("Notes", cx).child(v_flex().gap_2().children(items)));
         }
@@ -1221,6 +1224,7 @@ fn round_of(reviews: &Reviews, id: TaskId) -> usize {
 }
 
 fn set_files(diff: &Entity<DiffState>, files: Vec<DiffFile>, cx: &mut App) {
+    let files: Vec<DiffFile> = files.into_iter().map(crate::ui::diff_view::with_language).collect();
     diff.update(cx, |diff, cx| diff.set_files(files, cx));
 }
 
@@ -1254,7 +1258,8 @@ fn section(title: &'static str, cx: &App) -> gpui::Div {
 }
 
 /// A review item that isn't a file: a link, a note or a command's output.
-fn render_item(index: usize, item: &ReviewItem, cx: &App) -> Option<AnyElement> {
+/// `entity` hears when a command's output is highlighted.
+fn render_item(index: usize, item: &ReviewItem, entity: EntityId, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
     Some(match item {
         ReviewItem::File { .. } => return None,
@@ -1298,7 +1303,13 @@ fn render_item(index: usize, item: &ReviewItem, cx: &App) -> Option<AnyElement> 
                     .border_color(theme.border)
                     .font_family(theme.mono_font_family.clone())
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(tail(output, 20))),
+                    .child({
+                        // What a command such as `git diff` prints is highlighted.
+                        let shown = tail(output, 20);
+                        let styles = Language::for_command(command)
+                            .map_or_default(|language| syntax::text(language, &shown, false, entity, cx));
+                        StyledText::new(shown).with_highlights(styles)
+                    }),
             )
             .into_any_element(),
     })
