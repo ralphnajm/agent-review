@@ -1,11 +1,11 @@
 # Review lookups work in a plain chat, and typed IDs open their screens.
-# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && seq 120 | sed 's/^/Demo line /' > "$PROJECT/README.md"
+# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && seq 120 | sed 's/^/Demo line /' > "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 click 835 444
 type hello there
 key Return
 item OK: hello there
 sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1},{"type":"file","path":"README.md"}]}' "on t1"
-sh python3 scripts/mcp-call.py "hello there" review_list '{"pending_for_operator":true,"ticket":"t1"}' "Review t2 · Ticket t1 · Check the greeting [open] · Round 1"
+sh python3 scripts/mcp-call.py "hello there" review_list '{"pending_for_operator":true,"ticket":"t1"}' "Review t2 · Ticket t1 · Check the greeting [open] · 0 open threads"
 sh python3 scripts/mcp-call.py "hello there" review_get '{"id":"t2"}' "Diff: src/main.rs:1"
 type Review t2, ticket t1, or Review t9999?
 key Return

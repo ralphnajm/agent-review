@@ -48,6 +48,7 @@ gpui_kit_assets::icon_assets!(
         FolderX,
         GitBranch,
         GitCompareArrows,
+        GitMerge,
         HardDrive,
         House,
         Image,

@@ -3,7 +3,10 @@
 //! closing a parent's last subtask finishes it, cancelling a parent cancels
 //! its subtasks, completing asks for review when there's a reviewer, and
 //! answering a review moves the work it reviewed, and a review always
-//! belongs to a ticket (one is made for it when the work has none). What a task waits for is
+//! belongs to a ticket (one is made for it when the work has none). A ticket
+//! has one open review at a time, as a pull request: asking again updates
+//! it, requesting changes keeps it open, and approving or cancelling ends
+//! it. What a task waits for is
 //! for whoever plans the work to read: it never moves a task by itself.
 //!
 //! An op is checked whole before anything changes ([`crate::permissions`],
@@ -20,10 +23,12 @@ use ar_store::threads::{ThreadMeta, ThreadState};
 
 use crate::history::{Cause, Change, Entry, Field};
 use crate::model::{
-    Actor, AgentSpec, Assignee, Priority, Review, ReviewAnswer, Status, Task, TaskFile, TaskId, TaskKind, TaskThreads,
-    ThreadRef, Verdict,
+    Actor, AgentSpec, Assignee, CommentThread, MergeCommit, Priority, Review, ReviewAnswer, ReviewChange, ReviewEvent,
+    ReviewRequest, ReviewSnapshot, Status, Task, TaskFile, TaskId, TaskKind, TaskThreads, ThreadComment, ThreadRef,
+    Verdict, WaitingOn,
 };
 use crate::permissions::{self, Role};
+use crate::review_threads::{self, Texts};
 
 /// A new task, as its creator describes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -163,10 +168,45 @@ pub enum Op {
         id: TaskId,
         outcome: String,
     },
-    /// Answers a review task.
+    /// Asks for a review of a ticket's work (`review`, a review task as
+    /// [`Op::Create`] takes it, with what it shows pinned in its snapshot):
+    /// opens the ticket's review, or updates the one already open (or
+    /// approved and not merged yet), which then waits on its reviewer again.
+    /// `texts` has the files with threads on their lines as they are now, to
+    /// tell which threads are outdated.
+    RequestReview {
+        review: NewTask,
+        texts: Texts,
+    },
+    /// Pins what review `id` shows, when it has no snapshot yet: a review
+    /// from before they were pinned (the app, once it found what it showed).
+    PinReview {
+        id: TaskId,
+        snapshot: ReviewSnapshot,
+    },
+    /// The work of review `id` was merged into its base branch as the one
+    /// commit `commit`: the review is over and its ticket done.
+    ReviewMerged {
+        id: TaskId,
+        commit: String,
+        subject: String,
+    },
+    /// Sends the reviewer's comments on a review, with a verdict or
+    /// without: approving ends it, requesting changes keeps it open.
     Answer {
         id: TaskId,
         answer: ReviewAnswer,
+    },
+    /// Says `text` in thread `thread` of review `id`, or starts a thread
+    /// with it (on the review as a whole, or on `path` and its `line`) when
+    /// none is named; `resolve` resolves the thread or opens it again.
+    ReviewComment {
+        id: TaskId,
+        thread: Option<u64>,
+        text: Option<String>,
+        resolve: Option<bool>,
+        path: Option<String>,
+        line: Option<u32>,
     },
     /// The thread working on it goes on with another agent or model
     /// (`with`, as shown), which becomes the task's; `reason` says why.
@@ -188,8 +228,11 @@ impl Op {
     /// The task the op is about; none for a new one.
     pub fn task(&self) -> Option<TaskId> {
         match self {
-            Self::Create(_) => None,
-            Self::Delete { id, .. }
+            Self::Create(_) | Self::RequestReview { .. } => None,
+            Self::ReviewComment { id, .. }
+            | Self::PinReview { id, .. }
+            | Self::ReviewMerged { id, .. }
+            | Self::Delete { id, .. }
             | Self::Restore { id, .. }
             | Self::Edit { id, .. }
             | Self::SetStatus { id, .. }
@@ -241,6 +284,8 @@ pub struct Applied {
     pub entries: Vec<(TaskId, Entry)>,
     /// Agents' tasks moved into development, whose agents should start on them.
     pub start: Vec<TaskId>,
+    /// The review it opened or updated, for a review request.
+    pub review: Option<TaskId>,
 }
 
 impl Applied {
@@ -295,6 +340,11 @@ impl Tasks {
 
     pub(crate) fn records(&self) -> impl Iterator<Item = &Task> {
         self.tasks.values()
+    }
+
+    /// The stored records, to rewrite in a migration.
+    pub(crate) fn records_mut(&mut self) -> &mut BTreeMap<TaskId, Task> {
+        &mut self.tasks
     }
 
     /// Deleted tasks, most recently deleted first (those deleted together in
@@ -375,35 +425,43 @@ impl Tasks {
         self.records().filter_map(|task| task.threads.executing.as_ref())
     }
 
-    /// The review that follows up on review `id`, if one does.
-    pub fn follow_up_of(&self, id: TaskId) -> Option<&Task> {
-        self.get(id)?;
-        self.all().find(|task| matches!(&task.kind, TaskKind::Review(r) if r.previous == Some(id)))
-    }
-
     /// The reviews asked for on ticket `id`, oldest first.
     pub fn reviews_of(&self, id: TaskId) -> Vec<&Task> {
         self.children(id).filter(|task| task.is_review()).collect()
     }
 
-    /// The review of ticket `id` that waits for its answer, the latest if
-    /// there are several.
+    /// The open review of ticket `id`: a ticket has one at a time.
     pub fn open_review_of(&self, id: TaskId) -> Option<&Task> {
         self.children(id).filter(|task| task.is_review() && task.is_open()).last()
     }
 
-    /// Which round review `id` is: 1, or one more than the review it follows up on.
-    pub fn review_round(&self, id: TaskId) -> usize {
-        let mut round = 1;
-        let mut at = self.get_including_deleted(id);
-        while let Some(TaskKind::Review(request)) = at.map(|task| &task.kind)
-            && let Some(previous) = request.previous
-            && round < 1000
-        {
-            round += 1;
-            at = self.get_including_deleted(previous);
+    /// The review of ticket `id` to show: the open one, or else the last it had.
+    pub fn review_of(&self, id: TaskId) -> Option<&Task> {
+        self.open_review_of(id).or_else(|| self.reviews_of(id).pop())
+    }
+
+    /// The reviews ticket `id` had before [`Self::review_of`], newest first.
+    pub fn earlier_reviews_of(&self, id: TaskId) -> Vec<&Task> {
+        let shown = self.review_of(id).map(|review| review.id);
+        let mut reviews = self.reviews_of(id);
+        reviews.retain(|review| Some(review.id) != shown);
+        reviews.reverse();
+        reviews
+    }
+
+    /// The review `id` names: itself, or the review a follow-up of before
+    /// reviews stayed open was merged into.
+    pub fn review(&self, id: TaskId) -> Option<&Task> {
+        if let Some(task) = self.get(id) {
+            return task.is_review().then_some(task);
         }
-        round
+        self.all().find(|task| task.review_request().is_some_and(|request| request.aliases.contains(&id)))
+    }
+
+    /// The task `id` names: itself, or the review an earlier follow-up with
+    /// that id became part of.
+    pub fn named(&self, id: TaskId) -> Option<&Task> {
+        self.get(id).or_else(|| self.review(id))
     }
 
     /// The thread whose agent asked for review `id`, which gets the answer:
@@ -532,7 +590,21 @@ impl Run<'_> {
         thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<(), Refused> {
         match op {
+            Op::Create(new) if matches!(new.kind, TaskKind::Review(_)) => self.request_review(new, &Texts::new()),
             Op::Create(new) => self.create(new),
+            Op::RequestReview { review, texts } => self.request_review(review, &texts),
+            Op::PinReview { id, snapshot } => {
+                let TaskKind::Review(request) = &mut self.task_mut_checked(id)?.kind else {
+                    return Err(Refused::Invalid(format!("{id} isn't a review")));
+                };
+                // What was pinned when it was asked for stays.
+                request.snapshot.get_or_insert(snapshot);
+                Ok(())
+            }
+            Op::ReviewMerged { id, commit, subject } => self.review_merged(id, &commit, &subject),
+            Op::ReviewComment { id, thread, text, resolve, path, line } => {
+                self.review_comment(id, thread, text, resolve, path, line)
+            }
             Op::Delete { id, with_subtasks } => {
                 self.delete(id, with_subtasks);
                 Ok(())
@@ -778,15 +850,28 @@ impl Run<'_> {
         for by in &new.blocked_by {
             self.task(*by)?;
         }
-        let previous = self.follow_up(&mut new)?;
-        // Every review belongs to a ticket: the one the review it follows up
-        // on belongs to, or else a new one for the work it reviews.
+        // Every review belongs to a ticket: a new one for the work it
+        // reviews, when that has none.
         if matches!(new.kind, TaskKind::Review(_)) && new.parent.is_none() {
-            let earlier = previous.and_then(|previous| self.tasks.get(previous)).and_then(|review| review.parent);
-            new.parent = Some(match earlier.filter(|ticket| self.tasks.get(*ticket).is_some()) {
-                Some(ticket) => ticket,
-                None => self.ticket_for(&new),
-            });
+            new.parent = Some(self.ticket_for(&new));
+        }
+        // A ticket a bot reviews has its review answered by that bot.
+        if matches!(new.kind, TaskKind::Review(_))
+            && let Some(Review::Bot { id }) = new.parent.and_then(|parent| self.tasks.get(parent)).map(|t| &t.review)
+        {
+            new.assignee = Assignee::Bot { id: id.clone() };
+        }
+        if let TaskKind::Review(request) = &mut new.kind {
+            let asked = ReviewEvent { at: self.now, by: self.actor.clone(), what: ReviewChange::Requested };
+            *request = ReviewRequest {
+                summary: std::mem::take(&mut request.summary),
+                items: std::mem::take(&mut request.items),
+                choices: std::mem::take(&mut request.choices),
+                completes_parent: request.completes_parent,
+                snapshot: request.snapshot.take(),
+                timeline: vec![asked],
+                ..ReviewRequest::default()
+            };
         }
         let id = TaskId(self.tasks.next);
         if new.agent.is_some() {
@@ -835,15 +920,182 @@ impl Run<'_> {
         if !matches!(self.tasks.tasks[&id].kind, TaskKind::Review(_)) {
             return Ok(());
         }
-        // An unanswered review it follows up on is replaced by it.
-        if let Some(previous) = previous.filter(|previous| self.tasks.get(*previous).is_some_and(Task::is_open)) {
-            self.move_to(previous, Status::Cancelled, Some(Cause::FollowedUp { by: id }));
-        }
-        // The work it reviews waits for the answer.
-        if let Some(parent) = new.parent
+        self.applied.review = Some(id);
+        self.awaits_review(id);
+        Ok(())
+    }
+
+    /// The work review `id` is of waits for its reviewer.
+    fn awaits_review(&mut self, id: TaskId) {
+        if let Some(parent) = self.tasks.tasks[&id].parent
             && self.tasks.get(parent).is_some_and(|task| task.status == Status::InDevelopment)
         {
             self.move_to(parent, Status::InReview, Some(Cause::ReviewRequested { review: id }));
+        }
+    }
+
+    /// Opens the review `new` asks for, or updates its ticket's: the open
+    /// one, or the one approved whose work isn't merged yet.
+    fn request_review(&mut self, mut new: NewTask, texts: &Texts) -> Result<(), Refused> {
+        let TaskKind::Review(request) = &mut new.kind else {
+            return Err(Refused::Invalid("That isn't a review".into()));
+        };
+        if let Some(parent) = new.parent
+            && self.task(parent)?.is_review()
+        {
+            return Err(Refused::Invalid(format!("{parent} is a review; ask for a review of its ticket")));
+        }
+        let current = new.parent.and_then(|ticket| {
+            let open = self.tasks.open_review_of(ticket);
+            let unmerged = || {
+                let last = self.tasks.reviews_of(ticket).pop()?;
+                let ticket_open = self.tasks.get(ticket).is_some_and(Task::is_open);
+                (ticket_open && last.review_request()?.awaits_merge()).then_some(last)
+            };
+            open.or_else(unmerged).map(|review| review.id)
+        });
+        if let Some(current) = current {
+            let request = std::mem::take(request);
+            self.update_review(current, request, texts);
+            return Ok(());
+        }
+        self.create(new)
+    }
+
+    /// The author of review `id` changed the work and asks again: it shows
+    /// the work as it is now, the threads whose lines changed are outdated,
+    /// and it waits on its reviewer (an approval not merged yet is void).
+    fn update_review(&mut self, id: TaskId, update: ReviewRequest, texts: &Texts) {
+        let (at, by) = (self.now, self.actor.clone());
+        self.move_to(id, Status::ToDo, None);
+        let TaskKind::Review(request) = &mut self.task_mut(id).kind else { return };
+        request.answer = None;
+        let mut changed = Vec::new();
+        if let Some(snapshot) = update.snapshot {
+            changed = review_threads::changed_paths(request.changed_files(), &snapshot.files);
+            for thread in &mut request.threads {
+                review_threads::follow(thread, &snapshot.files, texts, &changed);
+            }
+            request.snapshot = Some(snapshot);
+        }
+        if !update.items.is_empty() {
+            request.items = update.items;
+        }
+        request.waiting_on = WaitingOn::Reviewer;
+        let summary = Some(update.summary.trim().to_owned()).filter(|summary| !summary.is_empty());
+        request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Updated { summary, changed } });
+        self.record(id, Change::ReviewUpdated);
+        self.applied.review = Some(id);
+        self.awaits_review(id);
+    }
+
+    /// The work of review `id` is in its base branch as one commit: the
+    /// review is over (ended as a merge without review, if it was open) and
+    /// its ticket done.
+    fn review_merged(&mut self, id: TaskId, commit: &str, subject: &str) -> Result<(), Refused> {
+        let (at, by) = (self.now, self.actor.clone());
+        let task = self.task(id)?;
+        let Some(request) = task.review_request() else {
+            return Err(Refused::Invalid(format!("{id} isn't a review")));
+        };
+        if let Some(merged) = &request.merged {
+            return Err(Refused::Invalid(format!("Review {id} is already merged as {}", merged.short_id())));
+        }
+        if !task.is_open() && !request.answer.as_ref().is_some_and(|answer| answer.verdict.merges()) {
+            return Err(Refused::Invalid(format!("Review {id} is {}", task.status.label().to_lowercase())));
+        }
+        let commit = non_empty(commit, "Say which commit it was merged as")?;
+        let (open, parent) = (task.is_open(), task.parent);
+        let TaskKind::Review(request) = &mut self.task_mut(id).kind else { unreachable!("it's a review") };
+        if open {
+            let verdict = Verdict::Merge;
+            request.answer = Some(ReviewAnswer { verdict: verdict.clone(), comment: None, line_comments: Vec::new() });
+            // Found on the base branch by the app, nobody asked for it here.
+            if by != Actor::App {
+                let what = ReviewChange::Submitted { verdict, comment: None, threads: Vec::new() };
+                request.timeline.push(ReviewEvent { at, by: by.clone(), what });
+            }
+        }
+        request.merged = Some(MergeCommit { commit: commit.clone(), subject: subject.trim().to_owned(), at });
+        let what = ReviewChange::Merged { commit: commit.clone(), subject: subject.trim().to_owned() };
+        request.timeline.push(ReviewEvent { at, by, what });
+        self.record(id, Change::ReviewMerged { commit });
+        self.move_to(id, Status::Done, None);
+        if let Some(parent) = parent.filter(|parent| self.tasks.get(*parent).is_some_and(Task::is_open)) {
+            self.move_to(parent, Status::Done, Some(Cause::Reviewed { review: id }));
+        }
+        Ok(())
+    }
+
+    /// The open review `id`, to change.
+    fn open_review(&mut self, id: TaskId) -> Result<&mut ReviewRequest, Refused> {
+        let task = self.task_mut_checked(id)?;
+        let state = task.review_state().ok_or_else(|| Refused::Invalid(format!("{id} isn't a review")))?;
+        if !state.is_open() {
+            return Err(Refused::Invalid(format!("Review {id} is {}", state.label().to_lowercase())));
+        }
+        match &mut task.kind {
+            TaskKind::Review(request) => Ok(request),
+            TaskKind::Work => unreachable!("it has a review's state"),
+        }
+    }
+
+    fn review_comment(
+        &mut self,
+        id: TaskId,
+        thread: Option<u64>,
+        text: Option<String>,
+        resolve: Option<bool>,
+        path: Option<String>,
+        line: Option<u32>,
+    ) -> Result<(), Refused> {
+        let (at, by) = (self.now, self.actor.clone());
+        let text = text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+        let request = self.open_review(id)?;
+        let Some(number) = thread else {
+            let text = text.ok_or_else(|| Refused::Invalid("Say which thread, or what to say in a new one".into()))?;
+            let number = request.next_thread();
+            let path = path.map(|path| path.trim().to_owned()).filter(|path| !path.is_empty());
+            request.threads.push(CommentThread {
+                id: number,
+                line: line.filter(|_| path.is_some()),
+                path,
+                end_line: None,
+                old_side: false,
+                code: None,
+                comments: vec![ThreadComment { by: by.clone(), at, text }],
+                resolved: false,
+                outdated: false,
+            });
+            request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Commented { thread: number } });
+            self.record(id, Change::ThreadComment { thread: number, new: true });
+            return Ok(());
+        };
+        if text.is_none() && resolve.is_none() {
+            return Err(Refused::Invalid("Say something in the thread, or resolve it".into()));
+        }
+        let Some(thread) = request.threads.iter_mut().find(|thread| thread.id == number) else {
+            return Err(Refused::Invalid(format!("Review {id} has no thread {number}: review_get lists its threads")));
+        };
+        let replied = text.is_some();
+        if let Some(text) = text {
+            thread.comments.push(ThreadComment { by: by.clone(), at, text });
+        }
+        let resolved = resolve.filter(|resolve| *resolve != thread.resolved);
+        if let Some(resolved) = resolved {
+            thread.resolved = resolved;
+            let what = if resolved {
+                ReviewChange::Resolved { thread: number }
+            } else {
+                ReviewChange::Reopened { thread: number }
+            };
+            request.timeline.push(ReviewEvent { at, by, what });
+        }
+        if replied {
+            self.record(id, Change::ThreadComment { thread: number, new: false });
+        }
+        if let Some(resolved) = resolved {
+            self.record(id, Change::ThreadResolved { thread: number, resolved });
         }
         Ok(())
     }
@@ -889,31 +1141,6 @@ impl Run<'_> {
         }
         self.move_to(id, Status::InDevelopment, None);
         id
-    }
-
-    /// Checks the review `new` follows up on, if any, and carries over its
-    /// open comments: those it was answered with when it asked for changes,
-    /// or those it carried itself when it wasn't answered. Returns it.
-    fn follow_up(&self, new: &mut NewTask) -> Result<Option<TaskId>, Refused> {
-        let TaskKind::Review(request) = &mut new.kind else { return Ok(None) };
-        let Some(previous) = request.previous else { return Ok(None) };
-        let task = self.task(previous)?;
-        let TaskKind::Review(before) = &task.kind else {
-            return Err(Refused::Invalid(format!("{previous} isn't a review")));
-        };
-        let open = match &before.answer {
-            Some(ReviewAnswer { verdict: Verdict::ChangesRequested, line_comments, .. }) => line_comments.clone(),
-            Some(_) => Vec::new(),
-            None => before.carried.clone(),
-        };
-        request.carried = open
-            .into_iter()
-            .map(|mut comment| {
-                comment.from.get_or_insert(previous);
-                comment
-            })
-            .collect();
-        Ok(Some(previous))
     }
 
     fn watcher(&self) -> Result<Actor, Refused> {
@@ -1139,25 +1366,78 @@ impl Run<'_> {
     }
 
     fn answer(&mut self, id: TaskId, answer: ReviewAnswer) -> Result<(), Refused> {
-        let task = self.task(id)?;
-        let TaskKind::Review(request) = &task.kind else {
-            return Err(Refused::Invalid(format!("{id} isn't a review")));
-        };
-        if !task.is_open() {
-            return Err(Refused::Invalid(format!("{id} is already {}", task.status.label().to_lowercase())));
-        }
+        let (at, by) = (self.now, self.actor.clone());
+        let parent = self.task(id)?.parent;
+        let request = self.open_review(id)?;
         if let Verdict::Chose(choice) = &answer.verdict
             && !request.choices.contains(choice)
         {
             return Err(Refused::Invalid(format!("{choice} isn't one of {id}'s choices")));
         }
-        let (completes_parent, parent) = (request.completes_parent, task.parent);
-        let verdict = answer.verdict.clone();
-        if let TaskKind::Review(request) = &mut self.task_mut(id).kind {
-            request.answer = Some(answer);
+        let ReviewAnswer { verdict, comment, line_comments } = answer;
+        let comment = comment.map(|comment| comment.trim().to_owned()).filter(|comment| !comment.is_empty());
+        if verdict == Verdict::Commented && comment.is_none() && line_comments.is_empty() {
+            return Err(Refused::Invalid("There's no comment to send".into()));
+        }
+        if verdict == Verdict::Merge && request.merges().is_none() {
+            return Err(Refused::Invalid(format!("Review {id} has no branch of its own to merge")));
+        }
+        // What's said on the whole is a thread too, to answer in, unless it ends the review.
+        let mut started = Vec::new();
+        let mut closing = None;
+        let mut start = |request: &mut ReviewRequest, thread: CommentThread| {
+            started.push(thread.id);
+            request.threads.push(thread);
+        };
+        let said = |text: String| vec![ThreadComment { by: by.clone(), at, text }];
+        match comment {
+            Some(comment) if verdict.ends() => closing = Some(comment),
+            Some(comment) => {
+                let thread = CommentThread {
+                    id: request.next_thread(),
+                    path: None,
+                    line: None,
+                    end_line: None,
+                    old_side: false,
+                    code: None,
+                    comments: said(comment),
+                    resolved: false,
+                    outdated: false,
+                };
+                start(request, thread);
+            }
+            None => {}
+        }
+        for comment in line_comments {
+            let thread = CommentThread {
+                id: request.next_thread(),
+                path: Some(comment.path),
+                line: comment.line,
+                end_line: comment.end_line.filter(|end| Some(*end) != comment.line),
+                old_side: comment.old_side,
+                code: comment.code,
+                comments: said(comment.text),
+                resolved: false,
+                outdated: false,
+            };
+            start(request, thread);
+        }
+        // Work on a branch of its own is done once it's merged, not when it's approved.
+        let completes_parent = request.completes_parent && !(verdict.merges() && request.merges().is_some());
+        let what = ReviewChange::Submitted { verdict: verdict.clone(), comment: closing.clone(), threads: started };
+        request.timeline.push(ReviewEvent { at, by: by.clone(), what });
+        match &verdict {
+            Verdict::ChangesRequested => request.waiting_on = WaitingOn::Author,
+            Verdict::Approved | Verdict::Chose(_) | Verdict::Merge | Verdict::Closed => {
+                request.answer =
+                    Some(ReviewAnswer { verdict: verdict.clone(), comment: closing, line_comments: Vec::new() });
+            }
+            Verdict::Commented => {}
         }
         self.record(id, Change::Answered { verdict: verdict.clone() });
-        self.move_to(id, Status::Done, None);
+        if verdict.ends() {
+            self.move_to(id, Status::Done, None);
+        }
         // The review of finished work decides where that work goes.
         let Some(parent) = parent.filter(|_| completes_parent) else { return Ok(()) };
         let Some(status) = self.tasks.get(parent).map(|task| task.status) else { return Ok(()) };
@@ -1214,6 +1494,12 @@ impl Run<'_> {
             if reason.is_some() {
                 self.set(id, Field::BlockedReason, &reason, &None::<String>);
             }
+        }
+        if to == Status::Cancelled
+            && let (at, by) = (self.now, self.actor.clone())
+            && let TaskKind::Review(request) = &mut self.task_mut(id).kind
+        {
+            request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Cancelled });
         }
         self.record(id, Change::Status { from, to, cause });
         if !to.is_open() {

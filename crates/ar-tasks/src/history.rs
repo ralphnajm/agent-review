@@ -56,6 +56,23 @@ pub enum Change {
     Answered {
         verdict: Verdict,
     },
+    /// A review was asked for again, after its author changed the work.
+    ReviewUpdated,
+    /// Something was said in thread `thread` of a review; `new` when that started it.
+    ThreadComment {
+        thread: u64,
+        #[serde(default)]
+        new: bool,
+    },
+    /// A review's thread was resolved, or opened again.
+    ThreadResolved {
+        thread: u64,
+        resolved: bool,
+    },
+    /// A review's work was merged into its base branch as `commit`.
+    ReviewMerged {
+        commit: String,
+    },
     /// A file was added on its own, not in a comment (by its id, and its name).
     FileAdded {
         file: String,

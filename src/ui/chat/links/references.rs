@@ -47,7 +47,10 @@ impl Reference {
     }
 
     pub(super) fn matches(self, task: &Task) -> bool {
-        task.id == self.id() && task.is_review() == matches!(self, Self::Review(_))
+        // A review also goes by the ids of the follow-ups that became part of it.
+        let named =
+            task.id == self.id() || task.review_request().is_some_and(|request| request.aliases.contains(&self.id()));
+        named && task.is_review() == matches!(self, Self::Review(_))
     }
 }
 

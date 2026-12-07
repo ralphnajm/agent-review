@@ -1,9 +1,12 @@
-//! A review on its own screen, read like a pull request: everything the
-//! asking thread's branch or worktree changed (what it committed since it
-//! left its base branch, and what it hasn't committed yet), the files on the
-//! left and their diffs in one scroll on the right, with comments on lines,
-//! ranges and files, viewed marks, and one answer: approve while nothing was
-//! written, request changes with what was.
+//! A review on its own screen, read like a pull request. The Overview is
+//! its conversation: when it was asked for and updated, each answer, and
+//! the comment threads with their replies. Files shows what the work's
+//! branch changed, pinned when the review was last asked for (its head
+//! commit against where it left its base branch): the files on the left and
+//! their diffs in one scroll on the right, with the threads under their
+//! lines, comments on lines, ranges and files, and viewed marks. Its answer
+//! is Approve (or Merge, without a review) while nothing was written, and
+//! Request changes or a plain Comment with what was.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -30,7 +33,7 @@ use gpui_component::{
 };
 
 use super::status_chip;
-use crate::reviews::{Answer, DELETED_VERSION, Reviews, ViewStatus};
+use crate::reviews::{DELETED_VERSION, Reviews, ViewStatus, request_changes_label};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
@@ -41,9 +44,12 @@ use crate::ui::syntax;
 use ar_repo::changes::ChangeKind;
 use ar_repo::files::{BranchChanges, FileChange, WorkspaceInfo};
 use ar_repo::git::Commit;
+use ar_repo::pinned;
 use ar_store::threads::relative_time;
 use ar_syntax::Language;
-use ar_tasks::model::{LineComment, ReviewItem};
+use ar_tasks::model::{
+    Actor, CommentThread, LineComment, ReviewChange, ReviewEvent, ReviewItem, ReviewRequest, Verdict,
+};
 use ar_tasks::{TaskId, ThreadRef};
 
 /// The width of the list of files.
@@ -95,6 +101,23 @@ impl Target {
         Self { path: comment.path.clone(), lines }
     }
 
+    /// Where `thread` is, unless it's on the review as a whole. An outdated
+    /// thread's lines aren't in the diff anymore: it's on its file.
+    pub fn of_thread(thread: &CommentThread) -> Option<Self> {
+        let side = if thread.old_side { DiffSide::Original } else { DiffSide::Modified };
+        let lines = thread.line.filter(|_| !thread.outdated);
+        let lines = lines.map(|line| (side, line, thread.last_line().unwrap_or(line)));
+        Some(Self { path: thread.path.clone()?, lines })
+    }
+
+    /// As a comment's card says where it is: "line R67", "the file".
+    fn place(&self) -> String {
+        match self.lines {
+            Some(_) => self.label().replacen("Comment on ", "", 1),
+            None => "the file".to_owned(),
+        }
+    }
+
     /// As the comment box says it: "Comment on lines R67–R72".
     pub fn label(&self) -> String {
         match self.lines {
@@ -110,12 +133,13 @@ impl Target {
         }
     }
 
-    pub fn comment(&self, text: String) -> LineComment {
+    /// The comment `text` there, on lines that read `code`.
+    pub fn comment(&self, text: String, code: Option<String>) -> LineComment {
         let (line, end_line, old_side) = match self.lines {
             Some((side, first, last)) => (Some(first), (last > first).then_some(last), side == DiffSide::Original),
             None => (None, None, false),
         };
-        LineComment { path: self.path.clone(), line, end_line, old_side, text, from: None }
+        LineComment { path: self.path.clone(), line, end_line, old_side, text, code, from: None }
     }
 
     /// The line the comment shows under: its last.
@@ -144,12 +168,98 @@ struct Loaded {
     commits: Vec<Commit>,
 }
 
-/// A comment or the comment box, under a line or a file's header.
+/// A comment not sent yet, a thread or the comment box, under a line or a file's header.
 #[derive(Clone)]
 enum Note {
     Written { index: usize, comment: LineComment },
-    Carried { index: usize, comment: LineComment, resolved: bool },
+    Thread(ThreadCard),
     Composer { label: String, input: Entity<TextareaState>, editing: bool },
+}
+
+/// A comment thread as its card shows it.
+#[derive(Clone)]
+struct ThreadCard {
+    thread: CommentThread,
+    /// Where it is, in words.
+    place: String,
+    /// Who wrote each of its comments.
+    authors: Vec<String>,
+    /// Shown in full: a resolved or outdated one is folded until it's opened.
+    expanded: bool,
+    /// Whether its review still takes replies.
+    open: bool,
+    /// The reply being written in it.
+    reply: Option<Entity<TextareaState>>,
+    now: i64,
+}
+
+/// Lines `first` to `last` of `text`, from 1.
+pub fn lines_of(text: &str, first: u32, last: u32) -> Option<String> {
+    let skip = first.checked_sub(1)? as usize;
+    let lines: Vec<&str> = text.lines().skip(skip).take((last.max(first) - first + 1) as usize).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// What happened to a review, as its timeline says it: the icon and the
+/// sentence. `who` did it and `place` says where a thread is. An answer an
+/// agent wrote down is the operator's, given in the chat.
+pub fn event_line(event: &ReviewEvent, who: &str, place: impl Fn(u64) -> String) -> (IconName, String) {
+    let recorded = matches!(event.by, Actor::Agent { .. });
+    match &event.what {
+        ReviewChange::Requested => (IconName::Eye, format!("{who} asked for a review")),
+        ReviewChange::Updated { changed, .. } => {
+            let files = match changed.len() {
+                0 => String::new(),
+                1 => " · 1 file changed".to_owned(),
+                count => format!(" · {count} files changed"),
+            };
+            (IconName::GitBranch, format!("{who} updated the review{files}"))
+        }
+        ReviewChange::Submitted { verdict, .. } if recorded => {
+            let said = match verdict {
+                Verdict::Approved => "Approved".to_owned(),
+                Verdict::ChangesRequested => "Changes requested".to_owned(),
+                Verdict::Closed => "Closed".to_owned(),
+                Verdict::Merge => "Merge asked for".to_owned(),
+                Verdict::Commented => "Comments".to_owned(),
+                Verdict::Chose(choice) => format!("{choice} chosen"),
+            };
+            (verdict_icon(verdict), format!("{said} by you in chat (recorded by {who})"))
+        }
+        ReviewChange::Submitted { verdict, .. } => {
+            let did = match verdict {
+                Verdict::Approved => "approved".to_owned(),
+                Verdict::ChangesRequested => "requested changes".to_owned(),
+                Verdict::Closed => "closed the review".to_owned(),
+                Verdict::Merge => "asked for the merge, without a review".to_owned(),
+                Verdict::Commented => "commented".to_owned(),
+                Verdict::Chose(choice) => format!("chose {choice}"),
+            };
+            (verdict_icon(verdict), format!("{who} {did}"))
+        }
+        ReviewChange::Commented { .. } => (IconName::MessageSquare, format!("{who} commented")),
+        ReviewChange::Resolved { thread } => {
+            (IconName::CircleCheck, format!("{who} resolved the thread on {}", place(*thread)))
+        }
+        ReviewChange::Reopened { thread } => {
+            (IconName::MessageSquare, format!("{who} reopened the thread on {}", place(*thread)))
+        }
+        ReviewChange::Merged { commit, subject } => {
+            let short = commit.get(..7).unwrap_or(commit);
+            let by = if matches!(event.by, Actor::App) { String::new() } else { format!(" by {who}") };
+            (IconName::GitMerge, format!("Merged as {short}{by}: {subject}"))
+        }
+        ReviewChange::Cancelled => (IconName::CircleX, format!("{who} cancelled the review")),
+    }
+}
+
+fn verdict_icon(verdict: &Verdict) -> IconName {
+    match verdict {
+        Verdict::Approved | Verdict::Chose(_) => IconName::Check,
+        Verdict::Merge => IconName::GitMerge,
+        Verdict::Closed => IconName::CircleX,
+        Verdict::ChangesRequested | Verdict::Commented => IconName::MessageSquare,
+    }
 }
 
 type HeaderPositions = Vec<(SharedString, Pixels)>;
@@ -161,6 +271,8 @@ struct ScrollSelection {
     held: RefCell<Option<HeaderPositions>>,
     input: Cell<bool>,
     dragging_scrollbar: Cell<bool>,
+    /// The diff was drawn once: it knows how wide it is from then on.
+    painted: Cell<bool>,
 }
 
 pub struct ReviewScreen {
@@ -177,12 +289,20 @@ pub struct ReviewScreen {
     pub tab: ScreenTab,
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
+    /// The head commit the changes shown are pinned to; none while they're read from the folder.
+    pinned: Option<String>,
     viewed: HashSet<String>,
     diff: Entity<DiffState>,
     filter: Entity<InputState>,
     /// The explicitly selected file or the file at the top of the diff.
     selected: Option<String>,
     composer: Option<Composer>,
+    /// The resolved and outdated threads opened by hand.
+    expanded: HashSet<u64>,
+    /// The reply being written, and the thread it's in.
+    reply: Option<(u64, Entity<TextareaState>)>,
+    /// Who the review's actors are, in words.
+    names: Vec<(Actor, String)>,
     overall: Entity<TextareaState>,
     overall_open: bool,
     scroll_selection: Rc<ScrollSelection>,
@@ -215,10 +335,19 @@ impl ReviewScreen {
         });
         let subscriptions = vec![
             cx.observe(&reviews, |this, _, cx| {
+                // An update pins the review to a new head: its changes are read again.
+                if this.head(cx) != this.pinned {
+                    this.load(cx);
+                }
                 this.sync_viewed(cx);
                 cx.notify();
             }),
-            cx.observe(folder, |this, _, cx| this.load(cx)),
+            cx.observe(folder, |this, _, cx| {
+                // Pinned changes don't follow the folder.
+                if this.pinned.is_none() {
+                    this.load(cx);
+                }
+            }),
             cx.subscribe_in(&diff, window, |this, _, event: &DiffEvent, window, cx| {
                 if let DiffEvent::SelectionEnded(range) = event {
                     this.compose(Target::of_range(range), None, window, cx);
@@ -267,11 +396,15 @@ impl ReviewScreen {
             tab,
             mode: DiffMode::Split,
             loaded: None,
+            pinned: None,
             viewed: HashSet::new(),
             diff,
             filter,
             selected: None,
             composer: None,
+            expanded: HashSet::new(),
+            reply: None,
+            names: Vec::new(),
             overall,
             overall_open: false,
             scroll_selection: Rc::default(),
@@ -287,10 +420,44 @@ impl ReviewScreen {
         self.focus.focus(window, cx);
     }
 
-    /// Reads what the work changed, in the background, and shows it.
+    /// Says who the review's actors are.
+    pub fn set_names(&mut self, names: Vec<(Actor, String)>, cx: &mut Context<Self>) {
+        self.names = names;
+        cx.notify();
+    }
+
+    fn name(&self, actor: &Actor) -> String {
+        if let Some((_, name)) = self.names.iter().find(|(named, _)| named == actor) {
+            return name.clone();
+        }
+        match actor {
+            Actor::Operator => "You".into(),
+            Actor::Bot { id } => id.clone(),
+            Actor::Agent { .. } => "The agent".into(),
+            Actor::App => "Agent Hub".into(),
+        }
+    }
+
+    /// The head commit the review is pinned to now.
+    fn head(&self, cx: &App) -> Option<String> {
+        let request = self.reviews.read(cx).request(self.id)?;
+        request.snapshot.as_ref().map(|snapshot| snapshot.head.clone())
+    }
+
+    /// Reads what the work changed, in the background, and shows it: what
+    /// the review is pinned to, or (for one that isn't) what its folder
+    /// holds now.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let folder = self.folder.clone();
-        let work = cx.background_spawn(async move { ar_repo::files::branch_changes(&WorkspaceInfo::of(&folder)) });
+        let (folder, root) = (self.folder.clone(), self.root.clone());
+        let snapshot = self.reviews.read(cx).request(self.id).and_then(|request| request.snapshot.clone());
+        self.pinned = snapshot.as_ref().map(|snapshot| snapshot.head.clone());
+        let pinned_files = snapshot.as_ref().map(|snapshot| snapshot.files.clone());
+        let work = cx.background_spawn(async move {
+            match snapshot {
+                Some(snapshot) => pinned::changes(&root, &snapshot.base, &snapshot.head),
+                None => ar_repo::files::branch_changes(&WorkspaceInfo::of(&folder)),
+            }
+        });
         self.loading = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -306,17 +473,20 @@ impl ReviewScreen {
                             .collect();
                         let diffs = files.iter().filter_map(|file| parsed.remove(&file.path)).collect();
                         let reviews = this.reviews.read(cx);
-                        let versions = files
-                            .iter()
-                            .filter_map(|file| {
-                                let version = if file.kind == ChangeKind::Deleted {
-                                    DELETED_VERSION.to_owned()
-                                } else {
-                                    reviews.version(&this.root, &file.path)?
-                                };
-                                Some((file.path.clone(), version))
-                            })
-                            .collect();
+                        let versions = match pinned_files {
+                            Some(pinned) => pinned.into_iter().map(|file| (file.path, file.blob)).collect(),
+                            None => files
+                                .iter()
+                                .filter_map(|file| {
+                                    let version = if file.kind == ChangeKind::Deleted {
+                                        DELETED_VERSION.to_owned()
+                                    } else {
+                                        reviews.version(&this.root, &file.path)?
+                                    };
+                                    Some((file.path.clone(), version))
+                                })
+                                .collect(),
+                        };
                         if this.selected.as_ref().is_none_or(|path| !files.iter().any(|file| file.path == *path)) {
                             this.selected = files.first().map(|file| file.path.clone());
                         }
@@ -363,15 +533,18 @@ impl ReviewScreen {
         }
     }
 
-    /// Whether the review still takes an answer.
+    /// Whether the review still takes comments and an answer.
     fn open(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(ar_tasks::Task::is_open)
+        self.reviews.read(cx).is_open(self.id)
     }
 
     /// Marks the version of `path` now there viewed, folding it, or takes the mark back.
     pub fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
         let Some(blob) = self.file_version(path).map(str::to_owned) else { return };
-        if blob != DELETED_VERSION && self.reviews.read(cx).keep_version(&self.root, path).as_deref() != Some(&blob) {
+        if self.pinned.is_none()
+            && blob != DELETED_VERSION
+            && self.reviews.read(cx).keep_version(&self.root, path).as_deref() != Some(&blob)
+        {
             // The worktree changed since this diff was loaded. Read it again before marking it.
             self.load(cx);
             return;
@@ -434,12 +607,27 @@ impl ReviewScreen {
         let Some(composer) = self.composer.take() else { return };
         let text = composer.input.read(cx).value().trim().to_owned();
         let id = self.id;
+        let code = self.code_of(&composer.target, cx);
         self.reviews.update(cx, |reviews, cx| match composer.editing {
             Some(index) => reviews.edit_comment(id, index, &text, cx),
-            None if !text.is_empty() => reviews.add_comment(id, composer.target.comment(text), cx),
+            None if !text.is_empty() => reviews.add_comment(id, composer.target.comment(text, code), cx),
             None => {}
         });
         self.end_composing(window, cx);
+    }
+
+    /// The lines `target` is on, as the review shows them: what its thread
+    /// is found by after an update, and shown with once it's outdated.
+    fn code_of(&self, target: &Target, cx: &App) -> Option<String> {
+        let (side, first, last) = target.lines?;
+        let request = self.reviews.read(cx).request(self.id)?;
+        let text = match (&request.snapshot, side) {
+            (Some(snapshot), DiffSide::Original) => pinned::text(&self.root, &snapshot.base, &target.path)?,
+            (Some(snapshot), _) => pinned::text(&self.root, &snapshot.head, &target.path)?,
+            (None, DiffSide::Original) => return None,
+            (None, _) => std::fs::read_to_string(self.root.join(&target.path)).ok()?,
+        };
+        lines_of(&text, first, last)
     }
 
     fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -461,27 +649,84 @@ impl ReviewScreen {
         }
     }
 
-    fn set_resolved(&mut self, index: usize, resolved: bool, cx: &mut Context<Self>) {
-        let id = self.id;
-        self.reviews.update(cx, |reviews, cx| reviews.set_resolved(id, index, resolved, cx));
+    /// Unfolds a resolved or outdated thread, or folds it again.
+    fn toggle_thread(&mut self, thread: u64, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&thread) {
+            self.expanded.insert(thread);
+        }
+        cx.notify();
     }
 
-    /// Answers the review as its button says, and goes back.
-    pub fn answer(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the reply box in `thread`.
+    fn start_reply(&mut self, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open(cx) {
+            return;
+        }
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Reply"));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.reply = Some((thread, input));
+        cx.notify();
+    }
+
+    /// Sends the reply being written.
+    fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((thread, input)) = self.reply.take() else { return };
+        let text = input.read(cx).value().to_string();
+        let id = self.id;
+        self.reviews.update(cx, |_, cx| Reviews::reply(id, thread, Some(text), None, cx));
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn cancel_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reply = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Resolves `thread`, or opens it again, with the reply being written in it.
+    fn set_resolved(&mut self, thread: u64, resolved: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let replying = self.reply.take_if(|(replying, _)| *replying == thread);
+        let text = replying.map(|(_, input)| input.read(cx).value().to_string());
+        // Resolved, it folds away again.
+        self.expanded.remove(&thread);
+        let id = self.id;
+        self.reviews.update(cx, |_, cx| Reviews::reply(id, thread, text, Some(resolved), cx));
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The answer Ctrl+Enter gives: changes requested with what was written, or else approved.
+    fn default_verdict(&self, cx: &App) -> Verdict {
+        if self.reviews.read(cx).pending(self.id) > 0 { Verdict::ChangesRequested } else { Verdict::Approved }
+    }
+
+    /// Sends what was written with `verdict`. A verdict goes back to where
+    /// the screen was opened from; plain comments stay.
+    pub fn answer(&mut self, verdict: Verdict, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open(cx) || self.composer.is_some() {
             return;
         }
         let id = self.id;
-        self.reviews.update(cx, |reviews, cx| reviews.answer(id, cx));
-        cx.emit(ScreenEvent::Close);
+        let stays = verdict == Verdict::Commented;
+        self.reviews.update(cx, |reviews, cx| reviews.answer(id, verdict, cx));
+        self.overall.update(cx, |input, cx| input.set_value("", window, cx));
+        self.overall_open = false;
+        if stays {
+            cx.notify();
+        } else {
+            cx.emit(ScreenEvent::Close);
+        }
     }
 
-    /// Ctrl+Enter: adds the comment being written, or else answers.
+    /// Ctrl+Enter: adds the comment or sends the reply being written, or else answers.
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.is_some() {
             self.keep_comment(window, cx);
+        } else if self.reply.is_some() {
+            self.send_reply(window, cx);
         } else {
-            self.answer(window, cx);
+            self.answer(self.default_verdict(cx), window, cx);
         }
     }
 
@@ -501,6 +746,8 @@ impl ReviewScreen {
             cx.stop_propagation();
             if self.composer.is_some() {
                 self.cancel_comment(window, cx);
+            } else if self.reply.is_some() {
+                self.cancel_reply(window, cx);
             } else if self.overall_open {
                 self.overall_open = false;
                 self.focus.focus(window, cx);
@@ -523,13 +770,17 @@ impl ReviewScreen {
     }
 
     /// The top bar: back, the ticket and the review's title, its size, the
-    /// thread that asked, the comment on the whole and the answer.
+    /// thread that asked, the comment on the whole and the answer: Approve
+    /// (and Merge, for work on a branch of its own) while nothing was
+    /// written, Comment and Request changes with what was.
     pub fn render_header(&self, copy: &Entity<CopyFeedback>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let reviews = self.reviews.read(cx);
         let title = reviews.get(self.id).map_or_default(|task| task.title.clone());
         let open = self.open(cx);
-        let answer = reviews.answer_for(self.id);
+        let pending = reviews.pending(self.id);
+        let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some());
+        let busy = self.composer.is_some();
         let task = reviews.get(self.id).cloned();
         let has_overall = !reviews.overall(self.id).trim().is_empty();
         let (additions, deletions) =
@@ -620,19 +871,53 @@ impl ReviewScreen {
                             cx.notify();
                         })),
                 )
-                .child(
-                    Button::new("review-answer")
-                        .icon(icon(
-                            if answer == Answer::Approve { IconName::Check } else { IconName::MessageSquare },
-                            IconSize::Sm,
-                        ))
-                        .label(answer.label())
-                        .primary()
-                        .small()
-                        .disabled(self.composer.is_some())
-                        .tooltip("Ctrl+Enter")
-                        .on_click(cx.listener(|this, _, window, cx| this.answer(window, cx))),
-                )
+                .when(pending == 0 && merges, |this| {
+                    this.child(
+                        Button::new("review-merge")
+                            .icon(icon(IconName::GitMerge, IconSize::Sm))
+                            .label("Merge")
+                            .outline()
+                            .small()
+                            .disabled(busy)
+                            .tooltip("Merge without review")
+                            .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Merge, window, cx))),
+                    )
+                })
+                .when(pending == 0, |this| {
+                    this.child(
+                        Button::new("review-answer")
+                            .icon(icon(IconName::Check, IconSize::Sm))
+                            .label("Approve")
+                            .primary()
+                            .small()
+                            .disabled(busy)
+                            .tooltip("Ctrl+Enter")
+                            .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Approved, window, cx))),
+                    )
+                })
+                .when(pending > 0, |this| {
+                    this.child(
+                        Button::new("review-comment")
+                            .label("Comment")
+                            .outline()
+                            .small()
+                            .disabled(busy)
+                            .tooltip("Send the comments, without a verdict")
+                            .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Commented, window, cx))),
+                    )
+                    .child(
+                        Button::new("review-answer")
+                            .icon(icon(IconName::MessageSquare, IconSize::Sm))
+                            .label(request_changes_label(pending))
+                            .primary()
+                            .small()
+                            .disabled(busy)
+                            .tooltip("Ctrl+Enter")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.answer(Verdict::ChangesRequested, window, cx);
+                            })),
+                    )
+                })
             })
             .when(!open, |this| this.children(task.map(|task| status_chip(&task, cx))))
             .into_any_element()
@@ -701,12 +986,15 @@ impl ReviewScreen {
         let shown = filter_files(files, &query);
         let reviews = self.reviews.read(cx);
         let comments = reviews.written(self.id);
+        let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
         let mut list = v_flex().gap_px();
         for (index, file) in shown.into_iter().enumerate() {
             let (dir, name) = split_path(&file.path);
             let is_viewed = self.viewed.contains(&file.path);
             let selected = self.selected.as_deref() == Some(file.path.as_str());
-            let count = comments.iter().filter(|comment| comment.path == file.path).count();
+            // The comments not sent yet and the threads still open.
+            let count = comments.iter().filter(|comment| comment.path == file.path).count()
+                + threads.iter().filter(|t| !t.resolved && t.path.as_deref() == Some(file.path.as_str())).count();
             let changed =
                 reviews.viewed_status(self.id, &file.path, self.file_version(&file.path)) == ViewStatus::Changed;
             let path = file.path.clone();
@@ -807,24 +1095,44 @@ impl ReviewScreen {
             .child(div().id("review-files").flex_1().min_h_0().px_2().pb_2().overflow_y_scroll().child(list))
     }
 
-    /// The notes under lines and file headers: the comments written, those
-    /// still open from earlier rounds, and the comment box.
+    /// A thread as its card shows it, saying where it is as `place`.
+    fn thread_card(&self, thread: &CommentThread, place: String, cx: &App) -> ThreadCard {
+        ThreadCard {
+            place,
+            authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
+            expanded: !thread.is_settled() || self.expanded.contains(&thread.id),
+            open: self.open(cx),
+            reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
+            now: crate::clock::now(),
+            thread: thread.clone(),
+        }
+    }
+
+    /// The notes under lines and file headers: the threads on the files,
+    /// the comments written and not sent yet, and the comment box.
     fn notes(&self, cx: &App) -> (Vec<DiffAnnotation>, HashMap<String, Note>) {
         let reviews = self.reviews.read(cx);
         let diff = self.diff.read(cx);
         let mut annotations = Vec::new();
         let mut notes = HashMap::new();
+        // The diff lays out its first frame without knowing its width; a note under a file's
+        // header would make it as narrow as the note. Those come in the frame after.
+        let painted = self.scroll_selection.painted.get();
         let mut place = |key: String, target: &Target, note: Note| {
             let annotation = match target.position().filter(|position| diff.has_line(position)) {
                 Some(position) => DiffAnnotation::line(ElementId::Name(key.clone().into()), position),
-                None => DiffAnnotation::file(ElementId::Name(key.clone().into()), target.path.clone()),
+                None if painted => DiffAnnotation::file(ElementId::Name(key.clone().into()), target.path.clone()),
+                None => return,
             };
             annotations.push(annotation);
             notes.insert(key, note);
         };
-        for (index, comment, resolved) in reviews.carried(self.id) {
-            let note = Note::Carried { index, comment: comment.clone(), resolved };
-            place(format!("carried-{index}"), &Target::of_comment(comment), note);
+        let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
+        for thread in threads {
+            let Some(target) = Target::of_thread(thread) else { continue };
+            // An outdated one says the lines it was on.
+            let said = if thread.outdated { thread.place() } else { target.place() };
+            place(format!("thread-{}", thread.id), &target, Note::Thread(self.thread_card(thread, said, cx)));
         }
         let editing = self.composer.as_ref().and_then(|composer| composer.editing);
         for (index, comment) in reviews.written(self.id).iter().enumerate() {
@@ -939,8 +1247,14 @@ impl ReviewScreen {
         let order = self.files().iter().map(|f| f.path.clone()).collect::<Vec<_>>();
         let selected = self.selected.clone();
         let scroll = self.scroll_selection.clone();
+        let entity = cx.entity_id();
         let follow = canvas(
             move |bounds, window, cx| {
+                if !scroll.painted.replace(true) {
+                    // The diff measured itself in this frame and asks for the next, which is
+                    // lost when notes were drawn in it: ask again once this one is done.
+                    window.defer(cx, move |_, cx| cx.notify(entity));
+                }
                 let mut drawn = std::mem::take(&mut *scroll.drawn.borrow_mut());
                 for (_, top) in &mut drawn {
                     *top -= bounds.top();
@@ -1029,6 +1343,8 @@ impl ReviewScreen {
         div().relative().size_full().bg(theme.background).child(watch).child(diff).child(follow).into_any_element()
     }
 
+    /// The review's conversation: what it is, what it asks to look at, then
+    /// what happened to it in order, with the threads where they started.
     fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let reviews = self.reviews.read(cx);
@@ -1037,10 +1353,12 @@ impl ReviewScreen {
                 .into_any_element();
         };
         let now = crate::clock::now();
-        let round = round_of(reviews, self.id);
-        let mut facts = vec![format!("Round {round}"), format!("asked {}", relative_time(now, task.created))];
+        let mut facts = vec![format!("asked {}", relative_time(now, task.created))];
         if let Some((_, title)) = &self.thread {
             facts.push(format!("by {title}"));
+        }
+        if let Some((branch, base)) = request.merges() {
+            facts.push(format!("{branch} into {base}"));
         }
         let mut body = v_flex().gap_6().w_full().max_w(px(820.)).mx_auto().px_6().py_6();
         body = body.child(
@@ -1073,16 +1391,9 @@ impl ReviewScreen {
         if !items.is_empty() {
             body = body.child(section("Notes", cx).child(v_flex().gap_2().children(items)));
         }
-        let carried = reviews.carried(self.id);
-        if !carried.is_empty() {
-            let view = cx.entity().downgrade();
-            let list = carried.into_iter().map(|(index, comment, resolved)| {
-                render_note(&Note::Carried { index, comment: comment.clone(), resolved }, &view, cx)
-            });
-            body = body.child(section("Open from earlier rounds", cx).child(v_flex().gap_2().children(list)));
-        }
-        if let Some(comment) = request.answer.as_ref().and_then(|answer| answer.comment.clone()) {
-            body = body.child(section("Answer", cx).child(SharedString::from(comment)));
+        let timeline = self.render_timeline(request, now, cx);
+        if !timeline.is_empty() {
+            body = body.child(section("Timeline", cx).child(v_flex().gap_4().children(timeline)));
         }
         if let Some(Ok(loaded)) = &self.loaded
             && !loaded.commits.is_empty()
@@ -1110,6 +1421,85 @@ impl ReviewScreen {
             body = body.child(section("Commits", cx).child(v_flex().gap_1p5().children(commits)));
         }
         div().id("review-overview").size_full().overflow_y_scroll().child(body).into_any_element()
+    }
+
+    /// What happened to the review, oldest first: each event in a line,
+    /// with what was said on the whole and the threads it started under it.
+    /// Threads no event names (from before reviews had a timeline) come last.
+    fn render_timeline(&self, request: &ReviewRequest, now: i64, cx: &Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let view = cx.entity().downgrade();
+        let place = |thread: u64| request.thread(thread).map_or_else(|| "the review".to_owned(), CommentThread::place);
+        let card = |thread: &CommentThread| {
+            render_note(&Note::Thread(self.thread_card(thread, thread.place(), cx)), &view, cx)
+        };
+        let mut shown = HashSet::new();
+        let mut rows = Vec::new();
+        for (index, event) in request.timeline.iter().enumerate() {
+            let (glyph, line) = event_line(event, &self.name(&event.by), place);
+            let (said, started) = match &event.what {
+                ReviewChange::Updated { summary, .. } => (summary.clone(), Vec::new()),
+                ReviewChange::Submitted { comment, threads, .. } => (comment.clone(), threads.clone()),
+                ReviewChange::Commented { thread } => (None, vec![*thread]),
+                _ => (None, Vec::new()),
+            };
+            let threads: Vec<AnyElement> = started
+                .into_iter()
+                .filter(|thread| shown.insert(*thread))
+                .filter_map(|thread| request.thread(thread))
+                .map(card)
+                .collect();
+            rows.push(
+                h_flex()
+                    .id(("review-event", index))
+                    .role(gpui::Role::ListItem)
+                    .aria_label(line.clone())
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        div().flex_none().pt_0p5().child(icon(glyph, IconSize::Md).text_color(theme.muted_foreground)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_start()
+                                    .child(div().flex_1().min_w_0().child(SharedString::from(line)))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text(Text::Xs, cx)
+                                            .text_color(theme.muted_foreground)
+                                            .child(SharedString::from(relative_time(now, event.at))),
+                                    ),
+                            )
+                            .children(said.filter(|said| !said.trim().is_empty()).map(|said| {
+                                div()
+                                    .p_3()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.secondary)
+                                    .child(
+                                        TextView::markdown(("review-said", index), SharedString::from(said))
+                                            .selectable(true),
+                                    )
+                            }))
+                            .children(threads),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let rest: Vec<AnyElement> =
+            request.threads.iter().filter(|thread| !shown.contains(&thread.id)).map(card).collect();
+        if !rest.is_empty() {
+            rows.push(v_flex().gap_2().children(rest).into_any_element());
+        }
+        rows
     }
 
     /// The comment on the whole, under the top bar's button while it's open.
@@ -1170,20 +1560,6 @@ impl Render for ReviewScreen {
             .child(div().flex_1().min_h_0().child(content))
             .when(self.overall_open && self.open(cx), |this| this.child(self.render_overall(cx)))
     }
-}
-
-/// Which round of review `id` is: 1, then one more for each it follows up on.
-fn round_of(reviews: &Reviews, id: TaskId) -> usize {
-    let mut round = 1;
-    let mut at = id;
-    while let Some(previous) = reviews.previous(at) {
-        round += 1;
-        at = previous.id;
-        if round > 100 {
-            break;
-        }
-    }
-    round
 }
 
 fn set_files(diff: &Entity<DiffState>, files: Vec<DiffFile>, cx: &mut App) {
@@ -1273,11 +1649,10 @@ fn tail(text: &str, count: usize) -> String {
     lines[lines.len().saturating_sub(count)..].join("\n")
 }
 
-/// A comment under its line or file, or the comment box.
-fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyElement {
+/// The card notes are drawn on.
+fn note_card(cx: &App) -> gpui::Div {
     let theme = cx.theme();
-    let card = v_flex()
-        .mx_3()
+    v_flex()
         .my_2()
         .p_3()
         .gap_2()
@@ -1286,8 +1661,168 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
         .border_1()
         .border_color(theme.border)
         .bg(theme.secondary)
-        .text(Text::Sm, cx);
+        .text(Text::Sm, cx)
+}
+
+/// A thread: where it is and whether it's resolved or outdated, then (one
+/// that's neither, or opened by hand) the lines an outdated one was written
+/// on, what was said in it, and Reply and Resolve while its review is open.
+fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let thread = &card.thread;
+    let id = thread.id;
+    let state = if thread.resolved {
+        Some("Resolved")
+    } else if thread.outdated {
+        Some("Outdated")
+    } else {
+        None
+    };
+    let settled = thread.is_settled();
+    let toggle = view.clone();
+    let glyph = if thread.resolved { IconName::CircleCheck } else { IconName::MessageSquare };
+    let head = h_flex()
+        .id(("thread-head", id))
+        .gap_2()
+        .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text(Text::Xs, cx)
+                .text_color(theme.muted_foreground)
+                .child(SharedString::from(card.place.clone())),
+        )
+        .children(state.map(|state| {
+            div()
+                .flex_none()
+                .px_1p5()
+                .py_0p5()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .text(Text::Xs, cx)
+                .text_color(theme.muted_foreground)
+                .child(state)
+        }))
+        .when(settled, |this| {
+            let chevron = if card.expanded { IconName::ChevronDown } else { IconName::ChevronRight };
+            this.cursor_pointer().child(icon(chevron, IconSize::Sm).text_color(theme.muted_foreground)).on_click(
+                move |_, _, cx| {
+                    let _ = toggle.update(cx, |this, cx| this.toggle_thread(id, cx));
+                },
+            )
+        });
+    let label = match state {
+        Some(state) => format!("Thread on {} · {state}", thread.place()),
+        None => format!("Thread on {}", thread.place()),
+    };
+    let mut body = note_card(cx).id(("thread", id)).role(gpui::Role::Group).aria_label(label).mx_3().child(head);
+    if !card.expanded {
+        // Folded: how it started, in a line.
+        let first = thread.comments.first().map_or_default(|comment| comment.text.lines().next().unwrap_or_default());
+        return body
+            .child(div().truncate().text_color(theme.muted_foreground).child(SharedString::from(first.to_owned())))
+            .into_any_element();
+    }
+    if let Some(code) = thread.code.as_ref().filter(|_| thread.outdated) {
+        body = body.child(
+            div()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .font_family(theme.mono_font_family.clone())
+                .text_color(theme.muted_foreground)
+                .overflow_hidden()
+                .child(SharedString::from(code.clone())),
+        );
+    }
+    for (index, comment) in thread.comments.iter().enumerate() {
+        let author = card.authors.get(index).cloned().unwrap_or_default();
+        body = body.child(
+            v_flex()
+                .id(SharedString::from(format!("thread-{id}-said-{index}")))
+                .role(gpui::Role::Comment)
+                .aria_label(format!("{author}: {}", comment.text))
+                .gap_1()
+                .when(index > 0, |this| this.pt_2().border_t_1().border_color(theme.border))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(author)))
+                        .child(
+                            div()
+                                .text(Text::Xs, cx)
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(relative_time(card.now, comment.at))),
+                        ),
+                )
+                .child(
+                    TextView::markdown(
+                        SharedString::from(format!("thread-{id}-comment-{index}")),
+                        SharedString::from(comment.text.clone()),
+                    )
+                    .selectable(true),
+                ),
+        );
+    }
+    if !card.open {
+        return body.into_any_element();
+    }
+    let (reply, cancel, send, resolve) = (view.clone(), view.clone(), view.clone(), view.clone());
+    let resolved = thread.resolved;
+    let resolve = Button::new(("thread-resolve", id))
+        .label(if resolved { "Reopen" } else { "Resolve" })
+        .ghost()
+        .small()
+        .on_click(move |_, window, cx| {
+            let _ = resolve.update(cx, |this, cx| this.set_resolved(id, !resolved, window, cx));
+        });
+    match &card.reply {
+        Some(input) => body
+            .child(Textarea::new(input))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new(("thread-reply-cancel", id)).label("Cancel").ghost().small().on_click(
+                        move |_, window, cx| {
+                            let _ = cancel.update(cx, |this, cx| this.cancel_reply(window, cx));
+                        },
+                    ))
+                    .child(resolve)
+                    .child(Button::new(("thread-reply-send", id)).label("Reply").outline().small().on_click(
+                        move |_, window, cx| {
+                            let _ = send.update(cx, |this, cx| this.send_reply(window, cx));
+                        },
+                    )),
+            )
+            .into_any_element(),
+        None => body
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new(("thread-reply", id)).label("Reply").ghost().small().on_click(
+                        move |_, window, cx| {
+                            let _ = reply.update(cx, |this, cx| this.start_reply(id, window, cx));
+                        },
+                    ))
+                    .child(resolve),
+            )
+            .into_any_element(),
+    }
+}
+
+/// A comment or a thread under its line or file, or the comment box.
+fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let card = note_card(cx).mx_3();
     match note {
+        Note::Thread(thread) => render_thread(thread, view, cx),
         Note::Composer { label, input, editing } => {
             let (cancel, keep) = (view.clone(), view.clone());
             card.border_color(theme.primary.opacity(0.6))
@@ -1326,12 +1861,14 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                 h_flex()
                     .gap_2()
                     .child(icon(IconName::MessageSquare, IconSize::Sm).text_color(theme.primary))
-                    .child(div().flex_1().min_w_0().text(Text::Xs, cx).text_color(theme.muted_foreground).child(
-                        SharedString::from(match target.lines {
-                            Some(_) => target.label().replacen("Comment on ", "", 1),
-                            None => "the file".to_owned(),
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(format!("{} · not sent yet", target.place()))),
+                    )
                     .child(
                         Button::new(("comment-edit", index))
                             .icon(icon(IconName::Pencil, IconSize::Sm))
@@ -1359,36 +1896,6 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
             )
             .into_any_element()
         }
-        Note::Carried { index, comment, resolved } => {
-            let (index, resolved, toggle) = (*index, *resolved, view.clone());
-            let from = comment.from.map_or_else(|| "Earlier round".to_owned(), |from| format!("From {from}"));
-            card.when(resolved, |this| this.opacity(0.6))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(icon(IconName::MessageSquareDashed, IconSize::Sm).text_color(theme.warning))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text(Text::Xs, cx)
-                                .text_color(theme.muted_foreground)
-                                .child(SharedString::from(format!("{from} · {}", comment.place()))),
-                        )
-                        .child(
-                            Button::new(("comment-resolve", index))
-                                .label(if resolved { "Reopen" } else { "Resolve" })
-                                .ghost()
-                                .small()
-                                .on_click(move |_, _, cx| {
-                                    let _ = toggle.update(cx, |this, cx| this.set_resolved(index, !resolved, cx));
-                                }),
-                        ),
-                )
-                .child(div().child(SharedString::from(comment.text.clone())))
-                .into_any_element()
-        }
     }
 }
 
@@ -1414,14 +1921,79 @@ mod tests {
         let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 72, 67);
         let target = Target::of_range(&range);
         assert_eq!(target.label(), "Comment on lines R67–R72");
-        let comment = target.comment("Split this".to_owned());
+        let comment = target.comment("Split this".to_owned(), None);
         assert_eq!((comment.line, comment.end_line, comment.old_side), (Some(67), Some(72), false));
         assert_eq!(Target::of_comment(&comment), target);
 
         let one = Target::of_range(&DiffLineRange::new("src/a.rs", DiffSide::Original, 3, 3));
         assert_eq!(one.label(), "Comment on line L3");
-        let comment = one.comment("Why?".to_owned());
+        let comment = one.comment("Why?".to_owned(), Some("let a = 1;".to_owned()));
+        assert_eq!(comment.code.as_deref(), Some("let a = 1;"));
         assert_eq!((comment.line, comment.end_line, comment.old_side), (Some(3), None, true));
         assert_eq!(Target { path: "a".into(), lines: None }.label(), "Comment on the file");
+    }
+
+    fn thread(line: Option<u32>, outdated: bool) -> CommentThread {
+        CommentThread {
+            id: 1,
+            path: Some("src/a.rs".into()),
+            line,
+            end_line: None,
+            old_side: false,
+            code: Some("let a = 1;".into()),
+            comments: Vec::new(),
+            resolved: false,
+            outdated,
+        }
+    }
+
+    #[test]
+    fn a_thread_is_under_its_lines_until_they_change() {
+        let target = Target::of_thread(&thread(Some(4), false)).unwrap();
+        assert_eq!((target.place().as_str(), target.lines), ("line R4", Some((DiffSide::Modified, 4, 4))));
+        // Outdated, its lines aren't in the diff anymore: it's shown on its file.
+        assert_eq!(Target::of_thread(&thread(Some(4), true)).unwrap().lines, None);
+        assert_eq!(Target::of_thread(&thread(None, false)).unwrap().place(), "the file");
+        // One on the review as a whole is on no file.
+        assert_eq!(Target::of_thread(&CommentThread { path: None, ..thread(None, false) }), None);
+    }
+
+    #[test]
+    fn a_comment_keeps_the_lines_it_is_on() {
+        let text = "one\ntwo\nthree\n";
+        assert_eq!(lines_of(text, 2, 3).as_deref(), Some("two\nthree"));
+        assert_eq!(lines_of(text, 3, 3).as_deref(), Some("three"));
+        assert_eq!(lines_of(text, 4, 6), None);
+        assert_eq!(lines_of(text, 0, 1), None);
+    }
+
+    #[test]
+    fn the_timeline_says_who_did_what() {
+        let event = |by: Actor, what: ReviewChange| ReviewEvent { at: 0, by, what };
+        let agent = || Actor::Agent { thread: ThreadRef { project: "/p".into(), id: "a".into() } };
+        let line = |event: &ReviewEvent, who: &str| event_line(event, who, |_| "src/a.rs:4".to_owned()).1;
+        let submitted = |verdict| ReviewChange::Submitted { verdict, comment: None, threads: Vec::new() };
+        assert_eq!(line(&event(agent(), ReviewChange::Requested), "Claude Code"), "Claude Code asked for a review");
+        let updated = ReviewChange::Updated { summary: None, changed: vec!["a".into(), "b".into()] };
+        assert_eq!(line(&event(agent(), updated), "Claude Code"), "Claude Code updated the review · 2 files changed");
+        assert_eq!(line(&event(Actor::Operator, submitted(Verdict::ChangesRequested)), "You"), "You requested changes");
+        assert_eq!(line(&event(Actor::Operator, submitted(Verdict::Approved)), "You"), "You approved");
+        // An answer an agent wrote down is the operator's, given in the chat.
+        assert_eq!(
+            line(&event(agent(), submitted(Verdict::Approved)), "Claude Code"),
+            "Approved by you in chat (recorded by Claude Code)"
+        );
+        assert_eq!(
+            line(&event(agent(), submitted(Verdict::Closed)), "Claude Code"),
+            "Closed by you in chat (recorded by Claude Code)"
+        );
+        assert_eq!(
+            line(&event(Actor::Operator, ReviewChange::Resolved { thread: 1 }), "You"),
+            "You resolved the thread on src/a.rs:4"
+        );
+        let merged = || ReviewChange::Merged { commit: "6072c50aa11".into(), subject: "Add the list".into() };
+        assert_eq!(line(&event(agent(), merged()), "Claude Code"), "Merged as 6072c50 by Claude Code: Add the list");
+        // Found on the base branch by the app: nobody reported it.
+        assert_eq!(line(&event(Actor::App, merged()), "Agent Hub"), "Merged as 6072c50: Add the list");
     }
 }

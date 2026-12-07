@@ -439,6 +439,27 @@ impl WorkspaceView {
         })
     }
 
+    /// Merge, for a ticket whose open review is of work on a branch of its
+    /// own: its agent merges it without the review.
+    fn sidebar_merge_action(&self, task: &Task, cx: &mut Context<Self>) -> Option<Button> {
+        let id = self.open_review_of(task.id)?;
+        self.tasks.tasks().get(id)?.review_request()?.merges()?;
+        Some(
+            Button::new("merge-review")
+                .icon(icon(IconName::GitMerge, IconSize::Sm))
+                .label("Merge")
+                .outline()
+                .small()
+                .min_h_7()
+                .tooltip("Merge without review")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    use ar_tasks::model::{ReviewAnswer, Verdict};
+                    let answer = ReviewAnswer { verdict: Verdict::Merge, comment: None, line_comments: Vec::new() };
+                    this.answer_review(&crate::reviews::ReviewEvent::Answer { id, answer }, cx);
+                })),
+        )
+    }
+
     /// Task `id`'s page: its text and activity, and its properties beside them.
     pub(super) fn render_task_page(&self, id: TaskId, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let task = self.tasks.tasks().get(id)?.clone();
@@ -631,86 +652,104 @@ impl WorkspaceView {
         )
     }
 
-    /// The ticket's reviews: the open one prominent, each with where it
-    /// stands, its round and when it was asked; or, completed without one,
-    /// a word to look at its outcome and changes.
+    /// The ticket's review, in one row: where it stands, its open threads
+    /// and when something last happened to it. The separate reviews it had
+    /// before are folded under "Earlier reviews". Completed without a
+    /// review, a word to look at its outcome and changes.
     fn review_section(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
         if task.is_review() {
             return None;
         }
         let theme = cx.theme().clone();
         let tasks = self.tasks.tasks();
-        let reviews: Vec<Task> = tasks.reviews_of(task.id).into_iter().cloned().collect();
         let section = v_flex().gap_1().text(Text::Sm, cx);
-        if reviews.is_empty() {
+        let Some(review) = tasks.review_of(task.id) else {
             return (task.status == Status::InReview).then(|| {
                 section
                     .child(section_heading("Completed".into(), cx))
                     .child(div().text_color(theme.muted_foreground).child("Review the outcome and changes"))
                     .into_any_element()
             });
-        }
+        };
         let now = now();
-        let open = tasks.open_review_of(task.id).map(|review| review.id);
-        let mut rows = Vec::new();
-        for review in reviews.iter().rev() {
-            let id = review.id;
-            let facts = format!("Round {} · {}", tasks.review_round(id), relative_time(now, review.created));
-            let prominent = open == Some(id);
-            rows.push(
+        let mut section = section.child(section_heading("Review".into(), cx)).child(Self::review_row(review, now, cx));
+        let earlier = tasks.earlier_reviews_of(task.id);
+        if !earlier.is_empty() {
+            let ticket = task.id;
+            let shown = self.board.earlier_reviews == Some(ticket);
+            section = section.child(
                 h_flex()
-                    .id(SharedString::from(format!("review-{id}")))
-                    .hover_card(Link::Review(id))
-                    .gap_2()
+                    .id("earlier-reviews")
+                    .gap_1p5()
                     .px_2()
+                    .h_8()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(prominent, |this| {
-                        this.py_2()
-                            .border_1()
-                            .border_color(theme.primary.opacity(0.5))
-                            .bg(theme.primary.opacity(0.08))
-                            .hover(|style| style.bg(theme.primary.opacity(0.14)))
-                    })
-                    .when(!prominent, |this| this.h_8().hover(|style| style.bg(theme.secondary)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_review(id, window, cx)))
-                    .child(icon(IconName::Eye, IconSize::Sm).text_color(if prominent {
-                        theme.primary
-                    } else {
-                        theme.muted_foreground
+                    .text_color(theme.muted_foreground)
+                    .hover(|style| style.bg(theme.secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.board.earlier_reviews = (!shown).then_some(ticket);
+                        cx.notify();
                     }))
-                    .when(prominent, |this| {
-                        this.child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Review requested"))
-                    })
-                    .child(
-                        div()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(id.to_string())),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(review.title.clone())))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(facts)),
-                    )
-                    .child(crate::ui::review::status_chip(review, cx))
-                    .when(prominent, |this| {
-                        this.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1()
-                                .text_color(theme.primary)
-                                .child("Open review")
-                                .child(icon(IconName::ArrowRight, IconSize::Sm)),
-                        )
-                    })
-                    .into_any_element(),
+                    .child(icon(if shown { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
+                    .child(SharedString::from(format!("Earlier reviews · {}", earlier.len()))),
             );
+            if shown {
+                section = section.children(earlier.into_iter().map(|review| Self::review_row(review, now, cx)));
+            }
         }
-        Some(section.child(section_heading("Reviews".into(), cx)).children(rows).into_any_element())
+        Some(section.into_any_element())
+    }
+
+    /// A review as a row that opens it. Only one that waits on the operator stands out.
+    fn review_row(review: &Task, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = review.id;
+        let prominent = review.awaits_reviewer() && review.assignee == Assignee::Operator;
+        h_flex()
+            .id(SharedString::from(format!("review-{id}")))
+            .hover_card(Link::Review(id))
+            .gap_2()
+            .px_2()
+            .rounded_md()
+            .cursor_pointer()
+            .when(prominent, |this| {
+                this.py_2()
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.5))
+                    .bg(theme.primary.opacity(0.08))
+                    .hover(|style| style.bg(theme.primary.opacity(0.14)))
+            })
+            .when(!prominent, |this| this.h_8().hover(|style| style.bg(theme.secondary)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_review(id, window, cx)))
+            .child(icon(IconName::Eye, IconSize::Sm).text_color(if prominent {
+                theme.primary
+            } else {
+                theme.muted_foreground
+            }))
+            .child(
+                div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(id.to_string())),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(review.title.clone())))
+            .child(
+                div()
+                    .flex_none()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(crate::ui::review::facts(review, now))),
+            )
+            .child(crate::ui::review::status_chip(review, cx))
+            .when(prominent, |this| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .text_color(theme.primary)
+                        .child("Open review")
+                        .child(icon(IconName::ArrowRight, IconSize::Sm)),
+                )
+            })
+            .into_any_element()
     }
 
     /// A task as a row that opens it.
@@ -1071,11 +1110,11 @@ impl WorkspaceView {
                     .child(add_blocking),
             )
             .child(
-                v_flex()
-                    .gap_0p5()
-                    .child(property_heading("Review", cx))
-                    .child(review)
-                    .children(self.sidebar_review_action(task, cx).map(|action| h_flex().px_3().child(action))),
+                v_flex().gap_0p5().child(property_heading("Review", cx)).child(review).children(
+                    self.sidebar_review_action(task, cx).map(|action| {
+                        h_flex().px_3().gap_2().child(action).children(self.sidebar_merge_action(task, cx))
+                    }),
+                ),
             )
             .child(
                 v_flex()
@@ -1270,6 +1309,12 @@ pub fn describe(change: &Change) -> String {
         Change::Unlinked { .. } => "detached a thread".into(),
         Change::Started { .. } => "started it".into(),
         Change::Answered { .. } => "answered the review".into(),
+        Change::ReviewUpdated => "updated the review".into(),
+        Change::ThreadComment { new: true, .. } => "started a thread".into(),
+        Change::ThreadComment { .. } => "replied in a thread".into(),
+        Change::ThreadResolved { resolved: true, .. } => "resolved a thread".into(),
+        Change::ThreadResolved { .. } => "reopened a thread".into(),
+        Change::ReviewMerged { commit } => format!("merged it as {}", commit.get(..7).unwrap_or(commit)),
         Change::FileAdded { name, .. } => format!("attached {name}"),
         Change::FileRemoved { name, .. } => format!("removed the attachment {name}"),
         Change::Continued { with, reason: Some(reason) } => format!("continued with {with}: {reason}"),
@@ -1300,5 +1345,7 @@ mod tests {
         };
         assert_eq!(describe(&blocked), "marked it blocked by t1");
         assert_eq!(describe(&Change::Created), "created the task");
+        assert_eq!(describe(&Change::ThreadComment { thread: 2, new: false }), "replied in a thread");
+        assert_eq!(describe(&Change::ReviewMerged { commit: "6072c50aa11".into() }), "merged it as 6072c50");
     }
 }

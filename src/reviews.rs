@@ -1,14 +1,15 @@
 //! The reviews agents ask the operator for, as the app keeps them at hand:
 //! the review tasks (kept in step with the tasks by the workspace), the
 //! versions of their files and which of those the operator marked reviewed,
-//! and the comments being written on each before it's answered. The marks
+//! and the comments being written on each before they're sent. The marks
 //! and drafts live in the data layer (`ar_tasks::reviews`), followed here
 //! through [`Live`] queries and changed through review actions.
 //!
-//! The chats show a review as a card and its ticket lists it; it's read and
-//! answered on its own screen (`ui::review`). Answering one goes back to the
-//! workspace as a [`ReviewEvent`], which applies it to the tasks, from where
-//! the answer reaches the agent.
+//! The chats show a review as a card and its ticket shows it; it's read and
+//! answered on its own screen (`ui::review`). An answer, a reply in one of
+//! its threads or resolving one goes back to the workspace as a
+//! [`ReviewEvent`], which applies it to the tasks, from where it reaches
+//! the agent.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -28,22 +29,22 @@ use ar_tasks::model::{LineComment, ReviewAnswer, ReviewRequest, Verdict};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
 use ar_tasks::{Task, TaskId, TaskKind, Tasks};
 
-/// The operator answered a review.
+/// What the operator did on a review.
 #[derive(Debug, Clone)]
-pub struct ReviewEvent {
-    pub id: TaskId,
-    pub answer: ReviewAnswer,
+pub enum ReviewEvent {
+    /// Sent their comments, with a verdict or without.
+    Answer { id: TaskId, answer: ReviewAnswer },
+    /// Said something in a thread, resolved it or opened it again.
+    Comment { id: TaskId, thread: u64, text: Option<String>, resolve: Option<bool> },
 }
 
 impl EventEmitter<ReviewEvent> for Reviews {}
 
-/// What the operator wrote on a review so far, kept until it's answered.
+/// What the operator wrote on a review and hasn't sent yet.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Draft {
     pub comments: Vec<LineComment>,
-    /// The carried-over comments the operator resolved, by index.
-    pub resolved: Vec<usize>,
     /// The comment on the review as a whole.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub overall: String,
@@ -56,27 +57,9 @@ impl Draft {
     }
 }
 
-/// The one answer a review offers, as its button says it: approve while the
-/// operator wrote nothing on it, else request changes with what they wrote.
-/// Comments still open from earlier rounds don't count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answer {
-    Approve,
-    /// With this many comments.
-    RequestChanges(usize),
-}
-
-impl Answer {
-    pub fn for_written(written: usize) -> Self {
-        if written == 0 { Self::Approve } else { Self::RequestChanges(written) }
-    }
-
-    pub fn label(self) -> String {
-        match self {
-            Self::Approve => "Approve".to_owned(),
-            Self::RequestChanges(count) => format!("Request changes · {count}"),
-        }
-    }
+/// As the button that requests changes with `written` comments says it.
+pub fn request_changes_label(written: usize) -> String {
+    format!("Request changes · {written}")
 }
 
 /// The current file compared with the last Viewed mark on this ticket.
@@ -111,6 +94,8 @@ type Version = (SystemTime, u64, Option<String>);
 /// Every review, and what the operator did with them.
 pub struct Reviews {
     tasks: BTreeMap<TaskId, Task>,
+    /// The follow-up reviews made part of another, by their old ids.
+    aliases: HashMap<TaskId, TaskId>,
     /// Where the versions' contents are kept.
     store: ReviewedStore,
     /// Each project's marks, by its key ([`project_key`]), as the data layer has them.
@@ -141,6 +126,7 @@ impl Reviews {
         .detach();
         Self {
             tasks: BTreeMap::new(),
+            aliases: HashMap::new(),
             store: ReviewedStore::new(settings::reviewed_dir()),
             marks: by_project(marks.read(cx).get()),
             stored_drafts: by_review(drafts.read(cx).get()),
@@ -155,6 +141,14 @@ impl Reviews {
     pub fn sync(&mut self, tasks: &Tasks, cx: &mut Context<Self>) {
         self.tasks =
             tasks.all().filter(|task| matches!(task.kind, TaskKind::Review(_))).map(|t| (t.id, t.clone())).collect();
+        self.aliases = self
+            .tasks
+            .values()
+            .flat_map(|task| {
+                let aliases = task.review_request().map_or_default(|request| request.aliases.clone());
+                aliases.into_iter().map(move |alias| (alias, task.id))
+            })
+            .collect();
         // What was written on open reviews before, and nothing of closed ones.
         let closed: Vec<TaskId> = self
             .drafts
@@ -180,15 +174,18 @@ impl Reviews {
         cx.notify();
     }
 
+    /// The review `id` names: its own id, or that of a follow-up made part of it.
     pub fn get(&self, id: TaskId) -> Option<&Task> {
-        self.tasks.get(&id)
+        self.tasks.get(&id).or_else(|| self.tasks.get(self.aliases.get(&id)?))
     }
 
     pub fn request(&self, id: TaskId) -> Option<&ReviewRequest> {
-        match &self.tasks.get(&id)?.kind {
-            TaskKind::Review(request) => Some(request),
-            TaskKind::Work => None,
-        }
+        self.get(id)?.review_request()
+    }
+
+    /// Whether review `id` still takes comments and an answer.
+    pub fn is_open(&self, id: TaskId) -> bool {
+        self.get(id).and_then(Task::review_state).is_some_and(|state| state.is_open())
     }
 
     /// The git blob id of `path` in `folder` as it is now; `None` when it
@@ -220,27 +217,36 @@ impl Reviews {
         }
     }
 
-    /// Viewed status on this ticket, which can span several review rounds.
+    /// Viewed status on this ticket: a mark made on a version of the file
+    /// stands for that version through the review's updates.
     pub fn viewed_status(&self, id: TaskId, path: &str, blob: Option<&str>) -> ViewStatus {
         let Some((review, blob)) = self.get(id).zip(blob) else { return ViewStatus::Unviewed };
         let Some(marks) = review.project.as_ref().and_then(|project| self.marks.get(&project_key(project))) else {
             return ViewStatus::Unviewed;
         };
-        viewed_status(marks.history(path), blob, review.parent.unwrap_or(id), |round| {
-            self.get(round).map(|round| round.parent.unwrap_or(round.id))
+        viewed_status(marks.history(path), blob, review.parent.unwrap_or(review.id), |marked| {
+            self.get(marked).map(|marked| marked.parent.unwrap_or(marked.id))
         })
     }
 
-    /// How many of review `id`'s own files the operator reviewed as they
-    /// are now in `folder`, and how many it has.
+    /// The files review `id` shows with their versions: those pinned when
+    /// it was last asked for, or (for one from before reviews were pinned)
+    /// its own files as they are now in `folder`.
+    pub fn versions(&self, id: TaskId, folder: &Path) -> Vec<(String, Option<String>)> {
+        let Some(request) = self.request(id) else { return Vec::new() };
+        if request.snapshot.is_some() {
+            return request.changed_files().iter().map(|file| (file.path.clone(), Some(file.blob.clone()))).collect();
+        }
+        request.files().into_iter().map(|path| (path.to_owned(), self.version(folder, path))).collect()
+    }
+
+    /// How many of review `id`'s files the operator viewed as they are in
+    /// it now, and how many it has.
     pub fn progress(&self, id: TaskId, folder: &Path) -> (usize, usize) {
-        let files = self.request(id).map_or_default(ReviewRequest::files);
+        let files = self.versions(id, folder);
         let viewed = files
             .iter()
-            .filter(|path| {
-                let blob = self.version(folder, path);
-                self.viewed_status(id, path, blob.as_deref()) == ViewStatus::Viewed
-            })
+            .filter(|(path, blob)| self.viewed_status(id, path, blob.as_deref()) == ViewStatus::Viewed)
             .count();
         (viewed, files.len())
     }
@@ -258,49 +264,20 @@ impl Reviews {
         cx.notify();
     }
 
-    /// The review `id` follows up on, if it does.
-    pub fn previous(&self, id: TaskId) -> Option<&Task> {
-        self.request(id)?.previous.and_then(|previous| self.get(previous))
-    }
-
-    /// The comments the operator wrote on open review `id` so far, in the
-    /// order written; a comment's index among them names it.
+    /// The comments the operator wrote on open review `id` and hasn't sent,
+    /// in the order written; a comment's index among them names it.
     pub fn written(&self, id: TaskId) -> &[LineComment] {
         self.drafts.get(&id).map_or(&[], |draft| draft.comments.as_slice())
     }
 
-    /// The comments carried over from the reviews before `id`, by index, with
-    /// whether the operator resolved each.
-    pub fn carried(&self, id: TaskId) -> Vec<(usize, &LineComment, bool)> {
-        let Some(request) = self.request(id) else { return Vec::new() };
-        let draft = self.drafts.get(&id);
-        let resolved = |index: usize| draft.is_some_and(|draft| draft.resolved.contains(&index));
-        request.carried.iter().enumerate().map(|(index, comment)| (index, comment, resolved(index))).collect()
-    }
-
-    /// The comment written on open review `id` as a whole, so far.
+    /// The comment written on open review `id` as a whole, not sent yet.
     pub fn overall(&self, id: TaskId) -> &str {
         self.drafts.get(&id).map_or("", |draft| draft.overall.as_str())
     }
 
-    /// What answering open review `id` now would do: approve it, or request
-    /// changes with the comments written on it.
-    pub fn answer_for(&self, id: TaskId) -> Answer {
-        Answer::for_written(self.drafts.get(&id).map_or(0, Draft::written))
-    }
-
-    /// Every comment the answer would carry: the carried-over ones not
-    /// resolved, then the new ones.
-    pub fn open_comments(&self, id: TaskId) -> Vec<LineComment> {
-        let Some(request) = self.request(id) else { return Vec::new() };
-        let draft = self.drafts.get(&id);
-        let resolved = |index: usize| draft.is_some_and(|draft| draft.resolved.contains(&index));
-        let mut comments: Vec<LineComment> = match &request.answer {
-            Some(answer) => return answer.line_comments.clone(),
-            None => request.carried.iter().enumerate().filter(|(i, _)| !resolved(*i)).map(|(_, c)| c.clone()).collect(),
-        };
-        comments.extend(draft.map_or_default(|draft| draft.comments.clone()));
-        comments
+    /// How many comments wait to be sent on review `id`.
+    pub fn pending(&self, id: TaskId) -> usize {
+        self.drafts.get(&id).map_or(0, Draft::written)
     }
 
     pub fn add_comment(&mut self, id: TaskId, comment: LineComment, cx: &mut Context<Self>) {
@@ -331,17 +308,6 @@ impl Reviews {
         self.edit_comment(id, index, "", cx);
     }
 
-    /// Resolves the carried-over comment `index`, or opens it again.
-    pub fn set_resolved(&mut self, id: TaskId, index: usize, resolved: bool, cx: &mut Context<Self>) {
-        let draft = self.drafts.entry(id).or_default();
-        draft.resolved.retain(|at| *at != index);
-        if resolved {
-            draft.resolved.push(index);
-        }
-        self.keep_draft(id, cx);
-        cx.notify();
-    }
-
     /// Keeps `text` as the comment on review `id` as a whole.
     pub fn set_overall(&mut self, id: TaskId, text: &str, cx: &mut Context<Self>) {
         let draft = self.drafts.entry(id).or_default();
@@ -360,17 +326,24 @@ impl Reviews {
         data::apply(Actor::Operator, ReviewAction::Draft { review: id, draft }, cx);
     }
 
-    /// Answers open review `id` as [`Self::answer_for`] says: approved, or
-    /// changes requested with the open comments and the one on the whole.
-    pub fn answer(&mut self, id: TaskId, cx: &mut Context<Self>) {
-        let approve = self.answer_for(id) == Answer::Approve;
-        let line_comments = if approve { Vec::new() } else { self.open_comments(id) };
-        let verdict = if approve { Verdict::Approved } else { Verdict::ChangesRequested };
-        let comment = Some(self.overall(id).trim().to_owned()).filter(|c| !c.is_empty());
-        // Answering forgets the draft with it.
-        self.drafts.remove(&id);
+    /// Sends what was written on open review `id` with `verdict`: its
+    /// comments become threads, and what's said on the whole goes with them.
+    pub fn answer(&mut self, id: TaskId, verdict: Verdict, cx: &mut Context<Self>) {
+        let draft = self.drafts.remove(&id).unwrap_or_default();
+        // Sending forgets the draft with it.
         self.stored_drafts.remove(&id);
-        cx.emit(ReviewEvent { id, answer: ReviewAnswer { verdict, comment, line_comments } });
+        let comment = Some(draft.overall.trim().to_owned()).filter(|c| !c.is_empty());
+        let answer = ReviewAnswer { verdict, comment, line_comments: draft.comments };
+        cx.emit(ReviewEvent::Answer { id, answer });
+        cx.notify();
+    }
+
+    /// Says `text` in thread `thread` of review `id`, and resolves it or opens it again.
+    pub fn reply(id: TaskId, thread: u64, text: Option<String>, resolve: Option<bool>, cx: &mut Context<Self>) {
+        let text = text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+        if text.is_some() || resolve.is_some() {
+            cx.emit(ReviewEvent::Comment { id, thread, text, resolve });
+        }
     }
 }
 
@@ -445,41 +418,36 @@ mod tests {
             end_line: Some(5),
             old_side: false,
             text: text.into(),
+            code: None,
             from: None,
         }
     }
 
     #[test]
-    fn the_answer_turns_into_a_request_for_changes_with_each_comment_written() {
+    fn what_was_written_counts_towards_the_request_for_changes() {
         let mut draft = Draft::default();
-        assert_eq!(Answer::for_written(draft.written()), Answer::Approve);
-        assert_eq!(Answer::Approve.label(), "Approve");
+        assert_eq!(draft.written(), 0);
         draft.comments.push(comment("Handle the empty list"));
-        assert_eq!(Answer::for_written(draft.written()), Answer::RequestChanges(1));
-        assert_eq!(Answer::RequestChanges(1).label(), "Request changes · 1");
+        assert_eq!(request_changes_label(draft.written()), "Request changes · 1");
         // The comment on the whole counts too, once it says something.
         draft.overall = "  ".into();
         assert_eq!(draft.written(), 1);
         draft.overall = "Close".into();
-        assert_eq!(Answer::for_written(draft.written()), Answer::RequestChanges(2));
-        // Comments from earlier rounds, resolved or not, don't count.
-        draft.resolved.push(0);
         assert_eq!(draft.written(), 2);
-        draft.comments.clear();
-        draft.overall.clear();
-        assert_eq!(Answer::for_written(draft.written()), Answer::Approve);
     }
 
     #[test]
-    fn drafts_from_before_the_overall_comment_still_read() {
+    fn drafts_from_before_threads_still_read() {
+        // What was resolved of carried-over comments is the threads' to say now.
         let draft: Draft = serde_json::from_str(r#"{"comments":[],"resolved":[1]}"#).unwrap();
-        assert_eq!((draft.overall.as_str(), draft.resolved.as_slice()), ("", &[1][..]));
+        assert_eq!(draft, Draft::default());
         assert!(!serde_json::to_string(&Draft::default()).unwrap().contains("overall"));
     }
 
     #[test]
     fn reads_the_review_a_call_opened() {
         assert_eq!(review_id("Review t13 is open for the operator."), Some(TaskId(13)));
+        assert_eq!(review_id("Review t13 is updated on t4."), Some(TaskId(13)));
         assert_eq!(review_id("Something else"), None);
     }
 }

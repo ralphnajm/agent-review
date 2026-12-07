@@ -100,6 +100,8 @@ pub struct Board {
     pub picker: Option<super::task_picker::Picker>,
     /// The new task dialog.
     pub new_task: Option<super::new_task::NewTaskForm>,
+    /// The ticket whose earlier reviews are unfolded, on its page.
+    pub earlier_reviews: Option<TaskId>,
 }
 
 impl Board {
@@ -418,10 +420,11 @@ impl WorkspaceView {
     /// Opens task `id`'s page; a review opens on its own screen, over its ticket's page.
     pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         self.close_review(window, cx);
-        let review = self.tasks.tasks().get(id).filter(|task| task.is_review()).map(|task| task.parent);
+        // A review by its own id, or by that of a follow-up that's part of it now.
+        let review = self.tasks.tasks().named(id).filter(|task| task.is_review()).map(|task| (task.id, task.parent));
         self.show_rail(Rail::Tasks, cx);
         match review {
-            Some(ticket) => {
+            Some((id, ticket)) => {
                 if let Some(ticket) = ticket {
                     self.open_task_detail(ticket, window, cx);
                 }
@@ -1128,7 +1131,7 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|thread| self.runners.get(&thread.id))
             .is_some_and(|runner| runner.read(cx).is_busy());
-        let review = self.tasks.tasks().open_review_of(id).map(|review| review.id);
+        let review = self.tasks.tasks().open_review_of(id).cloned();
         let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
@@ -1170,7 +1173,7 @@ impl WorkspaceView {
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(id.to_string()))
-                    .when_some(review, |this, review| this.child(review_mark(review, cx)))
+                    .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle, |this| this.child(idle_mark(cx)))
                     .children(
                         priority_icon(task.priority, cx)
@@ -1257,7 +1260,7 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let id = task.id;
         let selected = self.board.selected == Some(id);
-        let review = self.tasks.tasks().open_review_of(id).map(|review| review.id);
+        let review = self.tasks.tasks().open_review_of(id).cloned();
         h_flex()
             .id(SharedString::from(format!("row-{id}")))
             .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
@@ -1283,7 +1286,7 @@ impl WorkspaceView {
                     .min_w_0()
                     .gap_2()
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
-                    .when_some(review, |this, review| this.child(review_mark(review, cx)))
+                    .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle, |this| this.child(idle_mark(cx))),
             )
             .child(
@@ -1377,10 +1380,15 @@ impl WorkspaceView {
     }
 }
 
-/// Marks a ticket with review `review` requested: an eye and the words,
-/// which open the review.
-fn review_mark(review: TaskId, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
+/// Marks a ticket with its open review `review`: an eye and where it
+/// stands, which open the review. Only one that waits on the operator stands
+/// out; one whose author is at work on requested changes is quiet.
+fn review_mark(review: &Task, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
     let theme = cx.theme();
+    let waits_on_you = review.awaits_reviewer() && review.assignee == Assignee::Operator;
+    let color = if waits_on_you { theme.primary } else { theme.muted_foreground };
+    let label = review.review_state().map_or_default(|state| state.label());
+    let review = review.id;
     h_flex()
         .id(SharedString::from(format!("review-mark-{review}")))
         .flex_none()
@@ -1388,15 +1396,15 @@ fn review_mark(review: TaskId, cx: &mut Context<WorkspaceView>) -> impl IntoElem
         .px_1()
         .rounded_sm()
         .text(Text::Xs, cx)
-        .text_color(theme.primary)
-        .hover(|style| style.bg(theme.primary.opacity(0.14)))
+        .text_color(color)
+        .hover(|style| style.bg(color.opacity(0.14)))
         .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Open the review").build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.open_review(review, window, cx);
         }))
         .child(icon(IconName::Eye, IconSize::Sm))
-        .child("Review requested")
+        .child(SharedString::from(label))
 }
 
 /// Marks a review in the trash: an eye and the word.

@@ -416,18 +416,21 @@ fn answering_a_review_of_finished_work_moves_the_work() {
     let changes =
         ReviewAnswer { verdict: Verdict::ChangesRequested, comment: Some("Test it".into()), line_comments: vec![] };
     tasks.apply(&Role::Operator, Op::Answer { id: review, answer: changes }, 3).unwrap();
-    assert_eq!(status(&tasks, review), Status::Done);
+    // Changes requested, the review stays open and the work goes on.
+    assert_eq!(status(&tasks, review), Status::ToDo);
     assert_eq!(status(&tasks, work), Status::InDevelopment);
 
     tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Tested".into() }, 4).unwrap();
     let request = ReviewRequest { completes_parent: true, ..ReviewRequest::default() };
     let again =
         NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, parent: Some(work), ..new("R") };
-    let again = create(&mut tasks, &Role::App, again);
+    // Asked for again, it's the same review.
+    let asked = tasks.apply(&Role::App, Op::Create(again), 4).unwrap();
+    assert_eq!((asked.created, asked.review), (None, Some(review)));
     let approved = ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: vec![] };
-    tasks.apply(&Role::Operator, Op::Answer { id: again, answer: approved.clone() }, 5).unwrap();
+    tasks.apply(&Role::Operator, Op::Answer { id: review, answer: approved.clone() }, 5).unwrap();
     assert_eq!(status(&tasks, work), Status::Done);
-    assert!(tasks.apply(&Role::Operator, Op::Answer { id: again, answer: approved }, 6).is_err());
+    assert!(tasks.apply(&Role::Operator, Op::Answer { id: review, answer: approved }, 6).is_err());
 }
 
 #[test]
@@ -649,7 +652,7 @@ fn a_bots_work_never_waits_on_the_operator() {
     let work = create(&mut tasks, &bot(), NewTask { assignee: planner, agent: Some(agent()), ..new("Work") });
     assert_eq!(tasks.get(work).unwrap().review, Review::Bot { id: "planner".into() });
     tasks.apply(&bot(), Op::Start { id: work, thread: thread("w") }, 1).unwrap();
-    create(&mut tasks, &Role::Agent { thread: thread("w") }, review_request("Look at it", None));
+    create(&mut tasks, &Role::Agent { thread: thread("w") }, review_request("Look at it"));
     assert_eq!(status(&tasks, work), Status::InReview);
     // The operator's own task, handed in for a bot's review.
     let review = Some(Review::Bot { id: "planner".into() });
@@ -660,8 +663,8 @@ fn a_bots_work_never_waits_on_the_operator() {
     assert!(!waiting.contains(&filed) && !waiting.contains(&work) && !waiting.contains(&mine), "{waiting:?}");
 }
 
-fn review_request(title: &str, previous: Option<TaskId>) -> NewTask {
-    let request = ReviewRequest { summary: "Look".into(), previous, ..ReviewRequest::default() };
+fn review_request(title: &str) -> NewTask {
+    let request = ReviewRequest { summary: "Look".into(), ..ReviewRequest::default() };
     NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, project: None, ..new(title) }
 }
 
@@ -669,7 +672,7 @@ fn review_request(title: &str, previous: Option<TaskId>) -> NewTask {
 fn a_review_from_a_plain_chat_makes_its_ticket() {
     let mut tasks = Tasks::default();
     let chat = Role::Agent { thread: thread("chat") };
-    let review = create(&mut tasks, &chat, review_request("Check the parser", None));
+    let review = create(&mut tasks, &chat, review_request("Check the parser"));
     let ticket = tasks.get(review).unwrap().parent.expect("a ticket");
     let made = tasks.get(ticket).unwrap();
     assert_eq!((made.title.as_str(), made.kind.clone()), ("Check the parser", TaskKind::Work));
@@ -689,11 +692,12 @@ fn a_review_from_a_plain_chat_makes_its_ticket() {
     tasks.apply(&Role::Operator, Op::Answer { id: review, answer: changes }, 2).unwrap();
     set(&mut tasks, &Role::App, ticket, Status::InDevelopment).unwrap();
     assert_eq!(tasks.waiting_on_operator(|_| false).len(), 0);
-    // Its follow-up is on the same ticket, as the next round.
-    let again = create(&mut tasks, &chat, review_request("Check the parser again", Some(review)));
-    assert_eq!(tasks.get(again).unwrap().parent, Some(ticket));
-    assert_eq!((tasks.review_round(review), tasks.review_round(again)), (1, 2));
+    // Asking again updates the ticket's review: it has the one.
+    let again = tasks.apply(&chat, Op::Create(review_request("Check the parser again")), 3).unwrap();
+    assert_eq!((again.created, again.review), (None, Some(review)));
+    assert_eq!(tasks.reviews_of(ticket).len(), 1);
     assert_eq!(status(&tasks, ticket), Status::InReview);
+    assert_eq!(tasks.waiting_on_operator(|_| false).iter().map(|t| t.id).collect::<Vec<_>>(), [ticket]);
     assert_eq!(tasks.progress(ticket), (0, 0), "reviews aren't subtasks to count");
 }
 
@@ -703,12 +707,12 @@ fn a_review_of_a_task_is_on_that_task() {
     let work = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix login") });
     tasks.apply(&Role::Operator, Op::Start { id: work, thread: thread("a") }, 1).unwrap();
     let count = tasks.len();
-    let review = create(&mut tasks, &Role::Agent { thread: thread("a") }, review_request("Review the fix", None));
+    let review = create(&mut tasks, &Role::Agent { thread: thread("a") }, review_request("Review the fix"));
     assert_eq!(tasks.get(review).unwrap().parent, Some(work));
     assert_eq!(tasks.len(), count + 1, "no other ticket");
     assert_eq!(status(&tasks, work), Status::InReview);
     // A chat busy with a task of its own still gets a ticket for a review asked from elsewhere.
-    let by_operator = create(&mut tasks, &Role::Operator, review_request("Look at this", None));
+    let by_operator = create(&mut tasks, &Role::Operator, review_request("Look at this"));
     let ticket = tasks.get(by_operator).unwrap().parent.unwrap();
     assert_eq!(tasks.get(ticket).unwrap().threads.executing, None);
 }

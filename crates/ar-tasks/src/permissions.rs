@@ -8,16 +8,18 @@
 //!   of its own task (the one its thread executes) unless it names another
 //!   parent, or backlog tasks when it has none. Moving a task into
 //!   development starts that task's agent. It attaches only its own thread,
-//!   for context or to pick up the task, and doesn't answer reviews, reopen
-//!   tasks, move them to another project or change who reviews them.
+//!   for context or to pick up the task, and doesn't reopen tasks, move
+//!   them to another project or change who reviews them. It replies in a
+//!   review's threads and resolves them, but doesn't review: it records the
+//!   answer the user gave in its conversation, with their words.
 //! - Tasks outside a role's view don't exist for it.
 //! - Only a task's reviewer (or the operator) moves reviewed work to done;
 //!   others complete it, which puts it in review.
 
 use std::path::PathBuf;
 
-use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, TaskKind, ThreadRef};
-use crate::tasks::{Op, Refused, Tasks};
+use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
+use crate::tasks::{NewTask, Op, Refused, Tasks};
 
 /// Who is acting on the tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,12 +104,8 @@ fn admit_removal(tasks: &Tasks, role: &Role, id: TaskId, with_subtasks: bool, re
 /// Other tasks `op` names, which the role must be able to see too.
 fn referenced(op: &Op) -> Vec<TaskId> {
     match op {
-        Op::Create(new) => {
-            let previous = match &new.kind {
-                TaskKind::Review(request) => request.previous,
-                TaskKind::Work => None,
-            };
-            new.parent.into_iter().chain(new.blocked_by.iter().copied()).chain(previous).collect()
+        Op::Create(new) | Op::RequestReview { review: new, .. } => {
+            new.parent.into_iter().chain(new.blocked_by.iter().copied()).collect()
         }
         Op::SetParent { parent, .. } => parent.iter().copied().collect(),
         Op::Block { by, .. } | Op::Unblock { by, .. } => vec![*by],
@@ -151,46 +149,82 @@ fn admit_bot(tasks: &Tasks, bot: &str, projects: &[PathBuf], op: Op) -> Result<O
         Op::Edit { edit, .. } if edit.project.as_ref().is_some_and(|project| !in_scope(project.as_ref())) => {
             return Err(Refused::NotAllowed("That project isn't one of this bot's".into()));
         }
-        Op::Answer { id, .. }
-            if tasks.get(*id).is_some_and(|task| task.assignee != (Assignee::Bot { id: bot.to_owned() })) =>
-        {
+        Op::RequestReview { review, .. } if !in_scope(review.project.as_ref()) => {
+            return Err(Refused::NotAllowed("That project isn't one of this bot's".into()));
+        }
+        Op::Answer { id, .. } if tasks.get(*id).is_some_and(|task| !reviews(tasks, bot, task)) => {
             return Err(Refused::NotAllowed(format!("{id} is for someone else to answer")));
         }
+        Op::PinReview { .. } => return Err(only_the_app()),
         _ => {}
     }
     Ok(op)
 }
 
+/// Whether the bot `bot` reviews `review`: it's the review's, or its ticket's reviewer.
+fn reviews(tasks: &Tasks, bot: &str, review: &Task) -> bool {
+    let ticket = review.parent.and_then(|parent| tasks.get(parent));
+    review.assignee == (Assignee::Bot { id: bot.to_owned() })
+        || ticket.is_some_and(|ticket| ticket.review == Review::Bot { id: bot.to_owned() })
+}
+
+fn only_the_app() -> Refused {
+    Refused::NotAllowed("Only Agent Hub pins what a review shows".into())
+}
+
+/// An agent's new task, in its own project and under its own task.
+fn admit_agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> Result<NewTask, Refused> {
+    match &new.project {
+        Some(project) if *project != thread.project => {
+            return Err(Refused::NotAllowed("Agents create tasks in their own project".into()));
+        }
+        _ => new.project = Some(thread.project.clone()),
+    }
+    // Its work is reviewed as the app decides, not as it asks.
+    new.review = None;
+    let is_review = matches!(new.kind, TaskKind::Review(_));
+    if is_review && new.assignee != Assignee::Operator {
+        return Err(Refused::NotAllowed("Reviews agents ask for go to the operator".into()));
+    }
+    if new.parent.is_none() {
+        match tasks.executed_by(thread) {
+            Some(own) => new.parent = Some(own.id),
+            // Without a task of its own, it files work for the operator to triage.
+            None if !is_review => new.ready = false,
+            None => {}
+        }
+    }
+    Ok(new)
+}
+
 fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused> {
     match op {
         Op::Delete { .. } | Op::Restore { .. } | Op::SetIdle { .. } => unreachable!("admit checked it"),
-        Op::Create(mut new) => {
-            match &new.project {
-                Some(project) if *project != thread.project => {
-                    return Err(Refused::NotAllowed("Agents create tasks in their own project".into()));
-                }
-                _ => new.project = Some(thread.project.clone()),
-            }
-            // Its work is reviewed as the app decides, not as it asks.
-            new.review = None;
-            let is_review = matches!(new.kind, TaskKind::Review(_));
-            if is_review && new.assignee != Assignee::Operator {
-                return Err(Refused::NotAllowed("Reviews agents ask for go to the operator".into()));
-            }
-            if new.parent.is_none() {
-                match tasks.executed_by(thread) {
-                    Some(own) => new.parent = Some(own.id),
-                    // Without a task of its own, it files work for the operator to triage.
-                    None if !is_review => new.ready = false,
-                    None => {}
-                }
-            }
-            Ok(Op::Create(new))
+        Op::Create(new) => Ok(Op::Create(admit_agents_task(tasks, thread, new)?)),
+        Op::RequestReview { review, texts } => {
+            Ok(Op::RequestReview { review: admit_agents_task(tasks, thread, review)?, texts })
         }
+        Op::PinReview { .. } => Err(only_the_app()),
         Op::Start { .. } => {
             Err(Refused::NotAllowed("Agents start a task by moving it into development, with task_update".into()))
         }
-        Op::Answer { .. } => Err(Refused::NotAllowed("Agents can't answer reviews".into())),
+        // An agent doesn't review: it records what the user answered in its conversation.
+        Op::Answer { ref answer, .. } => {
+            if matches!(answer.verdict, Verdict::Merge | Verdict::Commented) {
+                return Err(Refused::NotAllowed(
+                    "Agents record an approval, a request for changes or a closing; comments go in review_comment"
+                        .into(),
+                ));
+            }
+            if answer.comment.as_deref().is_none_or(|note| note.trim().is_empty()) {
+                return Err(Refused::NotAllowed(
+                    "Agents don't answer reviews: record the user's answer only when they gave it in this \
+                     conversation, with their words in the note"
+                        .into(),
+                ));
+            }
+            Ok(op)
+        }
         Op::Attach { thread: ref linked, executing, .. } => {
             if *linked != *thread {
                 return Err(Refused::NotAllowed("Agents attach only their own thread".into()));
@@ -228,6 +262,8 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
             Ok(op)
         }
         Op::Assign { .. }
+        | Op::ReviewComment { .. }
+        | Op::ReviewMerged { .. }
         | Op::Continue { .. }
         | Op::Comment { .. }
         | Op::SetWatch { .. }

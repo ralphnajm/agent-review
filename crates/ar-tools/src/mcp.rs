@@ -83,6 +83,8 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "request_review" => Some(Described::Review),
         "review_list" => shown("Listed the reviews", None),
         "review_get" => shown("Read a review", None),
+        "review_comment" => shown("Commented on a review", None),
+        "review_answer" => shown("Answered a review", None),
         "usage_status" => shown("Checked the agents' usage", None),
         "workspace_info" => shown("Looked at the workspace", None),
         "changed_files" => shown("Listed the changes", None),
@@ -118,6 +120,10 @@ pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
     text.push('.');
     if info.root.is_some() {
         text.push_str("\nThe user sees your work as the changes not committed yet, against this folder's HEAD.");
+        text.push_str(
+            "\nReviews show committed work: commit on your branch before you ask for one (request_review). Don't \
+             push, and merge into the base branch only once the review is approved or the user tells you to.",
+        );
     }
     let _ = write!(
         text,

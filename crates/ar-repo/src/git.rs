@@ -16,14 +16,14 @@ use crate::review::Author;
 /// The well-known id of git's empty tree, used as the base before the first commit.
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-const DIFF_ARGS: [&str; 7] =
+pub(crate) const DIFF_ARGS: [&str; 7] =
     ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /// Context enough for any file to show whole around its changes.
-const WHOLE_FILE: &str = "--unified=100000000";
+pub(crate) const WHOLE_FILE: &str = "--unified=100000000";
 
 /// The fields `git show` prints for a commit, in the order [`parse_commit`] reads them.
-const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
+pub(crate) const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
 
 /// A commit, with its full message.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -131,7 +131,7 @@ impl Repo {
         path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
     }
 
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut cmd = Command::new("git");
         cmd.arg("-C")
             .arg(&self.root)
@@ -431,7 +431,7 @@ fn parse_diffs(output: &[u8]) -> HashMap<String, FileDiff> {
 }
 
 /// Parses a commit `git show` or `git log` printed in [`COMMIT_FORMAT`].
-fn parse_commit(output: &[u8]) -> Option<Commit> {
+pub(crate) fn parse_commit(output: &[u8]) -> Option<Commit> {
     let record = String::from_utf8_lossy(output);
     let mut fields = record.trim_start_matches('\n').splitn(6, '\x1f');
     let id = fields.next().filter(|id| !id.is_empty())?.trim().to_owned();

@@ -150,7 +150,7 @@ pub(crate) fn migrate_with(
 }
 
 /// Copies the database beside itself, as `hub.db.v<version>-<time>.bak`.
-fn backup(conn: &Connection, path: &Path, version: i64) -> Result<PathBuf, Error> {
+pub(crate) fn backup(conn: &Connection, path: &Path, version: i64) -> Result<PathBuf, Error> {
     let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".v{version}-{seconds}.bak"));

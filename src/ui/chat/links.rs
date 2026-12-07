@@ -107,7 +107,7 @@ fn hover_target(url: &str, folder: &Path) -> Option<Target> {
 /// Whether the internal link to `url` points at a ticket or review there is.
 fn is_live(url: &str, workspace: &WorkspaceView) -> bool {
     Reference::from_url(url).is_some_and(|reference| {
-        workspace.tasks.tasks().get(reference.id()).is_some_and(|task| reference.matches(task))
+        workspace.tasks.tasks().named(reference.id()).is_some_and(|task| reference.matches(task))
     })
 }
 
@@ -157,7 +157,7 @@ pub(crate) fn open_internal(url: &str, window: &mut Window, cx: &mut App) -> boo
 fn open_reference(reference: Reference, view: &gpui::Entity<ChatView>, window: &mut Window, cx: &mut App) {
     if let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
         workspace.update(cx, |workspace, cx| {
-            if workspace.tasks.tasks().get(reference.id()).is_some_and(|task| reference.matches(task)) {
+            if workspace.tasks.tasks().named(reference.id()).is_some_and(|task| reference.matches(task)) {
                 match reference {
                     Reference::Ticket(id) => workspace.select_task(id, window, cx),
                     Reference::Review(id) => workspace.open_review(id, window, cx),

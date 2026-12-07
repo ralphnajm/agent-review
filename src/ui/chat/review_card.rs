@@ -28,19 +28,20 @@ pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>
     let request = reviews.request(id);
     let folder = chat.folder.read(cx).path().to_path_buf();
     let (reviewed, total) = reviews.progress(id, &folder);
-    let comments = reviews.open_comments(id).len();
-    let previous = reviews.previous(id).map(|previous| previous.title.clone());
+    let threads = request.map_or(0, |request| request.open_threads().count());
+    // Only a review that waits on the operator stands out.
+    let waits_on_you = task.awaits_reviewer() && task.assignee == ar_tasks::Assignee::Operator;
     let summary = request.map(|request| request.summary.lines().next().unwrap_or_default().to_owned());
     let mut facts = Vec::new();
     if total > 0 {
-        facts.push(if task.is_open() {
+        facts.push(if waits_on_you {
             format!("{reviewed} of {total} files reviewed")
         } else {
             format!("{total} {}", if total == 1 { "file" } else { "files" })
         });
     }
-    if comments > 0 {
-        facts.push(format!("{comments} {}", if comments == 1 { "comment" } else { "comments" }));
+    if threads > 0 {
+        facts.push(format!("{threads} open {}", if threads == 1 { "thread" } else { "threads" }));
     }
     let open = view.clone();
     v_flex()
@@ -50,7 +51,7 @@ pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>
         .py_2p5()
         .rounded(px(CARD_RADIUS))
         .border_1()
-        .border_color(if task.is_open() { theme.primary.opacity(0.5) } else { theme.border })
+        .border_color(if waits_on_you { theme.primary.opacity(0.5) } else { theme.border })
         .bg(theme.secondary)
         .text(Text::Sm, cx)
         .cursor_pointer()
@@ -59,7 +60,11 @@ pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>
         .child(
             h_flex()
                 .gap_2()
-                .child(icon(IconName::Eye, IconSize::Md).text_color(theme.primary))
+                .child(icon(IconName::Eye, IconSize::Md).text_color(if waits_on_you {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -77,16 +82,6 @@ pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>
                 )
                 .child(status_chip(task, cx)),
         )
-        .when_some(previous, |this, previous| {
-            this.child(
-                h_flex()
-                    .gap_1p5()
-                    .min_w_0()
-                    .text_color(theme.muted_foreground)
-                    .child(icon(IconName::CornerDownRight, IconSize::Sm))
-                    .child(div().min_w_0().truncate().child(SharedString::from(format!("Follow-up of {previous}")))),
-            )
-        })
         .when_some(summary.filter(|summary| !summary.trim().is_empty()), |this, summary| {
             this.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(summary)))
         })
