@@ -14,6 +14,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::assets::agent_icon;
 use super::conversations::state_mark;
+use super::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::chat::activity_orb;
@@ -229,6 +230,7 @@ impl WorkspaceView {
         let highlighted = index == self.running.highlighted;
         h_flex()
             .id(("running-task", index))
+            .hover_card(Link::Thread(thread.clone()))
             .px_2()
             .py_1p5()
             .gap_2()
@@ -287,18 +289,20 @@ impl WorkspaceView {
                             .child(div().flex_none().text_color(color).child(word)),
                     ),
             )
-            .child(
+            .child(hover_link(
+                ("running-task-card", index),
+                Link::Ticket(id),
                 Button::new(("running-task-page", index))
                     .icon(icon(IconName::SquareKanban, IconSize::Sm))
                     .ghost()
                     .small()
-                    .tooltip("Open task")
+                    .accessibility_label("Open task")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.running.open = false;
                         this.select_task(id, window, cx);
                     })),
-            )
+            ))
             .into_any_element()
     }
 }

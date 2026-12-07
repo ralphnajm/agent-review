@@ -30,6 +30,7 @@ use crate::ui::bot_settings::{AutomationForm, BotSettings};
 use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
 use crate::ui::files::Folder;
+use crate::ui::hover_card::HoverCards;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::settings::{self as app_settings, Change, PageEvent, SettingsPage};
@@ -215,6 +216,8 @@ pub struct WorkspaceView {
     pub(super) automation_form: Option<AutomationForm>,
     /// The bar along the bottom: the agents' usage.
     status_bar: Entity<StatusBar>,
+    /// The card a link shows while the pointer rests on it.
+    hover_cards: Entity<HoverCards>,
     /// The review open on its own screen, over the rest of the main area.
     pub(super) review_screen: Option<Entity<crate::ui::review::ReviewScreen>>,
     pub(super) review_events: Option<Subscription>,
@@ -287,8 +290,10 @@ impl WorkspaceView {
         // The agents' usage, from disk at once, then read again in the background.
         UsageBook::init(enabled_agents.clone(), cx);
         let status_bar = cx.new(StatusBar::new);
+        let hover_cards = HoverCards::install(cx.entity().downgrade(), cx);
         let mut this = Self {
             status_bar,
+            hover_cards,
             agents,
             detected,
             detecting: 0,
@@ -1349,6 +1354,7 @@ impl Render for WorkspaceView {
             )
             .child(self.status_bar.clone())
             .children(new_task)
+            .child(self.hover_cards.clone())
     }
 }
 

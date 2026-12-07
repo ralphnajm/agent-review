@@ -14,6 +14,7 @@ use regex::Regex;
 use super::ChatView;
 use super::links::{chat_links, link_markdown};
 use crate::ui::assets::agent_icon;
+use crate::ui::hover_card::{Target, hover_link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::delivery::{MessageCard, Origin};
@@ -97,7 +98,8 @@ pub(super) fn render(
             .child(div().min_w_0().truncate().child(title.clone()));
         let header = if let (Some(source), Some(workspace)) = (&card.source, workspace.clone()) {
             let source = ThreadRef { project: source.project.clone(), id: source.thread.clone() };
-            Button::new(("update-source", number))
+            let target = Target::Thread(source.clone());
+            let button = Button::new(("update-source", number))
                 .link()
                 .small()
                 .h(gpui::px(28.))
@@ -107,8 +109,8 @@ pub(super) fn render(
                 .on_click(move |_, window, cx| {
                     let _ =
                         workspace.update(cx, |workspace, cx| workspace.open_linked_thread(source.clone(), window, cx));
-                })
-                .into_any_element()
+                });
+            hover_link(("update-source-card", number), target, button).max_w_full().into_any_element()
         } else {
             label.min_h(gpui::px(28.)).text_color(theme.muted_foreground).into_any_element()
         };

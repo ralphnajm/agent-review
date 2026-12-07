@@ -33,6 +33,7 @@ use super::status_chip;
 use crate::reviews::{Answer, DELETED_VERSION, Reviews, ViewStatus};
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
+use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
@@ -558,6 +559,7 @@ impl ReviewScreen {
                     .children(ticket.map(|ticket| {
                         h_flex()
                             .id("review-ticket")
+                            .hover_card(Link::Ticket(ticket))
                             .flex_none()
                             .gap_1p5()
                             .cursor_pointer()
@@ -578,20 +580,23 @@ impl ReviewScreen {
                     .when(additions + deletions > 0, |this| this.child(line_counts(additions, deletions, cx))),
             )
             .children(thread.map(|(thread, title)| {
-                Button::new("review-thread")
+                let target = Link::Thread(thread.clone());
+                let button = Button::new("review-thread")
                     .icon(icon(IconName::MessagesSquare, IconSize::Md))
                     .ghost()
                     .small()
-                    .tooltip(format!("Open the thread: {title}"))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))))
+                    .accessibility_label(format!("Open the thread: {title}"))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))));
+                hover_link("review-thread-card", target, button)
             }))
             .children(ticket.map(|ticket| {
-                Button::new("review-open-ticket")
+                let button = Button::new("review-open-ticket")
                     .icon(icon(IconName::SquareKanban, IconSize::Md))
                     .ghost()
                     .small()
-                    .tooltip(format!("Open {ticket}"))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenTask(ticket))))
+                    .accessibility_label(format!("Open {ticket}"))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenTask(ticket))));
+                hover_link("review-ticket-card", Link::Ticket(ticket), button)
             }))
             .when(open, |this| {
                 this.child(

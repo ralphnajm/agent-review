@@ -93,7 +93,7 @@ impl WorkspaceView {
     }
 
     /// The folder `thread` works in: its worktree, or its project's.
-    fn thread_folder(&self, thread: &ThreadRef, cx: &App) -> PathBuf {
+    pub(super) fn thread_folder(&self, thread: &ThreadRef, cx: &App) -> PathBuf {
         if let Some(runner) = self.runners.get(&thread.id) {
             return runner.read(cx).folder().read(cx).path().to_path_buf();
         }

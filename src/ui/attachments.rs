@@ -238,7 +238,7 @@ pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App)
     for (number, block) in blocks_of(text).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{id}-{number}"));
         blocks = match block {
-            Block::Text(text) => blocks.child(markdown(block_id, text, dir)),
+            Block::Text(text) => blocks.child(markdown(block_id, &text, dir)),
             Block::Files(embeds) => blocks.child(h_flex().flex_wrap().items_start().gap_2().children(
                 embeds.into_iter().enumerate().map(|(index, embed)| {
                     let path = files::resolve(dir, &embed.link);
@@ -256,18 +256,25 @@ pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App)
     blocks.into_any_element()
 }
 
-/// Markdown whose links and images to the ticket's files lead to them in `dir`.
-fn markdown(id: SharedString, text: String, dir: &Path) -> TextView {
+/// Markdown whose links and images to the ticket's files lead to them in `dir`,
+/// and whose ticket and review references open them.
+fn markdown(id: SharedString, text: &str, dir: &Path) -> TextView {
     let images = dir.to_path_buf();
     let links = dir.to_path_buf();
-    TextView::markdown(id, SharedString::from(text))
+    let text = crate::ui::chat::link_references(text);
+    crate::ui::chat::task_text_links(TextView::markdown(id, SharedString::from(text)))
         .image_source(move |uri| match files::split_link(uri.as_ref()) {
             Some(_) => gpui::ImageSource::from(files::resolve(&images, uri.as_ref())),
             None => gpui::ImageSource::from(uri.clone()),
         })
-        .on_link_click(move |url, _, _, cx| match files::split_link(url) {
-            Some(_) => cx.open_with_system(&files::resolve(&links, url)),
-            None => cx.open_url(url),
+        .on_link_click(move |url, _, window, cx| {
+            if crate::ui::chat::open_internal(url, window, cx) {
+                return;
+            }
+            match files::split_link(url) {
+                Some(_) => cx.open_with_system(&files::resolve(&links, url)),
+                None => cx.open_url(url),
+            }
         })
 }
 

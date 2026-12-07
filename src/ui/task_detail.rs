@@ -21,6 +21,7 @@ use jiff::tz::TimeZone;
 
 use super::attachments;
 use super::board::{Editing, Rail, idle_mark, status_icon};
+use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::places;
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
@@ -38,6 +39,10 @@ use ar_tasks::{Actor, Assignee, Edit, FileStore, NewTask, Op, Role, Status, Task
 
 /// The page's text column, at most this wide.
 const TEXT_WIDTH: f32 = 760.;
+
+/// A task's id in words, `t42`.
+static TASK_ID: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\bt[0-9]+\b").expect("task id regex"));
 
 impl WorkspaceView {
     /// Opens the operator's delete confirmation from any task surface.
@@ -534,6 +539,7 @@ impl WorkspaceView {
                 let other = parent.id;
                 h_flex()
                     .id("task-parent")
+                    .hover_card(Link::Ticket(other))
                     .gap_1p5()
                     .text(Text::Sm, cx)
                     .text_color(theme.muted_foreground)
@@ -652,6 +658,7 @@ impl WorkspaceView {
             rows.push(
                 h_flex()
                     .id(SharedString::from(format!("review-{id}")))
+                    .hover_card(Link::Review(id))
                     .gap_2()
                     .px_2()
                     .rounded_md()
@@ -711,6 +718,7 @@ impl WorkspaceView {
         let other = task.id;
         h_flex()
             .id(SharedString::from(format!("{prefix}-{other}")))
+            .hover_card(if task.is_review() { Link::Review(other) } else { Link::Ticket(other) })
             .gap_2()
             .px_2()
             .h_8()
@@ -756,6 +764,7 @@ impl WorkspaceView {
                 let opened = thread.clone();
                 h_flex()
                     .id(("task-thread", index))
+                    .hover_card(Link::Thread(thread.clone()))
                     .gap_2()
                     .px_2()
                     .h_8()
@@ -882,10 +891,24 @@ impl WorkspaceView {
                 .text_color(theme.muted_foreground)
                 .child(avatar)
                 .child(div().text_color(theme.foreground).child(SharedString::from(name)))
-                .child(div().min_w_0().truncate().child(SharedString::from(self.describe_change(change, cx))))
+                .child(div().min_w_0().truncate().child(self.linked_ids(index, self.describe_change(change, cx), cx)))
                 .child(div().text(Text::Xs, cx).child(SharedString::from(format!("· {time}"))))
                 .into_any_element(),
         }
+    }
+
+    /// `text` with the ids of the tasks there are made links to them.
+    fn linked_ids(&self, index: usize, text: String, cx: &App) -> gpui::InteractiveText {
+        let tasks = self.tasks.tasks();
+        let links = TASK_ID
+            .find_iter(&text)
+            .filter_map(|found| {
+                let task = tasks.get(found.as_str().parse().ok()?)?;
+                let target = if task.is_review() { Link::Review(task.id) } else { Link::Ticket(task.id) };
+                Some((found.range(), target))
+            })
+            .collect();
+        hover_card::linked_text(("task-history", index), text, links, cx)
     }
 
     /// What a history entry did, in words, naming who it was assigned to.

@@ -254,7 +254,7 @@ impl WorkspaceView {
         self.bots.iter().find(|bot| bot.id == id).map_or_else(|| id.to_owned(), |bot| bot.name.clone())
     }
 
-    fn model_name(&self, kind: AgentKind, id: &str, cx: &App) -> String {
+    pub(super) fn model_name(&self, kind: AgentKind, id: &str, cx: &App) -> String {
         self.catalog_models(kind, cx)
             .into_iter()
             .find(|option| option.id == id)
