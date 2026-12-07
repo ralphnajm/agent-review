@@ -667,6 +667,79 @@ impl WorkspaceView {
             let thread = ar_tasks::ThreadRef { project: project.to_path_buf(), id: id.to_owned() };
             self.follow_thread(&thread, &ThreadEvent::MarkedDone, cx);
         }
+        self.replace_open_thread(project, id, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn can_delete_chat(&self, thread: &ar_tasks::ThreadRef) -> bool {
+        self.workspace.thread(&thread.project, &thread.id).is_some()
+            && !self.bots.iter().chain(&self.deleted_bots).any(|bot| bot.thread == thread.id)
+            && !self.tasks.tasks().links_thread(thread)
+    }
+
+    /// Stops the session before removing the chat and its files.
+    pub(super) fn delete_chat(
+        &mut self,
+        thread: &ar_tasks::ThreadRef,
+        worktree: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let ar_tasks::ThreadRef { project, id } = thread;
+        if !self.can_delete_chat(thread) {
+            return Err("This chat is gone or linked to a bot or ticket.".into());
+        }
+        let hub = data::database();
+        // A task can be linked after the menu or confirmation was opened.
+        let linked =
+            hub.read(|read| Ok(ar_tasks::data::load(read)?.links_thread(thread))).map_err(|e| e.to_string())?;
+        if linked {
+            return Err("This chat is linked to a ticket.".into());
+        }
+        let runner = self.runners.get(id).cloned();
+        if let Some(runner) = &runner {
+            runner.update(cx, ThreadRunner::stop_for_delete);
+        }
+        let delete = || {
+            self.store.remove_chat_files(project, id).map_err(|err| err.to_string())?;
+            let action = ThreadAction::Delete { project: project.clone(), id: id.clone(), worktree };
+            hub.apply(&Actor::Operator, &action).map_err(|err| err.to_string())
+        };
+        let applied = match delete() {
+            Ok(applied) => applied,
+            Err(err) => {
+                if let Some(runner) = &runner {
+                    self.save_thread(runner, cx);
+                }
+                return Err(format!("Couldn't delete the chat. {err}"));
+            }
+        };
+        self.subscriptions.remove(id);
+        self.chats.remove(id);
+        self.runners.remove(id);
+        self.threads_seq = self.threads_seq.max(applied.changes.seq);
+        self.workspace.remove_thread(project, id);
+        places::store().update(|state| {
+            if let Some(ids) = state.unread_threads.get_mut(project) {
+                ids.remove(id);
+                if ids.is_empty() {
+                    state.unread_threads.remove(project);
+                }
+            }
+        });
+        if self.open_worker.as_ref() == Some(thread) {
+            self.open_worker = None;
+        }
+        if self.workspace.active() == Some(project) {
+            self.replace_open_thread(project, id, window, cx);
+        } else if self.open.get(project) == Some(id) {
+            self.open.remove(project);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    fn replace_open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.get(project).map(String::as_str) == Some(id) {
             self.open.remove(project);
             let user_chats = self.user_chats();
@@ -681,7 +754,6 @@ impl WorkspaceView {
                 None => self.place_new_thread(project, window, cx),
             }
         }
-        cx.notify();
     }
 
     /// Opens the thread `id` of `project` in Conversations, from where it was left.

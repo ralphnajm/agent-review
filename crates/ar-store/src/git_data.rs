@@ -79,6 +79,20 @@ pub const REMOVE_WORKTREE: &str = "remove_worktree";
 pub struct RemoveWorktree {
     pub thread: String,
     pub folder: PathBuf,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted_chat: bool,
+}
+
+/// Queues a deleted chat's worktree removal in the same action as the deletion.
+pub(crate) fn remove_deleted_chat_worktree(tx: &mut Tx<'_>, thread: &str, folder: &Path) -> Result<(), Refused> {
+    queue_removal(tx, thread, folder, true)
+}
+
+fn queue_removal(tx: &mut Tx<'_>, thread: &str, folder: &Path, deleted_chat: bool) -> Result<(), Refused> {
+    let effect = RemoveWorktree { thread: thread.to_owned(), folder: folder.to_path_buf(), deleted_chat };
+    let payload = serde_json::to_value(effect).map_err(|err| Refused::Invalid(err.to_string()))?;
+    tx.effect(CONNECTOR, REMOVE_WORKTREE, payload);
+    Ok(())
 }
 
 impl Entity for GitState {
@@ -176,9 +190,7 @@ impl Action for GitAction {
                 }
                 let status = RemovalStatus::Pending;
                 tx.put(&WorktreeRemoval { thread: thread.clone(), folder: folder.clone(), status, at: tx.now() });
-                let effect = RemoveWorktree { thread: thread.clone(), folder: folder.clone() };
-                let payload = serde_json::to_value(effect).map_err(|err| Refused::Invalid(err.to_string()))?;
-                tx.effect(CONNECTOR, REMOVE_WORKTREE, payload);
+                queue_removal(tx, thread, folder, false)?;
             }
             Self::Removed { thread, folder, result } => {
                 if !matches!(tx.actor(), Actor::Connector { name } if name == CONNECTOR) {
@@ -195,7 +207,11 @@ impl Action for GitAction {
                     }
                     Err(message) => RemovalStatus::Failed { message: message.clone() },
                 };
-                tx.put(&WorktreeRemoval { thread: thread.clone(), folder: folder.clone(), status, at });
+                let requested =
+                    tx.read().get::<WorktreeRemoval>(thread).map_err(|err| Refused::Invalid(err.to_string()))?;
+                if requested.is_some() {
+                    tx.put(&WorktreeRemoval { thread: thread.clone(), folder: folder.clone(), status, at });
+                }
             }
         }
         Ok(())
@@ -233,11 +249,16 @@ pub fn read_folder(folder: &Path, now: i64) -> GitState {
 /// Removes the worktree `folder` if git still says it's safe to: its main
 /// checkout as read after. One already gone counts as removed (`None`), so a
 /// removal carried out again, after the app stopped midway, isn't a failure.
-pub fn remove_worktree(folder: &Path, now: i64) -> Result<Option<GitState>, String> {
-    if !folder.exists() {
+pub fn remove_worktree(request: &RemoveWorktree, now: i64) -> Result<Option<GitState>, String> {
+    if !request.folder.exists() {
         return Ok(None);
     }
-    ar_repo::worktree::remove(folder).map(|main| Some(read_folder(&main, now))).map_err(|err| format!("{err:#}"))
+    let removed = if request.deleted_chat {
+        ar_repo::worktree::remove_for_deleted_chat(&request.folder)
+    } else {
+        ar_repo::worktree::remove(&request.folder)
+    };
+    removed.map(|main| Some(read_folder(&main, now))).map_err(|err| format!("{err:#}"))
 }
 
 #[cfg(test)]
@@ -321,13 +342,13 @@ mod tests {
         assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Pending);
         // What the connector does for the effect.
         let connector = Actor::Connector { name: CONNECTOR.into() };
-        let result = remove_worktree(&effect.folder, 2).map(|main| main.map(Box::new));
+        let result = remove_worktree(&effect, 2).map(|main| main.map(Box::new));
         hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: worktree.clone(), result }).unwrap();
         assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Done);
         assert!(!worktree.exists());
         assert_eq!(hub.read(|read| state(read, &main)).unwrap().unwrap().info.branch.as_deref(), Some("main"));
         // Carried out again (the app stopped before it recorded the removal): already gone is done.
-        assert!(matches!(remove_worktree(&worktree, 4), Ok(None)));
+        assert!(matches!(remove_worktree(&effect, 4), Ok(None)));
         hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: worktree.clone(), result: Ok(None) })
             .unwrap();
         assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Done);
@@ -336,7 +357,8 @@ mod tests {
         let other = dir.path().join("other");
         git(&main, &["worktree", "add", "-q", other.to_str().unwrap(), "-b", "other"]);
         std::fs::write(other.join("b.txt"), "b").unwrap();
-        let result = remove_worktree(&other, 3).map(|main| main.map(Box::new));
+        let result =
+            remove_worktree(&RemoveWorktree { folder: other.clone(), ..effect }, 3).map(|main| main.map(Box::new));
         assert!(result.is_err() && other.exists());
         hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: other, result }).unwrap();
         assert!(matches!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Failed { .. }));

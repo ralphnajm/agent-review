@@ -249,6 +249,12 @@ impl Workspace {
     pub fn thread(&self, project: &Path, id: &str) -> Option<&ThreadMeta> {
         self.threads(project).iter().find(|thread| thread.id == id)
     }
+
+    pub fn remove_thread(&mut self, project: &Path, id: &str) {
+        if let Some(threads) = self.threads.get_mut(&project_key(project)) {
+            threads.retain(|thread| thread.id != id);
+        }
+    }
 }
 
 fn sort(threads: &mut [ThreadMeta]) {
@@ -406,13 +412,13 @@ impl ThreadStore {
         self.project_dir(project).join(format!("{}.scratch", safe_id(id)))
     }
 
-    fn project_dir(&self, project: &Path) -> PathBuf {
+    pub(crate) fn project_dir(&self, project: &Path) -> PathBuf {
         self.dir.join(hash::hex(project.as_os_str().as_encoded_bytes()))
     }
 }
 
 /// `id` without anything that could leave its folder; ids come from [`new_thread_id`].
-fn safe_id(id: &str) -> String {
+pub(crate) fn safe_id(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
 }
 

@@ -3,6 +3,7 @@
 //! One search filters both, and finds the threads tasks run in too.
 
 use std::{
+    cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
@@ -15,8 +16,11 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex, v_virtual_list};
+use gpui_component::{
+    ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex, v_virtual_list,
+};
 
 use super::board::{Rail, status_icon};
 use super::sidebar::{chevron, matches_query, path_name};
@@ -197,11 +201,29 @@ fn open_thread_item(workspace: Entity<WorkspaceView>, project: PathBuf, id: Stri
     })
 }
 
+fn with_delete_chat(
+    menu: PopupMenu,
+    workspace: Entity<WorkspaceView>,
+    thread: ThreadRef,
+    can_delete: bool,
+) -> PopupMenu {
+    menu.when(can_delete, |menu| {
+        menu.separator().item(PopupMenuItem::new("Delete").icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
+            move |_, window, cx| {
+                let (workspace, thread) = (workspace.clone(), thread.clone());
+                window.defer(cx, move |window, cx| {
+                    workspace.update(cx, |this, cx| this.confirm_chat_delete(thread, window, cx));
+                });
+            },
+        ))
+    })
+}
+
 fn add_worktree_action(
     workspace: Entity<WorkspaceView>,
-    project: PathBuf,
-    id: String,
+    thread: ThreadRef,
     folder: PathBuf,
+    can_delete: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) {
@@ -216,7 +238,9 @@ fn add_worktree_action(
         if let Some(Removal::Safe(landed)) = removal {
             let _ = menu.update_in(cx, |menu, window, cx| {
                 menu.rebuild(window, cx, |menu, _, _| {
-                    menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone())).item(
+                    let (project, id) = (thread.project.clone(), thread.id.clone());
+                    let view = workspace.clone();
+                    let menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone())).item(
                         PopupMenuItem::new("Remove worktree").on_click(move |_, _, cx| {
                             workspace.update(cx, |this, cx| {
                                 if let Some(runner) = this.load_runner(&project, &id, cx) {
@@ -226,7 +250,8 @@ fn add_worktree_action(
                                 }
                             });
                         }),
-                    )
+                    );
+                    with_delete_chat(menu, view, thread, can_delete)
                 });
             });
         }
@@ -235,6 +260,52 @@ fn add_worktree_action(
 }
 
 impl WorkspaceView {
+    fn confirm_chat_delete(&self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_delete_chat(&thread) {
+            return;
+        }
+        let folder = self.chat_delete_folder(&thread, cx);
+        let Some(folder) = folder else {
+            show_chat_delete_dialog(thread, None, None, window, cx);
+            return;
+        };
+        let hub = crate::data::database().clone();
+        let projects = self.workspace.projects().to_vec();
+        cx.spawn_in(window, async move |this, cx| {
+            let id = thread.id.clone();
+            let (worktree, note) = cx
+                .background_spawn(async move {
+                    let shared = projects.contains(&folder)
+                        || hub.read(ar_store::thread_data::all).map_or(true, |threads| {
+                            threads
+                                .iter()
+                                .any(|other| other.meta.id != id && other.meta.workspace.as_ref() == Some(&folder))
+                        });
+                    if !folder.exists() {
+                        (None, None)
+                    } else if shared {
+                        (None, Some("The worktree is also in use elsewhere and will stay."))
+                    } else if ar_repo::worktree::can_remove_for_deleted_chat(&folder) {
+                        (Some(folder), Some("The clean worktree will be removed. Its branch will stay."))
+                    } else {
+                        (None, Some("The worktree will stay to keep any uncommitted changes or detached commits."))
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.can_delete_chat(&thread) {
+                    show_chat_delete_dialog(thread, worktree, note, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn chat_delete_folder(&self, thread: &ThreadRef, cx: &App) -> Option<PathBuf> {
+        let meta = self.workspace.thread(&thread.project, &thread.id)?;
+        self.thread_checkout(&thread.project, meta, cx).folder.filter(|folder| *folder != thread.project)
+    }
+
     pub(super) fn user_chats(&self) -> UserChats<'_> {
         let homes = self.bots.iter().chain(&self.deleted_bots).map(|bot| bot.thread.as_str());
         UserChats::new(self.tasks.tasks(), homes)
@@ -718,6 +789,8 @@ impl WorkspaceView {
         let workspace = cx.entity();
         let (open_project, open_id) = (project.clone(), id.clone());
         let is_bot_home = self.bot_of_thread(&id).is_some();
+        let thread_ref = ThreadRef { project: project.clone(), id: id.clone() };
+        let can_delete = self.can_delete_chat(&thread_ref);
         h_flex()
             .id(SharedString::from(format!("thread-{id}")))
             .mx_1()
@@ -758,16 +831,16 @@ impl WorkspaceView {
             )
             .when(self.thread_unread_for_user(&project, &id, cx), |row| row.child(super::notifications::unread_dot(cx)))
             .context_menu(move |menu, window, cx| {
-                let menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone()));
+                let mut menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone()));
                 if matches!(state, ThreadState::Done) {
                     if let Some(folder) = worktree.clone() {
-                        add_worktree_action(workspace.clone(), project.clone(), id.clone(), folder, window, cx);
+                        add_worktree_action(workspace.clone(), thread_ref.clone(), folder, can_delete, window, cx);
                     }
                 } else if state != ThreadState::Running {
                     let (project, id, workspace) = (project.clone(), id.clone(), workspace.clone());
                     let thread = ThreadRef { project: project.clone(), id: id.clone() };
                     let picker = workspace.clone();
-                    return menu
+                    menu = menu
                         .when(!is_bot_home, |menu| {
                             menu.item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
                                 workspace.update(cx, |this, cx| {
@@ -781,10 +854,89 @@ impl WorkspaceView {
                             picker.update(cx, |this, cx| this.pick_continuation(&thread, None, window, cx));
                         }));
                 }
-                menu
+                with_delete_chat(menu, workspace.clone(), thread_ref.clone(), can_delete)
             })
             .into_any_element()
     }
+}
+
+fn show_chat_delete_dialog(
+    thread: ThreadRef,
+    worktree: Option<PathBuf>,
+    note: Option<&'static str>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let view = cx.weak_entity();
+    let error = Rc::new(RefCell::new(None::<SharedString>));
+    let cancel_focus = cx.focus_handle();
+    let first_render = Cell::new(true);
+    let message = "Its messages are removed for good.";
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first_render.replace(false) {
+            cancel_focus.focus(window, cx);
+        }
+        let (view, thread, worktree) = (view.clone(), thread.clone(), worktree.clone());
+        let shown_error = error.borrow().clone();
+        let error = error.clone();
+        dialog
+            .title("Delete this chat?")
+            .centered()
+            .close_button(false)
+            .overlay_closable(false)
+            .on_ok(move |_, window, cx| {
+                let result = view.update(cx, |this, cx| {
+                    // The connector checks the worktree again before removal.
+                    let worktree =
+                        worktree.clone().filter(|folder| this.chat_delete_folder(&thread, cx).as_ref() == Some(folder));
+                    this.delete_chat(&thread, worktree, window, cx)
+                });
+                if let Ok(Err(err)) = result {
+                    *error.borrow_mut() = Some(err.into());
+                    window.refresh();
+                    return false;
+                }
+                true
+            })
+            .child(
+                v_flex()
+                    .gap_2()
+                    .text(Text::Sm, cx)
+                    .child(div().id("delete-chat-message").role(gpui::Role::Label).aria_value(message).child(message))
+                    .when_some(note, |body, note| {
+                        body.child(
+                            div()
+                                .id("delete-chat-worktree")
+                                .role(gpui::Role::Label)
+                                .aria_value(note)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(note),
+                        )
+                    })
+                    .when_some(shown_error, |body, message| {
+                        body.child(
+                            div()
+                                .id("delete-chat-error")
+                                .role(gpui::Role::Alert)
+                                .aria_label(message.clone())
+                                .text_color(cx.theme().danger)
+                                .child(message),
+                        )
+                    }),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("cancel-delete-chat")
+                            .label("Cancel")
+                            .track_focus(&cancel_focus)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("confirm-delete-chat").label("Delete").danger().on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                    })),
+            )
+    });
 }
 
 /// How a thread shows where it stands: an icon, its color and the word for

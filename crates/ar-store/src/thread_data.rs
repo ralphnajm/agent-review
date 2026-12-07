@@ -23,7 +23,7 @@ use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, SeqItem, Tx};
 use ar_repo::hash;
 
 use crate::durable;
-use crate::threads::{self, Draft, Participants, ThreadMeta, ThreadState};
+use crate::threads::{self, Draft, Participants, ThreadMeta, ThreadState, ThreadStore};
 
 /// What marks the threads imported.
 pub const DOMAIN: &str = "threads";
@@ -124,6 +124,12 @@ pub enum ThreadAction {
         project: PathBuf,
         meta: ThreadMeta,
     },
+    /// Permanently removes a chat and its conversation, draft and queue.
+    Delete {
+        project: PathBuf,
+        id: String,
+        worktree: Option<PathBuf>,
+    },
     Rename {
         id: String,
         title: String,
@@ -184,6 +190,7 @@ impl Action for ThreadAction {
         match self {
             Self::Create { .. } => "thread.create",
             Self::Save { .. } => "thread.save",
+            Self::Delete { .. } => "thread.delete",
             Self::Rename { .. } => "thread.rename",
             Self::SetState { .. } => "thread.set_state",
             Self::MarkDone { .. } => "thread.mark_done",
@@ -213,6 +220,20 @@ impl Action for ThreadAction {
                 let stored = StoredThread { project_key: project_key(project), meta: meta.clone() };
                 if get::<StoredThread>(tx, &meta.id)?.as_ref() != Some(&stored) {
                     tx.put(&stored);
+                }
+            }
+            Self::Delete { project, id, worktree } => {
+                let Some(thread) = get::<StoredThread>(tx, id)? else { return Ok(()) };
+                if thread.project_key != project_key(project) {
+                    return Err(Refused::NotFound(format!("There's no thread {id} in this project")));
+                }
+                tx.delete::<StoredThread>(id);
+                tx.delete::<StoredDraft>(id);
+                tx.delete::<StoredQueue>(id);
+                tx.truncate::<Item>(id, 0);
+                tx.delete::<crate::git_data::WorktreeRemoval>(id);
+                if let Some(folder) = worktree {
+                    crate::git_data::remove_deleted_chat_worktree(tx, id, folder)?;
                 }
             }
             Self::Rename { id, title } => change(tx, id, |meta| meta.title.clone_from(title))?,
@@ -300,6 +321,35 @@ impl Action for ThreadAction {
         }
         Ok(())
     }
+}
+
+impl ThreadStore {
+    /// Removes the scratch pad and any files this chat had before the data layer.
+    /// Backups taken by the database migrations are separate from live storage.
+    pub fn remove_chat_files(&self, project: &Path, id: &str) -> Result<(), ImportError> {
+        let folder = self.project_dir(project);
+        let index = folder.join("index.json");
+        if let Some((mut value, _)) = read_json(&index, threads::INDEX_VERSION)? {
+            let entries = if value.is_array() { Some(&mut value) } else { value.get_mut("threads") };
+            if let Some(entries) = entries.and_then(Value::as_array_mut) {
+                let before = entries.len();
+                entries.retain(|entry| entry["id"].as_str() != Some(id));
+                if entries.len() != before {
+                    durable::write_atomic(&index, &serde_json::to_vec(&value).map_err(io::Error::other)?)?;
+                }
+            }
+        }
+        let id = threads::safe_id(id);
+        for extension in ["jsonl", "json", "draft.json", "queue.json"] {
+            ignore_missing(std::fs::remove_file(folder.join(format!("{id}.{extension}"))))?;
+        }
+        ignore_missing(std::fs::remove_dir_all(self.scratch_dir(project, &id)))?;
+        Ok(())
+    }
+}
+
+fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
+    result.or_else(|err| if err.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(err) })
 }
 
 /// Keeps `queue`, or forgets it once nothing waits and it isn't held.
@@ -801,6 +851,61 @@ mod tests {
 
     fn stored(hub: &Hub, id: &str) -> ThreadMeta {
         hub.read(|read| read.get::<StoredThread>(id)).unwrap().unwrap().meta
+    }
+
+    #[test]
+    fn deleting_a_chat_removes_its_records_and_files_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hub.db");
+        let hub = Hub::open(&db).unwrap();
+        let project = project();
+        let store = ThreadStore::new(dir.path().join("threads"));
+        let folder = store.project_dir(&project);
+        let scratch = store.scratch_dir(&project, "a");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("note"), "scratch").unwrap();
+        std::fs::write(folder.join("index.json"), r#"{"version":1,"threads":[{"id":"a"},{"id":"b"}]}"#).unwrap();
+        for file in ["a.jsonl", "a.json", "a.draft.json", "a.queue.json", "b.jsonl"] {
+            std::fs::write(folder.join(file), "old data").unwrap();
+        }
+        for id in ["a", "b"] {
+            apply(&hub, ThreadAction::Create { project: project.clone(), meta: meta(id) }).unwrap();
+            apply(&hub, ThreadAction::Enqueue { project: project.clone(), thread: id.into(), message: message(id) })
+                .unwrap();
+            let item = Item::Notice { text: id.into() };
+            hub.apply(&Actor::App, &TranscriptAction::Write { thread: id.into(), items: vec![(0, item)] }).unwrap();
+        }
+        for thread in [Some("a".into()), None] {
+            let draft = Draft { text: "kept while typing".into(), ..Draft::default() };
+            apply(&hub, ThreadAction::SaveDraft { project: project.clone(), thread, draft }).unwrap();
+        }
+        let delete = |project| ThreadAction::Delete { project, id: "a".into(), worktree: None };
+        assert!(apply(&hub, delete("/different/project".into())).is_err());
+        store.remove_chat_files(&project, "a").unwrap();
+        apply(&hub, delete(project.clone())).unwrap();
+        // A retry is harmless.
+        store.remove_chat_files(&project, "a").unwrap();
+        assert!(apply(&hub, delete(project.clone())).unwrap().changes.changes.is_empty());
+        drop(hub);
+        let hub = Hub::open(&db).unwrap();
+        hub.read(|read| {
+            assert_eq!(threads_of(read, &project)?, vec![meta("b")]);
+            assert_eq!(transcript_len(read, "a")?, 0);
+            assert_eq!(transcript_len(read, "b")?, 1);
+            assert!(read.get::<StoredQueue>("a")?.is_none());
+            assert_eq!(queue(read, "b")?.items, vec![message("b")]);
+            assert!(draft(read, &project, Some("a"))?.is_none());
+            assert!(draft(read, &project, None)?.is_some());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!scratch.exists());
+        assert!(folder.join("b.jsonl").exists());
+        for extension in ["jsonl", "json", "queue.json", "draft.json"] {
+            assert!(!folder.join(format!("a.{extension}")).exists());
+        }
+        let (index, _) = read_json(&folder.join("index.json"), threads::INDEX_VERSION).unwrap().unwrap();
+        assert_eq!(index["threads"], serde_json::json!([{"id":"b"}]));
     }
 
     #[test]

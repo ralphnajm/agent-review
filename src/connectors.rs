@@ -375,7 +375,12 @@ impl Connector for GitConnector {
         }
         let request: git_data::RemoveWorktree = serde_json::from_value(effect.payload.clone())
             .map_err(|err| SyncError::Failed(format!("Unreadable request: {err}")))?;
-        let result = git_data::remove_worktree(&request.folder, now()).map(|main| main.map(Box::new));
+        let result = git_data::remove_worktree(&request, now()).map(|main| main.map(Box::new));
+        if request.deleted_chat
+            && let Err(err) = &result
+        {
+            tracing::warn!(folder = %request.folder.display(), "Kept a deleted chat's worktree: {err}");
+        }
         let failed = result.as_ref().err().cloned();
         ctx.apply(&GitAction::Removed { thread: request.thread, folder: request.folder, result })?;
         Ok(failed.map_or(Outcome::Done, |message| Outcome::Rejected { message }))
