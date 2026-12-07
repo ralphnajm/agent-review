@@ -25,6 +25,7 @@ use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::files::WorkspaceInfo;
+use ar_repo::git::{Commit, Repo};
 use ar_repo::pinned::{self, PinError, Pinned};
 use ar_tasks::model::{ReviewCommit, ReviewFile, ReviewItem, ReviewSnapshot, ReviewState, TaskKind};
 use ar_tasks::review_threads::Texts;
@@ -48,6 +49,23 @@ fn snapshot(pinned: Pinned) -> ReviewSnapshot {
             .collect(),
         at: crate::clock::now(),
     }
+}
+
+fn verified_merge(repo: &Repo, commit: &str, base: Option<&str>) -> Result<Commit, String> {
+    let found = repo.resolve(commit).and_then(|id| repo.commit(&id));
+    let found = found.map_err(|_| format!("There's no commit {commit} here: give the merged commit's id"))?;
+    if repo.resolve(&format!("{}^2", found.id)).is_ok() {
+        return Err(format!(
+            "{} is a merge commit. Merge the work as one commit with `git merge --squash`, then commit.",
+            found.short_id()
+        ));
+    }
+    if let Some(base) = base
+        && ![base.to_owned(), format!("refs/remotes/origin/{base}")].iter().any(|tip| repo.is_ancestor(&found.id, tip))
+    {
+        return Err(format!("{} isn't on {base}: merge the work there first", found.short_id()));
+    }
+    Ok(found)
 }
 
 impl WorkspaceView {
@@ -187,26 +205,49 @@ impl WorkspaceView {
         let (task, request) = ar_tools::tasks::review_named(self.tasks.tasks(), role, review)?;
         let (id, ticket) = (task.id, task.parent);
         let folder = self.thread_folder(caller, cx);
-        let repo = ar_repo::git::Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
-        let found = repo.resolve(commit).and_then(|id| repo.commit(&id));
-        let found = found.map_err(|_| format!("There's no commit {commit} here: give the merged commit's id"))?;
-        if repo.resolve(&format!("{}^2", found.id)).is_ok() {
-            return Err(format!(
-                "{} is a merge commit. A review's work is merged as one commit: `git merge --squash`, then commit.",
-                found.short_id()
-            ));
-        }
-        if let Some(base) = request.snapshot.as_ref().and_then(|snapshot| snapshot.base_branch.as_deref())
-            && ![base.to_owned(), format!("refs/remotes/origin/{base}")]
-                .iter()
-                .any(|tip| repo.is_ancestor(&found.id, tip))
-        {
-            return Err(format!("{} isn't on {base}: merge the work there first", found.short_id()));
-        }
+        let repo = Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
+        let base = request.snapshot.as_ref().and_then(|snapshot| snapshot.base_branch.as_deref());
+        let found = verified_merge(&repo, commit, base)?;
         let merged = Op::ReviewMerged { id, commit: found.id.clone(), subject: found.subject.clone() };
         self.apply_task(role, merged, cx).map_err(|err| err.to_string())?;
         let done = ticket.map_or_default(|ticket| format!(" {ticket} is done."));
         Ok(format!("Review {id} is merged as {}: {}.{done}", found.short_id(), found.subject))
+    }
+
+    /// The ticket's own thread reports the squash commit, as requested by Merge.
+    pub(crate) fn report_work_merge(
+        &mut self,
+        role: &Role,
+        caller: &ThreadRef,
+        id: TaskId,
+        commit: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        if !self
+            .tasks
+            .tasks()
+            .get(id)
+            .is_some_and(|task| role.sees(task) && task.threads.executing.as_ref() == Some(caller))
+        {
+            return Err(format!("This conversation doesn't work on {id}"));
+        }
+        let folder = self.thread_folder(caller, cx);
+        let info = WorkspaceInfo::of(&folder);
+        let base = info
+            .base_branch
+            .as_deref()
+            .filter(|base| info.worktree_of.is_some() && info.branch.as_deref().is_some_and(|branch| branch != *base))
+            .ok_or("This conversation doesn't have a worktree branch to merge")?;
+        let repo = Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
+        let found = verified_merge(&repo, commit, Some(base))?;
+        let short = repo.abbreviate(&found.id).map_err(|err| format!("{err:#}"))?;
+        if !repo.head().is_some_and(|head| repo.matches_squash(&found.id, &head)) {
+            return Err(format!("{short} doesn't squash-merge the worktree branch into {base}"));
+        }
+        let outcome = format!("Merged into {base} as {short}");
+        self.apply_task(&Role::App, Op::WorkMerged { id, outcome: outcome.clone() }, cx)
+            .map_err(|err| err.to_string())?;
+        Ok(outcome)
     }
 
     /// Pins what the reviews from before reviews were pinned showed (found

@@ -13,7 +13,7 @@ click 26 105
 click 1166 19
 entity task id=t2 kind.type=review parent=t1
 click 520 105
-text Open review
+textcount 1 Open review
 text Review requested
 click 700 218
 text Filter files

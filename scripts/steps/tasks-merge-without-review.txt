@@ -1,0 +1,32 @@
+# A ticket's worktree can be squash-merged without a review. The verified
+# merge completes the ticket and uses Git's abbreviation in its activity.
+# setup: git -C "$PROJECT" config core.abbrev 10 && git -C "$PROJECT" worktree add -q "$PROJECT/../wt" -b work && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$PROJECT")/wt" idle
+# setup: cd "$PROJECT/../wt" && printf '\nMore about the demo.\n' >> README.md && git -c user.name=Demo -c user.email=demo@example.com commit -qam "Expand the README" && printf 'Notes\n' > notes.md && git add notes.md && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add notes"
+# env: AR_TEST_THREAD=19e0000000a-1-0
+item OK: Work in a worktree
+sh python3 scripts/mcp-call.py "Work in a worktree" task_create '{"title":"Update the demo"}'
+sh python3 scripts/mcp-call.py "Work in a worktree" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "Work in a worktree" task_complete "{\"id\":\"t1\",\"commit\":\"$(git -C "$PROJECT" rev-parse main)\"}" 2>&1 | grep -q "doesn't squash-merge"
+entity task id=t1 status=in_development
+click 26 105
+text Search tasks
+click 1166 19
+click 520 105
+text Leave a comment…
+text Merge
+notext Open review
+shot ticket
+click 1085 418                # Merge, in the sidebar
+within 30 entity task id=t1 status=done
+sql SELECT coalesce(json_extract(body, '$.idle'), 0) FROM entities WHERE kind = 'task' AND id = 't1' => 0
+item Merged into main as
+notext Agent idle
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 0
+sh test "$(git -C "$PROJECT" rev-list --count main)" = 2
+sh test -z "$(git -C "$PROJECT" rev-list --merges main)"
+sh test "$(git -C "$PROJECT" log -1 --format=%s main)" = "Merge the work of work"
+sh git -C "$PROJECT" show main:README.md | grep -q "More about the demo."
+sh test "$(git -C "$PROJECT" show main:notes.md)" = Notes
+sh python3 -c 'import os, sqlite3, sys; db = sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True); outcome = "Merged into main as " + sys.argv[1]; assert db.execute("SELECT json_extract(body, ?) FROM entities WHERE kind = ? AND id = ?", ("$.outcome", "task", "t1")).fetchone() == (outcome,); assert db.execute("SELECT count(*) FROM entities WHERE kind = ? AND json_extract(body, ?) = ? AND json_extract(body, ?) = ?", ("task_entry", "$.task", "t1", "$.change.text", outcome)).fetchone() == (1,)' "$(git -C "$PROJECT" log -1 --format=%h main)"
+notext Merge
+shot merged

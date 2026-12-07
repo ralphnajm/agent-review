@@ -10,8 +10,8 @@ click 26 105
 click 1166 19
 entity task id=t2 kind.type=review parent=t1
 click 520 105
-text Open review
-click 700 218
+textcount 1 Open review
+click 700 218                 # Review row
 text Filter files
 text 0 / 2 viewed
 key v j v

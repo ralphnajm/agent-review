@@ -18,6 +18,7 @@ text Search tasks
 click 1166 19                 # switch to the task list
 click 520 105                 # open the ticket
 text Approve
+notext Merge
 notext Open review
 notext Cancel task
 shot sidebar-approve

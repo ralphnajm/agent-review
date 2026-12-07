@@ -16,10 +16,10 @@ click 26 105
 click 1166 19
 entity task id=t2 kind.type=review parent=t1
 click 520 105
-text Open review
+textcount 1 Open review
 text Merge
 shot ticket
-click 1194 417                # Merge, in the sidebar
+click 1085 418                # Merge, in the sidebar
 within 30 entity task id=t1 status=done
 entity task id=t2 status=done
 sql SELECT json_extract(body, '$.kind.merged.subject') FROM entities WHERE kind = 'task' AND json_extract(body, '$.id') = 't2' => Merge the work of work

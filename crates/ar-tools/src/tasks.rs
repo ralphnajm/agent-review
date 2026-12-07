@@ -168,6 +168,11 @@ pub enum Call {
         review: TaskId,
         commit: String,
     },
+    /// The work of a ticket was squash-merged directly, to be verified by the app.
+    WorkMerged {
+        id: TaskId,
+        commit: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -317,7 +322,7 @@ pub fn carry_out(
     caller: &ThreadRef,
     call: Call,
 ) -> std::result::Result<std::result::Result<String, String>, Box<Call>> {
-    if matches!(call, Call::Review(_) | Call::ReviewMerged { .. }) {
+    if matches!(call, Call::Review(_) | Call::ReviewMerged { .. } | Call::WorkMerged { .. }) {
         return Err(Box::new(call));
     }
     Ok(answer(base, role, caller, call))
@@ -389,7 +394,9 @@ fn answer(
             let task = base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
             Ok(line(task))
         }
-        Call::Review(_) | Call::ReviewMerged { .. } => Err("Only the app opens and merges reviews".into()),
+        Call::Review(_) | Call::ReviewMerged { .. } | Call::WorkMerged { .. } => {
+            Err("Only the app opens reviews and verifies merges".into())
+        }
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), role, &filter)),
         Call::ReviewGet(id) => {
             let (task, request) = review_named(base.tasks(), role, id)?;
@@ -544,6 +551,12 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             comment: args.text("comment").map(str::to_owned),
         },
         "task_complete" => {
+            if let Some(commit) = args.text("commit") {
+                if arguments.get("outcome").is_some() {
+                    bail!("Give the squash commit or an outcome");
+                }
+                return Ok(Call::WorkMerged { id: id.context("id is missing")?, commit: commit.to_owned() });
+            }
             let outcome = args.text("outcome").context("outcome is missing")?.to_owned();
             Call::Change { id, changes: vec![Change::Complete(outcome)] }
         }
@@ -1170,11 +1183,18 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then done, or in review when someone reviews it. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then done, or in review when someone reviews it. If the operator asked you to squash-merge a ticket without a review, give its id and the squash commit instead of an outcome. Agent Hub verifies the merge and finishes the ticket. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "id": id(own), "outcome": id("What came of it, in a few sentences.") },
-                "required": ["outcome"],
+                "properties": {
+                    "id": id(own),
+                    "outcome": id("What came of it, in a few sentences."),
+                    "commit": id("The squash commit on the base branch, when merging directly at the operator's request."),
+                },
+                "oneOf": [
+                    { "required": ["outcome"] },
+                    { "required": ["id", "commit"], "not": { "required": ["outcome"] } },
+                ],
             },
         }),
         json!({

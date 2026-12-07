@@ -62,7 +62,7 @@ move 560 84                   # Subtask of t1
 text Ticket t1 Check the greeting · In review
 shot page-parent
 click 560 84
-text Open review
+textcount 1 Open review
 notext Ticket t1 Check the greeting · In review
 move 640 256                  # the review row
 text Review t2 Check the greeting · Review requested
@@ -80,7 +80,7 @@ move 490 466                  # the thread row
 text Thread Show the links · In review
 shot page-thread
 # The review screen's top bar links its thread and ticket.
-click 1087 476                # Open review in the sidebar
+click 640 256                 # Review row
 text Filter files
 move 918 19                   # its thread
 text Thread Show the links · In review

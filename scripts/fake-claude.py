@@ -44,7 +44,7 @@ Each user message plays a recorded turn picked by a word in it:
     whoami             the reply "I am <name>.", the bot its system prompt says it is,
                        or "I am nobody's bot."
     whereami           the reply "I am in <folder>.", the folder the session runs in
-    Squash-merge <branch> into <base> … review "<id>"
+    Squash-merge <branch> into <base> … review "<id>" or task_complete with id "<id>"
                        (an approved review's answer, ar_tasks::sync::merge_instructions)
                        it merges the branch into the base branch as one commit in
                        its folder and reports the commit with Agent Hub's
@@ -276,23 +276,28 @@ class Session:
                 return "".join(part.get("text", "") for part in answer.get("result", {}).get("content", []))
         return done.stderr.strip() or "No answer."
 
-    def squash(self, branch, base, review):
-        """Merges `branch` into `base` as one commit, as an approved review asks, and reports it."""
+    def squash(self, branch, base, review, ticket):
+        """Merges `branch` into `base` as one commit and reports it."""
+        folder = self.cwd
+
         def git(*args):
             identity = ["-c", "user.name=Demo", "-c", "user.email=demo@example.com"]
-            done = subprocess.run(["git", *identity, *args], cwd=self.cwd, capture_output=True, text=True, check=True)
+            done = subprocess.run(["git", *identity, *args], cwd=folder, capture_output=True, text=True, check=True)
             return done.stdout.strip()
         if "conflict" in branch:
             return f"Couldn't merge: {branch} doesn't apply to {base}."
         try:
+            folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
             git("checkout", "-q", base)
             git("merge", "--squash", "-q", branch)
             git("commit", "-qm", f"Merge the work of {branch}")
             commit = git("rev-parse", "HEAD")
         except subprocess.CalledProcessError as err:
             return f"Couldn't merge: {err.stderr.strip()}"
-        answer = self.call_tool("review_answer", {"review": review, "verdict": "merged", "commit": commit})
-        return f"Merged as {commit[:7]}. {answer}"
+        if review:
+            answer = self.call_tool("review_answer", {"review": review, "verdict": "merged", "commit": commit})
+            return f"Merged as {commit[:7]}. {answer}"
+        return self.call_tool("task_complete", {"id": ticket, "commit": commit})
 
     def which_servers(self):
         """The servers it was given and their values, as its process has them."""
@@ -545,8 +550,10 @@ class Session:
             return self.reply(["Noted."], 0.01)
         merge = re.search(r"Squash-merge (\S+) into (\S+) as one commit", text)
         review = re.search(r'review_answer with review "(\w+)"', text)
-        if merge and review:
-            return self.reply(self.squash(merge.group(1), merge.group(2), review.group(1)).split(), 0.01)
+        ticket = re.search(r'task_complete with id "(\w+)"', text)
+        if merge and (review or ticket):
+            return self.reply(
+                self.squash(*merge.groups(), review and review.group(1), ticket and ticket.group(1)).split(), 0.01)
         if "status-for-bot" in lowered:
             return self.reply([
                 "**Checked:** the index is ready.",

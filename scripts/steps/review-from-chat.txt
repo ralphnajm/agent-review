@@ -15,11 +15,11 @@ entity task id=t1 kind.type=work status=in_review assignee.type=operator
 entity task id=t2 kind.type=review parent=t1
 sql SELECT count(*) FROM entities t, entities r WHERE t.kind = 'task' AND r.kind = 'task' AND json_extract(t.body, '$.id') = 't1' AND json_extract(r.body, '$.id') = 't2' AND json_extract(t.body, '$.threads.executing.id') = json_extract(r.body, '$.threads.attached[0].id') => 1
 click 520 105
-# Both the sidebar link and the open review in the ticket body open its screen.
-text Open review
+# The Review row in the ticket body opens its screen.
+textcount 1 Open review
 notext Cancel task
 notext Approve
-shot sidebar-review
+shot ticket-review
 click 558 19                  # copy t1 in the ticket breadcrumb
 clipboard t1
 text Copied
@@ -28,7 +28,7 @@ clipboard Demo
 click 1160 602                # copy t1 in Details › Id
 clipboard t1
 text Copied
-click 1087 418                # Open review in the sidebar
+click 700 218                 # Review row
 text Approve
 text Filter files
 move 437 19                   # the ticket ID still opens its hover card
