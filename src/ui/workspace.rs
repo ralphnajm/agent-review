@@ -29,6 +29,7 @@ use crate::ui::board::{Board, Rail};
 use crate::ui::bot_settings::{AutomationForm, BotSettings};
 use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
+use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::Folder;
 use crate::ui::hover_card::HoverCards;
 use crate::ui::icons::{IconName, icon};
@@ -143,6 +144,7 @@ pub struct WorkspaceView {
     pub(super) store: ThreadStore,
     /// Every task, for every project.
     pub(super) tasks: TaskBook,
+    pub(super) ticket_copy: Entity<CopyFeedback>,
     /// The tasks waiting on the operator for a request of their own, as last
     /// told: a task new among them gets a desktop notification.
     pub(super) operator_requests: std::collections::BTreeSet<ar_tasks::TaskId>,
@@ -302,6 +304,7 @@ impl WorkspaceView {
             // Those already waiting as the app starts were told of before.
             operator_requests: super::notifications::operator_requests(tasks.tasks()),
             tasks,
+            ticket_copy: CopyFeedback::new(cx),
             threads_seq,
             _threads: threads,
             _bots: bots,
@@ -1203,7 +1206,8 @@ impl Render for WorkspaceView {
         let review = self.review_screen.clone().filter(|_| section != Rail::Settings);
         let header = match &settings {
             _ if review.is_some() => {
-                review.as_ref().map(|review| review.update(cx, |review, cx| review.render_header(window, cx)))
+                let copy = self.ticket_copy.clone();
+                review.as_ref().map(|review| review.update(cx, |review, cx| review.render_header(&copy, cx)))
             }
             _ if section == Rail::Settings => Some(SettingsPage::render_header(cx)),
             _ if tasks => Some(

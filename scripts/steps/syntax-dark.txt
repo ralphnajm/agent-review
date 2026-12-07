@@ -15,6 +15,9 @@ shot review
 click 391 19                  # back to the chat
 notext Approve
 shot chat
+click 1179 228                # copy the code block
+clipboard let count: u32 = 42; // the answer
+text Copied
 click 624 351                 # the reply's link to src/big.rs
 within 30 log highlighted=true
 shot file

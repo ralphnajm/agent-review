@@ -21,6 +21,7 @@ use jiff::tz::TimeZone;
 
 use super::attachments;
 use super::board::{Editing, Rail, idle_mark, status_icon};
+use super::copy_button::CopyFeedback;
 use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::places;
 use super::sidebar::path_name;
@@ -400,6 +401,7 @@ impl WorkspaceView {
                         }))
                         .child(icon(IconName::ChevronRight, IconSize::Sm))
                         .child(div().text_color(theme.foreground).child(SharedString::from(id.to_string())))
+                        .child(CopyFeedback::ticket_button(&self.ticket_copy, "task-crumb-copy", id, cx))
                         .child(
                             div()
                                 .min_w_0()
@@ -1089,7 +1091,14 @@ impl WorkspaceView {
                     ))
                     .child(detail("Created", div().child(SharedString::from(date(task.created))).into_any_element()))
                     .child(detail("Updated", div().child(SharedString::from(date(task.updated))).into_any_element()))
-                    .child(detail("Id", div().child(SharedString::from(task.id.to_string())).into_any_element())),
+                    .child(detail(
+                        "Id",
+                        h_flex()
+                            .gap_1p5()
+                            .child(SharedString::from(id.to_string()))
+                            .child(CopyFeedback::ticket_button(&self.ticket_copy, "task-details-copy", id, cx))
+                            .into_any_element(),
+                    )),
             )
             .child(
                 h_flex().mt_auto().px_1().child(

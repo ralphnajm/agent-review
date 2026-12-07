@@ -11,17 +11,16 @@ use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
 use std::path::Path;
 
-use std::time::Duration;
-
 use gpui::{
-    App, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, div, prelude::FluentBuilder as _, px,
+    App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{SelectionFormat, TextView};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_component::{Disableable as _, Sizable as _};
 
+use crate::ui::copy_button::CopyFeedback;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -52,21 +51,6 @@ fn user_text(text: &str, index: usize, cx: &App, view: &Entity<ChatView>) -> gpu
     links::selectable_links(("user-text", index), text, &found, &marks, view).into_any_element()
 }
 
-/// A button that copies `text`, and shows a check for a moment once it has.
-fn copy_button(id: impl Into<ElementId>, key: String, text: String, view: &Entity<ChatView>, cx: &App) -> Button {
-    let copied = view.read(cx).copied.as_ref().is_some_and(|(copied, _)| *copied == key);
-    let view = view.clone();
-    Button::new(id)
-        .icon(icon(if copied { IconName::Check } else { IconName::Copy }, IconSize::Sm))
-        .ghost()
-        .small()
-        .tooltip(if copied { "Copied" } else { "Copy" })
-        .on_click(move |_, _, cx| {
-            let (key, text) = (key.clone(), text.clone());
-            view.update(cx, |this, cx| this.copy(key, text, cx));
-        })
-}
-
 /// A message's copy button, which shows while the pointer is over the message
 /// (the element in `group`), and while it says it copied.
 fn hover_copy(
@@ -76,11 +60,12 @@ fn hover_copy(
     view: &Entity<ChatView>,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let key = format!("{}-{}", id.0, id.1);
-    let copied = view.read(cx).copied.as_ref().is_some_and(|(copied, _)| *copied == key);
+    let id = ElementId::from(id);
+    let feedback = &view.read(cx).copy_feedback;
+    let copied = feedback.read(cx).is_copied(&id);
     div()
         .when(!copied, |this| this.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.)))
-        .child(copy_button(id, key, text.to_owned(), view, cx))
+        .child(CopyFeedback::button(feedback, id, text.to_owned(), cx))
 }
 
 /// Edit, on the user's last message, which shows while the pointer is over it.
@@ -132,20 +117,6 @@ impl ChatView {
             message
         };
         self.restore_message(message, window, cx);
-    }
-
-    /// Copies `text`; what copied it (`key`) shows a check for a moment.
-    pub(super) fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        let reset = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
-            let _ = this.update(cx, |this, cx| {
-                this.copied = None;
-                cx.notify();
-            });
-        });
-        self.copied = Some((key, reset));
-        cx.notify();
     }
 }
 
@@ -303,15 +274,15 @@ pub(super) fn render_item(
                 },
                 TextView::new,
             );
-            let blocks_view = view.clone();
+            let feedback = chat.copy_feedback.clone();
             let markdown = chat_links(markdown, view)
                 .selectable(true)
                 .selection_format(SelectionFormat::Plain)
                 // Each code block has its own copy button.
                 .code_block_actions(move |block, _, cx| {
                     let code = block.code();
-                    let key = format!("code-{index}-{}", hash::hex(code.as_bytes()));
-                    copy_button(SharedString::from(key.clone()), key, code.to_string(), &blocks_view, cx)
+                    let id = SharedString::from(format!("code-{index}-{}", hash::hex(code.as_bytes())));
+                    CopyFeedback::button(&feedback, id.into(), code.to_string(), cx)
                 });
             // The message's copy button shows below it on hover.
             let group = SharedString::from(format!("agent-{index}"));

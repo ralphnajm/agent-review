@@ -31,6 +31,7 @@ use gpui_component::{
 
 use super::status_chip;
 use crate::reviews::{Answer, DELETED_VERSION, Reviews, ViewStatus};
+use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
@@ -523,7 +524,7 @@ impl ReviewScreen {
 
     /// The top bar: back, the ticket and the review's title, its size, the
     /// thread that asked, the comment on the whole and the answer.
-    pub fn render_header(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_header(&self, copy: &Entity<CopyFeedback>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let reviews = self.reviews.read(cx);
         let title = reviews.get(self.id).map_or_default(|task| task.title.clone());
@@ -558,15 +559,20 @@ impl ReviewScreen {
                     .text_color(theme.muted_foreground)
                     .children(ticket.map(|ticket| {
                         h_flex()
-                            .id("review-ticket")
-                            .hover_card(Link::Ticket(ticket))
                             .flex_none()
                             .gap_1p5()
-                            .cursor_pointer()
-                            .hover(|style| style.text_color(theme.foreground))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenTask(ticket))))
-                            .child(icon(IconName::SquareKanban, IconSize::Sm))
-                            .child(SharedString::from(ticket.to_string()))
+                            .child(
+                                h_flex()
+                                    .id("review-ticket")
+                                    .hover_card(Link::Ticket(ticket))
+                                    .gap_1p5()
+                                    .cursor_pointer()
+                                    .hover(|style| style.text_color(theme.foreground))
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenTask(ticket))))
+                                    .child(icon(IconName::SquareKanban, IconSize::Sm))
+                                    .child(SharedString::from(ticket.to_string())),
+                            )
+                            .child(CopyFeedback::ticket_button(copy, "review-ticket-copy", ticket, cx))
                             .child(icon(IconName::ChevronRight, IconSize::Sm))
                     }))
                     .child(
