@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Entity, Error, Reader, Refused as DataRefused, Tx};
+use ar_store::thread_data::{StoredThread, project_key};
 
 use crate::history::Entry;
 use crate::model::{Status, Task, TaskId};
@@ -233,6 +234,7 @@ impl Action for TaskAction {
             Op::Block { .. } => "task.block",
             Op::Unblock { .. } => "task.unblock",
             Op::Attach { .. } => "task.attach",
+            Op::PickUp { .. } => "task.pick_up",
             Op::Detach { .. } => "task.detach",
             Op::Start { .. } => "task.start",
             Op::Comment { .. } => "task.comment",
@@ -263,7 +265,16 @@ pub(crate) fn run(tx: &mut Tx<'_>, role: &Role, op: Op) -> Result<(Applied, Task
     ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
     let mut tasks = load(&tx.read()).map_err(invalid)?;
     let before = tasks.clone();
-    let applied = tasks.apply(role, op, tx.now()).map_err(refused)?;
+    let applied = tasks
+        .apply_with_threads(role, op, tx.now(), |thread| {
+            Ok(tx
+                .read()
+                .get::<StoredThread>(&thread.id)
+                .map_err(|err| Refused::Invalid(err.to_string()))?
+                .filter(|stored| stored.project_key == project_key(&thread.project))
+                .map(|stored| stored.meta))
+        })
+        .map_err(refused)?;
     write(tx, &before, &tasks, &applied)?;
     Ok((applied, tasks))
 }

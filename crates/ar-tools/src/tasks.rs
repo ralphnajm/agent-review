@@ -227,6 +227,9 @@ impl Change {
             Self::Parent(parent) => Op::SetParent { id, parent },
             Self::Block(by) => Op::Block { id, by },
             Self::Unblock(by) => Op::Unblock { id, by },
+            Self::Attach { thread: None, executing: true } => {
+                Op::PickUp { id, thread: thread(None)?, reported_model: None }
+            }
             Self::Attach { thread: linked, executing } => Op::Attach { id, thread: thread(linked)?, executing },
             Self::Detach { thread: linked } => Op::Detach { id, thread: thread(linked)? },
             Self::Comment(text) => Op::Comment { id, text },
@@ -1054,15 +1057,15 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         json!({
             "name": "task_attach",
             "description": match role {
-                ToolRole::Agent => "Links this conversation to a task for context, or unlinks it with detach. Use it when your work here matters to another task, so whoever looks at that task finds this conversation.",
-                ToolRole::Bot => "Links a thread to a task: for context, or as the thread that works on it (executing); detach unlinks it. Use it to hand a task to a thread that already has the context.",
+                ToolRole::Agent => "Links this conversation to a task for context, or unlinks it with detach. Use it with executing: true and no thread to pick up an open ticket. It moves to In development and this conversation works on it. Finish with task_complete.",
+                ToolRole::Bot => "Links a thread to a task for context, or unlinks it with detach. Use it with executing: true and no thread to pick up an open ticket in this conversation and move it to In development. Give a thread with executing: true to link another thread as the one working on the task.",
             },
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": id("The task's id, such as t42."),
                     "thread": id("The thread's id; this conversation's when left out."),
-                    "executing": { "type": "boolean", "description": "The thread works on the task (bots only)." },
+                    "executing": { "type": "boolean", "description": "Pick up the task in this conversation when thread is omitted. Only bots can name another executing thread." },
                     "detach": { "type": "boolean", "description": "Unlinks the thread instead." },
                 },
                 "required": ["id"],
@@ -1423,8 +1426,69 @@ mod tests {
         let op =
             Change::Attach { thread: None, executing: false }.op(TaskId(3), Path::new("/p"), Some(&caller)).unwrap();
         assert_eq!(op, Op::Attach { id: TaskId(3), thread: caller.clone(), executing: false });
+        let op =
+            Change::Attach { thread: None, executing: true }.op(TaskId(3), Path::new("/p"), Some(&caller)).unwrap();
+        assert_eq!(op, Op::PickUp { id: TaskId(3), thread: caller, reported_model: None });
         let op = Change::Detach { thread: Some("b".into()) }.op(TaskId(3), Path::new("/p"), None).unwrap();
         assert_eq!(op, Op::Detach { id: TaskId(3), thread: ThreadRef { project: "/p".into(), id: "b".into() } });
+    }
+
+    #[test]
+    fn task_attach_picks_up_work_in_the_calling_conversation() {
+        use ar_store::thread_data::ThreadAction;
+        use ar_store::threads::{ThreadMeta, ThreadState};
+
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let caller = ThreadRef { project: "/p".into(), id: "caller".into() };
+        let worker = ThreadRef { project: caller.project.clone(), id: "worker".into() };
+        for thread in [&caller, &worker] {
+            let meta: ThreadMeta = serde_json::from_value(json!({
+                "id": thread.id, "agent": "claude", "title": thread.id,
+                "state": "running", "model": "opus", "created": 1, "updated": 1
+            }))
+            .unwrap();
+            let action = ThreadAction::Create { project: thread.project.clone(), meta };
+            hub.apply(&ar_data::Actor::App, &action).unwrap();
+        }
+        let mut base = HubTasks::new(hub.clone()).unwrap();
+        let role = Role::Agent { thread: caller.clone() };
+        let call =
+            |base: &mut HubTasks, tool, args| carry_out(base, &role, &caller, parse(tool, &args).unwrap()).unwrap();
+        let new = NewTask {
+            title: "Work here".into(),
+            project: Some(caller.project.clone()),
+            ready: true,
+            ..NewTask::default()
+        };
+        let id = base.apply(&Role::Operator, Op::Create(new)).unwrap().created.unwrap();
+
+        let denied =
+            call(&mut base, "task_attach", json!({"id": id, "thread": worker.id, "executing": true})).unwrap_err();
+        assert!(denied.contains("only their own thread"), "{denied}");
+        assert_eq!(base.tasks().get(id).unwrap().status, Status::ToDo);
+        assert!(base.tasks().get(id).unwrap().threads.executing.is_none());
+        base.apply(&Role::App, Op::Attach { id, thread: worker.clone(), executing: true }).unwrap();
+
+        let pickup = json!({"id": id, "executing": true});
+        let conflict = call(&mut base, "task_attach", pickup.clone()).unwrap_err();
+        assert!(conflict.contains("still working"), "{conflict}");
+        assert_eq!(base.tasks().get(id).unwrap().threads.executing.as_ref(), Some(&worker));
+
+        let stop = ThreadAction::SetState { id: worker.id, state: ThreadState::Idle, at: 2 };
+        hub.apply(&ar_data::Actor::App, &stop).unwrap();
+        let answer = call(&mut base, "task_attach", pickup).unwrap();
+        assert!(answer.contains("in_development"), "{answer}");
+        let task = base.tasks().get(id).unwrap();
+        assert_eq!(task.threads.executing.as_ref(), Some(&caller));
+        assert_eq!(task.assignee, Assignee::Operator);
+        assert_eq!(task.review, Review::Operator);
+        assert_eq!(task.agent, Some(AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }));
+
+        let answer = call(&mut base, "task_complete", json!({"outcome": "Finished here"})).unwrap();
+        assert!(answer.contains("in_review"), "{answer}");
+        let task = base.tasks().get(id).unwrap();
+        assert_eq!(task.threads.executing.as_ref(), Some(&caller));
+        assert_eq!(task.outcome.as_deref(), Some("Finished here"));
     }
 
     #[test]

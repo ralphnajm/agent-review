@@ -8,8 +8,8 @@
 //!   of its own task (the one its thread executes) unless it names another
 //!   parent, or backlog tasks when it has none. Moving a task into
 //!   development starts that task's agent. It attaches only its own thread,
-//!   for context, and doesn't answer reviews, reopen tasks, move them to
-//!   another project or change who reviews them.
+//!   for context or to pick up the task, and doesn't answer reviews, reopen
+//!   tasks, move them to another project or change who reviews them.
 //! - Tasks outside a role's view don't exist for it.
 //! - Only a task's reviewer (or the operator) moves reviewed work to done;
 //!   others complete it, which puts it in review.
@@ -192,8 +192,17 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         }
         Op::Answer { .. } => Err(Refused::NotAllowed("Agents can't answer reviews".into())),
         Op::Attach { thread: ref linked, executing, .. } => {
-            if *linked != *thread || executing {
-                return Err(Refused::NotAllowed("Agents attach only their own thread, for context".into()));
+            if *linked != *thread {
+                return Err(Refused::NotAllowed("Agents attach only their own thread".into()));
+            }
+            if executing {
+                return Err(Refused::NotAllowed("Leave out the thread to pick up a task in this conversation".into()));
+            }
+            Ok(op)
+        }
+        Op::PickUp { thread: ref linked, .. } => {
+            if *linked != *thread {
+                return Err(Refused::NotAllowed("Agents pick up tasks only in their own thread".into()));
             }
             Ok(op)
         }
