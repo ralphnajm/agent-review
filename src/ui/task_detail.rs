@@ -1,8 +1,7 @@
 //! A task's page, in the main area as in Linear: its title and description
 //! (edited in place), subtasks, threads and activity with a comment box, and
 //! a column of its properties, each a chip that opens a picker. The title bar
-//! holds the way back and the one action that moves it on (Start, Done or
-//! Approve).
+//! holds the breadcrumb and the properties pane toggle.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -11,7 +10,7 @@ use gpui::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
@@ -83,6 +82,11 @@ impl WorkspaceView {
                         .gap_3()
                         .text(Text::Sm, cx)
                         .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child("You can restore it from Tasks › Recently deleted."),
+                        )
                         .child(div().text_color(theme.muted_foreground).child(
                             "Linked threads are kept and unlinked from deleted tasks. Running threads continue.",
                         ))
@@ -352,19 +356,11 @@ impl WorkspaceView {
         true
     }
 
-    /// The title bar on a task's page: the way back, where it is, and its actions.
+    /// The title bar on a task's page: its breadcrumb and the properties toggle.
     pub(super) fn render_task_page_header(&self, id: TaskId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let task = self.tasks.tasks().get(id)?.clone();
         let theme = cx.theme().clone();
         let project = task.project.as_deref().map(path_name);
-        let action = Self::task_action(&task, self.open_review_of(id), cx);
-        let cancel = task.is_open().then(|| {
-            Button::new("cancel-task").label("Cancel task").ghost().small().on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.task_op(Op::SetStatus { id, status: Status::Cancelled, comment: None }, cx);
-                },
-            ))
-        });
         Some(
             h_flex()
                 .flex_1()
@@ -375,27 +371,21 @@ impl WorkspaceView {
                 .gap_2()
                 .text(Text::Sm, cx)
                 .child(
-                    Button::new("task-back")
-                        .icon(icon(IconName::ArrowLeft, IconSize::Md))
-                        .ghost()
-                        .small()
-                        .tooltip("Back to tasks (Esc)")
-                        .on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx))),
-                )
-                .child(
                     h_flex()
                         .flex_1()
                         .min_w_0()
                         .gap_1p5()
                         .text_color(theme.muted_foreground)
-                        .child(icon(IconName::SquareKanban, IconSize::Sm))
                         .child(
-                            div()
-                                .id("task-crumb-tasks")
-                                .cursor_pointer()
-                                .hover(|style| style.text_color(theme.foreground))
-                                .on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx)))
-                                .child("Tasks"),
+                            Button::new("task-crumb-tasks")
+                                .icon(icon(IconName::SquareKanban, IconSize::Sm))
+                                .label("Tasks")
+                                .link()
+                                .text_color(theme.muted_foreground)
+                                .small()
+                                .min_h_7()
+                                .tooltip("Back to tasks (Esc)")
+                                .on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx))),
                         )
                         .children(project.map(|project| {
                             h_flex()
@@ -414,57 +404,32 @@ impl WorkspaceView {
                                 .child(SharedString::from(task.title.clone())),
                         ),
                 )
-                .children(action)
-                .children(cancel)
-                .child(
-                    Button::new("delete-task")
-                        .icon(icon(IconName::Trash, IconSize::Md))
-                        .ghost()
-                        .small()
-                        .tooltip("Delete")
-                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, window, cx))),
-                )
                 .child(pane_toggle(Pane::TaskProperties, Side::Right, "task properties"))
                 .into_any_element(),
         )
     }
 
-    /// The one action that moves the task on.
-    fn task_action(task: &Task, open_review: Option<TaskId>, cx: &mut Context<Self>) -> Option<Button> {
+    /// The review link or, for work completed without a separate review, approval.
+    fn sidebar_review_action(&self, task: &Task, cx: &mut Context<Self>) -> Option<Button> {
         let id = task.id;
-        match (&task.assignee, task.status) {
-            // A review requested is answered on its own screen.
-            _ if open_review.is_some() || task.is_review() => {
-                let review = open_review.unwrap_or(id);
-                Some(
-                    Button::new("open-review")
-                        .icon(icon(IconName::Eye, IconSize::Sm))
-                        .label("Open review")
-                        .primary()
-                        .small()
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_review(review, window, cx))),
-                )
-            }
-            (_, Status::InReview) => Some(Button::new("approve").label("Approve").primary().small().on_click(
-                cx.listener(move |this, _, _, cx| {
-                    let op = Op::SetStatus { id, status: Status::Done, comment: Some("Approved".into()) };
-                    this.task_op(op, cx);
-                }),
-            )),
-            (Assignee::Operator, status) if status.is_open() && status != Status::Blocked && task.agent.is_none() => {
-                Some(
-                    Button::new("done")
-                        .icon(icon(IconName::Check, IconSize::Sm))
-                        .label("Done")
-                        .primary()
-                        .small()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.task_op(Op::Complete { id, outcome: String::new() }, cx);
-                        })),
-                )
-            }
-            _ => None,
+        if let Some(review) = self.open_review_of(id).or_else(|| task.is_review().then_some(id)) {
+            return Some(
+                Button::new("open-review")
+                    .label("Open review")
+                    .child(icon(IconName::ArrowRight, IconSize::Sm))
+                    .link()
+                    .small()
+                    .min_h_7()
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_review(review, window, cx))),
+            );
         }
+        (task.status == Status::InReview).then(|| {
+            Button::new("approve").label("Approve").primary().small().min_h_7().on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.task_op(Op::SetStatus { id, status: Status::Done, comment: Some("Approved".into()) }, cx);
+                },
+            ))
+        })
     }
 
     /// Task `id`'s page: its text and activity, and its properties beside them.
@@ -643,15 +608,14 @@ impl WorkspaceView {
                 .child(div().id("task-page").flex_1().min_w_0().h_full().overflow_y_scrollbar().child(text))
                 .when(pane_visible(Pane::TaskProperties), |row| {
                     row.child(
-                        div()
+                        self.render_properties(&task, cx)
                             .id("task-properties")
                             .w(split.width)
                             .flex_none()
                             .h_full()
                             .border_l_1()
                             .border_color(theme.border)
-                            .overflow_y_scrollbar()
-                            .child(self.render_properties(&task, cx)),
+                            .overflow_y_scrollbar(),
                     )
                     .child(split.handle(window, cx, None))
                 })
@@ -944,7 +908,7 @@ impl WorkspaceView {
     }
 
     /// The column of the task's properties.
-    fn render_properties(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    fn render_properties(&self, task: &Task, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let id = task.id;
         let target = Target::Task(id);
@@ -1007,7 +971,7 @@ impl WorkspaceView {
                 }
             },
             match &task.review {
-                ar_tasks::Review::None => "No review".to_owned(),
+                ar_tasks::Review::None => "No reviewer".to_owned(),
                 ar_tasks::Review::Operator => "You".to_owned(),
                 ar_tasks::Review::Bot { id } => self.bot_name(id),
             },
@@ -1081,7 +1045,13 @@ impl WorkspaceView {
                     })
                     .child(add_blocking),
             )
-            .child(v_flex().gap_0p5().child(property_heading("Review", cx)).child(review))
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(property_heading("Review", cx))
+                    .child(review)
+                    .children(self.sidebar_review_action(task, cx).map(|action| h_flex().px_3().child(action))),
+            )
             .child(
                 v_flex()
                     .gap_0p5()
@@ -1098,7 +1068,20 @@ impl WorkspaceView {
                     .child(detail("Updated", div().child(SharedString::from(date(task.updated))).into_any_element()))
                     .child(detail("Id", div().child(SharedString::from(task.id.to_string())).into_any_element())),
             )
-            .into_any_element()
+            .child(
+                h_flex().mt_auto().px_1().child(
+                    Button::new("delete-task")
+                        .label("Delete task")
+                        .small()
+                        .min_h_7()
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .foreground(theme.muted_foreground)
+                                .hover_foreground(theme.danger),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, window, cx))),
+                ),
+            )
     }
 }
 

@@ -38,3 +38,10 @@ changed 1015 187 110 25
 click 1071 201                # Urgent
 entity task "title=Review the docs" assignee.type=operator priority=urgent status=in_development
 shot picked
+# Cancel through the status picker.
+notext Cancel task
+mark
+click 1083 104                # status in the sidebar
+changed 1015 223 110 25
+click 1086 366                # Cancelled
+entity task "title=Review the docs" status=cancelled

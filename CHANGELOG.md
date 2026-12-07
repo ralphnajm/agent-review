@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- Open reviews and approve completed work from the task page’s properties sidebar. Set the status to Cancelled to cancel a task, or use Delete task at the bottom of the sidebar to move it to Recently deleted after confirming.
 - Agents can pick up an open ticket in the conversation they already have. The ticket moves to In development, keeps its assignee when it has one, and follows that conversation through review.
 - Filing a task no longer subscribes its creator to updates or wakes the agent in a personal chat. Bots and task threads can opt in with `watch: true` in `task_create` or `task_update` and unsubscribe with `watch: false` in `task_update`. Existing bot-created tasks keep their creator subscribed.
 - Recognizable older task completion, cancellation and review updates in personal chats appear as quiet lines.
