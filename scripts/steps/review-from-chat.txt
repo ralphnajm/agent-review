@@ -20,8 +20,28 @@ text Open review
 notext Cancel task
 notext Approve
 shot sidebar-review
+click 558 19                  # copy t1 in the ticket breadcrumb
+clipboard t1
+text Copied
+copy UTF8_STRING $PROJECT/README.md
+clipboard Demo
+click 1160 602                # copy t1 in Details › Id
+clipboard t1
+text Copied
 click 1087 418                # Open review in the sidebar
 text Approve
+text Filter files
+move 437 19                   # the ticket ID still opens its hover card
+text Ticket t1 Check the greeting · In review
+move 1000 600
+notext Ticket t1 Check the greeting · In review
+copy UTF8_STRING $PROJECT/README.md
+clipboard Demo
+click 463 19                  # copy t1 in the review header
+clipboard t1
+text Copied
+shot copied
+notext Copied
 text Filter files
 key Escape
 notext Filter files

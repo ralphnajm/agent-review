@@ -11,6 +11,7 @@ mod bots;
 mod chat;
 mod continue_with;
 mod conversations;
+mod copy_button;
 mod data_error;
 mod diff_view;
 mod empty;

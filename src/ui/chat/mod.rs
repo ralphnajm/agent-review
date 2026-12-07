@@ -40,6 +40,7 @@ use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::runner::{ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner};
+use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -103,9 +104,7 @@ pub struct ChatView {
     unfolded: std::collections::HashSet<usize>,
     /// The tool calls whose whole output the user asked to see.
     full_output: std::collections::HashSet<usize>,
-    /// What was just copied, such as a message, to show it did; and the task
-    /// that forgets it after a moment.
-    copied: Option<(String, Task<()>)>,
+    copy_feedback: Entity<CopyFeedback>,
     /// The questions the agent waits on, answered in the message box's place.
     questionnaire: Option<questions::Questionnaire>,
     /// Answers in progress kept from before, until their questions show.
@@ -270,7 +269,7 @@ impl ChatView {
             toggled: std::collections::HashSet::new(),
             unfolded: std::collections::HashSet::new(),
             full_output: std::collections::HashSet::new(),
-            copied: None,
+            copy_feedback: CopyFeedback::new(cx),
             questionnaire: None,
             saved_answering: None,
             answer_directly: std::collections::HashSet::new(),
