@@ -20,9 +20,9 @@ text Approve
 text Filter files
 # Navigate both ways and mark the selected file without clicking the review.
 key j k v
-sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
-key j v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"README.md"%' AND body LIKE '%"reviewed":true%' => 1
+key j v
+sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 key Escape
 notext Approve
 notext Filter files

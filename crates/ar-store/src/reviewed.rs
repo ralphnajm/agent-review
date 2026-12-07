@@ -43,7 +43,7 @@ fn identity(value: Value) -> Value {
 pub struct Mark {
     /// The file's path in the project.
     pub path: String,
-    /// The git blob id of the version marked.
+    /// The git blob id of the version marked, or "deleted" for a file deletion.
     pub blob: String,
     /// Reviewed, or the mark taken back.
     pub reviewed: bool,
@@ -110,7 +110,7 @@ impl Marks {
     }
 
     /// Every mark made on `path`, oldest first.
-    pub fn history(&self, path: &str) -> impl Iterator<Item = &Mark> {
+    pub fn history(&self, path: &str) -> impl DoubleEndedIterator<Item = &Mark> {
         self.all.iter().filter(move |mark| mark.path == path)
     }
 }

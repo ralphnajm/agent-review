@@ -20,7 +20,7 @@ use gpui::{Context, Entity, EventEmitter};
 use crate::clock::now;
 use crate::data::{self, Live};
 use ar_data::{Actor, Entity as _};
-use ar_repo::files::{self, Contents};
+use ar_repo::files;
 use ar_repo::hash;
 use ar_store::reviewed::{Mark, Marks, ReviewedStore, project_key};
 use ar_store::settings;
@@ -79,12 +79,30 @@ impl Answer {
     }
 }
 
-/// How a file of a review compares with the review it follows up on.
+/// The current file compared with the last Viewed mark on this ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SincePrevious {
-    New,
+pub enum ViewStatus {
+    Unviewed,
+    Viewed,
     Changed,
-    Unchanged,
+}
+
+/// A deleted file has no blob in the worktree.
+pub const DELETED_VERSION: &str = "deleted";
+
+fn viewed_status<'a>(
+    mut marks: impl DoubleEndedIterator<Item = &'a Mark>,
+    blob: &str,
+    ticket: TaskId,
+    ticket_of: impl Fn(TaskId) -> Option<TaskId>,
+) -> ViewStatus {
+    let latest =
+        marks.rfind(|mark| mark.review.as_deref().and_then(|id| id.parse().ok()).and_then(&ticket_of) == Some(ticket));
+    match latest {
+        Some(mark) if mark.reviewed && mark.blob == blob => ViewStatus::Viewed,
+        Some(mark) if mark.reviewed => ViewStatus::Changed,
+        _ => ViewStatus::Unviewed,
+    }
 }
 
 /// A file's blob id as last read, with when it was changed and its size then.
@@ -202,31 +220,34 @@ impl Reviews {
         }
     }
 
-    /// The operator's mark on the version of `path` now in `folder`, if
-    /// they reviewed that version, in any review of `project`.
-    pub fn reviewed(&self, project: &Path, folder: &Path, path: &str) -> Option<&Mark> {
-        let blob = self.version(folder, path)?;
-        self.marks.get(&project_key(project))?.reviewed(path, &blob)
-    }
-
-    /// How many of `files` of review `id`'s project the operator reviewed as
-    /// they are now in `folder`.
-    pub fn viewed<'a>(&self, id: TaskId, folder: &Path, files: impl IntoIterator<Item = &'a str>) -> usize {
-        let Some(project) = self.get(id).and_then(|task| task.project.clone()) else { return 0 };
-        files.into_iter().filter(|path| self.reviewed(&project, folder, path).is_some()).count()
+    /// Viewed status on this ticket, which can span several review rounds.
+    pub fn viewed_status(&self, id: TaskId, path: &str, blob: Option<&str>) -> ViewStatus {
+        let Some((review, blob)) = self.get(id).zip(blob) else { return ViewStatus::Unviewed };
+        let Some(marks) = review.project.as_ref().and_then(|project| self.marks.get(&project_key(project))) else {
+            return ViewStatus::Unviewed;
+        };
+        viewed_status(marks.history(path), blob, review.parent.unwrap_or(id), |round| {
+            self.get(round).map(|round| round.parent.unwrap_or(round.id))
+        })
     }
 
     /// How many of review `id`'s own files the operator reviewed as they
     /// are now in `folder`, and how many it has.
     pub fn progress(&self, id: TaskId, folder: &Path) -> (usize, usize) {
         let files = self.request(id).map_or_default(ReviewRequest::files);
-        (self.viewed(id, folder, files.iter().copied()), files.len())
+        let viewed = files
+            .iter()
+            .filter(|path| {
+                let blob = self.version(folder, path);
+                self.viewed_status(id, path, blob.as_deref()) == ViewStatus::Viewed
+            })
+            .count();
+        (viewed, files.len())
     }
 
-    /// Marks the version of `path` now in `folder` reviewed in review `id`, or takes the mark back.
-    pub fn set_reviewed(&mut self, id: TaskId, folder: &Path, path: &str, reviewed: bool, cx: &mut Context<Self>) {
+    /// Marks the given version of `path` viewed in review `id`, or takes the mark back.
+    pub fn set_reviewed(&mut self, id: TaskId, path: &str, blob: String, reviewed: bool, cx: &mut Context<Self>) {
         let Some(project) = self.get(id).and_then(|task| task.project.clone()) else { return };
-        let Some(blob) = self.keep_version(folder, path) else { return };
         // Who: the operator as their project's git config names them (the profile connector read it).
         let by =
             crate::ui::avatar::operator(Some(&project), cx).map(|profile| profile.name).filter(|name| !name.is_empty());
@@ -240,16 +261,6 @@ impl Reviews {
     /// The review `id` follows up on, if it does.
     pub fn previous(&self, id: TaskId) -> Option<&Task> {
         self.request(id)?.previous.and_then(|previous| self.get(previous))
-    }
-
-    /// How `path` in review `id` compares with the review it follows up on.
-    pub fn since_previous(&self, id: TaskId, path: &str) -> Option<SincePrevious> {
-        let before = self.request(self.previous(id)?.id)?;
-        let now = self.request(id)?.version(path);
-        if !before.files().contains(&path) {
-            return Some(SincePrevious::New);
-        }
-        Some(if before.version(path) == now { SincePrevious::Unchanged } else { SincePrevious::Changed })
     }
 
     /// The comments the operator wrote on open review `id` so far, in the
@@ -389,17 +400,43 @@ pub fn review_id(output: &str) -> Option<TaskId> {
     rest.split_whitespace().next()?.parse().ok()
 }
 
-/// The text of `path` in `folder`, when it's text.
-pub fn text_of(folder: &Path, path: &str) -> Option<String> {
-    match files::read(folder, path) {
-        Ok(Contents::Text(text)) => Some(text),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewed_carries_over_by_blob_on_the_same_ticket_until_unmarked() {
+        let path = "src/file.rs";
+        let ticket = TaskId(1);
+        let status = |marks: &Marks, blob| {
+            viewed_status(marks.history(path), blob, ticket, |round| match round {
+                TaskId(2 | 3) => Some(ticket),
+                TaskId(5) => Some(TaskId(4)),
+                _ => None,
+            })
+        };
+        let mark = |review: TaskId, blob: &str, reviewed| Mark {
+            path: path.into(),
+            blob: blob.into(),
+            reviewed,
+            by: None,
+            at: 0,
+            review: Some(review.to_string()),
+        };
+
+        let mut marks = Marks::default();
+        assert_eq!(status(&marks, "first"), ViewStatus::Unviewed);
+        marks.push(mark(TaskId(2), "first", true));
+        marks.push(mark(TaskId(5), "second", true));
+        assert_eq!(status(&marks, "first"), ViewStatus::Viewed);
+        assert_eq!(status(&marks, "second"), ViewStatus::Changed);
+        marks.push(mark(TaskId(3), "second", true));
+        assert_eq!(status(&marks, "second"), ViewStatus::Viewed);
+        assert_eq!(status(&marks, "first"), ViewStatus::Changed);
+        marks.push(mark(TaskId(3), "second", false));
+        assert_eq!(status(&marks, "second"), ViewStatus::Unviewed);
+        assert_eq!(status(&marks, "first"), ViewStatus::Unviewed);
+    }
 
     fn comment(text: &str) -> LineComment {
         LineComment {

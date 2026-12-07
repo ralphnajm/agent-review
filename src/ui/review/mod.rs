@@ -47,8 +47,7 @@ impl WorkspaceView {
     }
 
     /// The agent of `caller` asks for a review: a review task for the
-    /// operator, with the versions of its files kept to compare later ones
-    /// with, attached to the thread. What the tool answers.
+    /// operator, attached to the thread. What the tool answers.
     pub(crate) fn request_review(
         &mut self,
         role: &Role,
@@ -65,10 +64,9 @@ impl WorkspaceView {
         }
         if let TaskKind::Review(request) = &mut new.kind {
             for item in &mut request.items {
-                if let ReviewItem::File { path, version, .. } = item {
+                if let ReviewItem::File { path, .. } = item {
                     *path = relative(&folder, path);
                     ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
-                    *version = self.reviews.read(cx).keep_version(&folder, path);
                 }
             }
         }
@@ -222,7 +220,11 @@ impl WorkspaceView {
             Self::push_test_review(&runner, &text, cx);
             let folder = runner.read(cx).folder().read(cx).path().to_path_buf();
             if let Some(ReviewItem::File { path, .. }) = items.get(1) {
-                self.reviews.update(cx, |reviews, cx| reviews.set_reviewed(first, &folder, path, true, cx));
+                self.reviews.update(cx, |reviews, cx| {
+                    if let Some(blob) = reviews.keep_version(&folder, path) {
+                        reviews.set_reviewed(first, path, blob, true, cx);
+                    }
+                });
             }
             let comment = items.first().and_then(|item| match item {
                 ReviewItem::File { path, line, .. } => Some(LineComment {

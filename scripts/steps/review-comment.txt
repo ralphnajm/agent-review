@@ -1,13 +1,14 @@
 # A review the agent asked for: comment on a line of one of its files and
 # on the review as a whole, then request changes; the comments are kept as
 # a draft until then, and the answer with them reaches the agent's thread.
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 text Approve
 # README.md's line 3: the comment box opens below it. The diff viewer
 # prepares its highlights off the UI thread, and a click on a line number
 # while they arrive is lost (gpui-component); nothing tells when they're in.
 wait 1000
-click 373 173
+click 847 173
 text Add
 shot picked
 type Say what the checks cover.

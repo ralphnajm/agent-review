@@ -1,13 +1,16 @@
 # A review the agent asked for opens on its own screen, its files listed
-# even where the work didn't change them: mark each viewed (each folds
+# in path order: mark each viewed (each folds
 # away), then approve it; the marks are kept and the answer reaches the
 # agent's thread.
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 text Approve
+text Collapse README.md
 shot first
 click 1222 101
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"README.md"%' AND body LIKE '%"reviewed":true%' => 1
 # README.md folded: src/main.rs's header moved up under it.
+text Expand README.md
 click 1222 135
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 shot both

@@ -1,6 +1,9 @@
 # Both files fit in the viewport. The file-list highlight follows clicks and J/K.
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 text Filter files
+text Collapse src/main.rs
+move 800 520
 mark
 click 150 170
 move 800 520
