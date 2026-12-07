@@ -1,0 +1,41 @@
+# Each bot's row shows one mark, no count of its tasks: the most urgent of
+# needing the user, running, paused by a usage limit, or nothing when idle.
+# setup: for bot in asker:Asker:19d0000000a-1-0 busy:Busy:19d0000000b-1-0 held:Held:19d0000000c-1-0 quiet:Quiet:19d0000000d-1-0; do IFS=: read -r id name thread <<< "$bot"; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/$id/instructions.md" || exit; done
+click 25 65
+text Search conversations
+shot start
+# Asker asks the user a question in its own thread.
+click 140 128
+text Message Claude Code
+click 835 444
+type which colour, a question
+key Return
+text Your own answer
+# Busy works: a turn of 24 s, long enough for the rest.
+click 140 164
+click 835 444
+type keep busy
+key Return
+entity thread "title=keep busy" state=running
+# Held is paused by its usage limit, for an hour.
+click 140 200
+click 835 444
+type hit the limit
+key Return
+entity thread "title=hit the limit" state=paused
+# Away from them all, in Quiet, which has nothing going on.
+click 140 236
+text Message Claude Code
+# One mark each, no count: the pill, the orb, the paused icon, nothing.
+text Needs you
+# Busy's orb moves while it works.
+mark
+changed 340 154 25 20
+shot marks
+# Held's pause icon is in the paused colour; Quiet's row has no mark at all.
+sh convert "$XDG/../bot-row-marks-marks.png" -crop 20x20+345+190 -format %c histogram:info: | grep -i '#DEC184' >/dev/null
+sh ! convert "$XDG/../bot-row-marks-marks.png" -crop 60x20+300+226 -format %c histogram:info: | grep -Ei '#DEC184|#74ADE8' >/dev/null
+# The paused mark's tooltip says until when.
+move 355 200
+wait 1000                     # The tooltip shows after a delay, and only in the shot
+shot paused-tooltip

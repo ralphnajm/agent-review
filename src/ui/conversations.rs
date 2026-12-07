@@ -294,6 +294,43 @@ impl WorkspaceView {
         }
     }
 
+    /// When the usage limit holding thread `id` lets it go on, if one does and says when.
+    pub(super) fn paused_until(&self, meta: Option<&ThreadMeta>, id: &str, cx: &App) -> Option<i64> {
+        let runner = self.runners.get(id).map(|runner| runner.read(cx));
+        runner
+            .and_then(crate::runner::ThreadRunner::pause)
+            .or(meta.and_then(|meta| meta.paused))
+            .and_then(|pause| pause.until)
+            .filter(|until| *until > now())
+    }
+
+    /// What bot `bot` and its task threads are at, for its row's mark.
+    fn bot_activity(&self, bot: &Bot, workers: &[(ThreadRef, TaskId, String)], cx: &App) -> BotActivity {
+        let home = self.bot_store.home(&bot.id);
+        let threads = std::iter::once((home.as_path(), bot.thread.as_str()))
+            .chain(workers.iter().map(|(thread, _, _)| (thread.project.as_path(), thread.id.as_str())));
+        let mut activity = BotActivity { asks: self.bot_asks(bot, cx), ..BotActivity::default() };
+        let mut resumes = None::<i64>;
+        for (index, (project, id)) in threads.enumerate() {
+            let meta = self.workspace.thread(project, id);
+            let state = self.runners.get(id).map(|runner| runner.read(cx).state()).or(meta.map(|meta| meta.state));
+            activity.unread |= self.thread_unread_for_user(project, id, cx);
+            match state {
+                Some(ThreadState::Running) if index == 0 => activity.working = true,
+                Some(ThreadState::Running) => activity.tasks_working += 1,
+                Some(ThreadState::Paused) => {
+                    activity.paused = true;
+                    if let Some(until) = self.paused_until(meta, id, cx) {
+                        resumes = Some(resumes.map_or(until, |first| first.min(until)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        activity.resumes = resumes.map(|until| crate::usage::clock_time(until, now()));
+        activity
+    }
+
     /// The threads a bot's tasks run in, once each.
     fn bot_workers(&self, bot: &Bot) -> Vec<(ThreadRef, TaskId, String)> {
         let mut seen = HashSet::new();
@@ -458,14 +495,10 @@ impl WorkspaceView {
 
     fn render_bot_row(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let asks = self.bot_asks(bot, cx);
-        let needs_user = asks.is_some();
-        let status = self.bot_status(bot, asks, cx);
-        let busy = self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy());
-        let home = self.bot_store.home(&bot.id);
         let workers = self.bot_workers(bot);
-        let unread = self.thread_unread_for_user(&home, &bot.thread, cx)
-            || workers.iter().any(|(thread, _, _)| self.thread_unread_for_user(&thread.project, &thread.id, cx));
+        let activity = self.bot_activity(bot, &workers, cx);
+        let status = self.bot_status(bot, activity.asks.clone(), cx);
+        let mark = BotMark::of(activity).render(&bot.id, cx);
         let group = SidebarGroup::Bot(bot.id.clone());
         let open = self.group_open(&group);
         let settings_open = self.bot_settings.as_ref().is_some_and(|settings| settings.bot() == bot.id);
@@ -476,7 +509,6 @@ impl WorkspaceView {
         let toggle = (!workers.is_empty()).then(|| {
             Button::new("bot-threads-toggle")
                 .icon(icon(chevron(open), IconSize::Sm))
-                .label(SharedString::from(workers.len().to_string()))
                 .ghost()
                 .small()
                 .tooltip(if open { "Hide task threads" } else { "Show task threads" })
@@ -526,14 +558,7 @@ impl WorkspaceView {
                     .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
                     .child(SharedString::from(bot.name.clone())),
             )
-            .when(busy, |row| {
-                row.child(
-                    orb(SharedString::from(format!("bot-orb-{}", bot.id)), OrbState::Working, OrbSize::Small)
-                        .tint(theme.primary),
-                )
-            })
-            .when(needs_user, |row| row.child(needs_you_pill("bot-needs-you", cx)))
-            .when(unread, |row| row.child(super::notifications::unread_dot(cx)))
+            .children(mark)
             .children(toggle)
             .context_menu(move |menu, _, _| {
                 let (view, id) = (view.clone(), menu_id.clone());
@@ -790,6 +815,97 @@ fn needs_you_pill(id: &'static str, cx: &App) -> impl IntoElement {
         .child("Needs you")
 }
 
+/// What a bot and its task threads are at, for the one mark its row shows.
+#[derive(Debug, Default)]
+struct BotActivity {
+    /// What the bot's own thread asks the operator.
+    asks: Option<String>,
+    /// Whether the bot's thread or one of its task threads has replies the operator hasn't read.
+    unread: bool,
+    /// Whether the bot's own thread is working.
+    working: bool,
+    /// How many of its task threads are working.
+    tasks_working: usize,
+    /// Whether a usage limit holds the bot's thread or one of its task threads.
+    paused: bool,
+    /// When the first of those goes on, as a clock time, when known.
+    resumes: Option<String>,
+}
+
+/// The one mark a bot's row shows: the most urgent of what it's at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BotMark {
+    /// Something waits on the operator: what the bot asks them, or else replies unread.
+    NeedsYou { asks: bool },
+    /// The bot or its task threads work: how many of those.
+    Running { tasks: usize },
+    /// A usage limit holds its work, until a clock time when known.
+    Paused { until: Option<String> },
+    /// Nothing going on: no mark.
+    Idle,
+}
+
+impl BotMark {
+    fn of(activity: BotActivity) -> Self {
+        if activity.asks.is_some() || activity.unread {
+            Self::NeedsYou { asks: activity.asks.is_some() }
+        } else if activity.working || activity.tasks_working > 0 {
+            Self::Running { tasks: activity.tasks_working }
+        } else if activity.paused {
+            Self::Paused { until: activity.resumes }
+        } else {
+            Self::Idle
+        }
+    }
+
+    /// The words for it, as its tooltip says them.
+    fn label(&self) -> String {
+        match self {
+            Self::NeedsYou { asks: true } => "Needs you".into(),
+            Self::NeedsYou { asks: false } => "Needs you: unread replies".into(),
+            Self::Running { tasks: 0 } => "Running".into(),
+            Self::Running { tasks: 1 } => "Running: 1 task".into(),
+            Self::Running { tasks } => format!("Running: {tasks} tasks"),
+            Self::Paused { until: Some(until) } => format!("Paused until {until}"),
+            Self::Paused { until: None } => "Paused: usage limit".into(),
+            Self::Idle => String::new(),
+        }
+    }
+
+    /// The mark itself, in the looks thread and task rows use: the attention
+    /// pill or the unread dot, the working orb, the paused icon.
+    fn render(&self, bot: &str, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let label = SharedString::from(self.label());
+        let mark = match self {
+            Self::Idle => return None,
+            Self::NeedsYou { asks: true } => return Some(needs_you_pill("bot-needs-you", cx).into_any_element()),
+            Self::NeedsYou { asks: false } => super::notifications::unread_dot(cx).into_any_element(),
+            Self::Running { .. } => {
+                orb(SharedString::from(format!("bot-orb-{bot}")), OrbState::Working, OrbSize::Small)
+                    .tint(theme.primary)
+                    .into_any_element()
+            }
+            Self::Paused { .. } => {
+                let (glyph, color, _) = state_mark(ThreadState::Paused, cx);
+                icon(glyph, IconSize::Sm).text_color(color).into_any_element()
+            }
+        };
+        Some(
+            div()
+                .id("bot-mark")
+                .role(gpui::accesskit::Role::Status)
+                .aria_label(label.clone())
+                .flex_none()
+                .flex()
+                .items_center()
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                .child(mark)
+                .into_any_element(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ar_tasks::{NewTask, Op, Role};
@@ -913,6 +1029,33 @@ mod tests {
             names(&rows, &chats),
             ["h:Bots", "bot:scout", "worker:t9", "bot:keeper", "h:Chats", "chat:mine", "done:0"]
         );
+    }
+
+    #[test]
+    fn a_bot_row_shows_the_most_urgent_of_what_it_is_at() {
+        let paused = || BotActivity { paused: true, resumes: Some("13:27".into()), ..BotActivity::default() };
+        let running = || BotActivity { tasks_working: 2, ..paused() };
+        // What it asks wins over anything else, unread replies too.
+        let asking = BotActivity { asks: Some("Genie asks: which?".into()), working: true, ..running() };
+        assert_eq!(BotMark::of(asking), BotMark::NeedsYou { asks: true });
+        let unread = BotActivity { unread: true, ..running() };
+        assert_eq!(BotMark::of(unread), BotMark::NeedsYou { asks: false });
+        // Work going on wins over work a usage limit holds.
+        assert_eq!(BotMark::of(running()), BotMark::Running { tasks: 2 });
+        let own = BotActivity { working: true, ..paused() };
+        assert_eq!(BotMark::of(own), BotMark::Running { tasks: 0 });
+        assert_eq!(BotMark::of(paused()), BotMark::Paused { until: Some("13:27".into()) });
+        assert_eq!(BotMark::of(BotActivity::default()), BotMark::Idle);
+    }
+
+    #[test]
+    fn a_bot_mark_names_its_state() {
+        assert_eq!(BotMark::NeedsYou { asks: true }.label(), "Needs you");
+        assert_eq!(BotMark::Running { tasks: 0 }.label(), "Running");
+        assert_eq!(BotMark::Running { tasks: 1 }.label(), "Running: 1 task");
+        assert_eq!(BotMark::Running { tasks: 2 }.label(), "Running: 2 tasks");
+        assert_eq!(BotMark::Paused { until: Some("13:27".into()) }.label(), "Paused until 13:27");
+        assert_eq!(BotMark::Paused { until: None }.label(), "Paused: usage limit");
     }
 
     #[test]
