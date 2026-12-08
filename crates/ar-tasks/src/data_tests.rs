@@ -15,7 +15,7 @@ use ar_store::threads::{ThreadMeta, ThreadState};
 use crate::data::{self, Counter, TaskAction};
 use crate::history::Change;
 use crate::model::{
-    Assignee, Review, ReviewAnswer, ReviewItem, ReviewRequest, Status, Task, TaskId, TaskKind, ThreadRef, Verdict,
+    Assignee, Party, ReviewAnswer, ReviewItem, ReviewRequest, Status, Task, TaskId, TaskKind, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
 use crate::query::{AssigneeFilter, Filter};
@@ -89,7 +89,7 @@ fn pickup_checks_the_caller_and_running_worker_before_changing_the_ticket() {
     let (applied, tasks) = apply(&hub, &role, pick_up(&caller)).unwrap();
     let task = tasks.get(id).unwrap();
     assert_eq!((task.status, task.idle, &task.assignee), (Status::InDevelopment, false, &party));
-    assert_eq!(task.review, Review::Bot { id: "planner".into() });
+    assert!(task.goes_to_assignee());
     let spec = task.agent.as_ref().unwrap();
     assert_eq!(spec.kind, ar_agents::AgentKind::Codex);
     assert_eq!((spec.model.as_deref(), spec.effort.as_deref()), (Some("gpt"), Some("high")));
@@ -122,7 +122,9 @@ fn actions_keep_the_tasks_their_history_and_the_next_number() {
 fn refusals_inside_the_action_write_nothing() {
     let hub = Hub::in_memory().unwrap();
     let heard = hub.subscribe();
-    let id = create(&hub, &Role::Operator, NewTask { review: Some(Review::Operator), ..work("The operator's") });
+    let agent_spec = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
+    let id = create(&hub, &Role::Operator, NewTask { agent: Some(agent_spec), ..work("The operator's") });
+    assert_eq!(load(&hub).get(id).unwrap().watchers, [Party::operator()]);
     let elsewhere = ThreadRef { project: "/home/user/projects/other".into(), id: "a".into() };
     let agent = Role::Agent { thread: thread("a") };
     let before = load(&hub);
@@ -133,7 +135,7 @@ fn refusals_inside_the_action_write_nothing() {
     // Nor does it delete it.
     let delete = Op::Delete { id, with_subtasks: false };
     assert!(matches!(apply(&hub, &stranger, delete), Err(Error::Refused(ar_data::Refused::NotFound(_)))));
-    // Only the reviewer moves reviewed work to done.
+    // Only the assignee moves an agent's work to done.
     let done = Op::SetStatus { id, status: Status::Done, comment: None };
     assert!(matches!(apply(&hub, &agent, done), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
     // The rules: a task isn't blocked by hand without a reason.
@@ -419,7 +421,7 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     let review = create(
         &hub,
         &agent,
-        NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, ..work("Review the parser") },
+        NewTask { kind: TaskKind::Review(request), assignee: Assignee::operator(), ..work("Review the parser") },
     );
     let draft = serde_json::json!({ "comments": [], "resolved": [] });
     let keep = ReviewAction::Draft { review, draft: Some(draft.clone()) };
@@ -676,12 +678,7 @@ mod routing_evidence {
         create(
             hub,
             &Role::Operator,
-            NewTask {
-                work: Some(WorkKind::SmallFix),
-                agent: Some(spec(AgentKind::Codex)),
-                review: Some(Review::None),
-                ..work("Fix it")
-            },
+            NewTask { work: Some(WorkKind::SmallFix), agent: Some(spec(AgentKind::Codex)), ..work("Fix it") },
         )
     }
 
@@ -705,7 +702,7 @@ mod routing_evidence {
             title: "Check it".into(),
             parent: Some(id),
             kind: TaskKind::Review(ReviewRequest { completes_parent: true, ..ReviewRequest::default() }),
-            assignee: Assignee::Operator,
+            assignee: Assignee::operator(),
             ..NewTask::default()
         };
         apply(hub, &role, Op::RequestReview { review, texts: std::collections::BTreeMap::new() })
@@ -748,6 +745,7 @@ mod routing_evidence {
 
         apply(&hub, &Role::Agent { thread: thread.clone() }, Op::Complete { id: task, outcome: "Fixed".into() })
             .unwrap();
+        status(&hub, task, Status::Done);
         status(&hub, task, Status::ToDo);
         start(&hub, task, &thread, Source::Fallback);
         let usage = WorkUsage { tokens: Some(123), cost_usd_nanos: Some(456) };

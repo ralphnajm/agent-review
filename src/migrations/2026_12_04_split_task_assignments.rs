@@ -64,7 +64,7 @@ mod tests {
     use ar_tasks::data::{HistoryEntry, load, select};
     use ar_tasks::history::{Change, Entry};
     use ar_tasks::query::{AssigneeFilter, Filter};
-    use ar_tasks::{Actor, Assignee, Review, Role, Status};
+    use ar_tasks::{Actor, Assignee, Party, Role, Status};
 
     use super::*;
 
@@ -114,17 +114,17 @@ mod tests {
         let owner = |id| tasks.get_including_deleted(TaskId(id)).unwrap().assignee.clone();
         assert_eq!(owner(1), Assignee::Bot { id: "starter".into() });
         assert_eq!(owner(2), Assignee::Bot { id: "creator".into() });
-        assert_eq!(owner(3), Assignee::Operator);
+        assert_eq!(owner(3), Assignee::operator());
         assert!(tasks.get(TaskId(2)).is_none());
         let task = tasks.get(TaskId(1)).unwrap();
-        assert_eq!(task.watchers, [Actor::Bot { id: "creator".into() }]);
-        assert_eq!(tasks.get(TaskId(3)).unwrap().watchers, []);
+        assert_eq!(task.watchers, [Party::Bot { id: "creator".into() }]);
+        // Read as tickets with people too: the operator watches the work they made.
+        assert_eq!(tasks.get(TaskId(3)).unwrap().watchers, [Party::operator()]);
         let spec = task.agent.as_ref().unwrap();
         assert_eq!(
             (spec.kind, spec.model.as_deref(), spec.effort.as_deref()),
             (ar_agents::AgentKind::Claude, Some("opus"), Some("high"))
         );
-        assert_eq!(task.review, Review::None);
         assert_eq!(task.status, Status::InDevelopment);
         assert_eq!(hub.read(|read| history(read, TaskId(1))).unwrap().len(), 2);
 

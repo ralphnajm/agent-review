@@ -11,7 +11,7 @@ click 26 105
 shot board
 click 1166 19
 # The review t2 is on a ticket made for it, t1, which the chat now works on.
-entity task id=t1 kind.type=work status=in_review assignee.type=operator
+entity task id=t1 kind.type=work status=in_review assignee.type=person assignee.id=operator
 entity task id=t2 kind.type=review parent=t1
 sql SELECT count(*) FROM entities t, entities r WHERE t.kind = 'task' AND r.kind = 'task' AND json_extract(t.body, '$.id') = 't1' AND json_extract(r.body, '$.id') = 't2' AND json_extract(t.body, '$.threads.executing.id') = json_extract(r.body, '$.threads.attached[0].id') => 1
 click 520 105
@@ -22,7 +22,7 @@ notext Approve
 # Details › Id is the only copy button.
 textcount 1 Copy ticket ID
 shot ticket-review
-click 1160 576                # copy t1 in Details › Id
+click 1160 626                # copy t1 in Details › Id
 clipboard t1
 text Copied
 click 700 218                 # Review row

@@ -7,8 +7,8 @@ use ar_agents::AgentKind;
 use serde_json::json;
 
 use crate::model::{
-    Actor, AgentSpec, Assignee, LineComment, Review, ReviewAnswer, ReviewChange, ReviewFile, ReviewRequest,
-    ReviewSnapshot, ReviewState, Status, Task, TaskId, TaskKind, ThreadRef, Verdict,
+    Actor, AgentSpec, Assignee, LineComment, ReviewAnswer, ReviewChange, ReviewFile, ReviewRequest, ReviewSnapshot,
+    ReviewState, Status, Task, TaskId, TaskKind, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
 use crate::review_threads::{self, Texts};
@@ -28,16 +28,17 @@ fn worker() -> Role {
 
 /// A ticket an agent works on in thread `a`.
 fn ticket(tasks: &mut Tasks) -> TaskId {
-    ticket_reviewed_by(tasks, None)
+    ticket_for(tasks, Assignee::Unassigned)
 }
 
-fn ticket_reviewed_by(tasks: &mut Tasks, review: Option<Review>) -> TaskId {
+/// A ticket an agent works on, for `assignee` (or, unassigned, the operator who makes it).
+fn ticket_for(tasks: &mut Tasks, assignee: Assignee) -> TaskId {
     let agent = Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None });
     let new = NewTask {
         title: "Fix login".into(),
         project: Some(project()),
         agent,
-        review,
+        assignee,
         ready: true,
         ..NewTask::default()
     };
@@ -65,7 +66,7 @@ fn request(summary: &str, snapshot: Option<ReviewSnapshot>) -> NewTask {
     NewTask {
         title: "Login fix".into(),
         kind: TaskKind::Review(request),
-        assignee: Assignee::Operator,
+        assignee: Assignee::operator(),
         ready: true,
         ..NewTask::default()
     }
@@ -370,7 +371,7 @@ fn a_bot_reviews_the_tickets_it_reviews_as_the_operator_does() {
     let mut tasks = Tasks::default();
     let bot = Role::Bot { id: "reviewer".into(), projects: vec![project()] };
     let other = Role::Bot { id: "planner".into(), projects: vec![project()] };
-    let work = ticket_reviewed_by(&mut tasks, Some(Review::Bot { id: "reviewer".into() }));
+    let work = ticket_for(&mut tasks, Assignee::Bot { id: "reviewer".into() });
     let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
     // The review is the bot's to answer, not the operator's to find waiting.
     assert_eq!(tasks.get(id).unwrap().assignee, Assignee::Bot { id: "reviewer".into() });

@@ -1,6 +1,6 @@
 # A bot shows "Needs you" only for what its own thread asks the user, never
-# for its tasks: a worker's permission request goes to the bot, and a task the
-# bot reviews waits on the bot, even with a review its worker asked of the
+# for its tasks: a worker's permission request goes to the bot, and a task of the
+# bot's in review waits on the bot, even with a review its worker asked of the
 # user. When the bot itself asks the user, its row
 # says what it asks, and clicking it opens on the question.
 # The bot Watcher comes from files kept before the data layer.
@@ -20,13 +20,13 @@ log Asked the bot what its thread asks
 item A thread working for you waits on you.
 item Noted.
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t1%') AND body LIKE '%"asking":%' => 1
-# A task the bot reviews, handed in.
+# A task of the bot's, handed in: it waits on the bot, its assignee.
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Handed in\", \"purpose\": \"Done.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_review"}'
-entity task "title=Handed in" status=in_review review.type=bot
+entity task "title=Handed in" status=in_review assignee.type=bot assignee.id=watcher
 # The worker asks the user for a review of the bot's task: still the bot's to review.
 sh python3 scripts/mcp-call.py "Task t1: Probe the fixture" request_review '{"title": "Look at the run", "summary": "Ran it."}' "on t1"
-entity task "title=Probe the fixture" status=in_review review.type=bot
+entity task "title=Probe the fixture" status=in_review assignee.type=bot assignee.id=watcher
 # The bot hears of both, and is done with them.
 item t1 (Probe the fixture) is in review
 entity thread "title=hello watcher" state=idle

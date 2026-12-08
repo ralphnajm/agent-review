@@ -197,9 +197,10 @@ fn priority_icon(priority: Priority, cx: &App) -> Option<(IconName, gpui::Hsla)>
 pub fn assignee_mark(assignee: &Assignee, project: Option<&Path>, cx: &App) -> Option<AnyElement> {
     match assignee {
         Assignee::Unassigned => None,
-        Assignee::Operator => {
+        Assignee::Person { .. } if assignee.is_operator() => {
             Some(crate::ui::avatar::avatar(crate::ui::avatar::operator(project, cx).as_ref(), IconSize::Md, cx))
         }
+        Assignee::Person { .. } => Some(crate::ui::avatar::avatar(None, IconSize::Md, cx)),
         Assignee::Bot { .. } => Some(icon(IconName::Bot, IconSize::Sm).into_any_element()),
     }
 }
@@ -279,8 +280,8 @@ impl WorkspaceView {
                 &task.id.to_string(),
                 task.status.label(),
                 match &task.assignee {
-                    Assignee::Operator => "You",
-                    Assignee::Bot { id } => id,
+                    Assignee::Person { .. } if task.assignee.is_operator() => "You",
+                    Assignee::Person { id } | Assignee::Bot { id } => id,
                     Assignee::Unassigned => "No assignee",
                 },
                 task.agent.as_ref().map_or("", |spec| spec.kind.name()),
@@ -492,7 +493,7 @@ impl WorkspaceView {
         let new = |title: &str, parent| NewTask {
             title: title.into(),
             project: project.clone(),
-            assignee: Assignee::Operator,
+            assignee: Assignee::operator(),
             parent,
             ready: true,
             ..NewTask::default()
@@ -537,8 +538,8 @@ impl WorkspaceView {
         let codex = ar_tasks::AgentSpec { kind: ar_agents::AgentKind::Codex, model: None, effort: None };
         let bot = Assignee::Bot { id: "nightly".into() };
         let fixtures = [
-            ("Write the export guide", Assignee::Operator, None, Priority::High, Status::ToDo),
-            ("Review the sync rewrite", Assignee::Operator, None, Priority::Urgent, Status::ToDo),
+            ("Write the export guide", Assignee::operator(), None, Priority::High, Status::ToDo),
+            ("Review the sync rewrite", Assignee::operator(), None, Priority::Urgent, Status::ToDo),
             ("Fix the flaky watcher test", bot.clone(), Some(claude.clone()), Priority::Urgent, Status::InDevelopment),
             ("Port the theme loader", bot.clone(), Some(claude), Priority::Normal, Status::InReview),
             ("Speed up the diff view", bot.clone(), Some(codex), Priority::High, Status::ToDo),
@@ -1400,7 +1401,7 @@ impl WorkspaceView {
 /// out; one whose author is at work on requested changes is quiet.
 fn review_mark(review: &Task, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let waits_on_you = review.awaits_reviewer() && review.assignee == Assignee::Operator;
+    let waits_on_you = review.awaits_reviewer() && review.assignee.is_operator();
     let color = if waits_on_you { theme.primary } else { theme.muted_foreground };
     let label = review.review_state().map_or_default(|state| state.label());
     let review = review.id;

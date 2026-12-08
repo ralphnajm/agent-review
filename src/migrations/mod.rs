@@ -24,6 +24,8 @@ mod reviews_on_tickets;
 mod split_task_assignments;
 #[path = "2026_12_04_thread_participants.rs"]
 mod thread_participants;
+#[path = "2026_12_08_tickets_have_people.rs"]
+mod tickets_have_people;
 
 /// Every script, in the order they run.
 pub const SCRIPTS: &[Script] = &[
@@ -32,6 +34,7 @@ pub const SCRIPTS: &[Script] = &[
     reviews_on_tickets::SCRIPT,
     review_chains_as_one_review::SCRIPT,
     reviews_as_branch_pairs::SCRIPT,
+    tickets_have_people::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

@@ -131,7 +131,6 @@ fn ticket(hub: &Hub, kind: WorkKind) -> TaskId {
         project: Some(PathBuf::from(PROJECT)),
         ready: true,
         work: Some(kind),
-        review: Some(crate::Review::None),
         ..NewTask::default()
     };
     apply(hub, &Role::Operator, Op::Create(new)).0.created.unwrap()

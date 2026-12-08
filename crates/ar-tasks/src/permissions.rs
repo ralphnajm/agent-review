@@ -8,17 +8,17 @@
 //!   of its own task (the one its thread executes) unless it names another
 //!   parent, or backlog tasks when it has none. Moving a task into
 //!   development starts that task's agent. It attaches only its own thread,
-//!   for context or to pick up the task, and doesn't reopen tasks, move
-//!   them to another project or change who reviews them. It replies in a
+//!   for context or to pick up the task, and doesn't reopen tasks or move
+//!   them to another project. It replies in a
 //!   review's threads and resolves them, but doesn't review: it records the
 //!   answer the user gave in its conversation, with their words.
 //! - Tasks outside a role's view don't exist for it.
-//! - Only a task's reviewer (or the operator) moves reviewed work to done;
-//!   others complete it, which puts it in review.
+//! - Only an agent's work's assignee (or the operator) moves it to done;
+//!   others complete it, which puts it in review, waiting on the assignee.
 
 use std::path::PathBuf;
 
-use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
+use crate::model::{Actor, Assignee, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
 use crate::tasks::{NewTask, Op, Refused, Tasks};
 
 /// Who is acting on the tasks.
@@ -65,7 +65,7 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     // Tasks a role can't see don't exist for it.
     if let Some(id) = op.task() {
         let task = tasks.get(id).filter(|task| role.sees(task)).ok_or(Refused::NotFound(id))?;
-        reviewer_only(role, task, &op)?;
+        assignee_only(role, task, &op)?;
     }
     for id in referenced(&op) {
         tasks.get(id).filter(|task| role.sees(task)).ok_or(Refused::NotFound(id))?;
@@ -119,30 +119,27 @@ fn referenced(op: &Op) -> Vec<TaskId> {
     }
 }
 
-/// Work that goes to someone when finished is done only when they say so.
-fn reviewer_only(role: &Role, task: &Task, op: &Op) -> Result<(), Refused> {
+/// An agent's work goes to its assignee when finished, and is done only when they say so.
+fn assignee_only(role: &Role, task: &Task, op: &Op) -> Result<(), Refused> {
     let to_done = matches!(op, Op::SetStatus { status: Status::Done, .. });
     let actor = role.actor();
-    if to_done
-        && matches!(task.kind, TaskKind::Work)
-        && task.review != Review::None
-        && !task.review.is(&actor)
-        && !matches!(actor, Actor::Operator | Actor::App)
+    if to_done && task.goes_to_assignee() && !task.assignee.is(&actor) && !matches!(actor, Actor::Operator | Actor::App)
     {
         return Err(Refused::NotAllowed(format!(
             "{} goes to {} when finished; complete it and it waits in review on them",
             task.id,
-            reviewer_name(&task.review)
+            assignee_name(&task.assignee)
         )));
     }
     Ok(())
 }
 
-fn reviewer_name(review: &Review) -> String {
-    match review {
-        Review::None => "nobody".into(),
-        Review::Operator => "the operator".into(),
-        Review::Bot { id } => format!("the bot {id}"),
+fn assignee_name(assignee: &Assignee) -> String {
+    match assignee {
+        Assignee::Unassigned => "nobody".into(),
+        Assignee::Person { .. } if assignee.is_operator() => "the operator".into(),
+        Assignee::Person { id } => id.clone(),
+        Assignee::Bot { id } => format!("the bot {id}"),
     }
 }
 
@@ -167,11 +164,11 @@ fn admit_bot(tasks: &Tasks, bot: &str, projects: &[PathBuf], op: Op) -> Result<O
     Ok(op)
 }
 
-/// Whether the bot `bot` reviews `review`: it's the review's, or its ticket's reviewer.
+/// Whether the bot `bot` reviews `review`: it's the review's, or its ticket's assignee.
 fn reviews(tasks: &Tasks, bot: &str, review: &Task) -> bool {
     let ticket = review.parent.and_then(|parent| tasks.get(parent));
-    review.assignee == (Assignee::Bot { id: bot.to_owned() })
-        || ticket.is_some_and(|ticket| ticket.review == Review::Bot { id: bot.to_owned() })
+    let bot = Assignee::Bot { id: bot.to_owned() };
+    review.assignee == bot || ticket.is_some_and(|ticket| ticket.assignee == bot)
 }
 
 fn only_the_app() -> Refused {
@@ -186,10 +183,8 @@ fn admit_agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> Res
         }
         _ => new.project = Some(thread.project.clone()),
     }
-    // Its work is reviewed as the app decides, not as it asks.
-    new.review = None;
     let is_review = matches!(new.kind, TaskKind::Review(_));
-    if is_review && new.assignee != Assignee::Operator {
+    if is_review && !new.assignee.is_operator() {
         return Err(Refused::NotAllowed("Reviews agents ask for go to the operator".into()));
     }
     if new.parent.is_none() {
@@ -264,9 +259,6 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
             if edit.project.is_some() {
                 return Err(Refused::NotAllowed("Agents can't move tasks to another project".into()));
             }
-            if edit.review.is_some() {
-                return Err(Refused::NotAllowed("Agents can't change who reviews a task".into()));
-            }
             Ok(op)
         }
         Op::Assign { .. }
@@ -275,6 +267,7 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         | Op::Continue { .. }
         | Op::Comment { .. }
         | Op::SetWatch { .. }
+        | Op::SetWatcher { .. }
         | Op::AddFiles { .. }
         | Op::RemoveFile { .. }
         | Op::SetParent { .. }

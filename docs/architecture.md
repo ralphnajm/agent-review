@@ -278,11 +278,12 @@ target has an empty compare.
    it. The app carries out effects from task changes, including stopping a turn,
    marking a thread done and queuing a task comment for its agent.
 
-   A ticket's `review` field says who its finished work goes to: the operator, a bot,
-   or nobody (done once completed). It routes, it doesn't approve: there's no ticket
-   approval, only the code review below. Completed, the ticket is In review and waits
-   on that party (in the operator's Waiting on me, or in the bot's notices) until they
-   move it on. The operator answers an In review ticket in its comments: an operator
+   A ticket's finished work goes to its assignee (see [Tickets' people](#tickets-people)):
+   when its agent completes it, it's In review and waits on the assignee (in the
+   operator's Waiting on me, or in the bot's notices, such as Hubie's for its worker
+   tickets) until they move it on, and its watchers hear it. Work no agent does on
+   someone's behalf is done once completed. That's routing, not approval: there's no
+   ticket approval, only the code review below. The operator answers an In review ticket in its comments: an operator
    comment on it is delivered to the executing thread (`Effect::AnswerComment`), waking
    it if idle, with a hint to answer with `task_comment`, or to do more and complete it
    again. The turn the comment starts counts as `ThreadEvent::Corresponding`, as a
@@ -380,11 +381,60 @@ in a worker thread. The ticket keeps its assignee when they do.
 
 Desktop notifications ([`ui::notifications`](../src/ui/notifications.rs)) cover questions,
 plans and permission requests that go to the operator, and tickets that newly need their
-attention. The operator also hears when their ticket's agent stops without completing it or
-completes it without a separate review. For a bot assignee, a direct reply from the worker
+attention. The operator also hears when their ticket's agent stops without completing it,
+and, for the tickets they watch, status changes and others' comments
+(`Effect::NotifyOperator`), unless the ticket now waits on them and so had its own. For a bot assignee, a direct reply from the worker
 takes the place of the stop notice when the reply reached that bot's thread. A notification
 opens the thread or ticket. Restoring
 where the app left off does not repeat existing notifications.
+
+### Tickets' people
+
+A ticket's people are parties ([`ar_tasks::Party`](../crates/ar-tasks/src/model.rs)): a person
+or a bot, each by id. People are `person` entities in `hub.db`
+([`ar_tasks::people`](../crates/ar-tasks/src/people.rs)) with a name, an optional avatar and
+email, and their id in each other tracker (`external`, by source). The operator is the person
+`operator`, built in and shown as their profile in the open project; people brought in from
+another tracker join them.
+
+- **Assignee**: one party, or nobody (`Assignee`). The ticket's agent works on their behalf,
+  and its finished work waits on them in review.
+- **Watchers**: any number of parties. They hear its status changes and the comments others
+  make: the operator as notifications, a bot as notices in its thread. The operator watches the
+  work they make or are given, and the ticket page's sidebar shows the watchers under Watching,
+  with a picker to add and remove people and bots (`Op::SetWatcher`). A bot's `watch: true`
+  adds it (`Op::SetWatch`).
+- **Threads watching** (`watching_threads`): task threads coordinating work that asked to hear
+  about a ticket. An internal subscription, apart from the people, not shown; they hear status
+  changes and the operator's comments.
+- **Creator**: `created_by`, the actor who made it (a person, a bot, an agent's thread or the
+  app; `Actor::party` gives the party behind it).
+- **External reference**: `external`, the ticket it mirrors in another tracker (its source,
+  such as `linear`, its id there and its URL).
+
+Tasks from before people had an operator assignee of its own type (`{"type": "operator"}`), a
+`review` saying who finished work went to and a watcher list mixing bots and threads. The data
+migration `2026_12_08_tickets_have_people` rewrites them (with `legacy::upgrade_people`): the
+operator becomes the operator person, bots stay bots and threads move to `watching_threads`; a
+`review` party other than the assignee becomes a watcher, so no one who heard of the work stops
+hearing; and the operator watches the work they made or are assigned. Reading an old row on its
+own still works: the operator's old type reads as the operator person.
+
+#### Mapping Linear
+
+A later Linear integration syncs issues into tickets in the background (see [Local
+first](#local-first)); nothing syncs yet. Linear's fields map onto ours one to one:
+
+| Linear issue | Ticket |
+| --- | --- |
+| assignee | `assignee` (a person with `external.linear` set to the Linear user's id) |
+| subscribers | `watchers` |
+| creator | `created_by` |
+| state | `status` (by the state's type: backlog, unstarted, started, completed, canceled) |
+| priority | `priority` (urgent, high, medium as normal, low; no priority as normal) |
+| parent | `parent` |
+| relations (blocked by) | `blocked_by` |
+| identifier, id and URL | `external` (`source: "linear"`) |
 
 ### Requests a thread waits on
 
@@ -425,7 +475,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
 | `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
 | `task_get`, `task_list` | Read tasks visible to the caller; `task_get` lists a task's files by their paths. |
-| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, change or assign a task, comment, report an outcome for review, or link a thread, subject to task permissions: agents and bots may change any task they see (a bot, those of its projects; an agent, its project's), and only the operator, or the bot a ticket's finished work goes to, moves it from review to done. |
+| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, change or assign a task, comment, report an outcome for review, or link a thread, subject to task permissions: agents and bots may change any task they see (a bot, those of its projects; an agent, its project's), and only the operator, or the bot a ticket is assigned to, moves an agent's finished work from review to done. `watch: true` subscribes the calling bot (as a watcher) or task thread; `review` on `task_create` is deprecated and adds that party as a watcher. |
 | `task_add_file` | Copies a file (a path, relative to the caller's project) into a task's files, on its own or with a comment that embeds it. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review, or updates the one already open (same id). Refused while tracked files have uncommitted changes. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |

@@ -53,7 +53,7 @@ text Review t2 Check the greeting · Review requested
 shot page-comment
 key Escape
 notext Review t2 Check the greeting · Review requested
-move 1140 315                 # Relations: blocked by t1
+move 1140 365                 # Relations: blocked by t1
 text Ticket t1 Check the greeting · In review
 shot page-relation
 key Escape

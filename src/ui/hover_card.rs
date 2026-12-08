@@ -599,7 +599,7 @@ pub fn review_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, facts: &ReviewF
     let TaskKind::Review(request) = &task.kind else { unreachable!("filtered on reviews") };
     let review_state = task.review_state().unwrap_or(ReviewState::Closed);
     // Only a review that waits on the operator stands out.
-    let waits_on_you = review_state == ReviewState::WaitingOnReviewer && task.assignee == Assignee::Operator;
+    let waits_on_you = review_state == ReviewState::WaitingOnReviewer && task.assignee.is_operator();
     let (label, tone) = (review_state.label(), if waits_on_you { Tone::Accent } else { Tone::Muted });
     let mut lines = Vec::new();
     if let Some(ticket) = task.parent {
@@ -904,8 +904,8 @@ mod tests {
     fn names() -> (impl Fn(&Assignee) -> String, impl Fn(&AgentSpec) -> String) {
         let assignee = |assignee: &Assignee| match assignee {
             Assignee::Unassigned => "No assignee".to_owned(),
-            Assignee::Operator => "You".to_owned(),
-            Assignee::Bot { id } => id.clone(),
+            Assignee::Person { .. } if assignee.is_operator() => "You".to_owned(),
+            Assignee::Person { id } | Assignee::Bot { id } => id.clone(),
         };
         let agent = |spec: &AgentSpec| format!("{} · {}", spec.kind.name(), spec.model.as_deref().unwrap_or("default"));
         (assignee, agent)
@@ -935,7 +935,7 @@ mod tests {
             NewTask {
                 purpose: purpose.into(),
                 parent: Some(parent),
-                assignee: Assignee::Operator,
+                assignee: Assignee::operator(),
                 agent: Some(agent),
                 priority: Priority::High,
                 ..work("Ticket cards")
@@ -994,7 +994,7 @@ mod tests {
             NewTask {
                 kind: TaskKind::Review(request),
                 parent: Some(ticket),
-                assignee: Assignee::Operator,
+                assignee: Assignee::operator(),
                 ..work("Check the greeting")
             },
         );

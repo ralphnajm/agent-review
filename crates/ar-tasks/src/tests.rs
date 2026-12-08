@@ -8,7 +8,7 @@ use crate::AgentSpec;
 
 use crate::history::Change;
 use crate::model::{
-    Actor, Assignee, Priority, Review, ReviewAnswer, ReviewRequest, Status, TaskId, TaskKind, ThreadRef, Verdict,
+    Actor, Assignee, Party, Priority, ReviewAnswer, ReviewRequest, Status, TaskId, TaskKind, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
 use crate::query::{AssigneeFilter, BOARD_KEEPS_CLOSED, Filter};
@@ -242,15 +242,24 @@ fn deleting_a_blocker_never_moves_or_starts_dependents() {
 }
 
 #[test]
-fn new_tasks_are_numbered_and_agent_work_defaults_to_review_by_its_assignee() {
+fn new_tasks_are_numbered_agent_work_goes_to_its_assignee_and_the_operator_watches_theirs() {
     let mut tasks = Tasks::default();
     let by_operator = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("A") });
     let by_bot = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("B") });
-    let for_operator = create(&mut tasks, &bot(), NewTask { assignee: Assignee::Operator, ..new("C") });
+    let for_operator = create(&mut tasks, &bot(), NewTask { assignee: Assignee::operator(), ..new("C") });
     assert_eq!((by_operator, by_bot, for_operator), (TaskId(1), TaskId(2), TaskId(3)));
-    assert_eq!(tasks.get(by_operator).unwrap().review, Review::Operator);
-    assert_eq!(tasks.get(by_bot).unwrap().review, Review::Bot { id: "planner".into() });
-    assert_eq!(tasks.get(for_operator).unwrap().review, Review::None);
+    let task = |id| tasks.get(id).unwrap();
+    assert_eq!(
+        (task(by_operator).assignee.clone(), task(by_operator).goes_to_assignee()),
+        (Assignee::operator(), true)
+    );
+    assert_eq!(task(by_bot).assignee, Assignee::Bot { id: "planner".into() });
+    assert!(task(by_bot).goes_to_assignee());
+    assert!(!task(for_operator).goes_to_assignee(), "plain work is done once completed");
+    // The operator watches what they make and what they're given; a bot only when it asks.
+    assert_eq!(task(by_operator).watchers, [Party::operator()]);
+    assert_eq!(task(by_bot).watchers, []);
+    assert_eq!(task(for_operator).watchers, [Party::operator()]);
     assert_eq!(tasks.get(by_bot).unwrap().created_by, Actor::Bot { id: "planner".into() });
 
     let backlog = create(&mut tasks, &Role::Operator, NewTask { ready: false, ..new("D") });
@@ -410,7 +419,7 @@ fn answering_a_review_of_finished_work_moves_the_work() {
     tasks.apply(&Role::Operator, Op::Start { id: work, thread: thread("a") }, 1).unwrap();
     tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Fixed".into() }, 2).unwrap();
     let request = ReviewRequest { summary: "Fixed".into(), completes_parent: true, ..ReviewRequest::default() };
-    let review = NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, ..new("Review t1") };
+    let review = NewTask { kind: TaskKind::Review(request), assignee: Assignee::operator(), ..new("Review t1") };
     let review = create(&mut tasks, &Role::App, NewTask { parent: Some(work), ..review });
 
     let changes =
@@ -423,7 +432,7 @@ fn answering_a_review_of_finished_work_moves_the_work() {
     tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Tested".into() }, 4).unwrap();
     let request = ReviewRequest { completes_parent: true, ..ReviewRequest::default() };
     let again =
-        NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, parent: Some(work), ..new("R") };
+        NewTask { kind: TaskKind::Review(request), assignee: Assignee::operator(), parent: Some(work), ..new("R") };
     // Asked for again, it's the same review.
     let asked = tasks.apply(&Role::App, Op::Create(again), 4).unwrap();
     assert_eq!((asked.created, asked.review), (None, Some(review)));
@@ -440,7 +449,7 @@ fn a_question_is_answered_with_one_of_its_choices() {
     let id = create(
         &mut tasks,
         &Role::Operator,
-        NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, ..new("Which database?") },
+        NewTask { kind: TaskKind::Review(request), assignee: Assignee::operator(), ..new("Which database?") },
     );
     let wrong = ReviewAnswer { verdict: Verdict::Chose("Mongo".into()), comment: None, line_comments: vec![] };
     assert!(matches!(tasks.apply(&Role::Operator, Op::Answer { id, answer: wrong }, 1), Err(Refused::Invalid(_))));
@@ -491,7 +500,7 @@ fn agents_change_any_task_in_their_project() {
     let title = Edit { title: Some("Renamed".into()), ..Edit::default() };
     tasks.apply(&agent_role, Op::Edit { id: other, edit: title }, 1).unwrap();
     tasks
-        .apply(&agent_role, Op::Assign { id: other, assignee: Some(Assignee::Operator), agent: AgentChange::Keep }, 1)
+        .apply(&agent_role, Op::Assign { id: other, assignee: Some(Assignee::operator()), agent: AgentChange::Keep }, 1)
         .unwrap();
     tasks.apply(&agent_role, Op::SetParent { id: other, parent: Some(before) }, 1).unwrap();
     tasks.apply(&agent_role, Op::Block { id: other, by: before }, 1).unwrap();
@@ -501,7 +510,7 @@ fn agents_change_any_task_in_their_project() {
     let edited = tasks.get(other).unwrap();
     assert_eq!(
         (edited.title.as_str(), &edited.assignee, edited.parent),
-        ("Renamed", &Assignee::Operator, Some(before))
+        ("Renamed", &Assignee::operator(), Some(before))
     );
     // It starts any task by moving it into development.
     tasks
@@ -513,7 +522,7 @@ fn agents_change_any_task_in_their_project() {
 
     // What stays with the operator, the app and reviewers.
     assert!(refused(&mut tasks, Op::Start { id: other, thread: thread("z") }));
-    assert!(refused(&mut tasks, Op::Edit { id: own, edit: Edit { review: Some(Review::None), ..Edit::default() } }));
+    assert!(refused(&mut tasks, Op::Edit { id: own, edit: Edit { project: Some(None), ..Edit::default() } }));
     assert!(refused(&mut tasks, Op::Attach { id: other, thread: thread("z"), executing: false }));
     assert!(refused(&mut tasks, Op::Attach { id: other, thread: thread("a"), executing: true }));
 }
@@ -534,7 +543,7 @@ fn a_task_follows_its_thread_to_another_agent() {
     let applied = tasks.apply(&bot(), continued(Some(" Claude Code reached its usage limit ")), 102).unwrap();
     let task = tasks.get(id).unwrap();
     assert_eq!(task.agent, Some(codex.clone()));
-    assert_eq!((task.status, &task.assignee), (Status::InDevelopment, &Assignee::Operator));
+    assert_eq!((task.status, &task.assignee), (Status::InDevelopment, &Assignee::operator()));
     assert_eq!(task.threads.executing, Some(thread("worker")));
     assert_eq!(task.updated, 102);
     // One history entry says with whom and why, by whoever did it; nothing starts or stops.
@@ -604,12 +613,14 @@ fn roles_only_see_their_projects() {
 #[test]
 fn only_the_operator_reopens() {
     let mut tasks = Tasks::default();
-    let own =
-        create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), review: Some(Review::None), ..new("C") });
+    let own = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("C") });
     tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
     let agent_role = Role::Agent { thread: thread("a") };
     tasks.apply(&agent_role, Op::Complete { id: own, outcome: "Done".into() }, 1).unwrap();
-    assert_eq!(status(&tasks, own), Status::Done);
+    // Its work waits on its assignee, who moves it on.
+    assert_eq!(status(&tasks, own), Status::InReview);
+    assert!(matches!(set(&mut tasks, &agent_role, own, Status::Done), Err(Refused::NotAllowed(_))));
+    set(&mut tasks, &Role::Operator, own, Status::Done).unwrap();
     assert!(matches!(set(&mut tasks, &agent_role, own, Status::ToDo), Err(Refused::NotAllowed(_))));
     set(&mut tasks, &Role::Operator, own, Status::ToDo).unwrap();
 }
@@ -617,9 +628,9 @@ fn only_the_operator_reopens() {
 #[test]
 fn what_waits_on_the_operator() {
     let mut tasks = Tasks::default();
-    let theirs = create(&mut tasks, &bot(), NewTask { assignee: Assignee::Operator, ..new("Sign the release") });
+    let theirs = create(&mut tasks, &bot(), NewTask { assignee: Assignee::operator(), ..new("Sign the release") });
     let later =
-        create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::Operator, ready: false, ..new("Someday") });
+        create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::operator(), ready: false, ..new("Someday") });
     let review = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix") });
     tasks.apply(&Role::Operator, Op::Start { id: review, thread: thread("a") }, 1).unwrap();
     tasks.apply(&Role::Agent { thread: thread("a") }, Op::Complete { id: review, outcome: String::new() }, 1).unwrap();
@@ -650,22 +661,25 @@ fn a_bots_work_never_waits_on_the_operator() {
     set(&mut tasks, &Role::Operator, filed, Status::ToDo).unwrap();
     // A bot's task whose worker asks the operator for a review: the bot reviews it.
     let work = create(&mut tasks, &bot(), NewTask { assignee: planner, agent: Some(agent()), ..new("Work") });
-    assert_eq!(tasks.get(work).unwrap().review, Review::Bot { id: "planner".into() });
+    assert!(tasks.get(work).unwrap().goes_to_assignee());
     tasks.apply(&bot(), Op::Start { id: work, thread: thread("w") }, 1).unwrap();
     create(&mut tasks, &Role::Agent { thread: thread("w") }, review_request("Look at it"));
     assert_eq!(status(&tasks, work), Status::InReview);
-    // The operator's own task, handed in for a bot's review.
-    let review = Some(Review::Bot { id: "planner".into() });
-    let mine = create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::Operator, review, ..new("Mine") });
+    // The operator's own task, which the bot watches, in review: it waits on the
+    // operator, its assignee; watching doesn't make it the bot's.
+    let watchers = vec![Party::Bot { id: "planner".into() }];
+    let mine = create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::operator(), watchers, ..new("Mine") });
+    assert_eq!(tasks.get(mine).unwrap().watchers, [Party::operator(), Party::Bot { id: "planner".into() }]);
     set(&mut tasks, &Role::Operator, mine, Status::InReview).unwrap();
 
     let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| true).iter().map(|t| t.id).collect();
-    assert!(!waiting.contains(&filed) && !waiting.contains(&work) && !waiting.contains(&mine), "{waiting:?}");
+    assert!(!waiting.contains(&filed) && !waiting.contains(&work), "{waiting:?}");
+    assert!(waiting.contains(&mine), "{waiting:?}");
 }
 
 fn review_request(title: &str) -> NewTask {
     let request = ReviewRequest { summary: "Look".into(), ..ReviewRequest::default() };
-    NewTask { kind: TaskKind::Review(request), assignee: Assignee::Operator, project: None, ..new(title) }
+    NewTask { kind: TaskKind::Review(request), assignee: Assignee::operator(), project: None, ..new(title) }
 }
 
 #[test]
@@ -676,7 +690,7 @@ fn a_review_from_a_plain_chat_makes_its_ticket() {
     let ticket = tasks.get(review).unwrap().parent.expect("a ticket");
     let made = tasks.get(ticket).unwrap();
     assert_eq!((made.title.as_str(), made.kind.clone()), ("Check the parser", TaskKind::Work));
-    assert_eq!((made.assignee.clone(), made.project.clone()), (Assignee::Operator, Some(project())));
+    assert_eq!((made.assignee.clone(), made.project.clone()), (Assignee::operator(), Some(project())));
     // The chat works on it, and it waits for the review.
     assert_eq!(made.threads.executing, Some(thread("chat")));
     assert_eq!(made.status, Status::InReview);
@@ -749,7 +763,7 @@ fn lists_filter_and_sort_by_priority_then_change() {
     let urgent = create(
         &mut tasks,
         &Role::Operator,
-        NewTask { priority: Priority::Urgent, assignee: Assignee::Operator, ..new("Renew the cert") },
+        NewTask { priority: Priority::Urgent, assignee: Assignee::operator(), ..new("Renew the cert") },
     );
     tasks.apply(&Role::Operator, Op::Comment { id: old, text: "bump".into() }, 500).unwrap();
     let newer = create(&mut tasks, &Role::Operator, new("Login copy"));
@@ -825,11 +839,11 @@ fn a_deleted_bots_open_tasks_become_unassigned_with_a_history_entry() {
 }
 
 #[test]
-fn configuring_an_agent_sets_the_party_and_preserves_a_separate_reviewer() {
+fn configuring_an_agent_sets_the_party_and_keeps_the_watchers() {
     let mut tasks = Tasks::default();
     let planner = Assignee::Bot { id: "planner".into() };
     let other = Assignee::Bot { id: "other".into() };
-    let plain = create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::Operator, ..new("Plain") });
+    let plain = create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::operator(), ..new("Plain") });
     assert!(set(&mut tasks, &Role::Operator, plain, Status::InDevelopment).is_err());
     let assign_agent = |id| Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(agent())) };
     let reassign = |id, assignee| Op::Assign { id, assignee: Some(assignee), agent: AgentChange::Keep };
@@ -837,18 +851,14 @@ fn configuring_an_agent_sets_the_party_and_preserves_a_separate_reviewer() {
     // Giving an agent to a ticket already held by the operator leaves it with them.
     tasks.apply(&bot(), assign_agent(plain), 2).unwrap();
     let task = tasks.get(plain).unwrap();
-    assert_eq!(task.assignee, Assignee::Operator);
+    assert_eq!(task.assignee, Assignee::operator());
     assert_eq!(task.agent, Some(agent()));
-    assert_eq!(task.review, Review::Operator);
+    assert!(task.goes_to_assignee());
 
-    let ticket = create(
-        &mut tasks,
-        &Role::Operator,
-        NewTask { assignee: other.clone(), review: Some(Review::Operator), ..new("Delegated") },
-    );
+    let ticket = create(&mut tasks, &Role::Operator, NewTask { assignee: other.clone(), ..new("Delegated") });
     tasks.apply(&bot(), assign_agent(ticket), 3).unwrap();
     assert_eq!(tasks.get(ticket).unwrap().assignee, planner);
-    assert_eq!(tasks.get(ticket).unwrap().review, Review::Operator);
+    assert_eq!(tasks.get(ticket).unwrap().watchers, [Party::operator()]);
     tasks.apply(&Role::Operator, reassign(ticket, other.clone()), 4).unwrap();
     tasks.apply(&Role::Operator, assign_agent(ticket), 5).unwrap();
     assert_eq!(tasks.get(ticket).unwrap().assignee, other);
@@ -858,7 +868,64 @@ fn configuring_an_agent_sets_the_party_and_preserves_a_separate_reviewer() {
 
     let new_ticket = create(&mut tasks, &Role::Operator, new("Unowned"));
     tasks.apply(&Role::Operator, assign_agent(new_ticket), 7).unwrap();
-    assert_eq!(tasks.get(new_ticket).unwrap().assignee, Assignee::Operator);
+    assert_eq!(tasks.get(new_ticket).unwrap().assignee, Assignee::operator());
     tasks.apply(&Role::Operator, reassign(new_ticket, Assignee::Unassigned), 8).unwrap();
     assert_eq!(tasks.get(new_ticket).unwrap().agent, None);
+}
+
+#[test]
+fn finished_work_waits_in_review_on_its_assignee() {
+    let mut tasks = Tasks::default();
+    // A bot's worker ticket: the bot assigns it to itself, its agent does it.
+    let planner = Assignee::Bot { id: "planner".into() };
+    let work = create(&mut tasks, &bot(), NewTask { assignee: planner, agent: Some(agent()), ..new("Index") });
+    tasks.apply(&bot(), Op::Start { id: work, thread: thread("w") }, 1).unwrap();
+    let worker = Role::Agent { thread: thread("w") };
+    tasks.apply(&worker, Op::Complete { id: work, outcome: "Indexed".into() }, 2).unwrap();
+    assert_eq!(status(&tasks, work), Status::InReview);
+    // It waits on the bot: the worker can't finish it, and the operator's list hasn't it.
+    assert!(matches!(set(&mut tasks, &worker, work, Status::Done), Err(Refused::NotAllowed(_))));
+    assert_eq!(tasks.waiting_on_operator(|_| false).len(), 0);
+    set(&mut tasks, &bot(), work, Status::Done).unwrap();
+
+    // The operator's ticket, made by a bot, waits on the operator.
+    let mine = NewTask { assignee: Assignee::operator(), agent: Some(agent()), ..new("Mine") };
+    let mine = create(&mut tasks, &bot(), mine);
+    tasks.apply(&Role::Operator, Op::Start { id: mine, thread: thread("m") }, 3).unwrap();
+    tasks.apply(&Role::Agent { thread: thread("m") }, Op::Complete { id: mine, outcome: String::new() }, 4).unwrap();
+    assert_eq!(status(&tasks, mine), Status::InReview);
+    let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| false).iter().map(|t| t.id).collect();
+    assert_eq!(waiting, [mine]);
+    assert!(matches!(set(&mut tasks, &bot(), mine, Status::Done), Err(Refused::NotAllowed(_))));
+    // A bot completing its own ticket itself finishes it.
+    let own = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("Own") });
+    tasks.apply(&bot(), Op::Complete { id: own, outcome: String::new() }, 5).unwrap();
+    assert_eq!(status(&tasks, own), Status::Done);
+}
+
+#[test]
+fn anyone_adds_and_removes_watchers_and_the_operator_watches_what_they_are_given() {
+    let mut tasks = Tasks::default();
+    let id = create(&mut tasks, &bot(), new("Check access"));
+    assert_eq!(tasks.get(id).unwrap().watchers, []);
+    let hubie = Party::Bot { id: "hubie".into() };
+    let ada = Party::Person { id: "ada".into() };
+    for party in [hubie.clone(), ada.clone(), hubie.clone()] {
+        tasks.apply(&Role::Operator, Op::SetWatcher { id, party, watch: true }, 1).unwrap();
+    }
+    assert_eq!(tasks.get(id).unwrap().watchers, [hubie.clone(), ada.clone()]);
+    let removed = tasks.apply(&bot(), Op::SetWatcher { id, party: ada.clone(), watch: false }, 2).unwrap();
+    assert_eq!(removed.entries[0].1.change, Change::Watching { watch: false, party: Some(ada) });
+    assert_eq!(tasks.get(id).unwrap().watchers, std::slice::from_ref(&hubie));
+    // Given the ticket, the operator watches it too.
+    let assign = Op::Assign { id, assignee: Some(Assignee::operator()), agent: AgentChange::Keep };
+    tasks.apply(&bot(), assign, 3).unwrap();
+    assert_eq!(tasks.get(id).unwrap().watchers, [hubie, Party::operator()]);
+    // A bot watching subscribes as a party; a task thread apart from the people.
+    let watch = Op::SetWatch { id, watch: true };
+    tasks.apply(&bot(), watch.clone(), 4).unwrap();
+    tasks.apply(&Role::Agent { thread: thread("lead") }, watch, 4).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert!(task.watchers.contains(&Party::Bot { id: "planner".into() }));
+    assert_eq!(task.watching_threads, [thread("lead")]);
 }

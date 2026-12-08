@@ -29,7 +29,7 @@ pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>
     let (reviewed, total) = reviews.progress(id);
     let threads = request.map_or(0, |request| request.open_threads().count());
     // Only a review that waits on the operator stands out.
-    let waits_on_you = task.awaits_reviewer() && task.assignee == ar_tasks::Assignee::Operator;
+    let waits_on_you = task.awaits_reviewer() && task.assignee.is_operator();
     let summary = request.map(|request| request.summary.lines().next().unwrap_or_default().to_owned());
     let mut facts = Vec::new();
     if total > 0 {

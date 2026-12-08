@@ -54,8 +54,8 @@ impl Entity for Counter {
     }
 }
 
-/// The kinds a view of the tasks follows.
-pub const KINDS: &[&str] = &[Task::KIND, Counter::KIND];
+/// The kinds a view of the tasks follows: the people they're for too.
+pub const KINDS: &[&str] = &[Task::KIND, Counter::KIND, crate::people::Person::KIND];
 
 /// Every task (the deleted ones too, for restoring) and the next number.
 pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
@@ -116,7 +116,7 @@ pub fn select(read: &Reader<'_>, role: &Role, filter: &Filter) -> Result<Vec<Tas
     if let Some(assignee) = &filter.assignee {
         let kind = match assignee {
             AssigneeFilter::Unassigned => Some("unassigned"),
-            AssigneeFilter::Operator => Some("operator"),
+            AssigneeFilter::Operator => Some("person"),
             AssigneeFilter::Bot(_) => Some("bot"),
             AssigneeFilter::Agent(_) => None,
         };
@@ -209,6 +209,7 @@ impl Action for TaskAction {
             Op::Start { .. } => "task.start",
             Op::Comment { .. } => "task.comment",
             Op::SetWatch { .. } => "task.set_watch",
+            Op::SetWatcher { .. } => "task.set_watcher",
             Op::AddFiles { .. } => "task.add_files",
             Op::RemoveFile { .. } => "task.remove_file",
             Op::Complete { .. } => "task.complete",

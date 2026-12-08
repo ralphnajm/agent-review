@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use ar_data::import::{ImportFailed, ImportProblem};
 use ar_data::usage::Imported;
@@ -27,7 +27,7 @@ use ar_store::durable::{self, Migration};
 
 use crate::data::{Counter, HistoryEntry};
 use crate::history::{Change, Entry};
-use crate::model::{Actor as TaskActor, AgentSpec, Assignee, Status, Task, TaskId};
+use crate::model::{Actor as TaskActor, AgentSpec, Assignee, OPERATOR, Status, Task, TaskId};
 
 /// The versions of the index and of task logs this build reads.
 const INDEX_VERSION: u64 = 2;
@@ -194,12 +194,58 @@ pub fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Resu
         value["assignee"] = serde_json::to_value(Assignee::from_actor(starter.unwrap_or(&creator)))?;
         value["agent"] = serde_json::to_value(agent)?;
     }
-    let has_watchers = value.get("watchers").is_some();
-    let mut task: Task = serde_json::from_value(value)?;
-    if !has_watchers && matches!(task.created_by, TaskActor::Bot { .. }) {
-        task.watchers.push(task.created_by.clone());
+    if value.get("watchers").is_none() && value["created_by"]["type"] == "bot" {
+        value["watchers"] = json!([value["created_by"].clone()]);
     }
-    Ok(task)
+    upgrade_people(&mut value);
+    serde_json::from_value(value)
+}
+
+/// Upgrades a task written before tasks had people: the operator becomes
+/// the operator person, as assignee and as watcher; the watchers split into
+/// people and bots, and the threads watching; who its finished work went
+/// to, when that wasn't its assignee, watches it now that it goes to the
+/// assignee; and the operator watches the work they made or were given, as
+/// they do new work. Nothing changes in a task written since. The import
+/// reads the folder's tasks with it, and the app's data migration
+/// `2026_12_08_tickets_have_people` the rows kept before people.
+pub fn upgrade_people(value: &mut Value) {
+    let Some(task) = value.as_object_mut() else { return };
+    let operator = json!({"type": "person", "id": OPERATOR});
+    if task.get("assignee").is_some_and(|assignee| assignee["type"] == "operator") {
+        task.insert("assignee".into(), operator.clone());
+    }
+    let Some(review) = task.remove("review") else { return };
+    task.remove("review_follows_assignee");
+    let party = |value: &Value| match value["type"].as_str() {
+        Some("operator") => Some(operator.clone()),
+        Some("person" | "bot") => Some(json!({"type": value["type"], "id": value["id"]})),
+        _ => None,
+    };
+    let mut watchers: Vec<Value> = Vec::new();
+    let mut threads: Vec<Value> = task.get("watching_threads").and_then(Value::as_array).cloned().unwrap_or_default();
+    for watcher in task.get("watchers").and_then(Value::as_array).into_iter().flatten() {
+        match watcher["type"].as_str() {
+            Some("agent") if !threads.contains(&watcher["thread"]) => threads.push(watcher["thread"].clone()),
+            _ => watchers.extend(party(watcher)),
+        }
+    }
+    let assignee = task.get("assignee").cloned().unwrap_or(Value::Null);
+    watchers.extend(party(&review).filter(|reviewer| *reviewer != assignee));
+    let work = task.get("kind").is_none_or(|kind| kind["type"] == "work");
+    if work && (assignee == operator || task.get("created_by").is_some_and(|by| by["type"] == "operator")) {
+        watchers.push(operator.clone());
+    }
+    let mut unique: Vec<Value> = Vec::new();
+    for watcher in watchers {
+        if !unique.contains(&watcher) {
+            unique.push(watcher);
+        }
+    }
+    task.insert("watchers".into(), Value::Array(unique));
+    if !threads.is_empty() {
+        task.insert("watching_threads".into(), Value::Array(threads));
+    }
 }
 
 /// Puts the tasks of a folder in the data, once.

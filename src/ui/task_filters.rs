@@ -117,7 +117,8 @@ impl Subject for TaskItem<'_> {
             "assignee" => {
                 let mut values = match &task.assignee {
                     Assignee::Unassigned => one("none"),
-                    Assignee::Operator => one("me"),
+                    Assignee::Person { .. } if task.assignee.is_operator() => one("me"),
+                    Assignee::Person { id } => one(&format!("person:{id}")),
                     Assignee::Bot { id } => vec!["bots".into(), format!("bot:{id}")],
                 };
                 // Saved filters from before the split still match.
@@ -474,7 +475,7 @@ mod tests {
         let mine = create(NewTask {
             title: "Write the export".into(),
             project: project.clone(),
-            assignee: Assignee::Operator,
+            assignee: Assignee::operator(),
             ready: true,
             ..NewTask::default()
         });

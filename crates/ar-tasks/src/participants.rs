@@ -23,7 +23,7 @@ use crate::permissions::Role;
 pub fn task_party(assignee: &Assignee) -> Participant {
     match assignee {
         Assignee::Bot { id } => Participant::Bot(id.clone()),
-        Assignee::Operator | Assignee::Unassigned => Participant::Operator,
+        Assignee::Person { .. } | Assignee::Unassigned => Participant::Operator,
     }
 }
 
@@ -230,7 +230,7 @@ mod tests {
         hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, reassigned(manager))).unwrap();
         assert_eq!(asked_of(&participants(), |_| true), AskedOf::Bot("manager".into()));
         assert!(!may_decide(&hubie, &participants(), &[]));
-        hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, reassigned(Assignee::Operator))).unwrap();
+        hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, reassigned(Assignee::operator()))).unwrap();
         assert_eq!(participants(), Participants::started_by(Participant::Operator));
         assert_eq!(asked_of(&participants(), |_| true), AskedOf::Operator);
     }
