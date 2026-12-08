@@ -4,11 +4,21 @@
 # opens to the steps in order on a click. Opened, it stays open after a restart.
 # The fake Claude's busy turn runs a 20 s tool call, then a 4 s one, then says "Done.".
 click 835 444
-type keep busy please
+type keep busy with a multiline command
+mark
 key Return
 item sleep 20
-# Live: "Working… · 1 tool", the running call under it.
+move 835 700
+# Wait for the running step to paint after it reaches the transcript.
+changed 535 212 120 18
+# Live: "Working… · 1 tool", with the running call hanging off the guide without a box.
 shot live
+mark
+click 835 221
+# A running tool opens to show its full command, then closes on another click.
+changed 505 247 675 31
+click 835 221
+restored 505 247 675 31
 within 40 item Done.
 move 835 700
 # Done: "Worked for 24s · 2 tools", and the reply below it.
@@ -16,7 +26,7 @@ shot collapsed
 mark
 click 570 183
 move 835 700
-# Open, both calls show between the row and the reply, pushing the reply down.
+# Open, both calls hang off the same guide without boxes, pushing the reply down.
 changed 472 200 728 120
 shot expanded
 click 570 183
