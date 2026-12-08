@@ -32,6 +32,11 @@ pub fn choices(candidates: Vec<Candidate>) -> Vec<Choice> {
     candidates.into_iter().map(|candidate| Choice { chosen: !candidate.listed, candidate }).collect()
 }
 
+/// Whether any of `choices` isn't in Agent Hub's list yet.
+pub fn any_new(choices: &[Choice]) -> bool {
+    choices.iter().any(|choice| !choice.candidate.listed)
+}
+
 /// The chosen ones, and every one shown (which isn't offered again).
 pub fn chosen(choices: &[Choice]) -> (Vec<Own>, Vec<Own>) {
     let shown: Vec<Own> = choices.iter().map(|choice| choice.candidate.own.clone()).collect();
@@ -76,7 +81,7 @@ pub fn rows<V: 'static>(
                 })
                 .child(
                     Checkbox::new(("mcp-choice-checkbox", index))
-                        .checked(choice.chosen || listed)
+                        .checked(choice.chosen && !listed)
                         .disabled(listed)
                         .on_click(cx.listener(move |this, _: &bool, _, cx| {
                             // Otherwise the row toggles it back.
@@ -150,6 +155,9 @@ mod tests {
             Candidate { own: own(AgentKind::Claude, FileScope::User, None), listed: false },
             Candidate { own: own(AgentKind::Codex, FileScope::User, None), listed: true },
         ]);
+        assert!(any_new(&choices));
+        assert!(!any_new(&choices[1..]));
+        assert!(!choices[1].chosen);
         let (chosen, shown) = chosen(&choices);
         assert_eq!((chosen.len(), shown.len()), (1, 2));
         assert_eq!(chosen[0].agent, AgentKind::Claude);

@@ -55,7 +55,19 @@ impl Place {
     }
 
     fn shows(&self, server: &McpServer) -> bool {
-        server.scope == Scope::Global || server.scope == self.scope()
+        match (self, &server.scope) {
+            // Settings has the whole list: every repo's and each repo's own.
+            (Self::Everywhere, Scope::Global | Scope::Repo { .. }) => true,
+            _ => server.scope == Scope::Global || server.scope == self.scope(),
+        }
+    }
+
+    /// The folder whose sessions `server` is for, seen from here.
+    fn folder_of<'a>(&'a self, server: &'a McpServer) -> Option<&'a Path> {
+        match (self, &server.scope) {
+            (Self::Everywhere, Scope::Repo { path }) => Some(path),
+            _ => self.folder(),
+        }
     }
 
     /// The folder its sessions run in, where there's one.
@@ -210,14 +222,21 @@ impl McpServersView {
     fn shown(&self, cx: &App) -> Vec<McpServer> {
         let mut servers: Vec<McpServer> =
             self.servers.read(cx).get().iter().filter(|server| self.place.shows(server)).cloned().collect();
-        // The place's own first, then every repo's.
-        servers.sort_by_key(|server| server.scope == Scope::Global && self.place != Place::Everywhere);
+        // The place's own first, then every repo's; in Settings, every repo's, then each repo's.
+        if self.place == Place::Everywhere {
+            servers.sort_by_key(|server| match &server.scope {
+                Scope::Repo { path } => Some(path.clone()),
+                _ => None,
+            });
+        } else {
+            servers.sort_by_key(|server| server.scope == Scope::Global);
+        }
         servers
     }
 
     /// How `server` is doing, from what the agents' sessions here last said.
     fn doing(&self, server: &McpServer, agents: &[AgentKind], cx: &App) -> Doing {
-        let folder = self.place.folder();
+        let folder = self.place.folder_of(server);
         let said: Vec<(AgentKind, McpStatus, usize)> = self
             .offers
             .read(cx)
@@ -387,6 +406,7 @@ impl McpServersView {
     fn toggle_choice(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(Import::Found(choices)) = &mut self.import
             && let Some(choice) = choices.get_mut(index)
+            && !choice.candidate.listed
         {
             choice.chosen = !choice.chosen;
             cx.notify();
@@ -410,6 +430,8 @@ impl McpServersView {
             Import::Found(choices) => choices.iter().filter(|choice| choice.chosen).count(),
             Import::Looking => 0,
         };
+        // Found some, and every one is in Agent Hub already: nothing to import.
+        let all_in = matches!(import, Import::Found(choices) if !choices.is_empty() && !mcp_import::any_new(choices));
         let body: Vec<AnyElement> = match import {
             Import::Looking => {
                 vec![row(cx).child(muted("Looking in Claude Code and Codex…".into(), cx)).into_any_element()]
@@ -435,21 +457,32 @@ impl McpServersView {
                         .px_3()
                         .py_2()
                         .gap_1()
-                        .child(div().flex_1())
-                        .child(Button::new("cancel-import").label("Cancel").ghost().small().on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.import = None;
-                                cx.notify();
-                            },
-                        )))
+                        .child(div().flex_1().min_w_0().when(all_in, |this| {
+                            this.child(muted(
+                                "Everything from Claude Code and Codex is already in Agent Hub.".into(),
+                                cx,
+                            ))
+                        }))
                         .child(
-                            Button::new("import-chosen")
-                                .label(if count > 0 { format!("Import {count}") } else { "Import".to_owned() })
-                                .primary()
+                            Button::new("cancel-import")
+                                .label(if all_in { "Close" } else { "Cancel" })
+                                .ghost()
                                 .small()
-                                .disabled(count == 0)
-                                .on_click(cx.listener(|this, _, _, cx| this.import_chosen(cx))),
-                        ),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.import = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(!all_in, |this| {
+                            this.child(
+                                Button::new("import-chosen")
+                                    .label(if count > 0 { format!("Import {count}") } else { "Import".to_owned() })
+                                    .primary()
+                                    .small()
+                                    .disabled(count == 0)
+                                    .on_click(cx.listener(|this, _, _, cx| this.import_chosen(cx))),
+                            )
+                        }),
                 )
                 .into_any_element(),
         )
@@ -498,6 +531,16 @@ impl McpServersView {
             Scope::Global => "Every repo",
             Scope::Repo { .. } => "This repo",
             Scope::Bot { .. } => "This bot",
+        }
+    }
+
+    /// The chip of a server's row: Settings names a repo's.
+    fn scope_chip(&self, scope: &Scope) -> String {
+        match (&self.place, scope) {
+            (Place::Everywhere, Scope::Repo { path }) => {
+                path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+            }
+            _ => Self::scope_label(scope).to_owned(),
         }
     }
 
@@ -650,7 +693,7 @@ impl McpServersView {
             .on_click(cx.listener(move |this, _, window, cx| this.open_form(Some(edited.clone()), window, cx)))
             .child(div().size(px(8.)).flex_none().rounded_full().bg(color))
             .child(name_label(&server.name))
-            .child(badge(Self::scope_label(&server.scope), cx))
+            .child(badge(self.scope_chip(&server.scope), cx))
             .child(div().flex_1().min_w_0().child(mono(server.transport.summary(), cx)))
             .when_some(tools, |this, tools| {
                 this.child(muted(if tools == 1 { "1 tool".into() } else { format!("{tools} tools") }, cx))
@@ -669,10 +712,13 @@ impl McpServersView {
             })
             .child({
                 let id = server.id.clone();
-                Switch::new(("server-on", index))
-                    .checked(server.enabled)
-                    .tooltip("For new sessions")
-                    .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_enabled(id.clone(), *on, cx)))
+                Switch::new(("server-on", index)).checked(server.enabled).tooltip("For new sessions").on_click(
+                    cx.listener(move |this, on: &bool, _, cx| {
+                        // Otherwise the row opens its form too.
+                        cx.stop_propagation();
+                        this.set_enabled(id.clone(), *on, cx);
+                    }),
+                )
             })
             .into_any_element()
     }
@@ -684,10 +730,11 @@ impl Render for McpServersView {
         let servers = self.shown(cx);
         let agents = self.agents(cx);
         // Which of them sessions here get: of two with one name, the closer.
-        let used: Vec<String> = {
-            let all = self.servers.read(cx).get();
-            let folder = self.place.folder().unwrap_or(Path::new(""));
-            store::applying(all, folder, self.place.bot()).into_iter().map(|server| server.id.clone()).collect()
+        let used = |server: &McpServer, cx: &App| {
+            let folder = self.place.folder_of(server).unwrap_or(Path::new(""));
+            store::applying(self.servers.read(cx).get(), folder, self.place.bot())
+                .into_iter()
+                .any(|used| used.id == server.id)
         };
         let editing = self.form.as_ref().and_then(|form| form.original.as_ref()).map(|server| server.id.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -705,7 +752,7 @@ impl Render for McpServersView {
                 rows.extend(self.render_form(cx));
                 continue;
             }
-            let replaced = server.enabled && !used.contains(&server.id);
+            let replaced = server.enabled && !used(server, cx);
             rows.push(self.render_server(index, server, replaced, &agents, cx));
         }
         // A sign-in that failed since the view opened, the latest.

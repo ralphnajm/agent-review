@@ -232,7 +232,7 @@ pub(super) fn mono(text: String, cx: &App) -> impl IntoElement {
         .child(SharedString::from(text))
 }
 
-pub(super) fn badge(text: &'static str, cx: &App) -> impl IntoElement {
+pub(super) fn badge(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .flex_none()
@@ -242,7 +242,7 @@ pub(super) fn badge(text: &'static str, cx: &App) -> impl IntoElement {
         .border_color(theme.border)
         .text(Text::Xs, cx)
         .text_color(theme.muted_foreground)
-        .child(text)
+        .child(text.into())
 }
 
 fn scope_label(scope: Scope) -> &'static str {
