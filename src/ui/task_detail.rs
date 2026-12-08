@@ -26,7 +26,7 @@ use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::places;
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
-use super::task_picker::{Field, Target, priority_label, priority_mark};
+use super::task_picker::{Field, Target, mark_slot, priority_label, priority_mark};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::{agent_icon, app_mark};
@@ -548,7 +548,7 @@ impl WorkspaceView {
         let parent = task.parent.and_then(|parent| self.tasks.tasks().get(parent).cloned());
         let children: Vec<Task> = self.tasks.tasks().children(id).cloned().collect();
         let (done, total) = self.tasks.tasks().progress(id);
-        let subtasks: Vec<AnyElement> = children.iter().map(|child| self.task_row(child, "sub", cx)).collect();
+        let subtasks: Vec<AnyElement> = children.iter().map(|child| self.task_row(child, "sub", None, cx)).collect();
         let subtask_box = self.board.subtask.as_ref().map(|input| {
             h_flex()
                 .gap_2()
@@ -817,22 +817,25 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// A task as a row that opens it.
-    fn task_row(&self, task: &Task, prefix: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    /// A task as a row that opens it, led by its status, or by `relation`
+    /// (muted) when the row says how it relates to the open task.
+    fn task_row(
+        &self,
+        task: &Task,
+        prefix: &'static str,
+        relation: Option<IconName>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let (glyph, color) = status_icon(task.status, cx);
+        let (glyph, color) = relation.map_or((glyph, color), |glyph| (glyph, theme.muted_foreground));
         let other = task.id;
-        h_flex()
+        property_row(icon(glyph, IconSize::Md).text_color(color), cx)
             .id(SharedString::from(format!("{prefix}-{other}")))
             .hover_card(Link::Ticket(other))
-            .gap_2()
-            .px_2()
-            .h_8()
-            .rounded_md()
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
             .on_click(cx.listener(move |this, _, window, cx| this.select_task(other, window, cx)))
-            .child(icon(glyph, IconSize::Sm).text_color(color))
             .child(
                 div()
                     .text(Text::Xs, cx)
@@ -1063,7 +1066,7 @@ impl WorkspaceView {
                 .id("routing-line")
                 .role(gpui::accesskit::Role::Status)
                 .aria_label(text.clone())
-                .pl_8()
+                .pl_8() // the labels' edge: the row's inset, the mark slot and the gap
                 .pr_3()
                 .pb_1()
                 .truncate()
@@ -1074,23 +1077,36 @@ impl WorkspaceView {
         )
     }
 
-    /// Who watches `task`, as a row of overlapping faces (the first four).
-    fn watcher_stack(&self, task: &Task, cx: &App) -> AnyElement {
-        let ring = cx.theme().background;
-        h_flex()
-            .flex_none()
-            .children(task.watchers.iter().take(4).enumerate().map(|(at, party)| {
-                div()
-                    .when(at > 0, |face| face.ml(px(-3.)))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(ring)
-                    .child(self.party_face(party, IconSize::Md, cx))
-            }))
-            .into_any_element()
+    /// The rows of who watches `task`, each opening the watchers' picker,
+    /// then the picker's own row.
+    fn watcher_rows(&self, task: &Task, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let target = Target::Task(task.id);
+        let mut rows: Vec<AnyElement> = task
+            .watchers
+            .iter()
+            .enumerate()
+            .map(|(index, party)| {
+                property_row(self.party_face(party, IconSize::Md, cx), cx)
+                    .id(("task-watcher", index))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.secondary))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_picker(Field::Watchers, target, window, cx)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(self.party_name(party))))
+                    .into_any_element()
+            })
+            .collect();
+        let label = if task.watchers.is_empty() { "No watchers" } else { "Add watchers…" };
+        let mark = icon(IconName::Eye, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
+        let content = Self::chip_content(mark, label, true, cx);
+        rows.push(self.property_chip(Field::Watchers, target, content, true, cx));
+        rows
     }
 
-    /// The column of the task's properties.
+    /// The column of the task's properties: sections of rows of one height,
+    /// each led by its mark in one slot, so every label starts at one edge.
     fn render_properties(&mut self, task: &Task, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let id = task.id;
@@ -1101,6 +1117,7 @@ impl WorkspaceView {
             let content = Self::chip_content(mark, label, muted, cx);
             this.property_chip(field, target, content, true, cx)
         };
+        let muted_icon = |glyph| icon(glyph, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
         let status = chip(
             self,
             Field::Status,
@@ -1133,62 +1150,43 @@ impl WorkspaceView {
             task.agent.is_none(),
             cx,
         );
-        let watching = {
-            let (mark, label) = if task.watchers.is_empty() {
-                let mark = icon(IconName::Eye, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
-                (mark, "No watchers".to_owned())
-            } else {
-                let names: Vec<String> = task.watchers.iter().map(|party| self.party_name(party)).collect();
-                (self.watcher_stack(task, cx), names.join(", "))
-            };
-            chip(self, Field::Watchers, mark, label, task.watchers.is_empty(), cx)
-        };
         let project = chip(
             self,
             Field::Project,
-            icon(IconName::Folder, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+            muted_icon(IconName::Folder),
             task.project.as_deref().map_or_else(|| "No project".to_owned(), path_name),
             task.project.is_none(),
             cx,
         );
+        let watchers = self.watcher_rows(task, cx);
         let blockers: Vec<Task> =
             task.blocked_by.iter().filter_map(|by| self.tasks.tasks().get(*by).cloned()).collect();
         let blocking: Vec<Task> =
             self.tasks.tasks().all().filter(|other| other.blocked_by.contains(&id)).cloned().collect();
-        let blocker_rows: Vec<AnyElement> = blockers.iter().map(|other| self.task_row(other, "blocker", cx)).collect();
+        // Each related task is led by its relation's icon, and each relation's
+        // muted row to add one comes after its tasks.
+        let blocker_rows: Vec<AnyElement> =
+            blockers.iter().map(|other| self.task_row(other, "blocker", Some(IconName::OctagonPause), cx)).collect();
         let blocking_rows: Vec<AnyElement> =
-            blocking.iter().map(|other| self.task_row(other, "blocking", cx)).collect();
-        let add_blocker = chip(
-            self,
-            Field::BlockedBy,
-            icon(IconName::OctagonPause, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
-            "Blocked by…".to_owned(),
-            true,
-            cx,
-        );
-        let add_blocking = chip(
-            self,
-            Field::Blocking,
-            icon(IconName::CircleSlash, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
-            "Blocking…".to_owned(),
-            true,
-            cx,
-        );
-        let zone = TimeZone::system();
-        let date = |at: i64| {
-            jiff::Timestamp::from_second(at).ok().map_or_default(|at| {
-                let ago = relative_time(now(), at.as_second());
-                let ago = if ago == "now" { ago } else { format!("{ago} ago") };
-                format!("{} · {ago}", at.to_zoned_datetime(zone.clone()).strftime("%b %-d, %Y"))
-            })
+            blocking.iter().map(|other| self.task_row(other, "blocking", Some(IconName::CircleSlash), cx)).collect();
+        let add_blocker =
+            chip(self, Field::BlockedBy, muted_icon(IconName::OctagonPause), "Blocked by…".to_owned(), true, cx);
+        let add_blocking =
+            chip(self, Field::Blocking, muted_icon(IconName::CircleSlash), "Blocking…".to_owned(), true, cx);
+        let ago = |at: i64| {
+            let ago = relative_time(now(), at);
+            if ago == "now" { ago } else { format!("{ago} ago") }
         };
-        let detail = |label: &'static str, value: AnyElement| {
-            h_flex()
-                .gap_2()
-                .min_h_8()
-                .px_3()
-                .child(div().w(px(76.)).flex_none().text_color(theme.muted_foreground).child(label))
-                .child(div().flex_1().min_w_0().child(value))
+        let created = jiff::Timestamp::from_second(task.created).ok().map_or_default(|at| {
+            let day = at.to_zoned_datetime(TimeZone::system()).strftime("%b %-d, %Y").to_string();
+            format!("Created {day} · {}", ago(task.created))
+        });
+        // Details read as muted sentences in the same rows, not as a grid of
+        // labels and values, so their text starts at the edge every label does.
+        let detail = |mark: AnyElement, text: String| {
+            property_row(mark, cx)
+                .text_color(theme.muted_foreground)
+                .child(div().min_w_0().truncate().child(SharedString::from(text)))
         };
         v_flex()
             .px_3()
@@ -1197,62 +1195,60 @@ impl WorkspaceView {
             .text(Text::Sm, cx)
             .child(
                 v_flex()
-                    .gap_0p5()
                     .child(property_heading("Properties", cx))
                     .child(status)
                     .child(priority)
                     .child(assignee)
                     .child(agent)
                     .children(self.routing_line(task, cx))
-                    .child(project)
-                    .child(v_flex().gap_0p5().child(property_subheading("Watching", cx)).child(watching)),
+                    .child(project),
             )
+            .child(v_flex().child(property_heading("Watching", cx)).children(watchers))
             .child(
                 v_flex()
-                    .gap_0p5()
                     .child(property_heading("Relations", cx))
-                    .when(!blocker_rows.is_empty(), |this| {
-                        this.child(property_subheading("Blocked by", cx)).children(blocker_rows)
-                    })
+                    .children(blocker_rows)
                     .child(add_blocker)
-                    .when(!blocking_rows.is_empty(), |this| {
-                        this.child(property_subheading("Blocking", cx)).children(blocking_rows)
-                    })
+                    .children(blocking_rows)
                     .child(add_blocking),
             )
             .child(
                 v_flex()
-                    .gap_0p5()
                     .child(property_heading("Details", cx))
                     .child(detail(
-                        "Created by",
-                        h_flex()
-                            .gap_2()
-                            .child(self.actor_avatar(&task.created_by, cx))
-                            .child(div().truncate().child(SharedString::from(self.actor_name(&task.created_by))))
-                            .into_any_element(),
+                        self.actor_avatar(&task.created_by, cx),
+                        format!("Created by {}", self.actor_name(&task.created_by)),
                     ))
-                    .child(detail("Created", div().child(SharedString::from(date(task.created))).into_any_element()))
-                    .child(detail("Updated", div().child(SharedString::from(date(task.updated))).into_any_element()))
-                    .child(detail(
-                        "Id",
-                        h_flex()
-                            .gap_1p5()
-                            .child(SharedString::from(id.to_string()))
-                            .child(CopyFeedback::ticket_button(&self.ticket_copy, "task-details-copy", id, cx))
-                            .into_any_element(),
-                    )),
+                    .child(detail(muted_icon(IconName::CalendarPlus), created))
+                    .child(detail(muted_icon(IconName::Clock), format!("Updated {}", ago(task.updated))))
+                    .child(detail(muted_icon(IconName::Hash), id.to_string()).child(CopyFeedback::ticket_button(
+                        &self.ticket_copy,
+                        "task-details-copy",
+                        id,
+                        cx,
+                    ))),
             )
             .child(
-                h_flex().mt_auto().px_1().child(
+                div().mt_auto().child(
                     Button::new("delete-task")
-                        .label("Delete task")
                         .small()
-                        .min_h_7()
+                        .w_full()
+                        .h_8()
+                        .px_2()
+                        .accessibility_label("Delete task")
                         .custom(
                             ButtonCustomVariant::new(cx)
                                 .foreground(theme.muted_foreground)
-                                .hover_foreground(theme.danger),
+                                .hover_foreground(theme.danger)
+                                .hover(theme.secondary)
+                                .active(theme.secondary),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(mark_slot(icon(IconName::Trash, IconSize::Md)))
+                                .child(div().font_weight(FontWeight::NORMAL).child("Delete task")),
                         )
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, false, window, cx)),
@@ -1349,12 +1345,17 @@ pub(super) fn section_heading(title: String, cx: &App) -> impl IntoElement + use
         .child(SharedString::from(title))
 }
 
+/// A section's heading in the properties sidebar: small, muted and medium
+/// weight, one row high, starting where the rows' marks do.
 fn property_heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
-    div().px_3().pb_1().text_color(cx.theme().muted_foreground).child(title)
+    h_flex().h_8().px_2().font_weight(FontWeight::MEDIUM).text_color(cx.theme().muted_foreground).child(title)
 }
 
-fn property_subheading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
-    div().px_3().pt_1().text(Text::Xs, cx).text_color(cx.theme().muted_foreground).child(title)
+/// A row of the properties sidebar, and of the task lists that share its
+/// shape: one height and inset, its mark in the slot every row has, so its
+/// label starts at the edge every other label does.
+fn property_row(mark: impl IntoElement, cx: &App) -> gpui::Div {
+    h_flex().h_8().px_2().gap_2().rounded(cx.theme().radius).child(mark_slot(mark))
 }
 
 /// What a history entry did, in words.

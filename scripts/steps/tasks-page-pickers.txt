@@ -15,33 +15,33 @@ click 780 135                 # its card opens its page
 text Leave a comment…
 mark
 key a
-changed 1015 245 110 25
-click 1061 259                # You
+changed 1015 269 110 25
+click 1061 283                # You
 entity task "title=Review the docs" assignee.type=person assignee.id=operator
 key g
 text Choose agent…
 mark
-click 1095 283                # Claude Code, to its models
-changed 1040 348 120 34
-click 1095 303                # Default model
+click 1095 313                # Claude Code, to its models
+changed 1040 378 120 34
+click 1095 333                # Default model
 key Escape
 entity task "title=Review the docs" assignee.type=person assignee.id=operator agent.kind=claude
 mark
 key s
-changed 1015 223 110 25
+changed 1015 235 110 25
 shot status
-click 1086 239                # In development
+click 1086 251                # In development
 entity task "title=Review the docs" assignee.type=person assignee.id=operator status=in_development
 mark
 key p
-changed 1015 187 110 25
-click 1071 201                # Urgent
+changed 1015 205 110 25
+click 1071 219                # Urgent
 entity task "title=Review the docs" assignee.type=person assignee.id=operator priority=urgent status=in_development
 shot picked
 # Cancel through the status picker.
 notext Cancel task
 mark
-click 1083 104                # status in the sidebar
-changed 1015 223 110 25
-click 1086 366                # Cancelled
+click 1083 112                # status in the sidebar
+changed 1015 235 110 25
+click 1086 378                # Cancelled
 entity task "title=Review the docs" status=cancelled

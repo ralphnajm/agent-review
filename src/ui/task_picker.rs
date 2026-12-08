@@ -10,7 +10,7 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -180,6 +180,12 @@ pub fn priority_label(priority: Priority) -> &'static str {
         Priority::Normal => "Normal",
         Priority::Low => "Low",
     }
+}
+
+/// A slot of one width for the mark that leads a row or chip (an icon, avatar
+/// or logo), so the labels after the marks start at one left edge.
+pub fn mark_slot(mark: impl IntoElement) -> gpui::Div {
+    div().flex_none().w(IconSize::Md.px()).flex().items_center().justify_center().child(mark)
 }
 
 /// A priority's icon and color.
@@ -748,9 +754,11 @@ impl WorkspaceView {
         let open = self.board.picker.as_ref().is_some_and(|picker| picker.field == field && picker.target == target);
         let view = cx.entity();
         let id = SharedString::from(format!("chip-{field:?}-{target:?}"));
+        // A wide chip is a row of the properties sidebar: its height, inset and hover.
+        let row = ButtonCustomVariant::new(cx).hover(cx.theme().secondary).active(cx.theme().secondary);
         let trigger = Button::new(id.clone())
             .small()
-            .when(wide, |button| button.ghost().w_full())
+            .when(wide, |button| button.custom(row).w_full().h_8().px_2())
             .when(!wide, |button| button.outline().rounded_full())
             .child(h_flex().w_full().gap_2().child(content))
             .tooltip(match field.key() {
@@ -915,7 +923,7 @@ impl WorkspaceView {
         h_flex()
             .gap_2()
             .min_w_0()
-            .child(div().flex_none().child(mark))
+            .child(mark_slot(mark))
             .child(
                 div()
                     .min_w_0()
