@@ -15,9 +15,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Subscription, Task, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Subscription, Task, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -287,6 +287,8 @@ pub struct ReviewScreen {
     reviews: Entity<Reviews>,
     /// The repository's top, which the files' paths start from.
     root: PathBuf,
+    /// The project folder, whose operator writes the comments.
+    project: PathBuf,
     pub tab: ScreenTab,
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
@@ -304,8 +306,8 @@ pub struct ReviewScreen {
     reply: Option<(u64, Entity<TextareaState>)>,
     /// Who the review's actors are, in words.
     names: Vec<(Actor, String)>,
+    /// The comment on the whole, at the end of the Overview.
     overall: Entity<TextareaState>,
-    overall_open: bool,
     scroll_selection: Rc<ScrollSelection>,
     focus: FocusHandle,
     loading: Task<()>,
@@ -332,7 +334,7 @@ impl ReviewScreen {
         let diff = crate::ui::diff_view::state(DiffMode::Split, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let overall = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(3, 12).placeholder("Comment on the whole");
+            let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add a comment…");
             input.set_value(reviews.read(cx).overall(id).to_owned(), window, cx);
             input
         });
@@ -392,6 +394,7 @@ impl ReviewScreen {
             thread,
             reviews,
             root,
+            project: path,
             tab,
             mode: DiffMode::Split,
             loaded: None,
@@ -406,7 +409,6 @@ impl ReviewScreen {
             reply: None,
             names: Vec::new(),
             overall,
-            overall_open: false,
             scroll_selection: Rc::default(),
             focus: cx.focus_handle(),
             loading: Task::ready(()),
@@ -731,7 +733,14 @@ impl ReviewScreen {
 
     /// The answer Ctrl+Enter gives: changes requested with what was written, or else approved.
     fn default_verdict(&self, cx: &App) -> Verdict {
-        if self.reviews.read(cx).pending(self.id) > 0 { Verdict::ChangesRequested } else { Verdict::Approved }
+        if self.asks_changes(cx) { Verdict::ChangesRequested } else { Verdict::Approved }
+    }
+
+    /// Whether something was written to send: comments on lines and files,
+    /// or a message on the whole. Requesting changes needs one of them.
+    fn asks_changes(&self, cx: &App) -> bool {
+        let reviews = self.reviews.read(cx);
+        reviews.pending(self.id) > 0 || !reviews.overall(self.id).trim().is_empty()
     }
 
     /// Sends what was written with `verdict`. A verdict goes back to where
@@ -744,7 +753,6 @@ impl ReviewScreen {
         let stays = verdict == Verdict::Commented;
         self.reviews.update(cx, |reviews, cx| reviews.answer(id, verdict, cx));
         self.overall.update(cx, |input, cx| input.set_value("", window, cx));
-        self.overall_open = false;
         if stays {
             cx.notify();
         } else {
@@ -752,12 +760,24 @@ impl ReviewScreen {
         }
     }
 
-    /// Ctrl+Enter: adds the comment or sends the reply being written, or else answers.
+    /// Posts what's written at the end of the Overview, with the comments
+    /// written on lines, as a comment without a verdict.
+    fn post_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overall.read(cx).value().trim().is_empty() {
+            return;
+        }
+        self.answer(Verdict::Commented, window, cx);
+    }
+
+    /// Ctrl+Enter: adds the comment, sends the reply or posts the comment on
+    /// the whole being written, or else answers.
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.is_some() {
             self.keep_comment(window, cx);
         } else if self.reply.is_some() {
             self.send_reply(window, cx);
+        } else if self.tab == ScreenTab::Overview && self.overall.read(cx).focus_handle(cx).is_focused(window) {
+            self.post_comment(window, cx);
         } else {
             self.answer(self.default_verdict(cx), window, cx);
         }
@@ -781,10 +801,6 @@ impl ReviewScreen {
                 self.cancel_comment(window, cx);
             } else if self.reply.is_some() {
                 self.cancel_reply(window, cx);
-            } else if self.overall_open {
-                self.overall_open = false;
-                self.focus.focus(window, cx);
-                cx.notify();
             } else {
                 cx.emit(ScreenEvent::Close);
             }
@@ -868,7 +884,7 @@ impl ReviewScreen {
                 .and_then(|loaded| loaded.as_ref().ok())
                 .is_some_and(|loaded| !loaded.commits.is_empty());
         let busy = self.composer.is_some();
-        let has_overall = !reviews.overall(self.id).trim().is_empty();
+        let asks_changes = self.asks_changes(cx);
         let task = reviews.get(self.id).cloned();
         h_flex()
             .flex_none()
@@ -893,23 +909,7 @@ impl ReviewScreen {
                 hover_link("review-ticket-card", Link::Ticket(ticket), button)
             }))
             .when(open, |this| {
-                this.child(
-                    Button::new("review-overall")
-                        .icon(icon(IconName::MessageSquareText, IconSize::Md))
-                        .ghost()
-                        .small()
-                        .selected(self.overall_open || has_overall)
-                        .accessibility_label("Comment on the whole")
-                        .tooltip("Comment on the whole")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.overall_open = !this.overall_open;
-                            if this.overall_open {
-                                this.overall.update(cx, |input, cx| input.focus(window, cx));
-                            }
-                            cx.notify();
-                        })),
-                )
-                .when(pending == 0 && merges, |this| {
+                this.when(pending == 0 && merges, |this| {
                     this.child(
                         Button::new("review-merge")
                             .icon(icon(IconName::GitMerge, IconSize::Sm))
@@ -921,15 +921,19 @@ impl ReviewScreen {
                             .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Merge, window, cx))),
                     )
                 })
+                // With only a message on the whole, it can go with an approval too.
                 .when(pending == 0, |this| {
                     this.child(
-                        Button::new("review-answer")
+                        Button::new("review-approve")
                             .icon(icon(IconName::Check, IconSize::Sm))
                             .label("Approve")
-                            .primary()
+                            .map(
+                                |button| {
+                                    if asks_changes { button.outline() } else { button.primary().tooltip("Ctrl+Enter") }
+                                },
+                            )
                             .small()
                             .disabled(busy)
-                            .tooltip("Ctrl+Enter")
                             .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Approved, window, cx))),
                     )
                 })
@@ -943,7 +947,9 @@ impl ReviewScreen {
                             .tooltip("Send the comments, without a verdict")
                             .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Commented, window, cx))),
                     )
-                    .child(
+                })
+                .when(asks_changes, |this| {
+                    this.child(
                         Button::new("review-answer")
                             .icon(icon(IconName::MessageSquare, IconSize::Sm))
                             .label(request_changes_label(pending))
@@ -969,8 +975,10 @@ impl ReviewScreen {
         let (additions, deletions) = files.iter().fold((0, 0), |(a, d), file| (a + file.additions, d + file.deletions));
         let tab = |id: &'static str, label: &'static str, tab: ScreenTab, cx: &mut Context<Self>| {
             Button::new(id).label(label).ghost().small().selected(self.tab == tab).on_click(cx.listener(
-                move |this, _, _, cx| {
+                move |this, _, window, cx| {
                     this.tab = tab;
+                    // Out of a box the other tab doesn't show.
+                    this.focus.focus(window, cx);
                     cx.notify();
                 },
             ))
@@ -1476,6 +1484,9 @@ impl ReviewScreen {
             });
             body = body.child(section("Commits", cx).child(v_flex().gap_1p5().children(commits)));
         }
+        if self.open(cx) {
+            body = body.child(self.render_comment_box(cx));
+        }
         div().id("review-overview").size_full().overflow_y_scroll().child(body).into_any_element()
     }
 
@@ -1558,34 +1569,32 @@ impl ReviewScreen {
         rows
     }
 
-    /// The comment on the whole, under the top bar's button while it's open.
-    fn render_overall(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        v_flex()
-            .id("review-overall-box")
-            .absolute()
-            .top_2()
-            .right_3()
-            .w(px(420.))
-            .p_3()
-            .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .shadow_lg()
-            .occlude()
-            .child(div().text_color(theme.muted_foreground).child("Comment on the whole"))
-            .child(Textarea::new(&self.overall))
-            .child(h_flex().justify_end().child(
-                Button::new("review-overall-done").label("Done").ghost().small().on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.overall_open = false;
-                        this.focus.focus(window, cx);
-                        cx.notify();
-                    },
-                )),
-            ))
+    /// The box at the end of the Overview to comment on the review as a
+    /// whole, as on a pull request's conversation: what's written is the
+    /// review's draft message, posted here or with an answer from the tab row.
+    fn render_comment_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let operator = crate::ui::avatar::operator(Some(&self.project), cx);
+        let empty = self.overall.read(cx).value().trim().is_empty();
+        let busy = self.composer.is_some();
+        h_flex()
+            .id("review-comment-box")
+            .gap_3()
+            .items_start()
+            .child(div().flex_none().pt_1().child(crate::ui::avatar::avatar(operator.as_ref(), IconSize::Xl, cx)))
+            .child(
+                v_flex().flex_1().min_w_0().gap_2().child(Textarea::new(&self.overall)).child(
+                    h_flex().justify_end().child(
+                        Button::new("review-post-comment")
+                            .label("Comment")
+                            .outline()
+                            .small()
+                            .disabled(empty || busy)
+                            .tooltip("Ctrl+Enter")
+                            .on_click(cx.listener(|this, _, window, cx| this.post_comment(window, cx))),
+                    ),
+                ),
+            )
+            .into_any_element()
     }
 }
 
@@ -1614,7 +1623,6 @@ impl Render for ReviewScreen {
             .text(Text::Sm, cx)
             .child(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().child(content))
-            .when(self.overall_open && self.open(cx), |this| this.child(self.render_overall(cx)))
     }
 }
 

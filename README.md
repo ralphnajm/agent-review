@@ -72,10 +72,10 @@ Claude Code history. The first message in a thread starts its session.
 When the agent asks you to review its work (its `request_review` tool), the review shows as a
 card in the thread and waits for you in Tasks. A ticket has one review, like a pull request: it
 shows what the agent committed on its branch, and stays open through the agent's updates. Open
-it to go through its files, comment on any line, on a file or on the whole, mark each file
-viewed as you go, then **Approve** or **Request changes**. Your comments are threads: the agent
-replies in them, either of you resolves them, and one whose lines changed since shows as
-outdated. When you approve, the agent squash-merges the branch into its base branch as one
+it to go through its files, comment on any line or file, and on the whole from its Overview,
+mark each file viewed as you go, then **Approve** or **Request changes**. Your comments are
+threads: the agent replies in them, either of you resolves them, and one whose lines changed
+since shows as outdated. When you approve, the agent squash-merges the branch into its base branch as one
 commit and the ticket is done.
 
 ### Themes

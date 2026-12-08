@@ -39,4 +39,6 @@ text Filter files
 text Collapse README.md
 click 102 61
 text You asked for the merge, without a review
+# Merged: the timeline only, no comment box.
+notext Add a comment…
 shot overview
