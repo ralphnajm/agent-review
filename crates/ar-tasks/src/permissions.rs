@@ -13,10 +13,11 @@
 //!   project. It replies in a review's threads and resolves them, but doesn't
 //!   review: it records the answer the user gave in its conversation, with
 //!   their words.
-//! - Only an agent's work's assignee (or the operator) moves it to done;
-//!   others complete it, which puts it in review, waiting on the assignee.
+//! - Any role sets any status on any task, done included, as in Linear.
+//!   Completing an agent's work for someone else puts it in review, waiting
+//!   on its assignee: that's where finished work goes, not a permission.
 
-use crate::model::{Actor, Assignee, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
+use crate::model::{Actor, Assignee, Task, TaskId, TaskKind, ThreadRef, Verdict};
 use crate::tasks::{NewTask, Op, Refused, Tasks};
 
 /// Who is acting on the tasks.
@@ -54,8 +55,7 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     }
 
     if let Some(id) = op.task() {
-        let task = tasks.get(id).ok_or(Refused::NotFound(id))?;
-        assignee_only(role, task, &op)?;
+        tasks.get(id).ok_or(Refused::NotFound(id))?;
     }
     for id in referenced(&op) {
         tasks.get(id).ok_or(Refused::NotFound(id))?;
@@ -85,30 +85,6 @@ fn referenced(op: &Op) -> Vec<TaskId> {
         Op::SetParent { parent, .. } => parent.iter().copied().collect(),
         Op::Block { by, .. } | Op::Unblock { by, .. } => vec![*by],
         _ => Vec::new(),
-    }
-}
-
-/// An agent's work goes to its assignee when finished, and is done only when they say so.
-fn assignee_only(role: &Role, task: &Task, op: &Op) -> Result<(), Refused> {
-    let to_done = matches!(op, Op::SetStatus { status: Status::Done, .. });
-    let actor = role.actor();
-    if to_done && task.goes_to_assignee() && !task.assignee.is(&actor) && !matches!(actor, Actor::Operator | Actor::App)
-    {
-        return Err(Refused::NotAllowed(format!(
-            "{} goes to {} when finished; complete it and it waits in review on them",
-            task.id,
-            assignee_name(&task.assignee)
-        )));
-    }
-    Ok(())
-}
-
-fn assignee_name(assignee: &Assignee) -> String {
-    match assignee {
-        Assignee::Unassigned => "nobody".into(),
-        Assignee::Person { .. } if assignee.is_operator() => "the operator".into(),
-        Assignee::Person { id } => id.clone(),
-        Assignee::Bot { id } => format!("the bot {id}"),
     }
 }
 

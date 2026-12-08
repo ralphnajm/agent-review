@@ -276,7 +276,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
 fn in_review_hint(id: TaskId) -> String {
     format!(
         "{id} is in review: answer in its comments with task_comment. If they ask for more, do it and call \
-         task_complete again; otherwise it stays in review until the operator moves it on."
+         task_complete again; otherwise it stays in review until someone moves it on."
     )
 }
 
@@ -902,7 +902,7 @@ mod tests {
         let applied = tasks.apply(&Role::Operator, Op::Comment { id, text: "Why this way?".into() }, 4).unwrap();
         let text = "Comment on t1 from the operator: Why this way?\n\nt1 is in review: answer in its comments with \
                     task_comment. If they ask for more, do it and call task_complete again; otherwise it stays in \
-                    review until the operator moves it on.";
+                    review until someone moves it on.";
         let answer = Effect::AnswerComment { task: id, thread: thread("a"), text: text.into() };
         assert_eq!(effects_of(&tasks, &applied), [answer]);
         // Its agent answering leaves it in review, waiting on the operator, and doesn't stall it.

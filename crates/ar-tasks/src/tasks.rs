@@ -1488,7 +1488,8 @@ impl Run<'_> {
         if matches!(task.kind, TaskKind::Review(_)) {
             return Err(Refused::Invalid(format!("{id} is a review; answer it instead")));
         }
-        // An agent's work waits on whoever it was done for, unless they finish it themselves.
+        // An agent's work waits on whoever it was done for, unless they complete it
+        // themselves. That's where it goes, not who may finish it: anyone may move it to done.
         let reviewed_elsewhere = task.goes_to_assignee() && !task.assignee.is(&self.actor) && !self.is_operator();
         let outcome = Some(outcome.trim().to_owned()).filter(|o| !o.is_empty());
         if outcome.is_some() {

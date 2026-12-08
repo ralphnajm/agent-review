@@ -388,8 +388,6 @@ fn completing_reviewed_work_puts_it_in_review_for_its_reviewer() {
     let id = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix login") });
     tasks.apply(&Role::Operator, Op::Start { id, thread: thread("a") }, 1).unwrap();
 
-    // The agent can't skip its review.
-    assert!(matches!(set(&mut tasks, &agent_role, id, Status::Done), Err(Refused::NotAllowed(_))));
     tasks.apply(&agent_role, Op::Complete { id, outcome: "Fixed the redirect".into() }, 2).unwrap();
     assert_eq!(status(&tasks, id), Status::InReview);
     assert_eq!(tasks.get(id).unwrap().outcome.as_deref(), Some("Fixed the redirect"));
@@ -624,10 +622,9 @@ fn only_the_operator_reopens() {
     tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
     let agent_role = Role::Agent { thread: thread("a") };
     tasks.apply(&agent_role, Op::Complete { id: own, outcome: "Done".into() }, 1).unwrap();
-    // Its work waits on its assignee, who moves it on.
+    // Its work waits on its assignee, and anyone may move it on.
     assert_eq!(status(&tasks, own), Status::InReview);
-    assert!(matches!(set(&mut tasks, &agent_role, own, Status::Done), Err(Refused::NotAllowed(_))));
-    set(&mut tasks, &Role::Operator, own, Status::Done).unwrap();
+    set(&mut tasks, &agent_role, own, Status::Done).unwrap();
     assert!(matches!(set(&mut tasks, &agent_role, own, Status::ToDo), Err(Refused::NotAllowed(_))));
     set(&mut tasks, &Role::Operator, own, Status::ToDo).unwrap();
 }
@@ -887,10 +884,9 @@ fn finished_work_waits_in_review_on_its_assignee() {
     let worker = Role::Agent { thread: thread("w") };
     tasks.apply(&worker, Op::Complete { id: work, outcome: "Indexed".into() }, 2).unwrap();
     assert_eq!(status(&tasks, work), Status::InReview);
-    // It waits on the bot: the worker can't finish it, and the operator's list hasn't it.
-    assert!(matches!(set(&mut tasks, &worker, work, Status::Done), Err(Refused::NotAllowed(_))));
+    // It waits on the bot, not in the operator's list, and the worker may still finish it.
     assert_eq!(tasks.waiting_on_operator(|_| false).len(), 0);
-    set(&mut tasks, &bot(), work, Status::Done).unwrap();
+    set(&mut tasks, &worker, work, Status::Done).unwrap();
 
     // The operator's ticket, made by a bot, waits on the operator.
     let mine = NewTask { assignee: Assignee::operator(), agent: Some(agent()), ..new("Mine") };
@@ -900,7 +896,9 @@ fn finished_work_waits_in_review_on_its_assignee() {
     assert_eq!(status(&tasks, mine), Status::InReview);
     let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| false).iter().map(|t| t.id).collect();
     assert_eq!(waiting, [mine]);
-    assert!(matches!(set(&mut tasks, &bot(), mine, Status::Done), Err(Refused::NotAllowed(_))));
+    // Anyone may mark it done, as in Linear: a bot finishes the operator's ticket.
+    set(&mut tasks, &bot(), mine, Status::Done).unwrap();
+    assert_eq!(status(&tasks, mine), Status::Done);
     // A bot completing its own ticket itself finishes it.
     let own = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("Own") });
     tasks.apply(&bot(), Op::Complete { id: own, outcome: String::new() }, 5).unwrap();
