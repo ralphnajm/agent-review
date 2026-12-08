@@ -1,0 +1,31 @@
+# What the agent says between its tool calls stays in the conversation: each
+# run of tool calls folds into its own Worked row, counting its own tools,
+# with the agent's words between the rows and its reply after the last.
+# The fake Claude's narrate turn: two calls, words, one call, words, two calls, the reply.
+click 835 444
+type narrate the build
+key Return
+within 20 item The build passes.
+move 835 700
+shot finished
+# A row opens to its own call only, pushing the agent's next words down; another click folds it.
+mark
+click 560 264
+move 835 700
+changed 472 285 728 60
+shot opened
+click 560 264
+move 835 700
+restored 472 285 728 60
+# Words amid the turn's work show their copy button at the end of their line, not under it.
+move 700 220
+changed 1150 200 50 40
+move 835 700
+restored 1150 200 50 40
+# Its last call holds the turn open: the live row at the end says it's working.
+click 835 760
+type narrate and hold the build
+key Return
+within 20 item sleep 30
+move 835 700
+shot running

@@ -625,6 +625,12 @@ impl ChatView {
         let first = fold::run_at(items, first).map_or(first, |run| run.start.min(first));
         // So does one that joins the turn's work, or ends it.
         let first = self.worked_start(first, cx).unwrap_or(first);
+        // The agent's words or a thought sit closer to what follows them in the turn.
+        let items = &self.transcript(cx).items;
+        let first = match first.checked_sub(1).and_then(|before| items.get(before)) {
+            Some(ar_agents::transcript::Item::Agent { .. } | ar_agents::transcript::Item::Thinking { .. }) => first - 1,
+            _ => first,
+        };
         if self.scroller.read(cx).item_count() > count {
             // The turns opened among the items taken back are forgotten.
             let end = self.transcript(cx).offset + count - 1;
@@ -648,18 +654,13 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Where the turn's work starts that a change at `index` changes: the
-    /// work it's in, or the work before it that it ends. The agent's words
-    /// after the work change only themselves.
+    /// Where the run of work starts that a change at `index` changes: the run
+    /// it's in, or the run before it that it ends (the agent's words after a
+    /// run end it, and give it its time).
     fn worked_start(&self, index: usize, cx: &App) -> Option<usize> {
         let transcript = self.transcript(cx);
-        let items = &transcript.items;
-        let at = |index| worked::worked_at(items, index, transcript.busy).map(|worked| worked.range.start);
-        let before = match items.get(index) {
-            Some(ar_agents::transcript::Item::Agent { .. }) => None,
-            _ => index.checked_sub(1).and_then(at),
-        };
-        at(index).into_iter().chain(before).min()
+        let at = |index| worked::worked_at(&transcript.items, index, transcript.busy).map(|worked| worked.range.start);
+        at(index).into_iter().chain(index.checked_sub(1).and_then(at)).min()
     }
 
     /// The turn that ended shows its work closed, without its latest step.
@@ -670,7 +671,7 @@ impl ChatView {
         }
         let items = &self.transcript(cx).items;
         let last = items.len().saturating_sub(1);
-        // The last turn's work, which ran until now.
+        // The last run of work, which ran until now.
         let start = items
             .iter()
             .rposition(|item| matches!(item, ar_agents::transcript::Item::Tool(_)))

@@ -175,8 +175,16 @@ pub(super) fn hidden(item: &Item) -> bool {
     }
 }
 
-/// The agent's message, with its copy button below it on hover.
-pub(super) fn render_agent(text: &str, index: usize, view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement {
+/// The agent's message, with its copy button below it on hover; beside its
+/// last line instead when `amid` its turn's work, so the message sits as close
+/// to the work after it as to the work before.
+pub(super) fn render_agent(
+    text: &str,
+    index: usize,
+    amid: bool,
+    view: &Entity<ChatView>,
+    cx: &App,
+) -> gpui::AnyElement {
     let chat = view.read(cx);
     let markdown = chat.find_document(index).map_or_else(
         || {
@@ -197,12 +205,17 @@ pub(super) fn render_agent(text: &str, index: usize, view: &Entity<ChatView>, cx
             CopyFeedback::button(&feedback, id.into(), code.to_string(), cx)
         });
     let group = SharedString::from(format!("agent-{index}"));
-    v_flex()
-        .group(group.clone())
-        .gap_1()
-        .child(markdown)
-        .child(h_flex().child(hover_copy(&group, ("copy-agent", index), text, view, cx)))
-        .into_any_element()
+    let copy = hover_copy(&group, ("copy-agent", index), text, view, cx);
+    if amid {
+        return h_flex()
+            .group(group)
+            .items_end()
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(markdown))
+            .child(copy)
+            .into_any_element();
+    }
+    v_flex().group(group).gap_1().child(markdown).child(h_flex().child(copy)).into_any_element()
 }
 
 /// A tool call's card; a run of finished reads and searches shows as one row
@@ -256,7 +269,7 @@ pub(super) fn render_item(
     {
         return row.py_3().child(render_old_task_status(label, cx)).into_any_element();
     }
-    // The turn's thoughts and tool calls fold into one row before its reply.
+    // Each run of the turn's thoughts and tool calls folds into a row; the agent's words show between them.
     let transcript = view.read(cx).transcript(cx);
     if let Some(worked) = worked::worked_at(&transcript.items, index, transcript.busy) {
         return worked::render(item, index, &worked, cwd, cx, view);
@@ -359,14 +372,19 @@ pub(super) fn render_item(
             )
             .into_any_element()
         }
-        Item::Agent { text, .. } => row.child(render_agent(text, index, view, cx)).into_any_element(),
+        // A turn reads as one block: its words sit close to the work around them.
+        Item::Agent { text, .. } if worked::leads_to_work(&transcript.items, index, transcript.busy) => {
+            row.pb_3().child(render_agent(text, index, true, view, cx)).into_any_element()
+        }
+        Item::Agent { text, .. } => row.child(render_agent(text, index, false, view, cx)).into_any_element(),
         Item::Tool(tool) => match render_call(tool, index, cwd, cx, view) {
             Some(call) => row.child(call).into_any_element(),
             None => div().into_any_element(),
         },
-        Item::Thinking { text, seconds } => {
-            row.child(render_thinking(text, *seconds, index, cx, view)).into_any_element()
-        }
+        Item::Thinking { text, seconds } => row
+            .when(worked::leads_to_words(&transcript.items, index), gpui::Styled::pb_1)
+            .child(render_thinking(text, *seconds, index, cx, view))
+            .into_any_element(),
         Item::Compacted { manual, tokens_before, tokens_after } => {
             row.py_3().child(render_compacted(*manual, *tokens_before, *tokens_after, cx)).into_any_element()
         }

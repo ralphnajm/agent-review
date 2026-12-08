@@ -33,6 +33,8 @@ Each user message plays a recorded turn picked by a word in it:
                        and every turn of the session after it for an hour, even "Your
                        usage limit has reset"; usage reads say the 5-hour window is
                        used up, with usage credits that look as if they paid
+    narrate            two Bash calls of 1 s, NARRATED[0], one call, NARRATED[1], two
+                       calls, then "The build passes."; with `hold`, its last call takes 30 s
     slow               a reply streamed a word every 0.4 s, for Stop and the queue
     busy               a Bash call of 20 s, then one of 4 s, then "Done.", and
                        "Noted: <…>" with the messages it took in meanwhile
@@ -112,6 +114,9 @@ HANDOFF_REQUEST = "Agent Hub: your session is about to give way to a fresh one"
 LIMIT_RESET = "Your usage limit has reset."
 # How Agent Hub's handoff to the agent that carries a thread on begins (ar_agents::handoff::CONTINUATION).
 CONTINUATION = "Agent Hub: you're continuing work that"
+# What the `narrate` turn says between its tool calls.
+NARRATED = ["The build is running in a clean worktree.",
+            "The first build hit my 10-minute limit, so I'm running it again."]
 TURNS = {"permission": "tool", "tool": "tool", "question": "question", "thinking": "thinking",
          "subagent": "subagent", "error": "error", "limit": "limit", "edit": "mcp-edit"}
 
@@ -491,20 +496,36 @@ class Session:
             "parent_tool_use_id": None, "session_id": self.id})
         return self.reply(["Understood,", "I", "won't", "run", "it."], 0.01)
 
-    def work(self, *durations, multiline=False):
-        """A Bash call of each of `durations` seconds, taking in what was sent meanwhile as each
-        ends, as Claude Code does; returns the texts taken in, or None if stopped."""
+    def say(self, text):
+        """A message of the agent's own between its tool calls, streamed as Claude Code does."""
+        for event in ({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                      {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+                      {"type": "content_block_stop", "index": 0}):
+            self.emit({"type": "stream_event", "event": event, "session_id": self.id, "parent_tool_use_id": None,
+                       "uuid": str(uuid.uuid4())})
+        self.emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+                   "parent_tool_use_id": None, "session_id": self.id, "uuid": str(uuid.uuid4())})
+
+    def work(self, *steps, multiline=False):
+        """A Bash call of each of `steps` that is a number of seconds, and the agent's words for
+        each that is a text, taking in what was sent meanwhile as each call ends, as Claude Code
+        does; returns the texts taken in, or None if stopped."""
         taken = []
-        for number, seconds in enumerate(durations, 1):
+        number = 0
+        for step in steps:
+            if isinstance(step, str):
+                self.say(step)
+                continue
+            number += 1
             tool_id = f"toolu_fake_{number}_{uuid.uuid4().hex[:8]}"
-            command = f"sleep {seconds}"
+            command = f"sleep {step}"
             if multiline:
                 command += "\nprintf 'Step complete'"
             self.emit({"type": "assistant", "message": {"role": "assistant", "content": [
                 {"type": "tool_use", "id": tool_id, "name": "Bash",
                  "input": {"command": command, "description": f"Step {number}"}}]},
                 "parent_tool_use_id": None, "session_id": self.id, "uuid": str(uuid.uuid4())})
-            if self.interrupted(seconds):
+            if self.interrupted(step):
                 return None
             self.emit({"type": "user", "message": {"role": "user", "content": [
                 {"tool_use_id": tool_id, "type": "tool_result", "content": f"step {number} done", "is_error": False}]},
@@ -513,7 +534,8 @@ class Session:
         return taken
 
     def reply(self, words, pause, work=None, *, multiline=False):
-        """A reply of `words`, from reply.jsonl's shape; after `work` (durations of tool calls), if given."""
+        """A reply of `words`, from reply.jsonl's shape; after `work` (durations of tool calls and
+        the agent's words between them), if given."""
         lines = load("reply")
         recorded = next((line.get("session_id") for line in lines if line.get("session_id")), None)
         for line in lines:
@@ -594,6 +616,9 @@ class Session:
             return self.reply(["Resumed", "session", self.id], 0.01)
         if text.startswith(LIMIT_RESET):
             return self.reply(["Back", "at", "it."], 0.01)
+        if "narrate" in lowered:
+            last = 30 if "hold" in lowered else 1
+            return self.reply(["The", "build", "passes."], 0.01, work=(1, 1, NARRATED[0], 1, NARRATED[1], 1, last))
         if "busy" in lowered:
             return self.reply(["Done."], 0.01, work=(20, 4), multiline="multiline" in lowered)
         if "slow" in lowered:
