@@ -1,5 +1,5 @@
 # A review shows committed work on a branch: asking with uncommitted changes
-# is refused. "Merge" on the ticket merges it without a review: the agent
+# is refused. "Merge" on the tab row merges it without a review: the agent
 # squash-merges the branch into main as one commit and reports it, the review
 # closes as merged and the ticket is done.
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
@@ -19,7 +19,11 @@ click 520 105
 textcount 1 Open review
 text Merge
 shot ticket
-click 1085 418                # Merge, in the sidebar
+click 700 218                 # Review row
+text Filter files
+text Merge
+shot files
+click 1150 62                 # Merge, on the Files tab row
 within 30 entity task id=t1 status=done
 entity task id=t2 status=done
 sql SELECT json_extract(body, '$.kind.merged.subject') FROM entities WHERE kind = 'task' AND json_extract(body, '$.id') = 't2' => Merge the work of work

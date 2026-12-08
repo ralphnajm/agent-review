@@ -1294,8 +1294,7 @@ impl Render for WorkspaceView {
         let review = self.review_screen.clone().filter(|_| section != Rail::Settings);
         let header = match &settings {
             _ if review.is_some() => {
-                let copy = self.ticket_copy.clone();
-                review.as_ref().map(|review| review.update(cx, |review, cx| review.render_header(&copy, cx)))
+                review.as_ref().map(|review| review.update(cx, |review, cx| review.render_header(cx)))
             }
             _ if section == Rail::Settings => Some(SettingsPage::render_header(cx)),
             _ if tasks => Some(

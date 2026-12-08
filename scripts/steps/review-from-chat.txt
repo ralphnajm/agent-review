@@ -19,12 +19,9 @@ click 520 105
 textcount 1 Open review
 notext Cancel task
 notext Approve
+# Details › Id is the only copy button.
+textcount 1 Copy ticket ID
 shot ticket-review
-click 558 19                  # copy t1 in the ticket breadcrumb
-clipboard t1
-text Copied
-copy UTF8_STRING $PROJECT/README.md
-clipboard Demo
 click 1160 602                # copy t1 in Details › Id
 clipboard t1
 text Copied
@@ -35,21 +32,30 @@ move 437 19                   # the ticket ID still opens its hover card
 text Ticket t1 Check the greeting · In review
 move 1000 600
 notext Ticket t1 Check the greeting · In review
-copy UTF8_STRING $PROJECT/README.md
-clipboard Demo
-click 463 19                  # copy t1 in the review header
-clipboard t1
-text Copied
-shot copied
-notext Copied
-text Filter files
+notext Copy ticket ID
 key Escape
 notext Filter files
 text Open review
 click 700 218
 text Approve
 text Filter files
-shot screen
+text 0 / 2 viewed
+text Merge
+text Comment on the whole
+text Side by side
+text Unified
+shot files
+click 102 61                  # Overview
+text Claude Code asked for a review
+text 0 / 2 viewed
+text Merge
+text Approve
+text Comment on the whole
+notext Side by side
+notext Unified
+shot overview
+click 170 61                  # Files
+text Filter files
 # The filter keeps the files with the text.
 click 200 104
 mark
@@ -75,10 +81,6 @@ sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 click 1222 101
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 shot viewed
-# The overview: the summary, the timeline, the commits.
-click 102 61
-shot overview
-click 170 61
 # Approving answers the agent and goes back to the ticket.
 key ctrl+Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: approved%' => 1

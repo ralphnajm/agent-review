@@ -34,7 +34,6 @@ use gpui_component::{
 
 use super::status_chip;
 use crate::reviews::{DELETED_VERSION, Reviews, ViewStatus, request_changes_label};
-use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
@@ -769,24 +768,10 @@ impl ReviewScreen {
         cx.stop_propagation();
     }
 
-    /// The top bar: back, the ticket and the review's title, its size, the
-    /// thread that asked, the comment on the whole and the answer: Approve
-    /// (and Merge, for work on a branch of its own) while nothing was
-    /// written, Comment and Request changes with what was.
-    pub fn render_header(&self, copy: &Entity<CopyFeedback>, cx: &mut Context<Self>) -> AnyElement {
+    /// The top bar: back, the ticket and the review's title.
+    pub fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let reviews = self.reviews.read(cx);
-        let title = reviews.get(self.id).map_or_default(|task| task.title.clone());
-        let open = self.open(cx);
-        let pending = reviews.pending(self.id);
-        let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some());
-        let busy = self.composer.is_some();
-        let task = reviews.get(self.id).cloned();
-        let has_overall = !reviews.overall(self.id).trim().is_empty();
-        let (additions, deletions) =
-            self.files().iter().fold((0, 0), |(a, d), file| (a + file.additions, d + file.deletions));
-        let ticket = self.ticket;
-        let thread = self.thread.clone();
+        let title = self.reviews.read(cx).get(self.id).map_or_default(|task| task.title.clone());
         h_flex()
             .flex_1()
             .min_w_0()
@@ -808,7 +793,7 @@ impl ReviewScreen {
                     .min_w_0()
                     .gap_1p5()
                     .text_color(theme.muted_foreground)
-                    .children(ticket.map(|ticket| {
+                    .children(self.ticket.map(|ticket| {
                         h_flex()
                             .flex_none()
                             .gap_1p5()
@@ -823,7 +808,6 @@ impl ReviewScreen {
                                     .child(icon(IconName::SquareKanban, IconSize::Sm))
                                     .child(SharedString::from(ticket.to_string())),
                             )
-                            .child(CopyFeedback::ticket_button(copy, "review-ticket-copy", ticket, cx))
                             .child(icon(IconName::ChevronRight, IconSize::Sm))
                     }))
                     .child(
@@ -833,10 +817,24 @@ impl ReviewScreen {
                             .text_color(theme.foreground)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SharedString::from(title)),
-                    )
-                    .when(additions + deletions > 0, |this| this.child(line_counts(additions, deletions, cx))),
+                    ),
             )
-            .children(thread.map(|(thread, title)| {
+            .into_any_element()
+    }
+
+    /// The review links and actions shared by both tabs.
+    fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let reviews = self.reviews.read(cx);
+        let open = self.open(cx);
+        let pending = reviews.pending(self.id);
+        let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some());
+        let busy = self.composer.is_some();
+        let has_overall = !reviews.overall(self.id).trim().is_empty();
+        let task = reviews.get(self.id).cloned();
+        h_flex()
+            .flex_none()
+            .gap_2()
+            .children(self.thread.clone().map(|(thread, title)| {
                 let target = Link::Thread(thread.clone());
                 let button = Button::new("review-thread")
                     .icon(icon(IconName::MessagesSquare, IconSize::Md))
@@ -846,7 +844,7 @@ impl ReviewScreen {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))));
                 hover_link("review-thread-card", target, button)
             }))
-            .children(ticket.map(|ticket| {
+            .children(self.ticket.map(|ticket| {
                 let button = Button::new("review-open-ticket")
                     .icon(icon(IconName::SquareKanban, IconSize::Md))
                     .ghost()
@@ -862,6 +860,7 @@ impl ReviewScreen {
                         .ghost()
                         .small()
                         .selected(self.overall_open || has_overall)
+                        .accessibility_label("Comment on the whole")
                         .tooltip("Comment on the whole")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.overall_open = !this.overall_open;
@@ -920,13 +919,15 @@ impl ReviewScreen {
                 })
             })
             .when(!open, |this| this.children(task.map(|task| status_chip(&task, cx))))
-            .into_any_element()
     }
 
-    /// The tabs, with how many files were viewed and how the diffs lay out.
-    fn render_tabs(&self, viewed: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The tabs, diff controls, viewed count and review actions.
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let total = self.files().len();
+        let files = self.files();
+        let total = files.len();
+        let viewed = self.viewed.len();
+        let (additions, deletions) = files.iter().fold((0, 0), |(a, d), file| (a + file.additions, d + file.deletions));
         let tab = |id: &'static str, label: &'static str, tab: ScreenTab, cx: &mut Context<Self>| {
             Button::new(id).label(label).ghost().small().selected(self.tab == tab).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -941,6 +942,7 @@ impl ReviewScreen {
                 .ghost()
                 .small()
                 .selected(self.mode == mode)
+                .accessibility_label(tip)
                 .tooltip(tip)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
@@ -953,7 +955,17 @@ impl ReviewScreen {
             .border_color(theme.border)
             .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
             .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
+            .when(additions + deletions > 0, |this| this.child(line_counts(additions, deletions, cx)))
             .child(div().flex_1())
+            .when(self.tab == ScreenTab::Files, |this| {
+                this.child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx)).child(mode(
+                    "review-unified",
+                    IconName::Rows2,
+                    "Unified",
+                    DiffMode::Unified,
+                    cx,
+                ))
+            })
             .when(total > 0, |this| {
                 let label = SharedString::from(format!("{viewed} / {total} viewed"));
                 this.child(
@@ -967,15 +979,7 @@ impl ReviewScreen {
                         .child(label),
                 )
             })
-            .when(self.tab == ScreenTab::Files, |this| {
-                this.child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx)).child(mode(
-                    "review-unified",
-                    IconName::Rows2,
-                    "Unified",
-                    DiffMode::Unified,
-                    cx,
-                ))
-            })
+            .child(self.render_actions(cx))
     }
 
     /// The changed files: a filter, then each with its name, folder and counts.
@@ -1556,7 +1560,7 @@ impl Render for ReviewScreen {
             .on_key_down(cx.listener(Self::on_key))
             .bg(theme.background)
             .text(Text::Sm, cx)
-            .child(self.render_tabs(self.viewed.len(), cx))
+            .child(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().child(content))
             .when(self.overall_open && self.open(cx), |this| this.child(self.render_overall(cx)))
     }
