@@ -130,9 +130,9 @@ fn refusals_inside_the_action_write_nothing() {
     // A task that isn't there isn't found.
     let edit = Op::Comment { id: TaskId(99), text: "Hi".into() };
     assert!(matches!(apply(&hub, &agent, edit), Err(Error::Refused(ar_data::Refused::NotFound(_)))));
-    // Only the assignee moves an agent's work to done.
-    let done = Op::SetStatus { id, status: Status::Done, comment: None };
-    assert!(matches!(apply(&hub, &agent, done), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
+    // Only the app marks a task's agent idle.
+    let idle = Op::SetIdle { id, idle: true };
+    assert!(matches!(apply(&hub, &agent, idle), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
     // The rules: a task isn't blocked by hand without a reason.
     let blocked = Op::SetStatus { id, status: Status::Blocked, comment: None };
     assert!(matches!(apply(&hub, &Role::Operator, blocked), Err(Error::Refused(ar_data::Refused::Invalid(_)))));

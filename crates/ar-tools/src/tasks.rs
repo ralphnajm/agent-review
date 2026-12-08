@@ -1003,7 +1003,7 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
         let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(party_name).collect::<Vec<_>>().join(", "));
     }
     if task.goes_to_assignee() {
-        let _ = write!(text, "\nFinished work goes to: {} (the assignee)", assignee_name(&task.assignee));
+        let _ = write!(text, "\nFinished work waits in review on: {} (the assignee)", assignee_name(&task.assignee));
     }
     if let Some(kind) = task.work {
         let picked = match task.routed {
@@ -1199,7 +1199,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent or a kind to in_development starts that agent (for a kind, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Give a reason when blocking a task. Finish your own work with task_complete.",
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent or a kind to in_development starts that agent (for a kind, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Give a reason when blocking a task. Anyone may set any status on any task, done included, such as finishing a task in review once its work is verified. Finish your own work with task_complete.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1246,7 +1246,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then in review, waiting on its assignee (task_get says who), who moves it on; with no assignee, it's done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. If the operator asked you to squash-merge a ticket without a review, give its id and the squash commit instead of an outcome. Agent Hub verifies the merge and finishes the ticket. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Anyone may move a task in review to done with task_update. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. If the operator asked you to squash-merge a ticket without a review, give its id and the squash commit instead of an outcome. Agent Hub verifies the merge and finishes the ticket. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1883,6 +1883,14 @@ mod tests {
         let task = base.tasks().get(id).unwrap();
         assert_eq!(task.threads.executing.as_ref(), Some(&caller));
         assert_eq!(task.outcome.as_deref(), Some("Finished here"));
+        assert_eq!(task.status, Status::InReview);
+
+        // Anyone may finish it, as in Linear: a bot moves the operator's ticket to done.
+        let (bot, home) =
+            (Role::Bot { id: "hubie".into() }, ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() });
+        let done = parse("task_update", &json!({"id": id, "status": "done"})).unwrap();
+        carry_out(&mut base, &bot, &home, done).unwrap().unwrap();
+        assert_eq!(base.tasks().get(id).unwrap().status, Status::Done);
     }
 
     /// A bot makes tickets with a kind and no agent, and starts them; the app

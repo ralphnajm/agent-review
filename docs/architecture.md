@@ -282,9 +282,11 @@ target has an empty compare.
    A ticket's finished work goes to its assignee (see [Tickets' people](#tickets-people)):
    when its agent completes it, it's In review and waits on the assignee (in the
    operator's Waiting on me, or in the bot's notices, such as Hubie's for its worker
-   tickets) until they move it on, and its watchers hear it. Work no agent does on
-   someone's behalf is done once completed. That's routing, not approval: there's no
-   ticket approval, only the code review below. The operator answers an In review ticket in its comments: an operator
+   tickets), and its watchers hear it. Work no agent does on someone's behalf is done
+   once completed. That's routing, not approval or a permission: anyone (the operator, a
+   bot or an agent) may set any status on any ticket, done included, as in Linear, so a
+   bot finishes its worker's ticket, or the operator's, once it has verified the work.
+   There's no ticket approval, only the code review below. The operator answers an In review ticket in its comments: an operator
    comment on it is delivered to the executing thread (`Effect::AnswerComment`), waking
    it if idle, with a hint to answer with `task_comment`, or to do more and complete it
    again. The turn the comment starts counts as `ThreadEvent::Corresponding`, as a
