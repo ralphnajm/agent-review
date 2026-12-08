@@ -180,8 +180,9 @@ lines show plain.
   the only bar.
 - **Message box** (Raised, radius 10): the text, with attachments and references as chips in it, then a row with
   **+** on the left and a round accent **Send** on the right. Beside **+**, a regular chat's repo
-  chip: before the first message it picks the repo, then the branch or a new worktree; after, one
-  chip shows "repo · branch" and opens the folder. A bot's conversation has none.
+  chip shows "repo · branch". Before the first message it opens a searchable menu with checkout
+  choices grouped by repo, including a new worktree where available. After sending, it opens the
+  folder. A bot's conversation has none.
 - **Navigation rail** (Surface, 52px): Conversations and Tasks at the top, profile and Settings at
   the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
   **+** for what the section makes) and the list below.
