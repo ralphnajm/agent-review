@@ -602,7 +602,7 @@ mod tests {
             title: "Check the greeting".to_owned(),
             project: None,
             on: ReviewOn::Ticket { ticket: TaskId(1) },
-            reviewer,
+            reviewers: vec![ar_tasks::Reviewer::first(reviewer)],
             requester: None,
             created_by: Actor::Operator,
             status: ar_tasks::ReviewStatus::Open,
