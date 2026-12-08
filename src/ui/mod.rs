@@ -19,6 +19,7 @@ pub(crate) mod files;
 mod filter;
 mod hover_card;
 mod icons;
+mod lightbox;
 mod new_task;
 // Keeps the port's options (speed, pause) that nothing sets yet.
 mod mcp_import;

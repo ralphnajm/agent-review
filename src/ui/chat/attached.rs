@@ -13,6 +13,19 @@ use std::path::{Path, PathBuf};
 
 use gpui_component::input::{InlineToken, InlineTokenSpan, InputContent};
 
+/// Use the chat's image labels for pastes stored under content-hash filenames.
+pub(super) fn gallery(paths: &[PathBuf], scratch: &Path) -> Vec<crate::ui::lightbox::Picture> {
+    let pastes = scratch.join("attachments");
+    paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let picture = crate::ui::lightbox::Picture::file(path);
+            if path.starts_with(&pastes) { picture.named(format!("Image {}", index + 1)) } else { picture }
+        })
+        .collect()
+}
+
 /// How the id of an image's chip starts; its path follows.
 pub(super) const IMAGE: &str = "image:";
 

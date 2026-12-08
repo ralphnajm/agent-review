@@ -224,6 +224,7 @@ pub struct WorkspaceView {
     status_bar: Entity<StatusBar>,
     /// The card a link shows while the pointer rests on it.
     hover_cards: Entity<HoverCards>,
+    pub(super) lightbox: Entity<super::lightbox::Lightbox>,
     /// The review open on its own screen, over the rest of the main area.
     pub(super) review_screen: Option<Entity<crate::ui::review::ReviewScreen>>,
     pub(super) review_events: Option<Subscription>,
@@ -300,6 +301,7 @@ impl WorkspaceView {
         let mut this = Self {
             status_bar,
             hover_cards,
+            lightbox: cx.new(super::lightbox::Lightbox::new),
             agents,
             detected,
             detecting: 0,
@@ -1369,7 +1371,7 @@ impl Render for WorkspaceView {
         let new_task = self.render_new_task_overlay(cx);
         // The review screen has its own list of files where the sidebar was.
         let sidebar = self.sidebar_visible() && review.is_none();
-        v_flex()
+        let content = v_flex()
             .size_full()
             .relative()
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
@@ -1482,7 +1484,8 @@ impl Render for WorkspaceView {
             )
             .child(self.status_bar.clone())
             .children(new_task)
-            .child(self.hover_cards.clone())
+            .child(self.hover_cards.clone());
+        div().relative().size_full().child(content).child(self.lightbox.clone())
     }
 }
 

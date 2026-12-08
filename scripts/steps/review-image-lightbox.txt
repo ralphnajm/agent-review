@@ -1,0 +1,38 @@
+# A review image comes from its commit, even if the working file changes.
+# The same file in the chat's file viewer previews the working copy.
+# setup: magick -size 320x180 xc:'#4f70d0' "$PROJECT/preview.png" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Add a preview image"
+click 835 444
+type image review
+key Return
+item OK: image review
+sh python3 scripts/mcp-call.py "image review" request_review '{"title":"Preview image review","summary":"See [the image](preview.png)."}' "on t1"
+sh magick -size 640x200 xc:'#d0704f' "$PROJECT/preview.png"
+type Review t2
+key Return
+item OK: Review t2
+shot review-link
+click 1150 317
+text Filter files
+text Preview image
+shot review-files
+click 1100 101
+text Image preview
+text 320 × 180
+notext Open with system app
+notext Reveal in folder
+shot review-preview
+key Escape
+notext Image preview
+key Escape
+notext Filter files
+shot chat
+click 578 835
+shot file-list
+click 950 121
+text Image preview
+text 640 × 200
+text Open with system app
+text Reveal in folder
+shot working-copy
+key Escape
+notext Image preview

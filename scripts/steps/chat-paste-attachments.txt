@@ -26,7 +26,7 @@ shot composer
 restart
 sql SELECT json_extract(body, '$.draft.text') LIKE 'compare [Image 1] with [Image 2]%' FROM entities WHERE kind = 'thread_draft' => 1
 shot restored
-click 835 444
+click 510 444                 # focus the text beside the now-clickable image chips
 key ctrl+End Return
 # The agent got the text that names them, and the images went with it.
 item OK: compare [Image 1] with [Image 2] and look at @src/main.rs and @/

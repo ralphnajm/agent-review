@@ -487,6 +487,16 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Links to images preview them directly. Other links keep their line in the file viewer.
+    fn open_link(&mut self, path: String, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let absolute = self.folder.read(cx).path().join(&path);
+        if super::attachments::is_image(&absolute) && absolute.is_file() {
+            super::lightbox::open_file(&absolute, &[], window, cx);
+        } else {
+            self.reveal(path, line, cx);
+        }
+    }
+
     /// Opens `path` in the file viewer, scrolled to `line`.
     pub fn reveal(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         self.set_panel_open(true, cx);

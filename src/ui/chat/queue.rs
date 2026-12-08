@@ -58,8 +58,29 @@ impl ChatView {
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::resume)))
         };
+        let view = cx.entity();
+        let scratch = thread.scratch();
         let rows = waiting.into_iter().enumerate().map(|(index, message)| {
-            let attached = message.attachments.len() + message.images.len();
+            // Its images show as chips where its text refers to them, as when it's sent.
+            let text = one_line(&message.text);
+            let links = super::items::message_links(&text, &message.images, self.folder.read(cx));
+            let referenced: Vec<usize> =
+                super::attached::references(&text).into_iter().map(|(_, number)| number).collect();
+            let unreferenced = (1..=message.images.len()).filter(|number| !referenced.contains(number)).count();
+            let attached = message.attachments.len() + unreferenced;
+            let shown = if links.is_empty() {
+                div().flex_1().min_w_0().truncate().child(SharedString::from(text)).into_any_element()
+            } else {
+                let gallery = super::attached::gallery(&message.images, &scratch).into();
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        super::links::selectable_links(("waiting-text", index), &text, &links, &[], gallery, &view)
+                            .max_lines(1),
+                    )
+                    .into_any_element()
+            };
             let user = message.origin == Origin::User;
             let id = message.id.clone();
             h_flex()
@@ -75,7 +96,7 @@ impl ChatView {
                     this.child(icon(IconName::Pause, IconSize::Sm).flex_none().text_color(theme.warning))
                 })
                 .when(!user, |this| this.child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Review")))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(one_line(&message.text))))
+                .child(shown)
                 .when(attached > 0, |this| {
                     this.child(
                         h_flex()

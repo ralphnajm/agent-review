@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Task,
-    Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    StyledText, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{
     Enter, Escape, IndentInline, InlineToken, InlineTokenContext, InlineTokenSpan, MoveDown, MoveUp,
@@ -502,15 +502,17 @@ impl ChatView {
     }
 
     /// What a click on a chip does: a file of the workspace opens in the
-    /// viewer, an image or a file elsewhere with the system's app.
-    pub(super) fn chip_clicked(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// viewer, an image in the lightbox and other files with the system's app.
+    pub(super) fn chip_clicked(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = id.strip_prefix(super::attached::IMAGE) {
-            cx.open_with_system(Path::new(path));
+            let (_, images) = super::attached::message(&self.input.read(cx).content());
+            let gallery = super::attached::gallery(&images, &self.thread(cx).scratch());
+            crate::ui::lightbox::open_file(Path::new(path), &gallery, window, cx);
         } else if let Some(path) = id.strip_prefix(Kind::File.id_prefix()) {
             if Path::new(path).is_absolute() {
-                cx.open_with_system(Path::new(path));
+                crate::ui::lightbox::open_attachment(Path::new(path), &[], window, cx);
             } else {
-                self.reveal(path.to_owned(), None, cx);
+                self.open_link(path.to_owned(), None, window, cx);
             }
         }
     }
@@ -730,14 +732,56 @@ fn words(text: &str) -> Vec<(usize, &str)> {
 }
 
 /// A chip in the message box, with the icon of what it stands for and its name.
-pub(super) fn render_chip(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+pub(super) fn render_chip(
+    token: &InlineTokenContext,
+    view: gpui::WeakEntity<ChatView>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let id = token.token().id();
-    // An image shows itself; the rest, the icon of what they are.
+    let image = id.strip_prefix(super::attached::IMAGE);
+    chip_face(id, token.token().label().clone(), token.line_height(), token.is_selected(), cx)
+        .max_w(token.available_width())
+        .when(image.is_some() && !token.is_readonly() && !token.is_disabled(), |chip| {
+            let range = token.range();
+            chip.cursor_pointer().child(
+                div()
+                    .id(("remove-image-chip", range.start))
+                    .role(gpui::Role::Button)
+                    .aria_label("Remove image")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(crate::ui::sizes::CHIP_THUMBNAIL)
+                    .rounded_sm()
+                    .hover(|style| style.bg(theme.secondary_hover))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = view.update(cx, |this, cx| {
+                            this.input.update(cx, |input, cx| {
+                                input.set_selected_range(range.clone(), cx);
+                                input.replace("", window, cx);
+                                input.focus(window, cx);
+                            });
+                            this.draft_changed(cx);
+                            cx.notify();
+                        });
+                    })
+                    .child(icon(IconName::X, IconSize::Sm).text_color(theme.muted_foreground)),
+            )
+        })
+}
+
+/// A chip's face, the same in the message box and in a sent message: an
+/// image's thumbnail or the icon of what the chip (with `id`) stands for, and
+/// its `label`, on a line `height` tall.
+pub(super) fn chip_face(id: &str, label: SharedString, height: Pixels, selected: bool, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
     let mark = match id.strip_prefix(super::attached::IMAGE) {
         Some(path) => gpui::img(std::path::PathBuf::from(path))
             .flex_none()
-            .size(IconSize::Md.px())
+            .size(crate::ui::sizes::CHIP_THUMBNAIL)
             .rounded_sm()
             .object_fit(gpui::ObjectFit::Cover)
             .into_any_element(),
@@ -749,15 +793,14 @@ pub(super) fn render_chip(token: &InlineTokenContext, _: &mut Window, cx: &mut A
     h_flex()
         .gap_1()
         .px_1()
-        .h(token.line_height())
-        .max_w(token.available_width())
+        .h(height)
         .rounded_md()
         .border_1()
-        .border_color(if token.is_selected() { theme.ring } else { theme.border })
-        .bg(if token.is_selected() { theme.selection } else { theme.secondary })
+        .border_color(if selected { theme.ring } else { theme.border })
+        .bg(if selected { theme.selection } else { theme.secondary })
         .text_color(theme.foreground)
         .child(mark)
-        .child(div().min_w_0().truncate().child(token.token().label().clone()))
+        .child(div().min_w_0().truncate().child(label))
 }
 
 #[cfg(test)]

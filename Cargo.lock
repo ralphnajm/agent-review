@@ -136,6 +136,7 @@ dependencies = [
  "gpui-pre-platform",
  "imagesize",
  "jiff",
+ "markdown",
  "notify-rust",
  "oo7",
  "regex",

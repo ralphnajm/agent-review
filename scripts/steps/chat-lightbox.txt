@@ -1,0 +1,72 @@
+# A pasted image can be previewed and removed before sending. A sent message
+# shows its images and files as the chips the message box had, and its image
+# chips open the same gallery.
+# setup: mkdir -p "$PROJECT/../inbox" "$PROJECT/../bin" && magick -size 1800x600 -depth 8 gradient:'#2f5fd0-#8a4fe0' -gravity center -fill white -pointsize 90 -annotate 0 'Before' "$PROJECT/../inbox/before.png" && magick -size 480x270 gradient:'#d05f2f-#e0a84f' -gravity center -fill white -pointsize 40 -annotate 0 'After' "$PROJECT/../inbox/after.png"
+# setup: printf 'Notes\n' > "$PROJECT/../inbox/notes.txt" && printf '#!/bin/sh\ncase "$1" in */attachments) file=revealed ;; *) file=opened ;; esac\nprintf "%%s\\n" "$1" >> "%s/../$file.txt"\n' "$PROJECT" > "$PROJECT/../bin/xdg-open" && chmod +x "$PROJECT/../bin/xdg-open"
+# env: PATH=$PROJECT/../bin:$PATH
+click 835 444
+type compare
+copy image/png $PROJECT/../inbox/before.png
+key ctrl+v
+sql SELECT json_array_length(body, '$.draft.images') FROM entities WHERE kind = 'thread_draft' => 1
+copy image/png $PROJECT/../inbox/after.png
+key ctrl+v
+drop 835 444 $PROJECT/../inbox/notes.txt
+sql SELECT json_array_length(body, '$.draft.images') FROM entities WHERE kind = 'thread_draft' => 2
+shot chips
+click 600 444
+text Image preview
+text 1800 × 600
+text 1 of 2
+nofile $PROJECT/../opened.txt
+shot draft
+click 650 410
+text 100%
+mark
+drag 650 410 900 410
+changed 200 300 500 250
+shot zoom
+key Escape
+notext Image preview
+key ctrl+End Return
+item OK: compare [Image 1] [Image 2] @/
+shot sent-chips
+move 1140 104
+# A tooltip shows after a delay, with nothing to wait on.
+wait 1000
+shot outside-file
+click 1140 104
+file $PROJECT/../opened.txt /inbox/notes.txt
+click 943 104
+text Image preview
+text 1 of 2
+key Right
+text 2 of 2
+text 480 × 270
+shot sent
+click 939 828
+text 1 of 2
+click 1023 828
+text 2 of 2
+key Escape
+notext Image preview
+click 1042 104
+text Image preview
+text 2 of 2
+text 480 × 270
+# The file actions are explicit, and Copy image puts the bytes back on the clipboard.
+click 1148 828
+file $PROJECT/../opened.txt .png
+click 1188 828
+file $PROJECT/../revealed.txt /attachments
+copy UTF8_STRING $PROJECT/../inbox/notes.txt
+click 1108 828
+click 1228 828
+notext Image preview
+click 835 795
+key ctrl+v
+sql SELECT json_array_length(body, '$.draft.images') FROM entities WHERE kind = 'thread_draft' => 1
+shot copied-chip
+click 594 795
+notext Image preview
+sql SELECT coalesce((SELECT json_array_length(body, '$.draft.images') FROM entities WHERE kind = 'thread_draft'), 0) => 0

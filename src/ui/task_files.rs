@@ -78,7 +78,7 @@ impl Editor {
 pub fn textarea(input: &Entity<TextareaState>) -> Textarea {
     Textarea::new(input)
         .token(attachments::render_file_token)
-        .on_token_click(|click, _, cx| attachments::open_file_token(click.token().id(), cx))
+        .on_token_click(|click, window, cx| attachments::open_file_token(click.token().id(), window, cx))
 }
 
 impl WorkspaceView {
@@ -232,6 +232,7 @@ impl WorkspaceView {
         let id = task.id;
         let store = FileStore::app();
         let now = now();
+        let gallery = attachments::ticket_images(&store.task_dir(id), &task.files);
         let rows: Vec<AnyElement> = task
             .files
             .iter()
@@ -262,6 +263,7 @@ impl WorkspaceView {
                     relative_time(now, file.added)
                 );
                 let open = path.clone();
+                let gallery = gallery.clone();
                 let reveal = path.clone();
                 let removed = file.clone();
                 h_flex()
@@ -273,7 +275,7 @@ impl WorkspaceView {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.secondary))
-                    .on_click(move |_, _, cx| cx.open_with_system(&open))
+                    .on_click(move |_, window, cx| super::lightbox::open_attachment(&open, &gallery, window, cx))
                     .child(mark)
                     .child(
                         v_flex()
