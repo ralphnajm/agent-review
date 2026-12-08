@@ -252,10 +252,22 @@ in its base branch closes as merged with its diff still showing.
    actions), and startup reloads threads with saved pending messages; held ones stay
    held until the user goes on.
 5. [`ar_tasks::sync`](../crates/ar-tasks/src/sync.rs) interprets runner events for
-   the task's executing thread. For example, an in-progress task moves to review
-   when its turn succeeds and there is no next message. The app carries out effects
-   from task changes, including stopping a turn, marking a thread done and queuing
-   a task comment for its agent.
+   the task's executing thread. For example, a task moves into development when its
+   agent starts working, and is marked idle when the agent stops without completing
+   it. The app carries out effects from task changes, including stopping a turn,
+   marking a thread done and queuing a task comment for its agent.
+
+   A ticket's `review` field says who its finished work goes to: the operator, a bot,
+   or nobody (done once completed). It routes, it doesn't approve: there's no ticket
+   approval, only the code review below. Completed, the ticket is In review and waits
+   on that party (in the operator's Waiting on me, or in the bot's notices) until they
+   move it on. The operator answers an In review ticket in its comments: an operator
+   comment on it is delivered to the executing thread (`Effect::AnswerComment`), waking
+   it if idle, with a hint to answer with `task_comment`, or to do more and complete it
+   again. The turn the comment starts counts as `ThreadEvent::Corresponding`, as a
+   message from another thread does, so the ticket stays in review while its agent
+   answers; the user's messages and other task messages (such as a review's answer)
+   start one with `Running`, which moves it back into development.
 
 The [session supervisor](../crates/ar-agents/src/supervisor.rs) tracks each agent
 process. Shutdown closes agent input and then stops remaining process groups on Unix
@@ -392,7 +404,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
 | `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
 | `task_get`, `task_list` | Read tasks visible to the caller; `task_get` lists a task's files by their paths. |
-| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, change or assign a task, comment, report an outcome for review, or link a thread, subject to task permissions: agents and bots may change any task they see (a bot, those of its projects; an agent, its project's), and only a task's reviewer or the operator moves reviewed work to done. |
+| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, change or assign a task, comment, report an outcome for review, or link a thread, subject to task permissions: agents and bots may change any task they see (a bot, those of its projects; an agent, its project's), and only the operator, or the bot a ticket's finished work goes to, moves it from review to done. |
 | `task_add_file` | Copies a file (a path, relative to the caller's project) into a task's files, on its own or with a comment that embeds it. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review, or updates the one already open (same id). Refused while tracked files have uncommitted changes. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |

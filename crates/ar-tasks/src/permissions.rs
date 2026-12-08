@@ -119,7 +119,7 @@ fn referenced(op: &Op) -> Vec<TaskId> {
     }
 }
 
-/// Reviewed work is done only when its reviewer says so.
+/// Work that goes to someone when finished is done only when they say so.
 fn reviewer_only(role: &Role, task: &Task, op: &Op) -> Result<(), Refused> {
     let to_done = matches!(op, Op::SetStatus { status: Status::Done, .. });
     let actor = role.actor();
@@ -130,7 +130,7 @@ fn reviewer_only(role: &Role, task: &Task, op: &Op) -> Result<(), Refused> {
         && !matches!(actor, Actor::Operator | Actor::App)
     {
         return Err(Refused::NotAllowed(format!(
-            "{} is reviewed by {}; complete it and it goes to review",
+            "{} goes to {} when finished; complete it and it waits in review on them",
             task.id,
             reviewer_name(&task.review)
         )));

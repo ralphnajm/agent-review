@@ -25,7 +25,8 @@ use crate::tasks::{Applied, Op, Tasks};
 pub enum ThreadEvent {
     /// A message went to the agent and it's working.
     Running,
-    /// Correspondence from another thread leaves a task in review.
+    /// Correspondence from another thread, or the operator's comment on a
+    /// task in review, leaves a task in review while its agent answers.
     Corresponding,
     /// The agent finished its turn; `more_waiting` when another message
     /// for it goes next, and `background` when work it started still runs
@@ -51,6 +52,11 @@ pub enum Effect {
     MarkThreadDone(ThreadRef),
     /// Send a message to the thread's agent, as soon as it can take it.
     Deliver { task: TaskId, thread: ThreadRef, text: String },
+    /// Send the operator's comment on a task in review to the agent of the
+    /// thread executing it, as [`Effect::Deliver`] does. The agent answers in
+    /// the task's comments, and the task stays in review while it does: the
+    /// turn the comment starts counts as [`ThreadEvent::Corresponding`].
+    AnswerComment { task: TaskId, thread: ThreadRef, text: String },
     /// Tell `to` (the agent of a thread, or a bot) about a task.
     Notify { task: TaskId, to: Actor, text: String },
     /// Tell `to`, who runs the task `thread` executes (its bot, or the
@@ -250,10 +256,16 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             }
             // Comments are between people and agents: the operator's reach the agents on
             // the task and waiting on it; agents talk to each other through their threads.
+            // A ticket in review is answered in its comments: its agent hears how to go on.
             Change::Comment { text } if entry.actor == Actor::Operator => {
                 let text = format!("Comment on {} from {}: {text}", task.id, actor_name(&entry.actor));
                 if let Some(thread) = executing {
-                    effects.push(Effect::Deliver { task: task.id, thread, text: text.clone() });
+                    effects.push(if task.status == Status::InReview {
+                        let text = format!("{text}\n\n{}", in_review_hint(task.id));
+                        Effect::AnswerComment { task: task.id, thread, text }
+                    } else {
+                        Effect::Deliver { task: task.id, thread, text: text.clone() }
+                    });
                 }
                 for to in recipients() {
                     effects.push(Effect::Notify { task: task.id, to, text: text.clone() });
@@ -264,6 +276,14 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
     }
     effects.extend(applied.start.iter().map(|id| Effect::Start(*id)));
     dedup(effects)
+}
+
+/// How the agent of a ticket in review goes on after the operator's comment.
+fn in_review_hint(id: TaskId) -> String {
+    format!(
+        "{id} is in review: answer in its comments with task_comment. If they ask for more, do it and call \
+         task_complete again; otherwise it stays in review until the operator moves it on."
+    )
 }
 
 /// What to tell about `task` reaching `status`, if anything. A review's
@@ -816,6 +836,31 @@ mod tests {
                 assert_eq!(effects_of(&tasks, &applied), []);
             }
         }
+    }
+
+    #[test]
+    fn the_operators_comment_on_a_ticket_in_review_reaches_its_agent_which_answers_there() {
+        let mut tasks = Tasks::default();
+        let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
+        let agent = Role::Agent { thread: thread("a") };
+        tasks.apply(&agent, Op::Complete { id, outcome: "Fixed".into() }, 3).unwrap();
+        assert_eq!(tasks.get(id).unwrap().status, Status::InReview);
+        let applied = tasks.apply(&Role::Operator, Op::Comment { id, text: "Why this way?".into() }, 4).unwrap();
+        let text = "Comment on t1 from the operator: Why this way?\n\nt1 is in review: answer in its comments with \
+                    task_comment. If they ask for more, do it and call task_complete again; otherwise it stays in \
+                    review until the operator moves it on.";
+        let answer = Effect::AnswerComment { task: id, thread: thread("a"), text: text.into() };
+        assert_eq!(effects_of(&tasks, &applied), [answer]);
+        // Its agent answering leaves it in review, waiting on the operator, and doesn't stall it.
+        assert_eq!(follow(&mut tasks, &thread("a"), &ThreadEvent::Corresponding), []);
+        assert_eq!(follow(&mut tasks, &thread("a"), &ended("Answered in the comments", false, false)), []);
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.idle), (Status::InReview, false));
+        assert!(tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
+        // More work completes it again: still in review, with the new outcome.
+        tasks.apply(&agent, Op::Complete { id, outcome: "Fixed, the other way".into() }, 5).unwrap();
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.outcome.as_deref()), (Status::InReview, Some("Fixed, the other way")));
     }
 
     #[test]

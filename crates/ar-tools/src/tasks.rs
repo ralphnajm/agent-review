@@ -987,7 +987,7 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
         let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(actor_name).collect::<Vec<_>>().join(", "));
     }
     if task.review != Review::None {
-        let _ = write!(text, "\nReviewed by: {}", review_name(&task.review));
+        let _ = write!(text, "\nFinished work goes to: {}", review_name(&task.review));
     }
     if let Some(kind) = task.work {
         let picked = match task.routed {
@@ -1175,7 +1175,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and operator comments." },
                     "project": id("The project's folder; your own project by default."),
-                    "review": id("Who reviews the result: operator, none or bot:<name>; by default the assignee if an agent does the work."),
+                    "review": id("Who the finished work goes to: operator, none or bot:<name>. Completed, it waits in review on them until they move it on; with none it's done at once. By default the assignee if an agent does the work."),
                 },
                 "required": ["title"],
             },
@@ -1201,7 +1201,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "parent": id("The task it's part of."),
                     "add_blocked_by": { "type": "array", "items": { "type": "string" } },
                     "remove_blocked_by": { "type": "array", "items": { "type": "string" } },
-                    "watch": { "type": "boolean", "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe or false to unsubscribe. Notices you receive as the assigned bot, reviewer or coordinating thread follow your role." },
+                    "watch": { "type": "boolean", "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe or false to unsubscribe. Notices you receive as the assigned bot, the bot the finished work goes to or the coordinating thread follow your role." },
                 },
             },
         }),
@@ -1229,7 +1229,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then done, or in review when someone reviews it. If the operator asked you to squash-merge a ticket without a review, give its id and the squash commit instead of an outcome. Agent Hub verifies the merge and finishes the ticket. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then done, or in review when the finished work goes to someone (task_get says who), who moves it on. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. If the operator asked you to squash-merge a ticket without a review, give its id and the squash commit instead of an outcome. Agent Hub verifies the merge and finishes the ticket. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

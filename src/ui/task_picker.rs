@@ -1,6 +1,6 @@
 //! A task's properties as chips, each opening a searchable picker, as in
 //! Linear: status, priority, assignee, agent with model and effort, project,
-//! blockers and reviewer. The same chips set the
+//! and blockers. The same chips set the
 //! properties of a task on its page and of a new task in its dialog.
 
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
-use ar_tasks::{AgentChange, AgentSpec, Assignee, Edit, Op, Priority, Review, Status, Task, TaskId};
+use ar_tasks::{AgentChange, AgentSpec, Assignee, Edit, Op, Priority, Status, Task, TaskId};
 
 /// A property a chip shows and its picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,6 @@ pub enum Field {
     Project,
     BlockedBy,
     Blocking,
-    Review,
 }
 
 impl Field {
@@ -49,7 +48,6 @@ impl Field {
             Self::Project => "Move to project…",
             Self::BlockedBy => "Blocked by…",
             Self::Blocking => "Blocking…",
-            Self::Review => "Reviewed by…",
         }
     }
 
@@ -131,7 +129,6 @@ enum Pick {
     Project(Option<PathBuf>),
     BlockedBy(TaskId),
     Blocking(TaskId),
-    Review(Review),
 }
 
 /// What an entry shows before its label.
@@ -203,11 +200,11 @@ impl Props {
 
 impl WorkspaceView {
     /// The properties of `target`, as a new task would have them.
-    pub(super) fn props_of(&self, target: Target) -> Option<(Props, Review)> {
+    pub(super) fn props_of(&self, target: Target) -> Option<Props> {
         match target {
             Target::Task(id) => {
                 let task = self.tasks.tasks().get(id)?;
-                let props = Props {
+                Some(Props {
                     status: task.status,
                     priority: task.priority,
                     assignee: task.assignee.clone(),
@@ -215,10 +212,9 @@ impl WorkspaceView {
                     project: task.project.clone(),
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
-                };
-                Some((props, task.review.clone()))
+                })
             }
-            Target::Draft => self.board.new_task.as_ref().map(|form| (form.props.clone(), Review::None)),
+            Target::Draft => self.board.new_task.as_ref().map(|form| form.props.clone()),
         }
     }
 
@@ -338,7 +334,7 @@ impl WorkspaceView {
     /// The open picker's entries, as its search narrows them.
     fn picker_choices(&self, cx: &App) -> Vec<Choice> {
         let Some(picker) = &self.board.picker else { return Vec::new() };
-        let Some((props, review)) = self.props_of(picker.target) else { return Vec::new() };
+        let Some(props) = self.props_of(picker.target) else { return Vec::new() };
         let query = picker.search.read(cx).value().trim().to_lowercase();
         let theme = cx.theme();
         let choices: Vec<Choice> = match picker.field {
@@ -382,29 +378,6 @@ impl WorkspaceView {
             }))
             .collect(),
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
-            Field::Review => std::iter::once(Choice::new(
-                "No review",
-                Mark::Icon(IconName::CircleDashed, theme.muted_foreground),
-                review == Review::None,
-                Pick::Review(Review::None),
-            ))
-            .chain(std::iter::once(Choice::new(
-                "You",
-                Mark::Operator,
-                review == Review::Operator,
-                Pick::Review(Review::Operator),
-            )))
-            .chain(self.bots.iter().map(|bot| {
-                let pick = Review::Bot { id: bot.id.clone() };
-                Choice::new(
-                    bot.name.clone(),
-                    Mark::Icon(IconName::Bot, theme.muted_foreground),
-                    review == pick,
-                    Pick::Review(pick),
-                )
-                .group("Bots")
-            }))
-            .collect(),
         };
         let mut shown: Vec<Choice> = choices
             .into_iter()
@@ -559,7 +532,7 @@ impl WorkspaceView {
         else {
             return;
         };
-        let Some((props, review)) = self.props_of(target) else { return };
+        let Some(props) = self.props_of(target) else { return };
         let mut stays = field.stays_open();
         let reset_search = |this: &mut Self, agent: Option<AgentKind>, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(picker) = &mut this.board.picker {
@@ -625,9 +598,6 @@ impl WorkspaceView {
                     }
                     Pick::Project(project) if project != props.project => {
                         Some(Op::Edit { id, edit: Edit { project: Some(project), ..Edit::default() } })
-                    }
-                    Pick::Review(choice) if choice != review => {
-                        Some(Op::Edit { id, edit: Edit { review: Some(choice), ..Edit::default() } })
                     }
                     Pick::BlockedBy(by) if props.blocked_by.contains(&by) => Some(Op::Unblock { id, by }),
                     Pick::BlockedBy(by) => Some(Op::Block { id, by }),

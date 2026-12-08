@@ -1,5 +1,7 @@
-# A personal chat completes a ticket without requesting a separate review.
-# The operator approves it from the ticket's properties sidebar.
+# A personal chat completes a ticket without requesting a separate review:
+# it's in review with the operator, and its sidebar has no Approve button or
+# reviewer. The operator's comment reaches the chat's agent, the ticket stays
+# in review while it answers there, and the operator moves it on themselves.
 click 835 444
 type Investigate the layout
 key Return
@@ -17,12 +19,31 @@ click 26 105
 text Search tasks
 click 1166 19                 # switch to the task list
 click 520 105                 # open the ticket
-text Approve
+text Leave a comment…
+notext Approve
+notext No reviewer
 notext Merge
 notext Open review
 notext Cancel task
-shot sidebar-approve
-click 1080 418                # Approve in the sidebar's Review section
+shot sidebar-in-review
+scroll 700 600 10             # down to the comment box
+click 600 765                 # the comment box
+type Why this layout?
+key ctrl+Return
+entity task_entry task=t1 actor.type=operator change.type=comment "change.text=Why this layout?"
+# The idle chat's agent gets it and answers; the ticket stays in review, not idle.
+within 15 item OK: Comment on t1 from the operator: Why this layout?
+item t1 is in review: answer in its comments with task_comment.
+entity thread "title=Investigate the layout" state=idle
+entity task id=t1 status=in_review
+sql SELECT coalesce(json_extract(body, '$.idle'), 0) FROM entities WHERE kind = 'task' AND id = 't1' => 0
+sh python3 scripts/mcp-call.py "Investigate the layout" task_comment '{"text": "It keeps the sidebar visible."}'
+entity task_entry task=t1 actor.type=agent change.type=comment "change.text=It keeps the sidebar visible."
+entity task id=t1 status=in_review
+shot answered
+# The operator moves it on: no approval, just its status.
+click 1083 104                # its status
+type done
+key Return
 entity task id=t1 status=done
-entity task_entry task=t1 actor.type=operator change.type=comment change.text=Approved
 notext Approve

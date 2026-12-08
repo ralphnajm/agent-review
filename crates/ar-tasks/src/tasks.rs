@@ -46,7 +46,7 @@ pub struct NewTask {
     pub priority: Priority,
     pub parent: Option<TaskId>,
     pub blocked_by: Vec<TaskId>,
-    /// Who reviews it; by default the party whose agent does the work.
+    /// Who the finished work goes to; by default the party whose agent does the work.
     pub review: Option<Review>,
     /// To do rather than backlog.
     pub ready: bool,
@@ -590,9 +590,9 @@ impl Tasks {
     }
 }
 
-/// Who reviews work by default. Plain work needs no separate review.
-/// Who reviews a task of `assignee` by default: the party whose agent does
-/// the work, when an agent does it (`by_agent`).
+/// Who a task of `assignee`'s finished work goes to by default: the party
+/// whose agent does the work, when an agent does it (`by_agent`). Plain
+/// work goes to nobody: it's done once completed.
 fn default_review(assignee: &Assignee, by_agent: bool) -> Review {
     match (assignee, by_agent) {
         (Assignee::Operator, true) => Review::Operator,
