@@ -42,7 +42,7 @@ entity task_entry task=t1 actor.type=agent change.type=comment "change.text=It k
 entity task id=t1 status=in_review
 shot answered
 # The operator moves it on: no approval, just its status.
-click 1083 104                # its status
+click 1083 112                # its status
 type done
 key Return
 entity task id=t1 status=done

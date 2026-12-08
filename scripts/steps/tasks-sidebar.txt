@@ -1,0 +1,11 @@
+# The ticket page's sidebar: Properties, Watching, Relations and Details as
+# sections alike, every mark and label on one left edge, every row one height.
+# env: AR_TEST_TASK_PAGE=page
+text Leave a comment…
+text Delete task
+shot sidebar
+# A row's hover fills its width, as on the task rows under Relations.
+mark
+move 1150 144                 # Priority
+changed 1030 130 250 28
+shot hover

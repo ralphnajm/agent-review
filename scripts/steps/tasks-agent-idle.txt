@@ -16,14 +16,14 @@ text Leave a comment…
 key g
 text Choose agent…
 mark
-click 1095 283                # Claude Code, to its models
-changed 1040 348 120 34
-click 1095 303                # Default model
+click 1095 313                # Claude Code, to its models
+changed 1040 378 120 34
+click 1095 333                # Default model
 key Escape
 entity task "title=Tidy the readme" assignee.type=person assignee.id=operator agent.kind=claude
 mark
-click 1083 104                # its status
-changed 1010 165 130 35
+click 1083 112                # its status
+changed 1010 177 130 35
 type development
 shot status
 key Return                    # In development: its agent starts on it

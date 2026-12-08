@@ -53,6 +53,7 @@ gpui_kit_assets::icon_assets!(
         GitPullRequestArrow,
         GitPullRequestClosed,
         HardDrive,
+        Hash,
         House,
         Image,
         Info,

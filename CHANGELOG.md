@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- The ticket's properties sidebar lines up as Linear's does: Properties, Watching, Relations and Details are sections alike, every row is one height with its icon in one slot, so every label starts at one left edge. Watching lists each watcher in a row, Relations leads each related ticket with a blocked-by or blocking icon, its "Blocked by…" and "Blocking…" rows after them, and Details reads as muted lines such as "Created by You" and "Updated 4m ago".
 - A ticket's review is one quiet row under its title, above the description: a pull-request icon colored by where the review stands, its r-id, its title and a few muted words, such as "Waiting on you · updated 4m" or "Merged · updated 2h". The whole row opens the review. Earlier reviews fold under it in the same rows.
 - Tool steps in the Working and Worked rows now appear without a surrounding box.
 - Agents can reopen tickets, move them between projects, and file new tickets in any project. New tickets still default to the agent’s project. Agents can ask a bot or person for a code review and the operator is the default. Any bot can comment on, request changes on, or approve any code review.
