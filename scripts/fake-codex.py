@@ -214,7 +214,7 @@ class Server:
         if text.startswith(CONTINUATION):
             words, pause = carried_on(text).split(), 0.01
         elif "limit" in lowered:
-            if self.limit_file:
+            if self.limit_file and self.limited_until() is None:
                 self.limit_file.write_text(str(int(time.time()) + 3600))
             self.notify("account/rateLimits/updated", {"rateLimits": self.rate_limits()})
             return completed("failed", {

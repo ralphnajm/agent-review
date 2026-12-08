@@ -21,7 +21,7 @@ use crate::reviews::Reviews;
 use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
 use ar_agents::decision::{Decision, Reply};
-use ar_agents::delivery::{Delivery, MessageCard, Origin, Queued, Steering, Step};
+use ar_agents::delivery::{Delivery, MessageCard, Origin, PauseNotice, Queued, Steering, Step};
 use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
@@ -192,6 +192,7 @@ pub struct ThreadRunner {
     /// Wakes a paused thread every [`LIMIT_TICK`] at most to look at the wall
     /// clock: one long timer would run late after the machine slept.
     resume_timer: Option<Task<()>>,
+    pause_notices: Vec<PauseNotice>,
     /// Follows the agent's usage while the thread is paused: a fresh read
     /// saying the limit is gone lets it go on at once.
     usage_watch: Option<gpui::Subscription>,
@@ -375,6 +376,8 @@ impl ThreadRunner {
             && restart_message.is_none()
             && agent_enabled
             && meta.as_ref().is_some_and(|meta| !matches!(meta.state, ThreadState::Done | ThreadState::Failed));
+        let mut delivery = Delivery::restore(pending);
+        delivery.set_pause_renderer(render_pause_notices);
         let mut this = Self {
             id: thread.id,
             created: meta.as_ref().map_or_else(now, |meta| meta.created),
@@ -399,7 +402,7 @@ impl ThreadRunner {
             unsaved_from: None,
             session: None,
             transcript,
-            delivery: Delivery::restore(pending),
+            delivery,
             last_sent: None,
             resume_at: None,
             events_task: None,
@@ -419,6 +422,7 @@ impl ThreadRunner {
             limit_shown: pause.is_some(),
             pause,
             resume_timer: None,
+            pause_notices: Vec::new(),
             usage_watch: None,
             resume_after: 0,
             next_usage_read: 0,
@@ -900,8 +904,15 @@ impl ThreadRunner {
         // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
         self.end_pause();
-        let message =
-            Queued { id: message_id(), text, attachments: files, images, origin: Origin::User, cards: Vec::new() };
+        let message = Queued {
+            id: message_id(),
+            text,
+            attachments: files,
+            images,
+            origin: Origin::User,
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        };
         let steps = self.delivery.deliver_first(message);
         self.run(steps, cx)
     }
@@ -912,8 +923,15 @@ impl ThreadRunner {
     pub fn queue_user(&mut self, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.join(Participant::Operator, cx);
         self.finished_at = None;
-        let message =
-            Queued { id: message_id(), text, attachments: files, images, origin: Origin::User, cards: Vec::new() };
+        let message = Queued {
+            id: message_id(),
+            text,
+            attachments: files,
+            images,
+            origin: Origin::User,
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
     }
@@ -1021,6 +1039,7 @@ impl ThreadRunner {
                 images: Vec::new(),
                 origin: Origin::User,
                 cards: Vec::new(),
+                pauses: Vec::new(),
             };
             self.delivery.deliver(message);
         }
@@ -1193,6 +1212,7 @@ impl ThreadRunner {
             images: Vec::new(),
             origin: Origin::App,
             cards: Vec::new(),
+            pauses: Vec::new(),
         };
         let steps = self.delivery.deliver_alone(message);
         cx.emit(SaveThread);
@@ -1272,6 +1292,7 @@ impl ThreadRunner {
             images: images.clone(),
             origin: Origin::User,
             cards: Vec::new(),
+            pauses: Vec::new(),
         })
     }
 
@@ -1291,6 +1312,7 @@ impl ThreadRunner {
                     images: images.clone(),
                     origin: Origin::User,
                     cards: Vec::new(),
+                    pauses: Vec::new(),
                 })
             }
             _ => return None,
@@ -1365,6 +1387,7 @@ impl ThreadRunner {
             images: Vec::new(),
             origin: Origin::App,
             cards: Vec::new(),
+            pauses: Vec::new(),
         };
         let steps = self.delivery.deliver_first(message);
         self.run(steps, cx);
@@ -1386,10 +1409,53 @@ impl ThreadRunner {
     }
 
     pub fn deliver_cards(&mut self, text: String, origin: Origin, cards: Vec<MessageCard>, cx: &mut Context<Self>) {
-        let message = Queued { id: message_id(), text, attachments: Vec::new(), images: Vec::new(), origin, cards };
+        let message = Queued {
+            id: message_id(),
+            text,
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin,
+            cards,
+            pauses: Vec::new(),
+        };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
         // Held by a usage limit that's gone by now: it goes on with this message rather than at the next tick.
+        self.check_pause(cx);
+    }
+
+    /// Collect near-simultaneous pauses even when the recipient is idle. After
+    /// this window, Delivery holds them until it can send a turn.
+    pub fn queue_pause_notice(&mut self, notice: PauseNotice, cx: &mut Context<Self>) {
+        let first = self.pause_notices.is_empty();
+        self.pause_notices.push(notice);
+        if first {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                let _ = this.update(cx, Self::queue_pause_batches);
+            })
+            .detach();
+        }
+    }
+
+    fn queue_pause_batches(&mut self, cx: &mut Context<Self>) {
+        let notices = std::mem::take(&mut self.pause_notices);
+        if self.bot.as_ref().is_some_and(|bot| bot.store.get(&bot.id).is_none()) {
+            return;
+        }
+        let origin =
+            if notices.iter().any(|notice| notice.origin == Origin::Task) { Origin::Task } else { Origin::Thread };
+        let message = Queued {
+            id: message_id(),
+            text: String::new(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin,
+            cards: Vec::new(),
+            pauses: notices,
+        };
+        let steps = self.delivery.deliver(message);
+        self.run(steps, cx);
         self.check_pause(cx);
     }
 
@@ -1397,7 +1463,15 @@ impl ThreadRunner {
     /// such as a task's), which go along as images for the agents that take
     /// them, as the user's do.
     pub fn deliver_images(&mut self, text: String, images: Vec<PathBuf>, origin: Origin, cx: &mut Context<Self>) {
-        let message = Queued { id: message_id(), text, attachments: Vec::new(), images, origin, cards: Vec::new() };
+        let message = Queued {
+            id: message_id(),
+            text,
+            attachments: Vec::new(),
+            images,
+            origin,
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
     }
@@ -1419,9 +1493,13 @@ impl ThreadRunner {
                         // the user's own message stays in the message box.
                         self.delivery.ended();
                         let _ = self.delivery.stopped();
-                        if let Some(Step::Send(message)) = steps.pop_front()
+                        if let Some(Step::Send(mut message)) = steps.pop_front()
                             && message.origin != Origin::User
                         {
+                            if !message.pauses.is_empty() {
+                                message.text.clear();
+                                message.cards.clear();
+                            }
                             self.delivery.wait_first(message);
                         }
                         break;
@@ -1796,10 +1874,10 @@ impl ThreadRunner {
         if let Some(LimitHit { until }) = limited {
             self.pause_for_limit(until, cx);
             // Those watching hear of the pause once, not each time going on is refused again.
-            if self.auto_resumes == 0 {
-                let until = self.pause.and_then(|pause| pause.until);
-                let agent = self.agent_kind().map_or_default(|kind| kind.name().to_owned());
-                cx.emit(ThreadEvent::Paused { agent, until });
+            if self.auto_resumes == 0
+                && let Some(pause) = self.pause
+            {
+                cx.emit(ThreadEvent::Paused { since: pause.since });
             }
         } else if finished {
             self.auto_resumes = 0;
@@ -1958,6 +2036,7 @@ impl ThreadRunner {
                 images: Vec::new(),
                 origin: Origin::Handoff,
                 cards: Vec::new(),
+                pauses: Vec::new(),
             });
         }
         let steps = self.delivery.unreserve();
@@ -2121,6 +2200,7 @@ impl ThreadRunner {
             images: Vec::new(),
             origin: Origin::Handoff,
             cards: Vec::new(),
+            pauses: Vec::new(),
         };
         let steps = self.delivery.deliver_first(message);
         self.run(steps, cx);
@@ -2410,6 +2490,76 @@ impl ThreadRunner {
     }
 }
 
+/// Resolves pauses from the local thread records, which also cover source
+/// threads that have not been opened since a restart.
+fn render_pause_notices(mut message: Queued) -> Option<Queued> {
+    // When the same thread is watched both ways, show the task's label and link.
+    message.pauses.sort_by_key(|notice| notice.origin != Origin::Task);
+    message.origin = Origin::Thread;
+    let prompts = crate::data::database().read(|read| {
+        let mut groups: Vec<(AgentKind, Option<i64>, Vec<&PauseNotice>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for notice in &message.pauses {
+            let Some(thread) = read.get::<thread_data::StoredThread>(&notice.thread)? else { continue };
+            let Some(pause) = thread.meta.paused.filter(|pause| pause.since == notice.since) else { continue };
+            if notice.origin == Origin::Task {
+                message.origin = Origin::Task;
+            }
+            if !seen.insert(&notice.thread) {
+                continue;
+            }
+            if let Some((_, _, notices)) =
+                groups.iter_mut().find(|(agent, until, _)| *agent == thread.meta.agent && *until == pause.until)
+            {
+                notices.push(notice);
+            } else {
+                groups.push((thread.meta.agent, pause.until, vec![notice]));
+            }
+        }
+        message.cards.clear();
+        Ok(groups
+            .into_iter()
+            .map(|(agent, until, notices)| {
+                let when = until
+                    .and_then(|until| jiff::Timestamp::from_second(until).ok())
+                    .map_or_else(|| "when the limit resets".to_owned(), |until| format!("at {until}"));
+                let agent = agent.name();
+                let mut labels: Vec<_> = notices.iter().map(|notice| notice.label.as_str()).collect();
+                let last = labels.pop().expect("each group starts with one notice");
+                let heading = if labels.is_empty() {
+                    format!("{last} is paused: {agent}'s usage limit is reached.")
+                } else {
+                    format!("{} and {last} are paused: {agent}'s usage limit is reached.", labels.join(", "))
+                };
+                for notice in &notices {
+                    let mut card = notice.card.clone();
+                    card.text = format!("{agent}'s usage limit is reached. Resumes {when}.");
+                    message.cards.push(card);
+                }
+                let resumes = if notices.len() == 1 { "It goes on by itself" } else { "They go on by themselves" };
+                let threads =
+                    notices.iter().map(|notice| format!("\"{}\"", notice.thread)).collect::<Vec<_>>().join(", ");
+                format!(
+                    "{heading} {resumes} {when}. To go on sooner, use thread_continue_with with \
+                     a thread from {threads} and an agent that has room (usage_status shows which)."
+                )
+            })
+            .collect::<Vec<_>>())
+    });
+    let prompts = match prompts {
+        Ok(prompts) => prompts,
+        Err(err) => {
+            tracing::error!("Could not check the threads in a usage-limit notice: {err}");
+            return None;
+        }
+    };
+    if prompts.is_empty() {
+        return None;
+    }
+    message.text = prompts.join("\n\n");
+    Some(message)
+}
+
 /// The previous process owned its outstanding requests. Ask the resumed
 /// session to issue fresh requests so decisions go through the normal live
 /// CLI, policy and bot routing again.
@@ -2600,6 +2750,108 @@ mod tests {
         assert!(writes(&nested));
         assert!(!writes(&Event::TurnFinished { error: None }));
     }
+
+    fn pause_source(label: &str) -> (Queued, ThreadMeta) {
+        let since = 1_796_144_000;
+        let thread = ar_store::threads::new_thread_id(now_millis());
+        let meta = serde_json::from_value(serde_json::json!({
+            "id": thread,
+            "agent": AgentKind::Codex,
+            "title": label,
+            "created": since,
+            "updated": since,
+            "state": "paused",
+            "paused": {"since": since, "until": 1_796_144_400},
+        }))
+        .unwrap();
+        let card = MessageCard { title: label.into(), text: String::new(), source: None };
+        let pause = PauseNotice { origin: Origin::Task, thread, since, label: label.into(), card };
+        let queued = Queued {
+            id: message_id(),
+            text: String::new(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::Task,
+            cards: Vec::new(),
+            pauses: vec![pause],
+        };
+        (queued, meta)
+    }
+
+    fn busy_bot() -> Delivery {
+        let mut delivery = Delivery::default();
+        delivery.set_pause_renderer(render_pause_notices);
+        let turn = Queued {
+            id: message_id(),
+            text: "Already working".into(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::User,
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        };
+        assert!(matches!(delivery.deliver(turn).as_slice(), [Step::Start, Step::Send(_)]));
+        delivery
+    }
+
+    #[test]
+    fn a_pause_queued_while_a_bot_is_busy_is_dropped_if_the_worker_resumed() {
+        let hub = crate::data::database();
+        let project = PathBuf::from("/test/pause-notices");
+        let (notice, mut meta) = pause_source("t86");
+        hub.apply(&ar_data::Actor::App, &ThreadAction::Create { project: project.clone(), meta: meta.clone() })
+            .unwrap();
+        let mut delivery = busy_bot();
+        assert_eq!(delivery.deliver(notice), []);
+        assert_eq!(delivery.pending().count(), 1);
+        meta.paused = None;
+        meta.state = ThreadState::Running;
+        hub.apply(&ar_data::Actor::App, &ThreadAction::Save { project, meta }).unwrap();
+
+        assert_eq!(delivery.observe(&Event::TurnFinished { error: None }), []);
+        assert!(delivery.is_free());
+    }
+
+    #[test]
+    fn the_bot_gets_one_notice_for_workers_waiting_on_the_same_limit() {
+        let hub = crate::data::database();
+        let mut delivery = busy_bot();
+        let mut threads = Vec::new();
+        for label in ["t86", "t123", "t129", "t131"] {
+            let (notice, meta) = pause_source(label);
+            threads.push(meta.id.clone());
+            let project = PathBuf::from("/test/pause-notices");
+            hub.apply(&ar_data::Actor::App, &ThreadAction::Create { project, meta }).unwrap();
+            assert_eq!(delivery.deliver(notice), []);
+            if label == "t86" {
+                assert_eq!(
+                    delivery.deliver(Queued {
+                        id: message_id(),
+                        text: "The docs are ready".into(),
+                        attachments: Vec::new(),
+                        images: Vec::new(),
+                        origin: Origin::Task,
+                        cards: Vec::new(),
+                        pauses: Vec::new(),
+                    }),
+                    []
+                );
+            }
+        }
+
+        let steps = delivery.observe(&Event::TurnFinished { error: None });
+        let [Step::Send(notice)] = steps.as_slice() else { panic!("expected one notice, got {steps:?}") };
+        assert!(notice.text.starts_with("t86, t123, t129 and t131 are paused: Codex's usage limit is reached."));
+        assert!(notice.text.contains("2026-12-01T17:00:00Z"));
+        assert!(notice.text.contains("thread_continue_with") && notice.text.contains("usage_status"));
+        assert!(threads.iter().all(|thread| notice.text.contains(thread)));
+        assert_eq!(notice.cards.len(), 4);
+        assert_eq!(delivery.pending().count(), 1);
+        assert!(matches!(
+            delivery.observe(&Event::TurnFinished { error: None }).as_slice(),
+            [Step::Send(message)] if message.text == "The docs are ready"
+        ));
+    }
 }
 
 /// A bot's thread run against `scripts/fake-claude.py`, the stand-in for
@@ -2666,6 +2918,7 @@ mod handoff_tests {
                         images: Vec::new(),
                         origin: Origin::User,
                         cards: Vec::new(),
+                        pauses: Vec::new(),
                     };
                     let enqueue = ThreadAction::Enqueue { project: home.clone(), thread: bot.thread.clone(), message };
                     crate::data::database().apply(&ar_data::Actor::App, &enqueue).unwrap();

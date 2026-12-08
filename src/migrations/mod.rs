@@ -16,6 +16,8 @@ use ar_data::data_migrations::{self, Script};
 
 #[path = "2026_12_08_bots_without_access.rs"]
 mod bots_without_access;
+#[path = "2026_12_08_queued_usage_limit_notices.rs"]
+mod queued_usage_limit_notices;
 #[path = "2026_12_07_review_chains_as_one_review.rs"]
 mod review_chains_as_one_review;
 #[path = "2026_12_08_reviews_as_branch_pairs.rs"]
@@ -38,6 +40,7 @@ pub const SCRIPTS: &[Script] = &[
     reviews_as_branch_pairs::SCRIPT,
     tickets_have_people::SCRIPT,
     bots_without_access::SCRIPT,
+    queued_usage_limit_notices::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

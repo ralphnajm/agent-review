@@ -63,6 +63,7 @@ fn message(text: &str) -> Queued {
         images: Vec::new(),
         origin: Origin::User,
         cards: Vec::new(),
+        pauses: Vec::new(),
     }
 }
 

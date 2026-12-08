@@ -13,7 +13,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
 use crate::runner::{ThreadInit, ThreadRunner};
 use crate::tasks::TaskError;
-use ar_agents::delivery::{MessageCard, Origin};
+use ar_agents::delivery::{MessageCard, Origin, PauseNotice};
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
 use ar_tasks::{Actor, Applied, FileStore, Op, Role, Status, TaskId, ThreadRef, participants::task_party};
@@ -192,6 +192,27 @@ impl WorkspaceView {
                 Effect::Notify { task, to: Actor::Bot { id }, text } => {
                     let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
                     self.queue_bot_notice(&id, task, text, cx);
+                }
+                Effect::NotifyPause { task, thread, to, since } => {
+                    let runner = match to {
+                        Actor::Bot { id } => {
+                            self.bots.iter().find(|bot| bot.id == id).cloned().map(|bot| self.bot_runner(&bot, cx))
+                        }
+                        Actor::Agent { thread } if !self.is_user_chat(&thread, cx) => {
+                            self.load_runner(&thread.project, &thread.id, cx)
+                        }
+                        _ => None,
+                    };
+                    if let Some(runner) = runner {
+                        let card = self.task_card(task, String::new());
+                        let label = self
+                            .tasks
+                            .tasks()
+                            .get(task)
+                            .map_or_else(|| task.to_string(), |task| format!("{} ({})", task.id, task.title));
+                        let notice = PauseNotice { origin: Origin::Task, thread: thread.id, since, label, card };
+                        runner.update(cx, |runner, cx| runner.queue_pause_notice(notice, cx));
+                    }
                 }
                 // An agent's reply in a review's thread reaches its reviewer as other
                 // review activity does: a notification that opens the review.
