@@ -1,0 +1,28 @@
+# A review follows a named target and live committed head. Neither the work
+# already on the target nor dirty files belong in the comparison.
+# setup: git -C "$PROJECT" checkout -qb release && printf 'Release notes\n' > "$PROJECT/release-only.txt" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Start the release" release && printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+click 835 444
+type review the release
+key Return
+item OK: review the release
+sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Updates the demo.","target":"release"}' "Review t2 is open for the operator on t1"
+entity task id=t2 kind.snapshot.base_branch=release kind.snapshot.branch=work
+sh test "$(git -C "$PROJECT" rev-parse release)" != "$(git -C "$PROJECT" rev-parse main)"
+click 26 105
+click 1166 19
+click 520 105
+text Open review
+click 700 218
+text Collapse README.md
+notext Collapse release-only.txt
+sh printf 'Follow-up\n' > "$PROJECT/follow-up.txt" && scripts/commit-work.sh "$PROJECT" "Add follow-up" && printf 'Draft\n' > "$PROJECT/draft.txt"
+within 15 text Collapse follow-up.txt
+notext Collapse draft.txt
+# The snapshot still belongs to the original request.
+sql SELECT json_array_length(json_extract(body, '$.kind.snapshot.files')) FROM entities WHERE kind = 'task' AND id = 't2' => 1
+# The fake agent uses the stored target when it squashes.
+click 1150 62                 # Merge, on the Files tab row
+within 30 entity task id=t2 status=done
+sh test "$(git -C "$PROJECT" rev-list --count main)" = 1
+sh test "$(git -C "$PROJECT" log -1 --format=%s release)" = "Merge the work of work"
+sh test "$(git -C "$PROJECT" show release:follow-up.txt)" = Follow-up

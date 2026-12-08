@@ -11,23 +11,35 @@
 //! [`ReviewEvent`], which applies it to the tasks, from where it reaches
 //! the agent.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use gpui::{Context, Entity, EventEmitter};
 
 use crate::clock::now;
 use crate::data::{self, Live};
 use ar_data::{Actor, Entity as _};
-use ar_repo::files;
-use ar_repo::hash;
-use ar_store::reviewed::{Mark, Marks, ReviewedStore, project_key};
-use ar_store::settings;
-use ar_tasks::model::{LineComment, ReviewAnswer, ReviewRequest, Verdict};
+use ar_repo::pinned::Pinned;
+use ar_store::reviewed::{Mark, Marks, project_key};
+use ar_tasks::model::{LineComment, ReviewAnswer, ReviewCommit, ReviewFile, ReviewRequest, ReviewSnapshot, Verdict};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
 use ar_tasks::{Task, TaskId, TaskKind, Tasks};
+
+/// What a pinned branch shows, as a review keeps it.
+pub(crate) fn snapshot(pinned: Pinned) -> ReviewSnapshot {
+    ReviewSnapshot {
+        base: pinned.base,
+        head: pinned.head,
+        branch: pinned.branch,
+        base_branch: pinned.base_branch,
+        files: pinned.files.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect(),
+        commits: pinned
+            .commits
+            .into_iter()
+            .map(|commit| ReviewCommit { id: commit.id, subject: commit.subject, time: commit.time })
+            .collect(),
+        at: now(),
+    }
+}
 
 /// What the operator did on a review.
 #[derive(Debug, Clone)]
@@ -70,9 +82,6 @@ pub enum ViewStatus {
     Changed,
 }
 
-/// A deleted file has no blob in the worktree.
-pub const DELETED_VERSION: &str = "deleted";
-
 fn viewed_status<'a>(
     mut marks: impl DoubleEndedIterator<Item = &'a Mark>,
     blob: &str,
@@ -88,23 +97,15 @@ fn viewed_status<'a>(
     }
 }
 
-/// A file's blob id as last read, with when it was changed and its size then.
-type Version = (SystemTime, u64, Option<String>);
-
 /// Every review, and what the operator did with them.
 pub struct Reviews {
     tasks: BTreeMap<TaskId, Task>,
     /// The follow-up reviews made part of another, by their old ids.
     aliases: HashMap<TaskId, TaskId>,
-    /// Where the versions' contents are kept.
-    store: ReviewedStore,
     /// Each project's marks, by its key ([`project_key`]), as the data layer has them.
     marks: HashMap<String, Marks>,
     /// The drafts as the data layer has them.
     stored_drafts: HashMap<TaskId, Draft>,
-    /// The blob id of each file as last read, with the time it was changed
-    /// and its size then, so it's read again only when it changed.
-    versions: RefCell<HashMap<PathBuf, Version>>,
     drafts: HashMap<TaskId, Draft>,
     /// The live queries the marks and drafts come from, kept running.
     _marks: Entity<Live<Vec<ReviewedMark>>>,
@@ -127,10 +128,8 @@ impl Reviews {
         Self {
             tasks: BTreeMap::new(),
             aliases: HashMap::new(),
-            store: ReviewedStore::new(settings::reviewed_dir()),
             marks: by_project(marks.read(cx).get()),
             stored_drafts: by_review(drafts.read(cx).get()),
-            versions: RefCell::new(HashMap::new()),
             drafts: HashMap::new(),
             _marks: marks,
             _drafts: drafts,
@@ -188,35 +187,6 @@ impl Reviews {
         self.get(id).and_then(Task::review_state).is_some_and(|state| state.is_open())
     }
 
-    /// The git blob id of `path` in `folder` as it is now; `None` when it
-    /// isn't there or can't be read.
-    pub fn version(&self, folder: &Path, path: &str) -> Option<String> {
-        let full = files::resolve(folder, path).ok()?;
-        let meta = std::fs::metadata(&full).ok().filter(std::fs::Metadata::is_file)?;
-        let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
-        if let Some((modified, len, blob)) = self.versions.borrow().get(&full)
-            && (*modified, *len) == stamp
-        {
-            return blob.clone();
-        }
-        let blob = std::fs::read(&full).ok().map(|bytes| hash::git_blob(&bytes));
-        self.versions.borrow_mut().insert(full, (stamp.0, stamp.1, blob.clone()));
-        blob
-    }
-
-    /// Keeps the contents of `path` in `folder` as they are now, to compare
-    /// later versions with; its blob id.
-    pub fn keep_version(&self, folder: &Path, path: &str) -> Option<String> {
-        let bytes = std::fs::read(files::resolve(folder, path).ok()?).ok()?;
-        match self.store.keep(&bytes) {
-            Ok(blob) => Some(blob),
-            Err(err) => {
-                tracing::warn!("Couldn't keep the version of {path} under review: {err}");
-                None
-            }
-        }
-    }
-
     /// Viewed status on this ticket: a mark made on a version of the file
     /// stands for that version through the review's updates.
     pub fn viewed_status(&self, id: TaskId, path: &str, blob: Option<&str>) -> ViewStatus {
@@ -229,24 +199,17 @@ impl Reviews {
         })
     }
 
-    /// The files review `id` shows with their versions: those pinned when
-    /// it was last asked for, or (for one from before reviews were pinned)
-    /// its own files as they are now in `folder`.
-    pub fn versions(&self, id: TaskId, folder: &Path) -> Vec<(String, Option<String>)> {
-        let Some(request) = self.request(id) else { return Vec::new() };
-        if request.snapshot.is_some() {
-            return request.changed_files().iter().map(|file| (file.path.clone(), Some(file.blob.clone()))).collect();
-        }
-        request.files().into_iter().map(|path| (path.to_owned(), self.version(folder, path))).collect()
+    /// The file versions recorded when this review was last requested.
+    pub fn versions(&self, id: TaskId) -> &[ReviewFile] {
+        self.request(id).map_or(&[], ReviewRequest::changed_files)
     }
 
-    /// How many of review `id`'s files the operator viewed as they are in
-    /// it now, and how many it has.
-    pub fn progress(&self, id: TaskId, folder: &Path) -> (usize, usize) {
-        let files = self.versions(id, folder);
+    /// The Viewed marks for the versions recorded in the request.
+    pub fn progress(&self, id: TaskId) -> (usize, usize) {
+        let files = self.versions(id);
         let viewed = files
             .iter()
-            .filter(|(path, blob)| self.viewed_status(id, path, blob.as_deref()) == ViewStatus::Viewed)
+            .filter(|file| self.viewed_status(id, &file.path, Some(&file.blob)) == ViewStatus::Viewed)
             .count();
         (viewed, files.len())
     }

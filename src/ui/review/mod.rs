@@ -1,7 +1,7 @@
 //! Review requests at work: an agent's `request_review` call opens the
 //! review of the ticket its thread works on (or of one made for it), or
-//! updates the one already open, pinned to the commit its branch is at; its
-//! thread waits for the answer, which goes to the agent as its next
+//! updates the one already open and records the branch comparison at that point.
+//! The thread waits for the answer, which goes to the agent as its next
 //! message. Approving work on a branch of its own has the agent squash-merge
 //! it and report the commit; work found on its base branch closes its
 //! review by itself. The review is read and answered on its own screen
@@ -20,36 +20,19 @@ use gpui_component::{ActiveTheme as _, h_flex};
 pub use screen::{ReviewScreen, ScreenEvent};
 
 use super::workspace::WorkspaceView;
-use crate::reviews::ReviewEvent;
+use crate::reviews::{ReviewEvent, snapshot};
 use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::files::WorkspaceInfo;
 use ar_repo::git::{Commit, Repo};
-use ar_repo::pinned::{self, PinError, Pinned};
-use ar_tasks::model::{ReviewCommit, ReviewFile, ReviewItem, ReviewSnapshot, ReviewState, TaskKind};
+use ar_repo::pinned::{self, PinError};
+use ar_tasks::model::{ReviewItem, ReviewState, TaskKind};
 use ar_tasks::review_threads::Texts;
 use ar_tasks::{Actor, Assignee, NewTask, Op, Role, Task, TaskId, ThreadRef};
 
 /// How often open reviews are checked for work that reached its base branch.
 const MERGE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// What a pinned branch shows, as a review keeps it.
-fn snapshot(pinned: Pinned) -> ReviewSnapshot {
-    ReviewSnapshot {
-        base: pinned.base,
-        head: pinned.head,
-        branch: pinned.branch,
-        base_branch: pinned.base_branch,
-        files: pinned.files.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect(),
-        commits: pinned
-            .commits
-            .into_iter()
-            .map(|commit| ReviewCommit { id: commit.id, subject: commit.subject, time: commit.time })
-            .collect(),
-        at: crate::clock::now(),
-    }
-}
 
 fn verified_merge(repo: &Repo, commit: &str, base: Option<&str>) -> Result<Commit, String> {
     let found = repo.resolve(commit).and_then(|id| repo.commit(&id));
@@ -60,10 +43,15 @@ fn verified_merge(repo: &Repo, commit: &str, base: Option<&str>) -> Result<Commi
             found.short_id()
         ));
     }
-    if let Some(base) = base
-        && ![base.to_owned(), format!("refs/remotes/origin/{base}")].iter().any(|tip| repo.is_ancestor(&found.id, tip))
-    {
-        return Err(format!("{} isn't on {base}: merge the work there first", found.short_id()));
+    if let Some(base) = base {
+        let target = repo.review_target_ref(base).map_err(|err| err.to_string())?;
+        let local = repo.review_merge_branch(base).map_err(|err| err.to_string())?;
+        let local_ref = format!("refs/heads/{local}");
+        let on_target = repo.is_ancestor(&found.id, &target);
+        let on_updated_local = repo.is_ancestor(&found.id, &local_ref) && repo.is_ancestor(&target, &found.id);
+        if !on_target && !on_updated_local {
+            return Err(format!("{} isn't on {base}. Update {local} from {base} before merging.", found.short_id()));
+        }
     }
     Ok(found)
 }
@@ -112,6 +100,7 @@ impl WorkspaceView {
         role: &Role,
         caller: &ThreadRef,
         mut new: NewTask,
+        target: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let folder = self.thread_folder(caller, cx);
@@ -123,9 +112,9 @@ impl WorkspaceView {
         }
         // A review shows committed work, pinned; outside a repository it has only its items.
         let info = WorkspaceInfo::of(&folder);
-        let pinned = match pinned::pin(&info) {
+        let pinned = match pinned::pin(&info, target) {
             Ok(pinned) => Some(pinned),
-            Err(PinError::NoCommits) => None,
+            Err(PinError::NoCommits) if target.is_none() => None,
             Err(err) => return Err(err.to_string()),
         };
         // The files with threads on their lines, as they are now, to tell which are outdated.
@@ -157,7 +146,7 @@ impl WorkspaceView {
         let applied =
             self.apply_task(role, Op::RequestReview { review: new, texts }, cx).map_err(|err| err.to_string())?;
         let id = applied.review.ok_or("The review wasn't made")?;
-        // The pinned head outlives its branch: a rebase, a reset or `git gc` leaves the review what it shows.
+        // Keep the snapshot commit available for the review history after a rebase or reset.
         if let (Some(head), Some(root)) = (&head, &info.root)
             && let Err(err) = pinned::keep(root, &pinned::head_ref(&id.to_string()), head)
         {
@@ -167,7 +156,7 @@ impl WorkspaceView {
         let on = ticket.map_or_default(|ticket| format!(" on {ticket}"));
         let wait = "End your turn now: the answer comes as your next message.";
         if applied.created.is_none() {
-            let at = head.map_or_default(|head| format!(" It shows your work as of {}.", &head[..head.len().min(7)]));
+            let at = head.map_or_default(|head| format!(" Snapshot recorded at {}.", &head[..head.len().min(7)]));
             return Ok(format!("Review {id}{on} is updated and waits for its reviewer again.{at} {wait}"));
         }
         let attach = Op::Attach { id, thread: caller.clone(), executing: false };
@@ -206,8 +195,14 @@ impl WorkspaceView {
         let (id, ticket) = (task.id, task.parent);
         let folder = self.thread_folder(caller, cx);
         let repo = Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
-        let base = request.snapshot.as_ref().and_then(|snapshot| snapshot.base_branch.as_deref());
-        let found = verified_merge(&repo, commit, base)?;
+        let branches = request.branches();
+        let found = verified_merge(&repo, commit, branches.map(|(_, target)| target))?;
+        if let Some((branch, target)) = branches {
+            let head = repo.resolve(&format!("refs/heads/{branch}")).map_err(|err| err.to_string())?;
+            if !repo.matches_squash(&found.id, &head) {
+                return Err(format!("{} doesn't squash-merge {branch} into {target}", found.short_id()));
+            }
+        }
         let merged = Op::ReviewMerged { id, commit: found.id.clone(), subject: found.subject.clone() };
         self.apply_task(role, merged, cx).map_err(|err| err.to_string())?;
         let done = ticket.map_or_default(|ticket| format!(" {ticket} is done."));
@@ -250,12 +245,8 @@ impl WorkspaceView {
         Ok(outcome)
     }
 
-    /// Pins what the reviews from before reviews were pinned showed (found
-    /// in their repositories from the versions they recorded), then closes
-    /// the reviews whose work is on its base branch. In the background, as
-    /// the app starts and every minute after.
-    pub(crate) fn follow_review_branches(&mut self, cx: &mut Context<Self>) {
-        self.recover_reviews(cx);
+    /// Follows reviews whose work reaches their target branch.
+    pub(crate) fn follow_review_branches(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 if this.update(cx, Self::close_merged_reviews).is_err() {
@@ -267,67 +258,7 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn recover_reviews(&mut self, cx: &mut Context<Self>) {
-        let tasks = self.tasks.tasks();
-        let unpinned: Vec<_> = tasks
-            .all()
-            .filter_map(|task| {
-                let request = task.review_request().filter(|request| request.snapshot.is_none())?;
-                let blobs: Vec<(String, String)> = request
-                    .items
-                    .iter()
-                    .filter_map(|item| match item {
-                        ReviewItem::File { path, version: Some(version), .. } => Some((path.clone(), version.clone())),
-                        _ => None,
-                    })
-                    .collect();
-                let folder = match tasks.requester(task.id) {
-                    Some(thread) => self.thread_folder(&thread, cx),
-                    None => task.project.clone()?,
-                };
-                (!blobs.is_empty()).then_some((task.id, folder, blobs, task.created))
-            })
-            .collect();
-        if unpinned.is_empty() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move {
-                    let mut found = Vec::new();
-                    for (id, folder, blobs, asked) in unpinned {
-                        let info = WorkspaceInfo::of(&folder);
-                        match pinned::recover(&info, &blobs, asked, &format!("Review {id}")) {
-                            Ok(Some(pinned)) => {
-                                found.push((id, info.root, pinned));
-                            }
-                            Ok(None) => tracing::info!("What review {id} showed isn't in its repository anymore"),
-                            Err(err) => tracing::warn!("Couldn't recover what review {id} showed: {err:#}"),
-                        }
-                    }
-                    found
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                for (id, root, pinned) in found {
-                    tracing::info!("Pinned review {id} to {} against {}", pinned.head, pinned.base);
-                    let head = pinned.head.clone();
-                    if let Err(err) = this.apply_task(&Role::App, Op::PinReview { id, snapshot: snapshot(pinned) }, cx)
-                    {
-                        tracing::warn!("Couldn't pin review {id}: {err}");
-                    } else if let Some(root) = root
-                        && let Err(err) = pinned::keep(&root, &pinned::head_ref(&id.to_string()), &head)
-                    {
-                        tracing::warn!("Couldn't keep the head of review {id}: {err:#}");
-                    }
-                }
-                this.close_merged_reviews(cx);
-            });
-        })
-        .detach();
-    }
-
-    /// Closes the reviews whose pinned work reached its base branch: the
+    /// Closes the reviews whose current work reached its target branch: the
     /// review follows the branch, whoever merged it.
     fn close_merged_reviews(&mut self, cx: &mut Context<Self>) {
         let tasks = self.tasks.tasks();
@@ -336,10 +267,10 @@ impl WorkspaceView {
             .filter_map(|task| {
                 let request = task.review_request().filter(|request| request.merged.is_none())?;
                 let open = task.review_state().is_some_and(|state| state.is_open());
-                let (_, base_branch) = request.merges().filter(|_| open || request.awaits_merge())?;
+                let (branch, base_branch) = request.merges().filter(|_| open || request.awaits_merge())?;
                 let snapshot = request.snapshot.as_ref()?;
                 let root = task.project.clone()?;
-                Some((task.id, root, snapshot.base.clone(), snapshot.head.clone(), base_branch.to_owned()))
+                Some((task.id, root, snapshot.base.clone(), branch.to_owned(), base_branch.to_owned()))
             })
             .collect();
         if waiting.is_empty() {
@@ -348,8 +279,8 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             let landed = cx
                 .background_spawn(async move {
-                    let landed = waiting.into_iter().filter_map(|(id, root, base, head, base_branch)| {
-                        Some((id, pinned::landed(&root, &base, &head, &base_branch)?))
+                    let landed = waiting.into_iter().filter_map(|(id, root, base, branch, target)| {
+                        Some((id, pinned::branch_landed(&root, &branch, &target, &base)?))
                     });
                     landed.collect::<Vec<_>>()
                 })
@@ -502,15 +433,14 @@ impl WorkspaceView {
             ..NewTask::default()
         };
         if std::env::var("AR_TEST_FOLLOW_UP").is_ok_and(|value| value == "1") {
-            let Ok(text) = self.request_review(&role, &caller, review(), cx) else { return };
+            let Ok(text) = self.request_review(&role, &caller, review(), None, cx) else { return };
             let Some(first) = crate::reviews::review_id(&text) else { return };
             Self::push_test_review(&runner, &text, cx);
-            let folder = runner.read(cx).folder().read(cx).path().to_path_buf();
             if let Some(ReviewItem::File { path, .. }) = items.get(1) {
                 self.reviews.update(cx, |reviews, cx| {
-                    let pinned = reviews.versions(first, &folder).into_iter().find(|(file, _)| file == path);
-                    if let Some((_, Some(blob))) = pinned {
-                        reviews.set_reviewed(first, path, blob, true, cx);
+                    let pinned = reviews.versions(first).iter().find(|file| &file.path == path);
+                    if let Some(file) = pinned {
+                        reviews.set_reviewed(first, path, file.blob.clone(), true, cx);
                     }
                 });
             }
@@ -533,7 +463,7 @@ impl WorkspaceView {
             };
             self.answer_review(&ReviewEvent::Answer { id: first, answer }, cx);
         }
-        match self.request_review(&role, &caller, review(), cx) {
+        match self.request_review(&role, &caller, review(), None, cx) {
             Ok(text) => {
                 Self::push_test_review(&runner, &text, cx);
                 if let Some(id) = crate::reviews::review_id(&text) {

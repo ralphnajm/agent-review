@@ -25,7 +25,8 @@ pub fn has_work_to_merge(info: &WorkspaceInfo) -> bool {
             fork != head
                 && !repo.blobs_between(&fork, &head).ok()?.is_empty()
                 && !repo.blobs_between(&tip, &head).ok()?.is_empty()
-                && pinned::landed(&repo.root, &fork, &head, base).is_none(),
+                && pinned::landed(&repo.root, &fork, &head, base).is_none()
+                && pinned::landed(&repo.root, &fork, &head, &format!("origin/{base}")).is_none(),
         )
     };
     check().unwrap_or_default()

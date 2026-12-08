@@ -139,6 +139,7 @@ impl Repo {
             .args(["--no-optional-locks", "-c", "core.quotepath=off", "-c", "color.ui=never"])
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
             .stdin(Stdio::null());
         cmd
     }

@@ -1,12 +1,5 @@
-//! What a review shows, pinned: the head commit of the work's branch against
-//! where it left its base branch, both taken when the review is asked for
-//! or updated, so a rebase, a reset or a merge afterwards changes nothing
-//! of it. The head is kept alive by a ref of the app's own
-//! (`refs/agent-hub/reviews/<id>/head`), which `git gc` respects.
-//!
-//! Reviews from before they were pinned recorded the blob ids of their
-//! files instead; [`recover`] finds the commit that had them, or builds one
-//! from them.
+//! Branch comparisons and the snapshots kept when reviews are requested.
+//! A snapshot keeps the head alive for review history and comment anchors.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -47,10 +40,6 @@ pub struct Pinned {
 /// Why work can't be pinned.
 #[derive(Debug)]
 pub enum PinError {
-    /// Tracked files have changes that aren't committed, on this branch.
-    Uncommitted {
-        branch: Option<String>,
-    },
     /// The folder isn't in a repository, or has no commit yet.
     NoCommits,
     Git(anyhow::Error),
@@ -59,10 +48,6 @@ pub enum PinError {
 impl std::fmt::Display for PinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Uncommitted { branch } => {
-                let branch = branch.as_deref().unwrap_or("your branch");
-                write!(f, "Commit your work to {branch} first; reviews show committed work.")
-            }
             Self::NoCommits => f.write_str("There's no commit to review here yet."),
             Self::Git(err) => write!(f, "{err:#}"),
         }
@@ -75,32 +60,83 @@ impl From<anyhow::Error> for PinError {
     }
 }
 
-/// Pins the work committed on the branch checked out in `info`'s folder:
-/// its head against where it left its base branch (on the base branch
-/// itself, against what its remote has). Refuses while tracked files have
-/// uncommitted changes: a review shows committed work.
-pub fn pin(info: &WorkspaceInfo) -> Result<Pinned, PinError> {
+/// Pins the committed branch comparison when a review is requested or updated.
+pub fn pin(info: &WorkspaceInfo, target: Option<&str>) -> Result<Pinned, PinError> {
     let root = info.root.as_ref().ok_or(PinError::NoCommits)?;
     let repo = Repo::discover(root)?;
-    let head = repo.head().ok_or(PinError::NoCommits)?;
-    if repo.has_uncommitted_tracked_changes()? {
-        return Err(PinError::Uncommitted { branch: info.branch.clone() });
-    }
-    let on_base = info.branch.is_none() || info.branch == info.base_branch;
-    let from = match &info.base_branch {
-        Some(base) if !on_base => Some(base.clone()),
-        Some(base) => Some(format!("refs/remotes/origin/{base}")).filter(|remote| repo.resolve(remote).is_ok()),
-        None => None,
-    };
-    let base = from.and_then(|from| repo.merge_base(&from, &head).ok()).unwrap_or_else(|| head.clone());
+    repo.head().ok_or(PinError::NoCommits)?;
+    Ok(compare(&repo, info.branch.as_deref().ok_or(PinError::NoCommits)?, target)?)
+}
+
+/// A legacy review starts following the thread's current branch. Only commits enter the comparison.
+pub fn legacy(info: &WorkspaceInfo) -> Result<Option<Pinned>> {
+    let (Some(root), Some(branch)) = (&info.root, &info.branch) else { return Ok(None) };
+    compare(&Repo::discover(root)?, branch, None).map(Some)
+}
+
+fn compare(repo: &Repo, branch: &str, target: Option<&str>) -> Result<Pinned> {
+    let target =
+        target.map(str::to_owned).or_else(|| repo.default_review_target()).context("No default base branch")?;
+    let (base, head) = repo.review_range(branch, &target)?;
     Ok(Pinned {
         files: repo.blobs_between(&base, &head)?,
         commits: repo.commits_between(&base, &head, MAX_COMMITS)?,
         base,
         head,
-        branch: info.branch.clone(),
-        base_branch: info.base_branch.clone(),
+        branch: Some(branch.to_owned()),
+        base_branch: Some(target),
     })
+}
+
+impl Repo {
+    fn default_review_target(&self) -> Option<String> {
+        let output = self.command().args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).output().ok()?;
+        if output.status.success()
+            && let Some(target) = String::from_utf8_lossy(&output.stdout).trim().strip_prefix("refs/remotes/")
+            && self.review_target_ref(target).is_ok()
+        {
+            return Some(target.to_owned());
+        }
+        self.main_branch()
+    }
+
+    /// The local or remote-tracking ref explicitly named by a review.
+    pub fn review_target_ref(&self, target: &str) -> Result<String> {
+        [format!("refs/heads/{target}"), format!("refs/remotes/{target}")]
+            .into_iter()
+            .find(|name| {
+                self.command()
+                    .args(["show-ref", "--verify", "--quiet", "--", name])
+                    .status()
+                    .is_ok_and(|status| status.success())
+            })
+            .with_context(|| format!("No branch named {target}. Give a local or remote-tracking branch."))
+    }
+
+    /// The current committed three-dot comparison between the review's branches.
+    pub fn review_range(&self, branch: &str, target: &str) -> Result<(String, String)> {
+        let head = self.resolve(&format!("refs/heads/{branch}"))?;
+        let target = self.review_target_ref(target)?;
+        Ok((self.merge_base(&target, &head)?, head))
+    }
+
+    /// The local checkout for a squash into this target. Remote-tracking refs
+    /// are compared as-is and their corresponding local branch is where the agent commits.
+    pub fn review_merge_branch(&self, target: &str) -> Result<String> {
+        let reference = self.review_target_ref(target)?;
+        if let Some(local) = reference.strip_prefix("refs/heads/") {
+            return Ok(local.to_owned());
+        }
+        let symbolic = self.command().args(["symbolic-ref", "--quiet", &reference]).output()?;
+        let reference = if symbolic.status.success() {
+            String::from_utf8_lossy(&symbolic.stdout).trim().to_owned()
+        } else {
+            reference
+        };
+        let remote_branch = reference.strip_prefix("refs/remotes/").context("Expected a remote-tracking branch")?;
+        let (_, branch) = remote_branch.split_once('/').context("Expected a remote-tracking branch")?;
+        Ok(branch.to_owned())
+    }
 }
 
 /// Keeps `commit` alive in the repository at `root` under `name` (see [`head_ref`]).
@@ -144,8 +180,8 @@ pub fn text(root: &Path, head: &str, path: &str) -> Option<String> {
     Repo::discover(root).ok()?.commit_text(head, path).ok()?
 }
 
-/// The commit that put a review's pinned work (`base` to `head`) on
-/// `base_branch` (as it is here, or on its remote), if it's there: the head
+/// The commit that put a review's work (`base` to `head`) on
+/// `base_branch`, if it's there: the head
 /// itself when the branch was merged or the base moved up to it, or else a
 /// commit since `base` that makes the same change (a squash-merge, a
 /// cherry-pick, a rebase of a single commit).
@@ -154,10 +190,12 @@ pub fn landed(root: &Path, base: &str, head: &str, base_branch: &str) -> Option<
     if base == head {
         return None;
     }
-    let tips: Vec<String> = [base_branch.to_owned(), format!("refs/remotes/origin/{base_branch}")]
-        .into_iter()
-        .filter(|tip| repo.resolve(tip).is_ok())
-        .collect();
+    let target = repo.review_target_ref(base_branch).ok()?;
+    let local = repo.review_merge_branch(base_branch).ok()?;
+    let local = format!("refs/heads/{local}");
+    let tips = std::iter::once(target.as_str())
+        .chain((target != local && repo.is_ancestor(&target, &local)).then_some(local.as_str()));
+    let tips: Vec<_> = tips.collect();
     if tips.iter().any(|tip| repo.is_ancestor(head, tip)) {
         return repo.commit(head).ok();
     }
@@ -170,81 +208,18 @@ pub fn landed(root: &Path, base: &str, head: &str, base_branch: &str) -> Option<
     })
 }
 
-/// Finds what a review from before reviews were pinned showed, from the
-/// blob ids it recorded for its files (`blobs`: path and blob id): the
-/// commit whose tree has them all, among every branch, remote and reflog
-/// (so a commit a rebase dropped is still found), against its parent, or
-/// against where it left the base branch when it isn't in it. Without such
-/// a commit, one is made from the recorded blobs on top of the base branch
-/// as it was at `asked` (Unix seconds), so they still show against it.
-/// Nothing when the blobs are gone too. `label` names the review in that
-/// commit's message.
-pub fn recover(info: &WorkspaceInfo, blobs: &[(String, String)], asked: i64, label: &str) -> Result<Option<Pinned>> {
-    let Some(root) = &info.root else { return Ok(None) };
-    let repo = Repo::discover(root)?;
-    if blobs.is_empty() {
-        return Ok(None);
+/// Checks the branch's current work rather than closing a review of a
+/// moving branch when only its previously requested commit landed.
+pub fn branch_landed(root: &Path, branch: &str, target: &str, original_base: &str) -> Option<Commit> {
+    let repo = Repo::discover(root).ok()?;
+    let (base, head) = repo.review_range(branch, target).ok()?;
+    if base == head && repo.is_ancestor(original_base, &head) {
+        return landed(root, original_base, &head, target);
     }
-    let base_branch = info.base_branch.clone();
-    let in_base = |commit: &str| {
-        base_branch.as_ref().is_some_and(|base| {
-            [format!("refs/remotes/origin/{base}"), base.clone()].iter().any(|branch| repo.is_ancestor(commit, branch))
-        })
-    };
-    let mut candidates: Vec<String> = Vec::new();
-    for (path, blob) in blobs.iter().filter(|(_, blob)| blob != DELETED) {
-        for commit in repo.commits_with_blob(path, blob) {
-            if !candidates.contains(&commit) {
-                candidates.push(commit);
-            }
-        }
-    }
-    let mut matching: Vec<String> = candidates.into_iter().filter(|commit| repo.tree_has(commit, blobs)).collect();
-    // The one that's in the base branch, when the work landed there.
-    matching.sort_by_key(|commit| !in_base(commit));
-    let pinned = |base: String, head: String| -> Result<Pinned> {
-        Ok(Pinned {
-            files: repo.blobs_between(&base, &head)?,
-            commits: repo.commits_between(&base, &head, MAX_COMMITS)?,
-            base,
-            head,
-            branch: info.branch.clone(),
-            base_branch: base_branch.clone(),
-        })
-    };
-    if let Some(head) = matching.into_iter().next() {
-        let parent = repo.parent_or_empty(&head);
-        let base = match &base_branch {
-            Some(base) if !in_base(&head) => repo.merge_base(base, &head).ok().filter(|fork| *fork != head),
-            _ => None,
-        };
-        return pinned(base.unwrap_or(parent), head).map(Some);
-    }
-    if blobs.iter().any(|(_, blob)| blob != DELETED && !repo.has_object(blob)) {
-        return Ok(None);
-    }
-    let Some(base) = base_branch
-        .as_ref()
-        .and_then(|branch| repo.commit_before(branch, asked))
-        .or_else(|| base_branch.as_ref().and_then(|branch| repo.merge_base(branch, &repo.head()?).ok()))
-        .or_else(|| repo.head())
-    else {
-        return Ok(None);
-    };
-    let head = repo.commit_with_blobs(&base, blobs, &format!("{label}, as it was asked for"))?;
-    pinned(base, head).map(Some)
+    landed(root, &base, &head, target)
 }
 
 impl Repo {
-    /// Whether tracked files have changes that aren't committed.
-    pub fn has_uncommitted_tracked_changes(&self) -> Result<bool> {
-        let output = self.command().args(["status", "--porcelain", "--untracked-files=no"]).output()?;
-        if !output.status.success() {
-            bail!("git status failed: {}", String::from_utf8_lossy(&output.stderr).trim());
-        }
-        Ok(!output.stdout.is_empty())
-    }
-
     /// The files that differ between commits `base` and `head`, with their
     /// blob ids at `head` ([`DELETED`] for those it doesn't have), by path.
     pub fn blobs_between(&self, base: &str, head: &str) -> Result<Vec<(String, String)>> {
@@ -309,15 +284,6 @@ impl Repo {
             .is_ok_and(|status| status.success())
     }
 
-    /// Whether the repository still has the object `id`.
-    pub fn has_object(&self, id: &str) -> bool {
-        self.command()
-            .args(["cat-file", "-e", "--end-of-options", id])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    }
-
     /// The patch ids of what `git <args>` prints (one diff, or a log with
     /// patches), each with its commit (zeros for a plain diff): what a change
     /// is, whatever lines it's on.
@@ -337,81 +303,6 @@ impl Repo {
             .lines()
             .filter_map(|line| line.split_once(' ').map(|(id, commit)| (id.to_owned(), commit.to_owned())))
             .collect()
-    }
-
-    /// The commits that brought `path` to the version `blob` or took it from
-    /// there, among every ref and reflog, newest first.
-    fn commits_with_blob(&self, path: &str, blob: &str) -> Vec<String> {
-        if blob.is_empty() || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Vec::new();
-        }
-        let find = format!("--find-object={blob}");
-        let output = self.command().args(["log", "--all", "--reflog", "--format=%H", &find, "--", path]).output();
-        let Ok(output) = output else { return Vec::new() };
-        String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect()
-    }
-
-    /// Whether `commit`'s tree has each of `blobs` (path and blob id) as it is.
-    fn tree_has(&self, commit: &str, blobs: &[(String, String)]) -> bool {
-        blobs.iter().all(|(path, blob)| {
-            let output = self
-                .command()
-                .args(["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{commit}:{path}")])
-                .output();
-            let found = output.ok().filter(|output| output.status.success());
-            let found = found.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
-            if blob == DELETED { found.is_none() } else { found.as_deref() == Some(blob) }
-        })
-    }
-
-    /// The last commit of `branch` made before `time` (Unix seconds).
-    fn commit_before(&self, branch: &str, time: i64) -> Option<String> {
-        let before = format!("--before={time}");
-        let output = self.command().args(["rev-list", "-1", &before, "--end-of-options", branch]).output().ok()?;
-        let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        (output.status.success() && !id.is_empty()).then_some(id)
-    }
-
-    /// Makes a commit on top of `base` whose tree is `base`'s with `blobs`
-    /// (path and blob id, [`DELETED`] to remove) in place; its id. Touches
-    /// neither the index nor the working directory.
-    fn commit_with_blobs(&self, base: &str, blobs: &[(String, String)], message: &str) -> Result<String> {
-        // A scratch index: git makes the file.
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let index_path = std::env::temp_dir().join(format!("agent-hub-{}-{nanos}.index", std::process::id()));
-        let git = |args: &[&str]| -> Result<String> {
-            let output = self
-                .command()
-                .env("GIT_INDEX_FILE", &index_path)
-                .args([
-                    "-c",
-                    "user.name=Agent Hub",
-                    "-c",
-                    "user.email=agent-hub@localhost",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()?;
-            if !output.status.success() {
-                bail!("git {} failed: {}", args[0], String::from_utf8_lossy(&output.stderr).trim());
-            }
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        };
-        let made = (|| {
-            git(&["read-tree", base])?;
-            for (path, blob) in blobs {
-                if blob == DELETED {
-                    git(&["update-index", "--force-remove", "--", path])?;
-                } else {
-                    git(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")])?;
-                }
-            }
-            let tree = git(&["write-tree"])?;
-            git(&["commit-tree", &tree, "-p", base, "-m", message])
-        })();
-        let _ = std::fs::remove_file(&index_path);
-        made
     }
 }
 
@@ -480,25 +371,85 @@ mod tests {
         let (dir, start, head) = repo();
         let root = dir.path();
         let info = WorkspaceInfo::of(root);
-        let pinned = pin(&info).unwrap();
+        let pinned = pin(&info, None).unwrap();
         assert_eq!((pinned.base.as_str(), pinned.head.as_str()), (start.as_str(), head.as_str()));
         assert_eq!(pinned.branch.as_deref(), Some("work"));
+        assert_eq!(pinned.base_branch.as_deref(), Some("main"));
         assert_eq!(pinned.files, [("a.txt".to_owned(), git(root, &["rev-parse", "HEAD:a.txt"]))]);
         assert_eq!(pinned.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["Add three"]);
-        // Untracked files don't stand in the way; changes to tracked ones do, and say what to do.
         std::fs::write(root.join("notes.txt"), "scratch\n").unwrap();
-        assert!(pin(&info).is_ok());
         std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
-        let refused = pin(&info).unwrap_err();
-        assert!(matches!(&refused, PinError::Uncommitted { branch } if branch.as_deref() == Some("work")));
-        assert_eq!(refused.to_string(), "Commit your work to work first; reviews show committed work.");
+        assert_eq!(pin(&info, None).unwrap(), pinned);
+    }
+
+    #[test]
+    fn reviews_default_to_the_remote_default_and_follow_the_current_branch_refs() {
+        let (dir, old_main, _) = repo();
+        let root = dir.path();
+        git(root, &["checkout", "-q", "--detach", &old_main]);
+        let upstream = commit(root, "upstream.txt", "upstream\n", "Upstream work");
+        git(root, &["update-ref", "refs/remotes/origin/main", &upstream]);
+        git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        git(root, &["checkout", "-q", "-b", "review"]);
+        let first = commit(root, "work.txt", "first\n", "First change");
+        let info = WorkspaceInfo::of(root);
+
+        let snapshot = pin(&info, None).unwrap();
+        assert_eq!(snapshot.base_branch.as_deref(), Some("origin/main"));
+        assert_eq!(snapshot.base, upstream);
+        assert_eq!(snapshot.head, first);
+        assert_eq!(snapshot.files.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["work.txt"]);
+
+        let local = pin(&info, Some("main")).unwrap();
+        assert_eq!(local.base, old_main);
+        assert_eq!(local.files.len(), 2);
+        assert!(pin(&info, Some("main~0")).is_err());
+        assert!(pin(&info, Some("missing")).is_err());
+
+        let second = commit(root, "follow-up.txt", "second\n", "Second change");
+        std::fs::write(root.join("upstream.txt"), "uncommitted\n").unwrap();
+        let repo = Repo::discover(root).unwrap();
+        assert_eq!(repo.review_merge_branch("origin/HEAD").unwrap(), "main");
+        let (base, head) = repo.review_range("review", "origin/main").unwrap();
+        assert_eq!((&base, &head), (&upstream, &second));
+        let shown = changes(root, &base, &head).unwrap();
+        assert_eq!(
+            shown.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
+            ["follow-up.txt", "work.txt"]
+        );
+        assert_eq!(snapshot.head, first);
+
+        // Moving the target up to the first change removes it from the comparison.
+        git(root, &["update-ref", "refs/remotes/origin/main", &first]);
+        let (base, head) = repo.review_range("review", "origin/main").unwrap();
+        assert_eq!(base, first);
+        assert_eq!(changes(root, &base, &head).unwrap().files[0].path, "follow-up.txt");
+        assert!(branch_landed(root, "review", "origin/main", &upstream).is_none());
+    }
+
+    #[test]
+    fn a_legacy_review_migrates_to_an_empty_pair_when_only_uncommitted_work_exists() {
+        let (dir, main, _) = repo();
+        let root = dir.path();
+        git(root, &["reset", "-q", "--hard", &main]);
+        let upstream = commit(root, "upstream.txt", "upstream\n", "Upstream work");
+        git(root, &["update-ref", "refs/remotes/origin/main", &upstream]);
+        git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        std::fs::write(root.join("upstream.txt"), "uncommitted\n").unwrap();
+
+        let snapshot = legacy(&WorkspaceInfo::of(root)).unwrap().unwrap();
+        assert_eq!(snapshot.branch.as_deref(), Some("work"));
+        assert_eq!(snapshot.base_branch.as_deref(), Some("origin/main"));
+        assert_eq!((snapshot.base, snapshot.head), (upstream.clone(), upstream));
+        assert!(snapshot.files.is_empty() && snapshot.commits.is_empty());
+        assert_eq!(std::fs::read_to_string(root.join("upstream.txt")).unwrap(), "uncommitted\n");
     }
 
     #[test]
     fn the_pinned_head_survives_a_rebase_and_an_update_pins_the_new_one() {
         let (dir, start, head) = repo();
         let root = dir.path();
-        let pinned = pin(&WorkspaceInfo::of(root)).unwrap();
+        let pinned = pin(&WorkspaceInfo::of(root), None).unwrap();
         keep(root, &head_ref("t7"), &pinned.head).unwrap();
         // The work lands in main, and the branch is rebased onto it: nothing of its own is left.
         git(root, &["checkout", "-q", "main"]);
@@ -508,7 +459,7 @@ mod tests {
         git(root, &["reflog", "expire", "--expire=now", "--all"]);
         git(root, &["gc", "-q", "--prune=now"]);
         assert_eq!(git(root, &["rev-parse", "HEAD"]), git(root, &["rev-parse", "main"]));
-        assert_eq!(pin(&WorkspaceInfo::of(root)).unwrap().files, Vec::<(String, String)>::new());
+        assert_eq!(pin(&WorkspaceInfo::of(root), None).unwrap().files, Vec::<(String, String)>::new());
         // The review still shows what it was asked for.
         assert_eq!(git(root, &["rev-parse", &head_ref("t7")]), head);
         let shown = changes(root, &pinned.base, &pinned.head).unwrap();
@@ -519,63 +470,10 @@ mod tests {
 
         // More work, asked again: the ref moves to the new head.
         let next = commit(root, "b.txt", "new\n", "Add b");
-        let again = pin(&WorkspaceInfo::of(root)).unwrap();
+        let again = pin(&WorkspaceInfo::of(root), None).unwrap();
         assert_eq!(again.head, next);
         keep(root, &head_ref("t7"), &again.head).unwrap();
         assert_eq!(git(root, &["rev-parse", &head_ref("t7")]), next);
         assert_eq!(again.files.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["b.txt"]);
-    }
-
-    #[test]
-    fn a_review_whose_commit_a_rebase_dropped_is_recovered_from_its_blobs() {
-        let (dir, _, head) = repo();
-        let root = dir.path();
-        let blob = git(root, &["rev-parse", "HEAD:a.txt"]);
-        let blobs = vec![("a.txt".to_owned(), blob.clone())];
-        // It landed upstream as another commit; the branch was rebased, dropping its own.
-        git(root, &["checkout", "-q", "main"]);
-        let before = git(root, &["rev-parse", "HEAD"]);
-        git(root, &["cherry-pick", &head]);
-        let landed = git(root, &["rev-parse", "HEAD"]);
-        commit(root, "later.txt", "later\n", "Later work");
-        git(root, &["checkout", "-q", "work"]);
-        git(root, &["rebase", "-q", "main"]);
-        let info = WorkspaceInfo::of(root);
-        assert_eq!(pin(&info).unwrap().files, Vec::<(String, String)>::new());
-
-        let found = recover(&info, &blobs, 0, "Review t71").unwrap().expect("its commit");
-        // The commit in main, against its parent.
-        assert_eq!((found.head.as_str(), found.base.as_str()), (landed.as_str(), before.as_str()));
-        assert_eq!(found.files, blobs);
-        let shown = changes(root, &found.base, &found.head).unwrap();
-        assert!(shown.patch.contains("+three"));
-    }
-
-    #[test]
-    fn a_dropped_commit_is_found_in_the_reflog_and_blobs_alone_still_show() {
-        let (dir, start, head) = repo();
-        let root = dir.path();
-        let blob = git(root, &["rev-parse", "HEAD:a.txt"]);
-        let blobs = vec![("a.txt".to_owned(), blob.clone())];
-        // Reset away: only the reflog has the commit.
-        git(root, &["reset", "-q", "--hard", "main"]);
-        let info = WorkspaceInfo::of(root);
-        let found = recover(&info, &blobs, 0, "Review t3").unwrap().expect("the commit in the reflog");
-        assert_eq!((found.head.as_str(), found.base.as_str()), (head.as_str(), start.as_str()));
-
-        // The reflog gone too, but the blob there: a commit is made from it on the base.
-        git(root, &["reflog", "expire", "--expire=now", "--all"]);
-        let now = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
-            .unwrap();
-        let made = recover(&info, &blobs, now + 60, "Review t3").unwrap().expect("a commit from the blobs");
-        assert_eq!(made.base, start);
-        assert_ne!(made.head, head);
-        assert_eq!(made.files, blobs);
-        assert!(changes(root, &made.base, &made.head).unwrap().patch.contains("+three"));
-        assert_eq!(git(root, &["status", "--porcelain"]), "", "the working directory is untouched");
-
-        // Nothing to go by once the blobs are gone.
-        let gone = vec![("a.txt".to_owned(), "0123456789abcdef0123456789abcdef01234567".to_owned())];
-        assert!(recover(&info, &gone, now, "Review t3").unwrap().is_none());
     }
 }

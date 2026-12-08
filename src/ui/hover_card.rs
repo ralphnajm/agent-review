@@ -581,8 +581,6 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
 /// What a review card shows beyond the review itself, from the stores of the workspace.
 #[derive(Debug, Clone, Default)]
 pub struct ReviewFacts {
-    /// Lines added and removed in its files, where its folder's changes are known.
-    pub lines: Option<(u32, u32)>,
     /// The agent of the thread that asked for it.
     pub requester: Option<String>,
 }
@@ -608,7 +606,7 @@ pub fn review_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, facts: &ReviewF
         let title = tasks.get(ticket).map_or("Deleted", |ticket| ticket.title.as_str());
         lines.push(fact("Ticket", format!("{ticket} {title}")));
     }
-    let files = if request.snapshot.is_some() { request.changed_files().len() } else { request.files().len() };
+    let files = request.changed_files().len();
     if files > 0 {
         lines.push(fact("Files", format!("{files} {}", if files == 1 { "file" } else { "files" })));
     }
@@ -632,7 +630,7 @@ pub fn review_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, facts: &ReviewF
         state: Some(state(label, tone)),
         facts: lines,
         excerpt: None,
-        lines: facts.lines.filter(|(added, removed)| added + removed > 0),
+        lines: None,
         footer: Some(format!("Updated {}", ago(now, updated))),
     }
 }
@@ -758,20 +756,10 @@ impl WorkspaceView {
             Target::Ticket(id) => ticket_card(*id, tasks, &names, now),
             Target::Review(id) => {
                 let requester = tasks.requester(*id);
-                let folder = requester.as_ref().map(|thread| self.thread_folder(thread, cx));
-                let changes =
-                    folder.and_then(|folder| self.folders.get(&folder)).map(|folder| &folder.read(cx).changes);
-                let lines = changes.zip(self.reviews.read(cx).request(*id)).map(|(changes, request)| {
-                    request
-                        .files()
-                        .iter()
-                        .filter_map(|path| changes.files.iter().find(|file| file.path == *path))
-                        .fold((0, 0), |(added, removed), file| (added + file.additions, removed + file.deletions))
-                });
                 let requester = requester
                     .and_then(|thread| self.workspace.thread(&thread.project, &thread.id))
                     .map(|meta| meta.agent.name().to_owned());
-                review_card(*id, tasks, &names, &ReviewFacts { lines, requester }, now)
+                review_card(*id, tasks, &names, &ReviewFacts { requester }, now)
             }
             Target::Thread(thread) => thread_card(self.thread_facts(thread, cx).as_ref(), now),
             Target::File { folder, path, line } => {
@@ -992,10 +980,13 @@ mod tests {
         let ticket = create(&mut tasks, work("Greet by name"));
         let request = ReviewRequest {
             summary: "Greets by name now.".into(),
-            items: vec![
-                ar_tasks::model::ReviewItem::File { path: "src/main.rs".into(), line: None, diff: true, version: None },
-                ar_tasks::model::ReviewItem::File { path: "README.md".into(), line: None, diff: false, version: None },
-            ],
+            snapshot: Some(ar_tasks::model::ReviewSnapshot {
+                files: vec![
+                    ar_tasks::model::ReviewFile { path: "src/main.rs".into(), blob: "first".into() },
+                    ar_tasks::model::ReviewFile { path: "README.md".into(), blob: "second".into() },
+                ],
+                ..ar_tasks::model::ReviewSnapshot::default()
+            }),
             ..ReviewRequest::default()
         };
         let review = create(
@@ -1008,7 +999,7 @@ mod tests {
             },
         );
         let (assignee, agent) = names();
-        let facts = ReviewFacts { lines: Some((12, 3)), requester: Some("Claude Code".into()) };
+        let facts = ReviewFacts { requester: Some("Claude Code".into()) };
         let card = review_card(review, &tasks, &Names { assignee: &assignee, agent: &agent }, &facts, 1_060);
         assert_eq!(card.kind, Kind::Review);
         assert_eq!((card.id.as_deref(), card.title.as_str()), (Some("t2"), "Check the greeting"));
@@ -1018,7 +1009,7 @@ mod tests {
         assert_eq!(fact_of(&card, "Files"), Some("2 files"));
         assert_eq!(fact_of(&card, "Threads"), None);
         assert_eq!(fact_of(&card, "Waiting on"), Some("You"));
-        assert_eq!(card.lines, Some((12, 3)));
+        assert_eq!(card.lines, None);
         assert_eq!(card.footer.as_deref(), Some("Updated 1m ago"));
         // Its ticket's card says where its review stands.
         let names = Names { assignee: &assignee, agent: &agent };

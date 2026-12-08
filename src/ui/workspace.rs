@@ -353,7 +353,7 @@ impl WorkspaceView {
         };
         this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
         this.tasks_changed(cx);
-        this.follow_review_branches(cx);
+        Self::follow_review_branches(cx);
         // Who's who, for the faces the views show.
         look_up_operators(this.workspace.projects(), cx);
         this.ask_models(cx);

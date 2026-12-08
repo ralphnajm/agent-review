@@ -428,8 +428,8 @@ pub fn answer_message(id: TaskId, request: &ReviewRequest) -> String {
 /// How the agent merges the approved work of review `id`: `branch` into `base`, as one commit.
 pub fn merge_instructions(id: TaskId, branch: &str, base: &str) -> String {
     format!(
-        "{} If it doesn't apply cleanly, don't merge: rebase {branch} on {base}, resolve the conflicts, commit, \
-         and call request_review again so the result is reviewed. Once merged, call review_answer with review \
+        "{} If a rebase is needed or the squash doesn't apply cleanly, rebase {branch} onto the current {base}, \
+         resolve any conflicts, and call request_review with target \"{base}\" again. Once merged, call review_answer with review \
          \"{id}\", verdict \"merged\" and the commit's id.",
         squash_instructions(branch, base)
     )
@@ -448,9 +448,10 @@ pub fn merge_ticket_instructions(id: TaskId, branch: &str, base: &str) -> String
 fn squash_instructions(branch: &str, base: &str) -> String {
     format!(
         "Squash-merge {branch} into {base} as one commit with a proper message, then report the commit. Write the \
-         message as this repository does (AGENTS.md or CLAUDE.md, its commit skill, `git log`). Make one commit on \
-         {base} with the branch's whole change: `git merge --squash {branch}` in the checkout where {base} is checked \
-         out, then `git commit`. No merge commit, and don't push."
+         message as this repository does (AGENTS.md or CLAUDE.md, its commit skill, `git log`). If {base} has a remote, fetch it first. \
+         Fast-forward the local target branch from its upstream, or from {base} itself if it is remote-tracking. \
+         Stop if the target has diverged or the checkout is dirty. Make one commit with the branch's whole \
+         change: run `git merge --squash {branch}` and `git commit` in the local target checkout. Don't push."
     )
 }
 
