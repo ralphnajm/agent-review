@@ -64,13 +64,20 @@ pub struct Folder {
     /// Hears the watcher, from its own thread.
     changed: async_channel::Sender<()>,
     _git: Entity<Live<Option<GitState>>>,
+    /// A plain folder, never read as a repository: a chat's with no repo,
+    /// even where a repository holds the app's data.
+    plain: bool,
 }
 
 impl Folder {
     pub fn new(folder: &Path, cx: &mut Context<Self>) -> Self {
+        let plain = folder.starts_with(ar_store::settings::no_repo_dir());
         let id = folder.to_path_buf();
         let git = Live::new(&[GitState::KIND], move |read| git_data::state(read, &id), cx);
         cx.observe(&git, |this: &mut Self, git, cx| {
+            if this.plain {
+                return;
+            }
             if let Some(state) = git.read(cx).get().clone() {
                 this.take(state, cx);
             }
@@ -85,7 +92,7 @@ impl Folder {
                 }
             }
         });
-        let known = git.read(cx).get().clone();
+        let known = git.read(cx).get().clone().filter(|_| !plain);
         let mut this = Self {
             info: WorkspaceInfo {
                 folder: folder.to_path_buf(),
@@ -104,6 +111,7 @@ impl Folder {
             _changes_task: Some(task),
             changed,
             _git: git,
+            plain,
         };
         // What was read last time shows at once; it's read again now.
         if let Some(state) = known {
@@ -135,6 +143,12 @@ impl Folder {
     /// Asks for the branch and the changes to be read again (by the git
     /// connector, in the background); they come through the live query.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.plain {
+            // No watcher: its files are listed again once asked for.
+            self.index_stale = true;
+            cx.notify();
+            return;
+        }
         crate::data::apply(Actor::App, GitAction::Ask { folder: self.info.folder.clone() }, cx);
     }
 
@@ -149,8 +163,8 @@ impl Folder {
         if (self.index.is_none() || self.index_stale) && !self.indexing {
             self.indexing = true;
             self.index_stale = false;
-            let folder = self.info.folder.clone();
-            let work = cx.background_spawn(async move { files::index(&folder) });
+            let (folder, git) = (self.info.folder.clone(), !self.plain);
+            let work = cx.background_spawn(async move { files::index_of(&folder, git) });
             cx.spawn(async move |this, cx| {
                 let index = work.await;
                 let _ = this.update(cx, |this, cx| {

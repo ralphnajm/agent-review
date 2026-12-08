@@ -1,10 +1,18 @@
-# Remove repo, in the message box's repo menu, removes the repo from the app (no
+# Remove repo, in Settings › Projects, removes the repo from the app (no
 # confirmation); the settings no longer list it and its folder is left alone.
+# The message box's repo menu doesn't offer it.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 sql select count(*) from entities where kind='settings' and id='projects' and body like '%/demo"%' => 1
 click 563 484
+text Add repo…
+notext Remove repo
+key Escape
+click 25 845
+text Search settings
+click 115 184
 text Remove repo
-click 590 448
+shot settings
+click 1097 154
 sql select json_extract(body, '$.value') from entities where kind='settings' and id='projects' => []
 sh test -f "$PROJECT/README.md" && test -d "$PROJECT/.git"
 shot removed

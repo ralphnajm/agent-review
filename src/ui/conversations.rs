@@ -302,6 +302,10 @@ impl WorkspaceView {
     }
 
     fn chat_delete_folder(&self, thread: &ThreadRef, cx: &App) -> Option<PathBuf> {
+        // A chat with no repo has its own folder, not a worktree.
+        if thread.project == self.workspace.no_repo() {
+            return None;
+        }
         let meta = self.workspace.thread(&thread.project, &thread.id)?;
         self.thread_checkout(&thread.project, meta, cx).folder.filter(|folder| *folder != thread.project)
     }
@@ -319,8 +323,8 @@ impl WorkspaceView {
     fn chat_keys(&self, query: &str, cx: &App) -> Vec<ChatKey> {
         let user_chats = self.user_chats();
         let mut keys = Vec::new();
-        for project in self.workspace.projects() {
-            let name = path_name(project);
+        for project in self.workspace.chat_projects() {
+            let name = if project == self.workspace.no_repo() { "No repo".to_owned() } else { path_name(project) };
             for (index, thread) in self.workspace.threads(project).iter().enumerate() {
                 if query.is_empty() && !user_chats.contains(&thread.id, &thread.participants) {
                     continue;
@@ -332,7 +336,7 @@ impl WorkspaceView {
                 }
                 let done = self.thread_state(thread, cx) == ThreadState::Done;
                 keys.push(ChatKey {
-                    at: ChatAt { project: project.clone(), index, done },
+                    at: ChatAt { project: project.to_path_buf(), index, done },
                     id: thread.id.clone(),
                     updated: thread.updated,
                     finished: thread.finished_at(),
@@ -469,12 +473,16 @@ impl WorkspaceView {
     }
 
     /// The repo of a chat, with its branch or worktree when it isn't the default.
-    fn repo_label(&self, project: &Path, checkout: Checkout, cx: &App) -> String {
+    /// The repo a chat of `project` works in, and where in it; none for a chat with no repo.
+    fn repo_label(&self, project: &Path, checkout: Checkout, cx: &App) -> Option<String> {
+        if project == self.workspace.no_repo() {
+            return None;
+        }
         let name = path_name(project);
-        match self.checkout_label(project, checkout, cx) {
+        Some(match self.checkout_label(project, checkout, cx) {
             Some(checkout) => format!("{name} · {checkout}"),
             None => name,
-        }
+        })
     }
 
     fn thread_matches(project_name: &str, thread: &ThreadMeta, checkout: &Checkout, query: &str) -> bool {
@@ -693,7 +701,7 @@ impl WorkspaceView {
 
     fn render_draft_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let repo = self.new_chat_place(cx).map(|(project, checkout)| self.repo_label(&project, checkout, cx));
+        let repo = self.new_chat_place(cx).and_then(|(project, checkout)| self.repo_label(&project, checkout, cx));
         h_flex()
             .mx_1()
             .h_full()
@@ -779,7 +787,9 @@ impl WorkspaceView {
         };
         let title = SharedString::from(thread.title.clone());
         let checkout = self.thread_checkout(&project, thread, cx);
-        let worktree = (state == ThreadState::Done).then(|| checkout.folder.clone()).flatten();
+        let worktree = (state == ThreadState::Done && project != self.workspace.no_repo())
+            .then(|| checkout.folder.clone())
+            .flatten();
         let repo = self.repo_label(&project, checkout, cx);
         // A thread a bot started (found by searching) says whose, or that its bot was deleted.
         let started_by = self
@@ -815,7 +825,7 @@ impl WorkspaceView {
                             .gap_1()
                             .text(Text::Xs, cx)
                             .text_color(theme.muted_foreground)
-                            .child(div().min_w_0().truncate().child(SharedString::from(repo)))
+                            .children(repo.map(|repo| div().min_w_0().truncate().child(SharedString::from(repo))))
                             .when_some(started_by, |row, label| {
                                 row.child(icon(IconName::Bot, IconSize::Sm).flex_none())
                                     .child(div().flex_none().child(SharedString::from(label)))

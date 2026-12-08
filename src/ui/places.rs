@@ -59,7 +59,7 @@ impl WorkspaceView {
                 entry.settings_open = settings_open.as_deref() == Some(project.as_path());
             }
             state.projects.retain(|project, entry| {
-                self.workspace.projects().contains(project) && *entry != ui_state::ProjectState::default()
+                self.workspace.has_chats(project) && *entry != ui_state::ProjectState::default()
             });
             state.task = self.board.selected.map(|id| id.0);
             state.bot.clone_from(&self.open_bot_id);

@@ -104,6 +104,23 @@ pub fn hub_file() -> PathBuf {
     data_dir().join("hub.db")
 }
 
+/// Where the operator's chats with no repo are kept: the project they're
+/// stored under, a plain folder outside any repository, with a folder of
+/// its own for each chat to work in ([`no_repo_folder`]).
+pub fn no_repo_dir() -> PathBuf {
+    data_dir().join("no-repo")
+}
+
+/// Whether `project` is where the chats with no repo are kept.
+pub fn is_no_repo(project: &Path) -> bool {
+    project == no_repo_dir()
+}
+
+/// The folder the chat `id`, which has no repo, works in.
+pub fn no_repo_folder(id: &str) -> PathBuf {
+    no_repo_dir().join(id)
+}
+
 /// Where the projects' threads are kept.
 pub fn threads_dir() -> PathBuf {
     data_dir().join("threads")

@@ -1,7 +1,7 @@
 //! The message box, its attachments, and what shows above it: the welcome, the plan, readiness.
 
 use super::mention::{path_chip, render_chip};
-use super::workspace_picker::checkout_label;
+use super::workspace_picker::{checkout_label, no_repo_picked};
 use super::{COLUMN, COMPOSER_RADIUS, ChatView, TOOL_RADIUS, attached, save_image};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea};
-use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::runner::ThreadRunner;
@@ -22,7 +22,6 @@ use crate::ui::attachments::{self, Clipped};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use crate::ui::workspace::WorkspaceView;
 use ar_agents::{Readiness, StepStatus};
 use ar_repo::worktree::Landed;
 
@@ -191,32 +190,15 @@ impl ChatView {
         )
     }
 
-    /// The repo's own items in its chip's menu: its settings, and taking it off the list.
-    fn repo_items(menu: PopupMenu, workspace: Option<gpui::WeakEntity<WorkspaceView>>, project: PathBuf) -> PopupMenu {
-        let (settings, remove) = ((workspace.clone(), project.clone()), (workspace, project));
-        menu.item(PopupMenuItem::new("Repo settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
-            move |_, window, cx| {
-                if let Some(workspace) = settings.0.as_ref().and_then(gpui::WeakEntity::upgrade) {
-                    workspace.update(cx, |this, cx| this.toggle_settings(&settings.1, window, cx));
-                }
-            },
-        ))
-        .item(PopupMenuItem::new("Remove repo").icon(icon(IconName::X, IconSize::Sm)).on_click(
-            move |_, window, cx| {
-                if let Some(workspace) = remove.0.as_ref().and_then(gpui::WeakEntity::upgrade) {
-                    workspace.update(cx, |this, cx| this.remove_project(&remove.1, window, cx));
-                }
-            },
-        ))
-    }
-
-    /// One chip names the repo and checkout. It opens the picker before the
-    /// first message and the Files panel once the conversation starts.
+    /// One chip names the repo and checkout, or says the chat has no repo
+    /// (or none picked yet, which is the same). It opens the picker before
+    /// the first message and the Files panel once the conversation starts.
     fn render_workspace_chip(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let unsent = self.thread(cx).meta(cx).is_none();
         let info = &self.folder.read(cx).info;
         let folder_path = info.folder.display().to_string();
+        let no_repo = ar_store::settings::is_no_repo(&self.cwd);
         let label = if unsent && info.root.is_some() && self.offers_worktrees(cx) && self.thread(cx).in_worktree {
             "New worktree".to_owned()
         } else {
@@ -224,6 +206,38 @@ impl ChatView {
         };
         let repo = path_name(&self.cwd);
         let action = if unsent { "Choose workspace" } else { "Show files" };
+        let (accessible, tooltip) = if no_repo {
+            // Before any pick, the chip asks for one; sending without one is the same as no repo.
+            let label = if unsent && !no_repo_picked() { "Choose repo" } else { "No repo" };
+            (format!("{action}: {label}"), label.to_owned())
+        } else {
+            (format!("{action}: {repo} · {label}"), folder_path)
+        };
+        let place = if no_repo {
+            let shown = if unsent && !no_repo_picked() { "Choose repo" } else { "No repo" };
+            h_flex()
+                .min_w_0()
+                .gap_1p5()
+                .text(Text::Sm, cx)
+                .child(icon(IconName::FolderX, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                .child(div().min_w_0().truncate().child(shown))
+        } else {
+            h_flex()
+                .min_w_0()
+                .gap_1p5()
+                .text(Text::Sm, cx)
+                .child(icon(IconName::Folder, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                .child(div().min_w_0().max_w(px(120.)).truncate().child(SharedString::from(repo)))
+                .child(div().flex_none().text_color(theme.muted_foreground).child("·"))
+                .child(icon(IconName::GitBranch, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(SharedString::from(label)),
+                )
+        };
         let chip = Button::new("workspace-chip")
             .secondary()
             .h_7()
@@ -231,34 +245,15 @@ impl ChatView {
             .max_w(px(280.))
             .px_2()
             .flex_shrink_1()
-            .accessibility_label(format!("{action}: {repo} · {label}"))
-            .tooltip(folder_path)
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .gap_1p5()
-                    .text(Text::Sm, cx)
-                    .child(icon(IconName::Folder, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
-                    .child(div().min_w_0().max_w(px(120.)).truncate().child(SharedString::from(repo)))
-                    .child(div().flex_none().text_color(theme.muted_foreground).child("·"))
-                    .child(icon(IconName::GitBranch, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme.mono_font_family.clone())
-                            .child(SharedString::from(label)),
-                    )
-                    .when(unsent, |row| {
-                        row.child(
-                            icon(IconName::ChevronDown, IconSize::Sm).flex_none().text_color(theme.muted_foreground),
-                        )
-                    }),
-            );
+            .accessibility_label(accessible)
+            .tooltip(tooltip)
+            .child(place.when(unsent, |row| {
+                row.child(icon(IconName::ChevronDown, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+            }));
         if unsent {
             return self.render_workspace_picker(chip, cx);
         }
-        let (workspace, project, view) = (self.workspace.clone(), self.cwd.clone(), cx.weak_entity());
+        let view = cx.weak_entity();
         div()
             .id("workspace-menu")
             .min_w_0()
@@ -266,13 +261,11 @@ impl ChatView {
             .child(chip.on_click(cx.listener(|this, _, _, cx| this.show_files(cx))))
             .context_menu(move |menu, _, _| {
                 let view = view.clone();
-                let menu =
-                    menu.item(PopupMenuItem::new("Show files").icon(icon(IconName::Folder, IconSize::Sm)).on_click(
-                        move |_, _, cx| {
-                            let _ = view.update(cx, ChatView::show_files);
-                        },
-                    ));
-                Self::repo_items(menu.separator(), workspace.clone(), project.clone())
+                menu.item(PopupMenuItem::new("Show files").icon(icon(IconName::Folder, IconSize::Sm)).on_click(
+                    move |_, _, cx| {
+                        let _ = view.update(cx, ChatView::show_files);
+                    },
+                ))
             })
             .into_any_element()
     }

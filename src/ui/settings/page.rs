@@ -67,6 +67,8 @@ pub(super) struct Conflict {
 pub enum PageEvent {
     /// Bring the deleted bot `id` back from the trash.
     RestoreBot(String),
+    /// Take the repo off the list; its folder and chats stay.
+    RemoveProject(PathBuf),
     /// Forget which files of the project were reviewed.
     ClearReviewed(PathBuf),
 }

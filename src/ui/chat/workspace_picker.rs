@@ -1,4 +1,6 @@
-//! The new chat's repo and checkout menu.
+//! The new chat's repo and checkout menu: where the chat works, picked
+//! before its first message. No repo, a repo's checkout or a new worktree
+//! of it, or a repo added from here; repos are managed in Settings.
 
 use std::path::{Path, PathBuf};
 
@@ -17,10 +19,13 @@ use super::ChatView;
 use crate::agents;
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::places;
 use crate::ui::sidebar::{matches_query, path_name};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::WorkspaceView;
 use ar_repo::files::WorkspaceInfo;
+use ar_store::settings;
+use ar_store::ui_state::RepoPick;
 
 pub(super) fn checkout_label(info: &WorkspaceInfo, project: &Path) -> String {
     if info.worktree_of.is_some() && info.folder != project {
@@ -38,11 +43,14 @@ struct Repo {
 
 #[derive(Clone, Copy)]
 enum Action {
-    Checkout { repo: usize, worktree: bool },
+    /// A folder of its own, outside any repository.
+    NoRepo,
+    Checkout {
+        repo: usize,
+        worktree: bool,
+    },
     ShowFiles,
     AddRepo,
-    Settings,
-    RemoveRepo,
 }
 
 #[derive(Clone)]
@@ -61,6 +69,12 @@ impl Choice {
 
 pub(super) struct WorkspacePicker {
     chat: WeakEntity<ChatView>,
+    /// Where the chat works now: one of `repos`, or no repo.
+    project: PathBuf,
+    /// Where the chats with no repo are kept.
+    no_repo: PathBuf,
+    /// Whether no repo was picked for the chat, rather than none yet.
+    no_repo_picked: bool,
     repos: Vec<Repo>,
     offers_worktrees: bool,
     new_worktree: bool,
@@ -108,7 +122,12 @@ impl ChatView {
     }
 
     fn open_workspace_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<PickerList> {
-        let mut repos = vec![Repo { path: self.cwd.clone(), folder: self.folder.clone() }];
+        let no_repo = settings::no_repo_dir();
+        let in_no_repo = self.cwd == no_repo;
+        let mut repos = Vec::new();
+        if !in_no_repo {
+            repos.push(Repo { path: self.cwd.clone(), folder: self.folder.clone() });
+        }
         let workspace = self.workspace.as_ref().and_then(WeakEntity::upgrade);
         if let Some(workspace) = &workspace {
             workspace.update(cx, |workspace, cx| {
@@ -122,19 +141,18 @@ impl ChatView {
         }
         let offers_worktrees = self.offers_worktrees(cx);
         let mut actions = Vec::new();
-        if !offers_worktrees || self.folder.read(cx).info.root.is_none() {
+        if !in_no_repo && (!offers_worktrees || self.folder.read(cx).info.root.is_none()) {
             actions.push(Choice::new("Show files", IconName::Folder, Action::ShowFiles));
         }
         if workspace.is_some() {
-            actions.extend([
-                Choice::new("Add repo…", IconName::FolderPlus, Action::AddRepo),
-                Choice::new("Repo settings", IconName::Settings, Action::Settings),
-                Choice::new("Remove repo", IconName::X, Action::RemoveRepo),
-            ]);
+            actions.push(Choice::new("Add repo…", IconName::FolderPlus, Action::AddRepo));
         }
         let chat = cx.weak_entity();
         let picker = WorkspacePicker {
             chat: chat.clone(),
+            project: self.cwd.clone(),
+            no_repo,
+            no_repo_picked: in_no_repo && no_repo_picked(),
             repos,
             offers_worktrees,
             new_worktree: self.thread(cx).in_worktree,
@@ -158,9 +176,27 @@ impl ChatView {
     }
 }
 
+/// Whether the operator picked no repo for the last chat, rather than nothing yet.
+pub(super) fn no_repo_picked() -> bool {
+    places::store().read(|state| state.last_pick == Some(RepoPick::NoRepo))
+}
+
 impl WorkspacePicker {
+    /// The repo of `section`, after No repo's, if it's a repo's.
+    fn repo(&self, section: usize) -> Option<&Repo> {
+        self.repos.get(section.checked_sub(1)?)
+    }
+
     fn choices(&self, section: usize, cx: &App) -> Vec<Choice> {
-        let Some(repo) = self.repos.get(section) else {
+        if section == 0 {
+            if !matches_query(&self.query, &["No repo"]) {
+                return Vec::new();
+            }
+            let mut choice = Choice::new("No repo", IconName::FolderX, Action::NoRepo);
+            choice.current = self.no_repo_picked;
+            return vec![choice];
+        }
+        let Some(repo) = self.repo(section) else {
             return self
                 .actions
                 .iter()
@@ -172,17 +208,21 @@ impl WorkspacePicker {
         let label = checkout_label(info, &repo.path);
         let offer_new = self.offers_worktrees && info.root.is_some();
         let path = repo.path.to_string_lossy();
+        let here = repo.path == self.project;
         let mut choices = Vec::new();
         if matches_query(&self.query, &[&path, &label]) {
             let glyph = if info.root.is_some() { IconName::GitBranch } else { IconName::Folder };
-            let mut choice = Choice::new(label, glyph, Action::Checkout { repo: section, worktree: false });
-            choice.current = section == 0 && !(offer_new && self.new_worktree);
+            let mut choice = Choice::new(label, glyph, Action::Checkout { repo: section - 1, worktree: false });
+            choice.current = here && !(offer_new && self.new_worktree);
             choices.push(choice);
         }
         if offer_new && matches_query(&self.query, &[&path, "New worktree"]) {
-            let mut choice =
-                Choice::new("New worktree", IconName::FolderPlus, Action::Checkout { repo: section, worktree: true });
-            choice.current = section == 0 && self.new_worktree;
+            let mut choice = Choice::new(
+                "New worktree",
+                IconName::FolderPlus,
+                Action::Checkout { repo: section - 1, worktree: true },
+            );
+            choice.current = here && self.new_worktree;
             choices.push(choice);
         }
         choices
@@ -198,7 +238,24 @@ impl WorkspacePicker {
             return;
         };
         let workspace = workspace.and_then(|workspace| workspace.upgrade());
+        let target = match action {
+            Action::NoRepo => Some((self.no_repo.as_path(), false)),
+            Action::Checkout { repo, worktree } => Some((self.repos[repo].path.as_path(), worktree)),
+            Action::ShowFiles | Action::AddRepo => None,
+        };
+        if let Some((target, worktree)) = target {
+            // The next new chat starts where this one was put.
+            WorkspaceView::note_pick(target, worktree);
+            chat.update(cx, |_, cx| cx.notify());
+        }
         match action {
+            Action::NoRepo => {
+                if let Some(workspace) = workspace
+                    && project != self.no_repo
+                {
+                    workspace.update(cx, |workspace, cx| workspace.move_new_chat(&self.no_repo, window, cx));
+                }
+            }
             Action::Checkout { repo, worktree } => {
                 let target = &self.repos[repo].path;
                 let runner = if *target == project {
@@ -226,16 +283,6 @@ impl WorkspacePicker {
                     workspace.update(cx, |_, cx| WorkspaceView::add_repo_to_new_chat(window, cx));
                 }
             }
-            Action::Settings => {
-                if let Some(workspace) = workspace {
-                    workspace.update(cx, |workspace, cx| workspace.toggle_settings(&project, window, cx));
-                }
-            }
-            Action::RemoveRepo => {
-                if let Some(workspace) = workspace {
-                    workspace.update(cx, |workspace, cx| workspace.remove_project(&project, window, cx));
-                }
-            }
         }
     }
 }
@@ -249,29 +296,11 @@ impl ListDelegate for WorkspacePicker {
     }
 
     fn sections_count(&self, _: &App) -> usize {
-        self.repos.len() + 1
+        self.repos.len() + 2
     }
 
     fn items_count(&self, section: usize, cx: &App) -> usize {
         self.choices(section, cx).len()
-    }
-
-    fn render_section_header(
-        &mut self,
-        section: usize,
-        _: &mut Window,
-        cx: &mut Context<PickerList>,
-    ) -> Option<impl IntoElement> {
-        let theme = cx.theme();
-        let mut header = h_flex().h_7().px_3().gap_2().text(Text::Sm, cx).text_color(theme.muted_foreground);
-        if let Some(repo) = self.repos.get(section) {
-            header = header
-                .child(icon(IconName::Folder, IconSize::Sm).flex_none())
-                .child(div().min_w_0().truncate().child(SharedString::from(path_name(&repo.path))));
-        } else {
-            header = header.child(div().w_full().h_px().bg(theme.border));
-        }
-        Some(header)
     }
 
     fn render_item(&mut self, ix: IndexPath, _: &mut Window, cx: &mut Context<PickerList>) -> Option<ListItem> {
@@ -279,10 +308,11 @@ impl ListDelegate for WorkspacePicker {
         let choice = choices.get(ix.row)?;
         let theme = cx.theme();
         let label = SharedString::from(choice.label.clone());
-        let accessible_name = if let Some(repo) = self.repos.get(ix.section) {
-            format!("{} · {label}", path_name(&repo.path))
-        } else {
-            label.to_string()
+        // A repo's rows lead with its name: the list has no headers, as No repo has none.
+        let repo = self.repo(ix.section).map(|repo| path_name(&repo.path));
+        let accessible_name = match &repo {
+            Some(repo) => format!("{repo} · {label}"),
+            None => label.to_string(),
         };
         Some(
             ListItem::new("workspace-choice")
@@ -295,6 +325,10 @@ impl ListDelegate for WorkspacePicker {
                         .gap_2()
                         .text(Text::Sm, cx)
                         .child(icon(choice.glyph, IconSize::Sm).flex_none())
+                        .when_some(repo, |row, repo| {
+                            row.child(div().flex_none().max_w(px(120.)).truncate().child(SharedString::from(repo)))
+                                .child(div().flex_none().text_color(theme.muted_foreground).child("·"))
+                        })
                         .child(
                             div()
                                 .min_w_0()

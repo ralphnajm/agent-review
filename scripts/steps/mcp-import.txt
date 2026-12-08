@@ -75,17 +75,13 @@ sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 2
 sh cd "$HOME" && sha256sum -c --quiet "$XDG/sums"
 # A server added to Claude Code's own file later is offered in the repo's settings.
 sh python3 -c "import json, os; path = os.environ['HOME'] + '/.claude.json'; config = json.load(open(path)); config['mcpServers']['later'] = {'type': 'http', 'url': 'https://later.example.com/mcp'}; json.dump(config, open(path, 'w'))"
-mark
-click 350 60
-text New bot
-click 296 93
-click 563 484                 # the repo chip
-text Repo settings
-click 590 420
-changed 472 70 200 30
+click 25 845                  # Settings
+text Search settings
+click 115 184                 # Projects: the repo's setup
+text Remove repo
 shot found
 sh cd "$HOME" && sha256sum .claude.json > "$XDG/later-sum"
-click 1121 129                # Import
+click 1092 302                # Import
 entity mcp_server name=later scope.kind=global imported_from=claude transport.type=remote transport.url=https://later.example.com/mcp
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 3
 sh cd "$HOME" && sha256sum -c --quiet "$XDG/later-sum"

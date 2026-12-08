@@ -81,8 +81,22 @@ impl SettingsPage {
                 })
                 .collect(),
         );
+        // Taking it off the list leaves its folder and its chats alone.
+        let removed = project.clone();
+        let remove = Button::new("remove-project")
+            .icon(icon(IconName::X, IconSize::Sm))
+            .label("Remove repo")
+            .small()
+            .outline()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.project = None;
+                this.project_view = None;
+                cx.emit(PageEvent::RemoveProject(removed.clone()));
+                cx.notify();
+            }));
+        let controls = h_flex().gap_2().child(picker).child(remove);
         let mut rows = vec![
-            column(row("Project", &project.display().to_string(), picker.into_any_element(), cx).into_any_element())
+            column(row("Project", &project.display().to_string(), controls.into_any_element(), cx).into_any_element())
                 .into_any_element(),
         ];
         let enabled = store().read(|settings| settings.agents.clone());
