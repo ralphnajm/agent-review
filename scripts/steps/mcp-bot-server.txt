@@ -31,7 +31,7 @@ text Message Claude Code
 click 835 444
 type whichservers
 key Return
-item Servers: agent-hub, memo; connectors: on; own: none.
+item Servers: agent-hub, memo; connectors: off; own: none.
 # A repo's thread hasn't.
 click 350 60
 text New bot
@@ -40,4 +40,4 @@ text Message Claude Code
 click 835 444
 type whichservers here
 key Return
-item Servers: agent-hub; connectors: on; own: none.
+item Servers: agent-hub; connectors: off; own: none.

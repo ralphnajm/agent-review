@@ -11,9 +11,9 @@
 //! - [`applying`] says which servers a session gets, and
 //!   [`McpServer::launch`] puts a server together with its values for the
 //!   agent's adapter.
-//! - The servers set up in the agents' own files before are brought in once
-//!   ([`plan_import`], [`McpAction::Import`]); the ones that show up there
-//!   later are offered, not loaded ([`seen`]).
+//! - The servers set up in the agents' own files come in only when the user
+//!   imports them ([`plan_import`], [`McpAction::Import`]), choosing which;
+//!   the ones that show up there later are offered, not loaded ([`seen`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher as _, RandomState};
@@ -24,11 +24,9 @@ use serde::{Deserialize, Serialize};
 use ar_agents::AgentKind;
 use ar_agents::config::Scope as FileScope;
 use ar_agents::mcp::{Found, RemoteKind, Secret, Server, Transport as LaunchTransport};
-use ar_data::usage::{Imported, key};
+use ar_data::usage::key;
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 
-/// The import's name among the one-time imports.
-pub const DOMAIN: &str = "mcp";
 /// The name of the app's own tool server, which no other server takes.
 pub const RESERVED: &str = "agent-hub";
 /// The kind of the effect that signs in to a server, for an agent's connector.
@@ -303,11 +301,10 @@ pub enum McpAction {
         id: String,
     },
     /// Brings in `servers` from the agents' own configuration, and notes
-    /// `seen` as dealt with. `first` is the one-time import, done once.
+    /// `seen` as dealt with.
     Import {
         servers: Vec<McpServer>,
         seen: Vec<String>,
-        first: bool,
     },
     /// Asks `agent`'s connector to sign the user in to the server `server`, from `project`.
     SignIn {
@@ -363,13 +360,7 @@ impl Action for McpAction {
                     tx.delete::<McpSignIn>(&sign_in.id());
                 }
             }
-            Self::Import { servers, seen, first } => {
-                if *first {
-                    if tx.read().get::<Imported>(DOMAIN).map_err(invalid)?.is_some() {
-                        return Ok(());
-                    }
-                    tx.put(&Imported { domain: DOMAIN.into(), at: tx.now() });
-                }
+            Self::Import { servers, seen } => {
                 for server in servers {
                     tx.put(server);
                 }
@@ -477,11 +468,6 @@ pub fn seen(read: &Reader<'_>) -> Result<BTreeSet<String>, Error> {
     Ok(read.all::<McpSeen>()?.into_iter().map(|seen| seen.key).collect())
 }
 
-/// Whether the one-time import of the agents' own servers is done.
-pub fn imported(read: &Reader<'_>) -> Result<bool, Error> {
-    Ok(read.get::<Imported>(DOMAIN)?.is_some())
-}
-
 /// The servers a session in `project` gets (the bot `bot`'s own session, if
 /// it's one): of the servers that cover it, the closest with each name (a
 /// bot's, then a repo's, then every repo's), if it's on.
@@ -532,6 +518,13 @@ pub struct Imports {
     /// The values of each new server's environment variables or headers, by its id.
     pub values: Vec<(String, BTreeMap<String, String>)>,
     pub seen: Vec<String>,
+}
+
+/// Whether `own` is in `existing` already: a server for the same sessions,
+/// reached the same way (whatever its name there, or its values).
+pub fn listed(own: &Own, existing: &[McpServer]) -> bool {
+    let (scope, (transport, _)) = (own.scope(), split(&own.found.transport));
+    existing.iter().any(|server| server.scope == scope && server.transport == transport)
 }
 
 /// Works out what to bring in of `own`, the servers of the agents' own
@@ -842,32 +835,32 @@ mod tests {
 
         // Brought in, they aren't again; one added to an agent's files later is new.
         let hub = Hub::in_memory().unwrap();
-        let import = |imports: &Imports, first| McpAction::Import {
-            servers: imports.servers.clone(),
-            seen: imports.seen.clone(),
-            first,
-        };
-        hub.apply(&Actor::App, &import(&imports, true)).unwrap();
-        assert!(hub.read(imported).unwrap());
-        // The one-time import runs once.
-        let again = Imports { servers: vec![stdio("late", Scope::Global, true)], ..Imports::default() };
-        hub.apply(&Actor::App, &import(&again, true)).unwrap();
+        let import = McpAction::Import { servers: imports.servers.clone(), seen: imports.seen.clone() };
+        hub.apply(&Actor::App, &import).unwrap();
         assert_eq!(hub.read(all).unwrap().len(), 3);
+        // They're in the list now, whatever their name there; another isn't.
+        let existing = hub.read(all).unwrap();
+        assert!(own.iter().all(|own| own.found.name == "agent-hub" || listed(own, &existing)));
+        let mail = Own { agent: AgentKind::Claude, project: None, found: found("mail", FileScope::User, "m-1", true) };
+        assert!(!listed(&mail, &existing));
         let mut secrets = Secrets::default();
         for (id, values) in &imports.values {
             secrets.set(id, values.clone());
         }
         let mut later = own.to_vec();
-        later.push(Own { agent: AgentKind::Claude, project: None, found: found("mail", FileScope::User, "m-1", true) });
-        let existing = hub.read(all).unwrap();
+        later.push(mail.clone());
         let known = hub.read(seen).unwrap();
         let more = plan_import(&later, &existing, &secrets, &known, 9);
         assert_eq!(more.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), ["mail"]);
         assert_eq!(more.seen, ["claude:user::mail"]);
         // A deleted server's key stays, so it isn't offered back.
-        hub.apply(&Actor::Operator, &McpAction::Delete { id: existing[0].id.clone() }).unwrap();
+        let search = existing.iter().find(|server| server.name == "search").unwrap();
+        hub.apply(&Actor::Operator, &McpAction::Delete { id: search.id.clone() }).unwrap();
         let after = plan_import(&own, &hub.read(all).unwrap(), &secrets, &hub.read(seen).unwrap(), 9);
         assert_eq!(after, Imports::default());
+        // Unless the user imports it again: what's chosen comes in, seen or not.
+        let chosen = plan_import(&own[..1], &hub.read(all).unwrap(), &secrets, &BTreeSet::new(), 9);
+        assert_eq!(chosen.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), ["search"]);
     }
 
     #[test]

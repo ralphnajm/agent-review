@@ -1,15 +1,16 @@
 //! The app's MCP servers at work (`ar_store::mcp` holds the list): the
 //! values of their environment variables and headers, kept in the system's
 //! keyring (or, without one, a file only the user reads); what each session
-//! is started with; and the servers of the agents' own files, brought in once
-//! and offered when new ones show up. The app never writes the agents' files.
+//! is started with; and the servers of the agents' own files, which come in
+//! only when the user imports them (from Settings or setup, choosing which)
+//! and are offered when new ones show up. The app never writes the agents' files.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Entity, Global};
+use gpui::{App, AppContext as _, Entity, Global, Task};
 
 use ar_agents::{AgentKind, StartOptions};
 use ar_data::{Actor, Hub};
@@ -137,8 +138,8 @@ pub fn bot_of(folder: &Path) -> Option<String> {
     }
 }
 
-/// Reads the values, brings in the agents' own servers the first time, and
-/// looks for new ones. Before any session starts.
+/// Reads the values, and looks for new servers in the agents' own files
+/// (which aren't brought in until the user imports them). Before any session starts.
 pub fn init(cx: &mut App) {
     // What an earlier run's sessions left: nothing of this run is there yet.
     let _ = std::fs::remove_dir_all(runtime_dir().join("mcp"));
@@ -146,13 +147,13 @@ pub fn init(cx: &mut App) {
     let file = secrets_file();
     if std::env::var_os(KEEP_IN).is_some_and(|keep| keep == "file") {
         loaded(Secrets::read_file(&file).unwrap_or_default(), Kept::File);
-        after_load(&hub, cx);
+        after_load(cx);
         return;
     }
     // The keyring is only asked (and unlocked, if it's locked) once a server has a value in it.
     if !servers(&hub).iter().any(|server| !server.transport.secret_names().is_empty()) {
         loaded(Secrets::read_file(&file).unwrap_or_default(), Kept::Keyring);
-        after_load(&hub, cx);
+        after_load(cx);
         return;
     }
     let read = keyring::read(KEYRING, cx);
@@ -161,7 +162,7 @@ pub fn init(cx: &mut App) {
     match cx.foreground_executor().block_with_timeout(KEYRING_WAIT, read) {
         Ok(read) => {
             take(read, &file);
-            after_load(&hub, cx);
+            after_load(cx);
         }
         Err(read) => {
             tracing::warn!("The keyring is slow to answer: MCP servers start without their values until it does");
@@ -173,7 +174,7 @@ pub fn init(cx: &mut App) {
                     if saved_meanwhile {
                         persist(cx);
                     }
-                    after_load(&hub, cx);
+                    after_load(cx);
                     changed(cx);
                 });
             })
@@ -209,18 +210,9 @@ fn loaded(mut secrets: Secrets, kept: Kept) {
     state.kept = kept;
 }
 
-/// Once the values are read: the first import, or a look for new servers.
-fn after_load(hub: &Hub, cx: &mut App) {
-    let first = !hub.read(store::imported).unwrap_or(true);
-    let projects = data::settings().read(|settings| settings.projects.clone());
-    if first {
-        // Once, before anything else uses the list: the files are small.
-        let own = read_own(&projects);
-        back_up(&projects);
-        import(&own, true, hub, cx);
-    } else {
-        scan(projects, cx);
-    }
+/// Once the values are read: a look for new servers in the agents' files, to offer.
+fn after_load(cx: &mut App) {
+    scan(data::settings().read(|settings| settings.projects.clone()), cx);
 }
 
 /// The servers in the agents' own files: the user's, and those of `projects`.
@@ -268,16 +260,59 @@ fn back_up(projects: &[PathBuf]) {
     }
 }
 
-/// Brings `own` into the app's list, with their values; `first` for the one-time import.
-fn import(own: &[Own], first: bool, hub: &Hub, cx: &mut App) {
-    let (existing, seen) = match hub.read(|read| Ok((store::all(read)?, store::seen(read)?))) {
+/// A server of an agent's own files an import can bring in, and whether
+/// the app's list has it already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub own: Own,
+    pub listed: bool,
+}
+
+/// Looks, off the UI thread, for what an import from the agents' own files
+/// (the user's, and those of `projects`) can bring in: each server once.
+pub fn candidates(projects: Vec<PathBuf>, cx: &mut App) -> Task<Vec<Candidate>> {
+    let hub = data::hub(cx);
+    cx.background_spawn(async move {
+        let existing = servers(&hub);
+        let mut keys = std::collections::BTreeSet::new();
+        read_own(&projects)
+            .into_iter()
+            .filter(|own| keys.insert(own.key()))
+            .filter(|own| own.found.name != store::RESERVED)
+            .map(|own| Candidate { listed: store::listed(&own, &existing), own })
+            .collect()
+    })
+}
+
+/// Brings `chosen` into the app's list, with their values, after copying the
+/// agents' files (the user's and those of `projects`) aside. The others of
+/// `shown` aren't offered again.
+pub fn import_chosen(chosen: &[Own], shown: &[Own], projects: &[PathBuf], cx: &mut App) {
+    if !chosen.is_empty() {
+        back_up(projects);
+    }
+    let hub = data::hub(cx);
+    import(chosen, shown.iter().map(Own::key).collect(), &hub, cx);
+}
+
+/// Brings `own` into the app's list, with their values, and notes them and
+/// `dealt_with` (keys) as seen.
+fn import(own: &[Own], dealt_with: Vec<String>, hub: &Hub, cx: &mut App) {
+    let existing = match hub.read(store::all) {
         Ok(read) => read,
         Err(err) => {
             tracing::error!("Could not read the MCP servers: {err}");
             return;
         }
     };
-    let imports = store::plan_import(own, &existing, &state().secrets, &seen, clock::now());
+    // What the user chose comes in, even one they had left or deleted before.
+    let mut imports =
+        store::plan_import(own, &existing, &state().secrets, &std::collections::BTreeSet::new(), clock::now());
+    for key in dealt_with {
+        if !imports.seen.contains(&key) {
+            imports.seen.push(key);
+        }
+    }
     let count = imports.servers.len();
     if !imports.values.is_empty() {
         let mut state = state();
@@ -285,8 +320,8 @@ fn import(own: &[Own], first: bool, hub: &Hub, cx: &mut App) {
             state.secrets.set(id, values.clone());
         }
     }
-    if let Err(err) = hub.apply(&Actor::App, &McpAction::Import { servers: imports.servers, seen: imports.seen, first })
-    {
+    let seen = imports.seen.clone();
+    if let Err(err) = hub.apply(&Actor::App, &McpAction::Import { servers: imports.servers, seen: imports.seen }) {
         tracing::error!("Could not import the agents' MCP servers: {err}");
         return;
     }
@@ -296,7 +331,7 @@ fn import(own: &[Own], first: bool, hub: &Hub, cx: &mut App) {
     if !imports.values.is_empty() {
         persist(cx);
     }
-    state().found.retain(|found| !own.iter().any(|own| own.key() == found.key()));
+    state().found.retain(|found| !seen.contains(&found.key()));
     changed(cx);
 }
 
@@ -337,14 +372,14 @@ pub fn scan(projects: Vec<PathBuf>, cx: &mut App) {
 /// Brings the found server with `key` into the app's list.
 pub fn import_found(key: &str, cx: &mut App) {
     let own: Vec<Own> = state().found.iter().filter(|found| found.key() == key).cloned().collect();
-    let hub = data::hub(cx);
-    import(&own, false, &hub, cx);
+    let projects = data::settings().read(|settings| settings.projects.clone());
+    import_chosen(&own, &own, &projects, cx);
 }
 
 /// Leaves the found server with `key` where it is, for good.
 pub fn ignore_found(key: &str, cx: &mut App) {
     state().found.retain(|found| found.key() != key);
-    data::apply(Actor::App, McpAction::Import { servers: Vec::new(), seen: vec![key.to_owned()], first: false }, cx);
+    data::apply(Actor::App, McpAction::Import { servers: Vec::new(), seen: vec![key.to_owned()] }, cx);
     changed(cx);
 }
 

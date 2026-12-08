@@ -9,13 +9,12 @@
 //!   list, which is what its sessions are given): `.mcp.json` (project, used
 //!   once the user approves them), and in `~/.claude.json` the user's
 //!   (`mcpServers`) and the project's private ones
-//!   (`projects.<path>.mcpServers`), with what's turned off. Their names
-//!   ([`own_server_names`]) are what a session of the app's leaves out.
+//!   (`projects.<path>.mcpServers`), with what's turned off. A session of
+//!   the app's loads none of them (`--strict-mcp-config`).
 //!
 //! Unreadable files count as missing: the app shows what it can. Nothing
 //! here writes to Claude Code's files.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -205,21 +204,6 @@ pub fn own_servers(project: Option<&Path>, home: &Path) -> Vec<Found> {
         servers.extend(found(name, server, Scope::Project, enabled));
     }
     servers
-}
-
-/// The names of the MCP servers Claude Code's own files set up for a session
-/// in any of `folders`: the user's, those of a `.mcp.json` in a folder or
-/// above it, and every project's private ones, whichever folder Claude Code
-/// takes for the session's project. What a session given the app's servers
-/// leaves out.
-pub fn own_server_names(folders: &[&Path], home: &Path) -> Vec<String> {
-    let state = read_json::<UserState>(&home.join(".claude.json"));
-    let mut names: BTreeSet<String> = state.mcp_servers.keys().cloned().collect();
-    names.extend(state.projects.values().flat_map(|project| project.mcp_servers.keys().cloned()));
-    for folder in folders.iter().flat_map(|folder| folder.ancestors()) {
-        names.extend(read_json::<McpJson>(&folder.join(".mcp.json")).mcp_servers.keys().cloned());
-    }
-    names.into_iter().collect()
 }
 
 fn found(name: &str, server: &Value, scope: Scope, enabled: bool) -> Option<Found> {
@@ -479,17 +463,6 @@ mod tests {
         let after: Vec<_> = mcp_files(Some(&project), &home).iter().map(std::fs::read).map(Result::ok).collect();
         assert_eq!(before, after);
         assert_eq!(before.iter().filter(|file| file.is_some()).count(), 5);
-    }
-
-    #[test]
-    fn names_the_servers_of_every_file_a_session_could_load() {
-        let (_dir, home, project) = fixture();
-        // From a folder inside the project: its `.mcp.json` is above.
-        let inside = project.join("src/deep");
-        assert_eq!(own_server_names(&[&inside], &home), ["db", "demo", "elsewhere", "legacy", "pending", "search"]);
-        // Out of any project, the user's own files still count.
-        assert_eq!(own_server_names(&[Path::new("/nowhere")], &home), ["db", "elsewhere", "search"]);
-        assert_eq!(own_server_names(&[&project], Path::new("/no-home")), ["demo", "legacy", "pending"]);
     }
 
     #[test]

@@ -134,14 +134,6 @@ impl Adapter for ClaudeAdapter {
                 Err(err) => tracing::warn!("Couldn't write the session's MCP servers to a file: {err}"),
             }
         }
-        // A session given the app's MCP servers leaves out those of Claude Code's own
-        // files, in the project or in the worktree a resumed session goes back into.
-        if options.without_own_mcp {
-            let home = std::env::home_dir().unwrap_or_default();
-            let worktree = options.worktree.as_ref().map(|name| cwd.join(".claude/worktrees").join(name));
-            let folders: Vec<&Path> = std::iter::once(cwd).chain(worktree.as_deref()).collect();
-            protocol.own_servers = config::own_server_names(&folders, &home);
-        }
         let file = protocol.mcp_config.clone();
         let session = ar_agents::Session::start(agent, Box::new(protocol), cwd, options);
         match (&session, file) {
@@ -195,9 +187,6 @@ pub struct Claude {
     /// The file the session's MCP servers were written to, if they were
     /// ([`mcp::config`]); they're passed as an argument otherwise.
     mcp_config: Option<PathBuf>,
-    /// The names of the MCP servers in Claude Code's own files, which a
-    /// session given the app's servers leaves out ([`mcp::denying`]).
-    own_servers: Vec<String>,
 }
 
 /// Claude Code's name for `mode`.
@@ -270,10 +259,10 @@ impl Protocol for Claude {
             );
             args.extend([OsString::from("--mcp-config"), config]);
         }
-        // Not the ones in Claude Code's own files, which the app's list took in. Its
-        // account's connectors stay, which `--strict-mcp-config` would drop with them.
-        if let Some(settings) = mcp::denying(&self.own_servers, &options.mcp_servers) {
-            args.extend([OsString::from("--settings"), OsString::from(settings.to_string())]);
+        // Only those: not the ones of Claude Code's own files, its plugins' or the
+        // claude.ai account's connectors. The app's list is the only source.
+        if options.without_own_mcp {
+            args.push(OsString::from("--strict-mcp-config"));
         }
         // The extra folders, such as the thread's scratch pad, are the agent's own to read and write.
         let mut allowed = options.allowed_tools.clone();
@@ -1414,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_keeps_the_accounts_connectors_and_leaves_out_the_servers_of_claudes_own_files() {
+    fn a_session_gets_only_the_apps_servers() {
         let given = |name: &str| ar_agents::mcp::Server {
             name: name.into(),
             transport: ar_agents::mcp::Transport::Stdio {
@@ -1430,22 +1419,19 @@ mod tests {
             without_own_mcp: true,
             ..StartOptions::default()
         };
-        // Claude Code's own files have `notes` too, `docs`, and a name it could never match.
-        let claude = Claude { own_servers: vec![" odd".into(), "docs".into(), "notes".into()], ..Claude::default() };
-        let args = claude.args(&options);
-        let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
-        // Loading only what's given would drop the claude.ai account's connectors.
-        assert!(!args.contains(&"--strict-mcp-config"));
-        assert!(args.contains(&"--mcp-config"));
-        // The files' servers are denied by name, but for the one a given server stands in for.
-        let settings = args.windows(2).find(|pair| pair[0] == "--settings").map(|pair| pair[1]).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(settings).unwrap(),
-            json!({"deniedMcpServers": [{"serverName": "docs"}]})
-        );
-        // With none of its own to leave out, Claude Code's settings are left alone.
         let args = Claude::default().args(&options);
-        assert!(!args.iter().any(|arg| arg == "--settings" || arg == "--strict-mcp-config"));
+        let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+        // The app's configuration, and nothing else: not Claude Code's files, nor the account's connectors.
+        assert!(args.contains(&"--strict-mcp-config"));
+        let config: Value =
+            serde_json::from_str(args[args.iter().position(|a| *a == "--mcp-config").unwrap() + 1]).unwrap();
+        let names: Vec<&String> = config["mcpServers"].as_object().unwrap().keys().collect();
+        assert_eq!(names, ["agent-hub", "notes"]);
+        // Claude Code's own settings are left alone.
+        assert!(!args.contains(&"--settings"));
+        // A session that isn't the app's (a probe, say) loads what Claude Code would.
+        let args = Claude::default().args(&StartOptions::default());
+        assert!(!args.iter().any(|arg| arg == "--strict-mcp-config" || arg == "--mcp-config"));
     }
 
     #[test]
