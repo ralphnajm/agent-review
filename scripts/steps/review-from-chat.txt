@@ -45,7 +45,7 @@ key ctrl+a BackSpace
 restored 60 125 280 130
 # Dragging across the new side's line numbers opens a comment box on them.
 drag 847 151 847 195
-text Add
+text Comment
 shot composer
 type Say why it greets by name.
 click 1240 340

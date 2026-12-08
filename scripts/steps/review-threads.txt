@@ -26,12 +26,13 @@ text Filter files
 wait 1000
 # A comment on line 7, then one on line 3 above it.
 click 847 261
-text Add
+text Comment
 type Say hi instead?
 key ctrl+Return
 text Request changes · 1
 click 847 173
-text Add
+# The box's Comment, and the tab row's now that one is pending.
+textcount 2 Comment
 type Greet the user by their name.
 key ctrl+Return
 text Request changes · 2

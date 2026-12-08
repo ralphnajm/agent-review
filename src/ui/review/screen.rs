@@ -17,13 +17,14 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, Task, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::diff::{
-    DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
+    DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::Scrollbar;
@@ -46,6 +47,7 @@ use ar_repo::files::{BranchChanges, FileChange};
 use ar_repo::git::{Commit, Repo};
 use ar_repo::pinned;
 use ar_store::threads::relative_time;
+use ar_store::ui_state::ReviewLayout;
 use ar_syntax::Language;
 use ar_tasks::model::{
     Actor, CommentThread, LineComment, ReviewChange, ReviewEvent, ReviewFile, ReviewItem, ReviewRequest,
@@ -145,9 +147,22 @@ impl Target {
         LineComment { path: self.path.clone(), line, end_line, old_side, text, code, from: None }
     }
 
+    /// The lines it's on, as the diff takes them.
+    fn range(&self) -> Option<DiffLineRange> {
+        self.lines.map(|(side, first, last)| DiffLineRange::new(self.path.clone(), side, first as usize, last as usize))
+    }
+
     /// The line the comment shows under: its last.
     fn position(&self) -> Option<DiffLinePosition> {
         self.lines.map(|(side, _, last)| DiffLinePosition::new(self.path.clone(), side, last as usize))
+    }
+}
+
+/// How a diff is laid out in `layout`.
+fn layout_mode(layout: ReviewLayout) -> DiffMode {
+    match layout {
+        ReviewLayout::Split => DiffMode::Split,
+        ReviewLayout::Unified => DiffMode::Unified,
     }
 }
 
@@ -269,6 +284,36 @@ fn verdict_icon(verdict: &Verdict) -> IconName {
 
 type HeaderPositions = Vec<(SharedString, Pixels)>;
 
+/// A press on a line's add button that drags over other lines selects
+/// them, as one on the line numbers does, and letting go comments on them.
+/// The diff keeps a press on the button to itself, so it's followed here.
+#[derive(Default)]
+struct AddDrag {
+    /// The line under the pointer.
+    hovered: RefCell<Option<DiffLinePosition>>,
+    /// The line a press the diff kept to itself started on, while it's held.
+    from: RefCell<Option<DiffLinePosition>>,
+    /// The lines it was dragged over.
+    range: RefCell<Option<DiffLineRange>>,
+}
+
+impl AddDrag {
+    /// The pointer is over `line` now. While a press drags, the lines from
+    /// where it started to `line` (none back on that one) are selected, if
+    /// it's on their side of the same file: whether they changed.
+    fn hover(&self, line: Option<&DiffLinePosition>) -> bool {
+        self.hovered.replace(line.cloned());
+        let from = self.from.borrow();
+        let (Some(from), Some(to)) = (from.as_ref(), line) else { return false };
+        if from.path() != to.path() || from.side() != to.side() {
+            return false;
+        }
+        let range = (from != to).then(|| DiffLineRange::new(from.path().clone(), from.side(), from.line(), to.line()));
+        self.range.replace(range);
+        true
+    }
+}
+
 #[derive(Default)]
 struct ScrollSelection {
     drawn: RefCell<HeaderPositions>,
@@ -311,6 +356,7 @@ pub struct ReviewScreen {
     /// The comment on the whole, at the end of the Overview.
     overall: Entity<TextareaState>,
     scroll_selection: Rc<ScrollSelection>,
+    add_drag: Rc<AddDrag>,
     focus: FocusHandle,
     loading: Task<()>,
     loading_refs: bool,
@@ -333,7 +379,8 @@ impl ReviewScreen {
     ) -> Self {
         let path = folder.read(cx).path().to_path_buf();
         let root = folder.read(cx).info.root.clone().unwrap_or_else(|| path.clone());
-        let diff = crate::ui::diff_view::state(DiffMode::Split, cx);
+        let mode = layout_mode(crate::ui::places::store().read(|state| state.review_layout));
+        let diff = crate::ui::diff_view::state(mode, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let overall = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add a comment…");
@@ -398,7 +445,7 @@ impl ReviewScreen {
             root,
             project: path,
             tab,
-            mode: DiffMode::Split,
+            mode,
             loaded: None,
             requested: None,
             following: false,
@@ -412,6 +459,7 @@ impl ReviewScreen {
             names: Vec::new(),
             overall,
             scroll_selection: Rc::default(),
+            add_drag: Rc::default(),
             focus: cx.focus_handle(),
             loading: Task::ready(()),
             loading_refs: false,
@@ -640,6 +688,8 @@ impl ReviewScreen {
         });
         input.update(cx, |input, cx| input.focus(window, cx));
         self.composer = Some(Composer { target, input, editing });
+        // Its lines show tinted instead (see `render_files`).
+        self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
         cx.notify();
     }
 
@@ -785,8 +835,11 @@ impl ReviewScreen {
         }
     }
 
+    /// Lays the diff out as `mode`, in this review and the ones opened from now on.
     fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         self.mode = mode;
+        let layout = if mode == DiffMode::Unified { ReviewLayout::Unified } else { ReviewLayout::Split };
+        crate::ui::places::store().update(|state| state.review_layout = layout);
         self.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
         cx.notify();
     }
@@ -1290,6 +1343,16 @@ impl ReviewScreen {
         let diff = crate::ui::diff_view::view(&self.diff)
             .size_full()
             .annotations(annotations)
+            // The lines the comment box is on stay tinted while it's open, as are those
+            // an add button is dragged over: the rows only, where the diff's own selection
+            // would also mark their text, and goes when the box takes focus.
+            .decorations(
+                self.composer
+                    .as_ref()
+                    .and_then(|composer| composer.target.range())
+                    .or_else(|| self.add_drag.range.borrow().clone())
+                    .map(|range| DiffDecoration::new(range).with_background(cx.theme().selection)),
+            )
             .render_annotation({
                 let view = view.clone();
                 move |annotation, _, cx| {
@@ -1360,9 +1423,15 @@ impl ReviewScreen {
                 }
             })
             .when(open, |diff| {
-                let view = view.clone();
+                let (add, hover) = (view.clone(), view.clone());
+                let drag = self.add_drag.clone();
                 diff.on_add_annotation(move |range, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.compose(Target::of_range(range), None, window, cx));
+                    let _ = add.update(cx, |this, cx| this.compose(Target::of_range(range), None, window, cx));
+                })
+                .on_line_hover(move |line, _, cx| {
+                    if drag.hover(line) {
+                        let _ = hover.update(cx, |_, cx| cx.notify());
+                    }
                 })
             });
         // Once the diff is drawn: the file whose header is nearest above its top is the one shown,
@@ -1421,9 +1490,38 @@ impl ReviewScreen {
         // capture phase and stops the event there, so these listeners go in before it paints.
         let input = self.scroll_selection.clone();
         let entity = cx.entity_id();
+        let drag = self.add_drag.clone();
+        let view = cx.entity().downgrade();
         let watch = canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {
+                // A press the diff keeps to itself, on an add button, starts a drag over lines; the
+                // ones it lets through (line numbers, code) reach the bubble phase, which ends it.
+                let down = drag.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+                    if event.button == MouseButton::Left {
+                        let from = (phase == DispatchPhase::Capture && bounds.contains(&event.position))
+                            .then(|| down.hovered.borrow().clone())
+                            .flatten();
+                        down.from.replace(from);
+                        down.range.replace(None);
+                    }
+                });
+                let up = drag.clone();
+                let view = view.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                        return;
+                    }
+                    let from = up.from.take();
+                    if let Some(range) = up.range.take().filter(|_| from.is_some()) {
+                        let view = view.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ =
+                                view.update(cx, |this, cx| this.compose(Target::of_range(&range), None, window, cx));
+                        });
+                    }
+                });
                 if input.held.borrow().is_none() {
                     return;
                 }
@@ -1986,7 +2084,7 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                         ))
                         .child(
                             Button::new("comment-add")
-                                .label(if *editing { "Save" } else { "Add" })
+                                .label(if *editing { "Save" } else { "Comment" })
                                 .outline()
                                 .small()
                                 .on_click(move |_, window, cx| {
@@ -2073,6 +2171,36 @@ mod tests {
         assert_eq!(comment.code.as_deref(), Some("let a = 1;"));
         assert_eq!((comment.line, comment.end_line, comment.old_side), (Some(3), None, true));
         assert_eq!(Target { path: "a".into(), lines: None }.label(), "Comment on the file");
+    }
+
+    #[test]
+    fn a_drag_from_an_add_button_selects_the_lines_it_goes_over() {
+        let line = |side, line| DiffLinePosition::new("src/a.rs", side, line);
+        let drag = AddDrag::default();
+        // Hovering alone selects nothing.
+        assert!(!drag.hover(Some(&line(DiffSide::Modified, 4))));
+        drag.from.replace(Some(line(DiffSide::Modified, 4)));
+        assert!(drag.hover(Some(&line(DiffSide::Modified, 2))));
+        assert_eq!(*drag.range.borrow(), Some(DiffLineRange::new("src/a.rs", DiffSide::Modified, 4, 2)));
+        assert_eq!(Target::of_range(drag.range.borrow().as_ref().unwrap()).label(), "Comment on lines R2–R4");
+        // Back on the line it started on: that line alone, as a click.
+        assert!(drag.hover(Some(&line(DiffSide::Modified, 4))));
+        assert_eq!(*drag.range.borrow(), None);
+        // The other side, another file, or no line keep what was selected.
+        drag.hover(Some(&line(DiffSide::Modified, 6)));
+        assert!(!drag.hover(Some(&line(DiffSide::Original, 6))));
+        assert!(!drag.hover(Some(&DiffLinePosition::new("src/b.rs", DiffSide::Modified, 6))));
+        assert!(!drag.hover(None));
+        assert_eq!(*drag.range.borrow(), Some(DiffLineRange::new("src/a.rs", DiffSide::Modified, 4, 6)));
+    }
+
+    #[test]
+    fn a_target_highlights_the_lines_it_is_on() {
+        let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 72, 67);
+        assert_eq!(Target::of_range(&range).range(), Some(DiffLineRange::new("src/a.rs", DiffSide::Modified, 67, 72)));
+        let one = DiffLineRange::new("src/a.rs", DiffSide::Original, 3, 3);
+        assert_eq!(Target::of_range(&one).range(), Some(one));
+        assert_eq!(Target { path: "a".into(), lines: None }.range(), None);
     }
 
     fn thread(line: Option<u32>, outdated: bool) -> CommentThread {
