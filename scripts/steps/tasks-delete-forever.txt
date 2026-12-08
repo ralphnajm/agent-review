@@ -1,0 +1,43 @@
+# A deleted task has a permanent-delete action in its menu and on its page.
+# An expired task imported at startup is purged with its attachment.
+# setup: mkdir -p "$XDG/data/agent-hub/tasks/t1/files/1" && printf 'report\n' > "$XDG/data/agent-hub/tasks/t1/files/1/report.txt"
+# setup: printf '%s\n' '{"version":2,"next":2,"tasks":[{"id":"t1","title":"Expired trash","status":"to_do","created_by":{"type":"operator"},"created":1,"updated":2,"deleted":true}]}' > "$XDG/data/agent-hub/tasks/index.json"
+noentity task id=t1
+sh test ! -e "$XDG/data/agent-hub/tasks/t1"
+click 25 105
+text Search tasks
+click 1103 19
+text Task title
+type Remove the obsolete ticket
+key ctrl+Return
+entity task "title=Remove the obsolete ticket" deleted=false
+text Delete task
+key Delete
+text Delete task?
+click 825 532
+entity task "title=Remove the obsolete ticket" deleted=true
+click 143 272
+text Restore
+rclick 520 74
+text Delete forever
+key Down Return
+text Delete t2 for good?
+text This can't be undone.
+text Cancel
+key Escape
+notext Delete t2 for good?
+entity task id=t2 deleted=true
+click 520 74
+text Delete forever
+shot deleted-page
+click 1130 19
+text Delete t2 for good?
+shot confirm
+key Tab Return
+noentity task id=t2
+noentity task_entry task=t2
+text Search tasks
+restart
+text Search tasks
+noentity task id=t2
+noentity task_entry task=t2

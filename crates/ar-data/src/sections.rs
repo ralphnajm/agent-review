@@ -68,7 +68,7 @@ pub(crate) fn read<S: Snapshot>(reader: &Reader<'_>) -> Result<S, Error> {
     upgraded(rows::<S>(reader)?)
 }
 
-fn put<S: Snapshot>(tx: &mut Tx<'_>, key: String, value: Value) {
+pub(crate) fn put<S: Snapshot>(tx: &mut Tx<'_>, key: String, value: Value) {
     tx.put(&Section { key, value, snapshot: PhantomData::<S> });
 }
 

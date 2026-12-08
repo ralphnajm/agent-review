@@ -35,6 +35,7 @@ pub mod routing;
 pub mod routing_history;
 pub mod sync;
 pub mod tasks;
+pub mod trash;
 
 #[cfg(test)]
 mod data_tests;

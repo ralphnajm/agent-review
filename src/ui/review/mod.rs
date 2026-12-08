@@ -299,13 +299,7 @@ impl WorkspaceView {
                         let info = WorkspaceInfo::of(&folder);
                         match pinned::recover(&info, &blobs, asked, &format!("Review {id}")) {
                             Ok(Some(pinned)) => {
-                                if let Some(root) = &info.root
-                                    && let Err(err) =
-                                        pinned::keep(root, &pinned::head_ref(&id.to_string()), &pinned.head)
-                                {
-                                    tracing::warn!("Couldn't keep the head of review {id}: {err:#}");
-                                }
-                                found.push((id, pinned));
+                                found.push((id, info.root, pinned));
                             }
                             Ok(None) => tracing::info!("What review {id} showed isn't in its repository anymore"),
                             Err(err) => tracing::warn!("Couldn't recover what review {id} showed: {err:#}"),
@@ -315,11 +309,16 @@ impl WorkspaceView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                for (id, pinned) in found {
+                for (id, root, pinned) in found {
                     tracing::info!("Pinned review {id} to {} against {}", pinned.head, pinned.base);
+                    let head = pinned.head.clone();
                     if let Err(err) = this.apply_task(&Role::App, Op::PinReview { id, snapshot: snapshot(pinned) }, cx)
                     {
                         tracing::warn!("Couldn't pin review {id}: {err}");
+                    } else if let Some(root) = root
+                        && let Err(err) = pinned::keep(&root, &pinned::head_ref(&id.to_string()), &head)
+                    {
+                        tracing::warn!("Couldn't keep the head of review {id}: {err:#}");
                     }
                 }
                 this.close_merged_reviews(cx);

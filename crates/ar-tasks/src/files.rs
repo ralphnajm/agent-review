@@ -116,10 +116,16 @@ impl FileStore {
 
     /// Drops what waits in the draft `draft`, such as when its text is thrown away.
     pub fn discard(&self, draft: &str) -> io::Result<()> {
-        match std::fs::remove_dir_all(self.draft_dir(draft)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-            _ => Ok(()),
+        remove_dir(&self.draft_dir(draft))
+    }
+
+    /// Drops the files kept with a purged task, including its unsaved drafts.
+    pub(crate) fn purge(&self, id: TaskId) -> io::Result<()> {
+        remove_dir(&self.task_dir(id))?;
+        for draft in ["description", "comment", "add"] {
+            self.discard(&format!("{id}-{draft}"))?;
         }
+        Ok(())
     }
 
     /// Copies the file at `source` straight to task `id`, added by `by` at `now`.
@@ -135,10 +141,14 @@ impl FileStore {
         if file.is_empty() || !file.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{file} isn't a file's id")));
         }
-        match std::fs::remove_dir_all(self.task_dir(id).join(FILES).join(file)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-            _ => Ok(()),
-        }
+        remove_dir(&self.task_dir(id).join(FILES).join(file))
+    }
+}
+
+fn remove_dir(path: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
     }
 }
 

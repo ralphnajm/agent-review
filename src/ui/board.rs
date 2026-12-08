@@ -436,11 +436,17 @@ impl WorkspaceView {
 
     /// Opens task `id`'s page in the main area.
     pub(super) fn open_task_detail(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.board.selected != Some(id) || self.board.comment.is_none() {
+        let Some(task) = self.tasks.tasks().get_including_deleted(id) else { return };
+        let deleted = task.deleted;
+        let scope = if deleted { Scope::Deleted } else { Scope::Tasks };
+        if self.board.scope != scope {
+            self.set_scope(scope);
+        }
+        if self.board.selected != Some(id) || (!deleted && self.board.comment.is_none()) {
             self.board.editing = None;
             self.board.subtask = None;
             self.board.picker = None;
-            self.board.comment = Some(Self::comment_box(id, window, cx));
+            self.board.comment = (!deleted).then(|| Self::comment_box(id, window, cx));
         }
         self.board.selected = Some(id);
         self.focus_board(window, cx);
@@ -450,17 +456,19 @@ impl WorkspaceView {
 
     fn task_context_menu(
         id: TaskId,
+        deleted: bool,
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let view = cx.weak_entity();
         move |menu, _, _| {
             let view = view.clone();
-            menu.item(PopupMenuItem::new("Delete").icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
+            let label = if deleted { "Delete forever" } else { "Delete" };
+            menu.item(PopupMenuItem::new(label).icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
                 move |_, window, cx| {
                     // Let the menu dismiss and restore focus before opening the dialog.
                     let view = view.clone();
                     window.defer(cx, move |window, cx| {
-                        let _ = view.update(cx, |this, cx| this.confirm_task_delete(id, window, cx));
+                        let _ = view.update(cx, |this, cx| this.confirm_task_delete(id, deleted, window, cx));
                     });
                 },
             ))
@@ -787,10 +795,8 @@ impl WorkspaceView {
     }
 
     /// Restores a deleted task, with the subtasks deleted together with it when asked.
-    fn restore_task(&mut self, id: TaskId, with_subtasks: bool, cx: &mut Context<Self>) {
-        if self.task_op(Op::Restore { id, with_subtasks }, cx).is_some() {
-            self.board.error = None;
-        }
+    pub(super) fn restore_task(&mut self, id: TaskId, with_subtasks: bool, cx: &mut Context<Self>) {
+        self.task_op(Op::Restore { id, with_subtasks }, cx);
         cx.notify();
     }
 
@@ -859,7 +865,9 @@ impl WorkspaceView {
             .h_9()
             .gap_3()
             .rounded_md()
+            .cursor_pointer()
             .hover(|style| style.bg(theme.secondary.opacity(0.6)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_task_detail(id, window, cx)))
             .child(
                 div()
                     .w(px(44.))
@@ -912,7 +920,10 @@ impl WorkspaceView {
                                 .label(SharedString::from(label))
                                 .ghost()
                                 .small()
-                                .on_click(cx.listener(move |this, _, _, cx| this.restore_task(id, true, cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.restore_task(id, true, cx);
+                                })),
                         )
                     })
                     .child(
@@ -921,9 +932,13 @@ impl WorkspaceView {
                             .icon(icon(IconName::ArchiveRestore, IconSize::Sm))
                             .ghost()
                             .small()
-                            .on_click(cx.listener(move |this, _, _, cx| this.restore_task(id, false, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.restore_task(id, false, cx);
+                            })),
                     ),
             )
+            .context_menu(Self::task_context_menu(id, true, cx))
             .into_any_element()
     }
 
@@ -959,8 +974,8 @@ impl WorkspaceView {
                 }
                 let key = event.keystroke.key.as_str();
                 let handled = match key {
-                    "delete" => this.board.selected.is_some_and(|id| {
-                        this.confirm_task_delete(id, window, cx);
+                    "delete" if this.board.scope != Scope::Deleted => this.board.selected.is_some_and(|id| {
+                        this.confirm_task_delete(id, false, window, cx);
                         true
                     }),
                     "n" if this.board.scope != Scope::Deleted => {
@@ -1200,7 +1215,7 @@ impl WorkspaceView {
                             .map(|project| div().truncate().child(SharedString::from(path_name(project)))),
                     ),
             )
-            .context_menu(Self::task_context_menu(id, cx))
+            .context_menu(Self::task_context_menu(id, false, cx))
             .into_any_element()
     }
 
@@ -1317,7 +1332,7 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
             )
-            .context_menu(Self::task_context_menu(id, cx))
+            .context_menu(Self::task_context_menu(id, false, cx))
             .into_any_element()
     }
 }

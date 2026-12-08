@@ -345,6 +345,7 @@ impl Action for TicketReviews {
         }
         ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
         let mut tasks = load(&tx.read()).map_err(invalid)?;
+        crate::trash::keep_review_links(tx, &mut tasks)?;
         let before = tasks.clone();
         let applied = tasks.ticket_reviews(tx.now());
         write(tx, &before, &tasks, &applied)

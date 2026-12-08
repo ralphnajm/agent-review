@@ -22,7 +22,7 @@ use crate::query::{AssigneeFilter, Filter};
 use crate::reviews::{self, ReviewAction};
 use crate::sync::{self, Effect};
 use crate::tasks::{Applied, NewTask, Op};
-use crate::{Tasks, legacy};
+use crate::{FileStore, Tasks, legacy, trash};
 
 const PROJECT: &str = "/home/user/projects/demo";
 
@@ -168,10 +168,145 @@ fn deleting_and_restoring_with_subtasks_goes_through_the_data() {
 }
 
 #[test]
+fn expired_trash_removes_a_deletion_batch_with_its_comments_and_files() {
+    // Give the batches different ages without depending on the wall clock.
+    struct Dates([TaskId; 3]);
+    impl ar_data::Action for Dates {
+        fn name(&self) -> &'static str {
+            "test.deletion_dates"
+        }
+
+        fn apply(&self, tx: &mut ar_data::Tx<'_>) -> Result<(), ar_data::Refused> {
+            for (id, updated) in self.0.into_iter().zip([10, 10, 11]) {
+                let mut task = tx.read().get::<Task>(&id.to_string()).unwrap().unwrap();
+                task.updated = updated;
+                tx.put(&task);
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::open(&dir.path().join("hub.db")).unwrap();
+    let files = FileStore::of_hub(&hub);
+    let old = create(&hub, &Role::Operator, work("Old"));
+    let child = create(&hub, &Role::Operator, NewTask { parent: Some(old), ..work("Old subtask") });
+    let recent = create(&hub, &Role::Operator, work("Recent"));
+    let cancelled = create(&hub, &Role::Operator, work("Cancelled"));
+    apply(&hub, &Role::Operator, Op::SetStatus { id: cancelled, status: Status::Cancelled, comment: None }).unwrap();
+    let attachment = |id| {
+        let source = dir.path().join("report.txt");
+        std::fs::write(&source, b"report").unwrap();
+        let file = files.add(id, &source, &crate::Actor::Operator, 1).unwrap();
+        let path = files.path(id, &file);
+        let comment = Some(format!("Read {}", crate::files::embed(&file.name, &file.link(), false)));
+        apply(&hub, &Role::Operator, Op::AddFiles { id, files: vec![file], comment }).unwrap();
+        path
+    };
+    let paths = [attachment(old), attachment(child), attachment(recent)];
+    apply(&hub, &Role::Operator, Op::Delete { id: old, with_subtasks: true }).unwrap();
+    apply(&hub, &Role::Operator, Op::Delete { id: recent, with_subtasks: false }).unwrap();
+    hub.apply(&DataActor::App, &Dates([old, child, recent])).unwrap();
+    let cutoff = 10 + trash::TRASH_DAYS * 24 * 60 * 60;
+    trash::purge_expired(&hub, &files, cutoff - 1).unwrap();
+    assert_eq!(load(&hub).deleted().len(), 3);
+    assert!(paths.iter().all(|path| path.is_file()));
+
+    trash::purge_expired(&hub, &files, cutoff).unwrap();
+    let tasks = load(&hub);
+    assert_eq!(tasks.deleted().iter().map(|task| task.id).collect::<Vec<_>>(), [recent]);
+    assert_eq!(tasks.get(cancelled).unwrap().status, Status::Cancelled);
+    for (id, path) in [old, child].into_iter().zip(&paths) {
+        assert!(tasks.get_including_deleted(id).is_none());
+        assert!(hub.read(|read| data::history(read, id)).unwrap().is_empty());
+        assert!(!path.exists());
+    }
+    assert!(paths[2].is_file());
+    assert!(
+        hub.read(|read| data::history(read, recent))
+            .unwrap()
+            .iter()
+            .any(|entry| matches!(entry.change, Change::Comment { .. }))
+    );
+    apply(&hub, &Role::Operator, Op::Restore { id: recent, with_subtasks: false }).unwrap();
+    assert_eq!(load(&hub).get(recent).unwrap().files.len(), 1);
+}
+
+#[test]
+fn delete_forever_removes_reviews_and_preserves_conversations_and_other_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hub.db");
+    let hub = Hub::open(&db).unwrap();
+    let files = FileStore::of_hub(&hub);
+    let id = create(&hub, &Role::Operator, work("Ticket"));
+    let child = create(&hub, &Role::Operator, NewTask { parent: Some(id), ..work("Keep this subtask") });
+    let worker = thread("worker");
+    let meta: ThreadMeta = serde_json::from_value(serde_json::json!({
+        "id": worker.id, "agent": "codex", "title": "Conversation", "state": "idle", "created": 1, "updated": 1
+    }))
+    .unwrap();
+    hub.apply(&DataActor::App, &ThreadAction::Create { project: worker.project.clone(), meta }).unwrap();
+    apply(&hub, &Role::Operator, Op::Attach { id, thread: worker.clone(), executing: false }).unwrap();
+    let review = create(
+        &hub,
+        &Role::Operator,
+        NewTask {
+            parent: Some(id),
+            kind: TaskKind::Review(ReviewRequest { summary: "Review the work".into(), ..ReviewRequest::default() }),
+            ..work("Review")
+        },
+    );
+    let draft = ReviewAction::Draft { review, draft: Some(serde_json::json!({ "comments": ["draft"] })) };
+    hub.apply(&DataActor::Operator, &draft).unwrap();
+
+    assert!(trash::delete_forever(&hub, &files, id).is_err());
+    apply(&hub, &Role::Operator, Op::Delete { id, with_subtasks: false }).unwrap();
+    assert_eq!(load(&hub).get(child).unwrap().parent, None);
+    assert_eq!(load(&hub).get(review).unwrap().parent, Some(id));
+    assert!(load(&hub).links_thread(&worker));
+    let next = load(&hub).next_number();
+    trash::delete_forever(&hub, &files, id).unwrap();
+    drop(hub);
+
+    let hub = Hub::open(&db).unwrap();
+    let tasks = load(&hub);
+    assert_eq!(tasks.next_number(), next);
+    assert!(tasks.get(child).is_some());
+    assert!(!tasks.links_thread(&worker));
+    for removed in [id, review] {
+        assert!(tasks.get_including_deleted(removed).is_none());
+        assert!(hub.read(|read| data::history(read, removed)).unwrap().is_empty());
+        assert!(apply(&hub, &Role::Operator, Op::Restore { id: removed, with_subtasks: true }).is_err());
+    }
+    assert!(hub.read(reviews::drafts).unwrap().is_empty());
+    let kept = hub.read(|read| read.get::<ar_store::thread_data::StoredThread>(&worker.id)).unwrap().unwrap();
+    assert_eq!(kept.meta.title, "Conversation");
+}
+
+#[test]
+fn delete_forever_purges_only_subtasks_deleted_with_the_ticket() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::open(&dir.path().join("hub.db")).unwrap();
+    let files = FileStore::of_hub(&hub);
+    let parent = create(&hub, &Role::Operator, work("Parent"));
+    let child = create(&hub, &Role::Operator, NewTask { parent: Some(parent), ..work("Together") });
+    let separate = create(&hub, &Role::Operator, NewTask { parent: Some(parent), ..work("Separately") });
+    apply(&hub, &Role::Operator, Op::Delete { id: separate, with_subtasks: false }).unwrap();
+    apply(&hub, &Role::Operator, Op::Delete { id: parent, with_subtasks: true }).unwrap();
+    trash::delete_forever(&hub, &files, parent).unwrap();
+    let tasks = load(&hub);
+    assert!(tasks.get_including_deleted(parent).is_none());
+    assert!(tasks.get_including_deleted(child).is_none());
+    assert_eq!(tasks.deleted().iter().map(|task| task.id).collect::<Vec<_>>(), [separate]);
+    apply(&hub, &Role::Operator, Op::Restore { id: separate, with_subtasks: false }).unwrap();
+    assert_eq!(load(&hub).get(separate).unwrap().parent, None);
+}
+
+#[test]
 fn files_stay_with_a_deleted_task_and_come_back_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::open(&dir.path().join("hub.db")).unwrap();
-    let store = crate::FileStore::of_hub(&hub);
+    let store = FileStore::of_hub(&hub);
     assert_eq!(store.root(), dir.path().join("tasks"));
     // A screenshot pasted into a new task's description, its original then deleted.
     let shot = store.stage_bytes("new", "shot.png", b"png").unwrap();

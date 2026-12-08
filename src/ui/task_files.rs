@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use gpui::{
     AnyElement, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea, TextareaState};
@@ -298,22 +299,23 @@ impl WorkspaceView {
                                 cx.reveal_path(&reveal);
                             }),
                     )
-                    .child(
-                        Button::new(("remove-attachment", index))
-                            .icon(icon(IconName::Trash, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Remove")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.remove_attachment(id, &removed, cx);
-                            })),
-                    )
+                    .when(!task.deleted, |row| {
+                        row.child(
+                            Button::new(("remove-attachment", index))
+                                .icon(icon(IconName::Trash, IconSize::Sm))
+                                .ghost()
+                                .small()
+                                .tooltip("Remove")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_attachment(id, &removed, cx);
+                                })),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
         let count = task.files.len();
-        let attach = Self::attach_files_button(id, cx);
         Some(
             v_flex()
                 .id("attachments")
@@ -322,13 +324,16 @@ impl WorkspaceView {
                 .rounded_md()
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
-                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                    this.attach_to_ticket(id, paths.paths().to_vec(), cx);
-                }))
+                .when(!task.deleted, |section| {
+                    section.drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring)).on_drop(
+                        cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                            this.attach_to_ticket(id, paths.paths().to_vec(), cx);
+                        }),
+                    )
+                })
                 .child(super::task_detail::section_heading(format!("Attachments {count}"), cx))
                 .children(rows)
-                .child(h_flex().child(attach))
+                .when(!task.deleted, |section| section.child(h_flex().child(Self::attach_files_button(id, cx))))
                 .into_any_element(),
         )
     }

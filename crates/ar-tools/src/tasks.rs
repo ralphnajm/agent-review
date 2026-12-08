@@ -1263,7 +1263,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     ];
     tools.push(json!({
         "name": "task_delete",
-        "description": "Removes a task from the task list and keeps its history. Use it when a task was filed by mistake, duplicates another task, or is no longer needed. Linked threads stay in place and keep running, and task_restore brings it back. Subtasks stay as separate tasks unless you explicitly include them. Tasks that waited for it no longer do, and never start by themselves.",
+        "description": format!("Moves a task and its history to Recently deleted for {} days before permanent removal. Use it when a task was filed by mistake, duplicates another task, or is no longer needed. Linked threads stay in place and keep running, and task_restore brings it back from Recently deleted. Subtasks stay as separate tasks unless you explicitly include them. Tasks that waited for it no longer do, and never start by themselves.", ar_tasks::trash::TRASH_DAYS),
         "inputSchema": {
             "type": "object",
             "properties": {
