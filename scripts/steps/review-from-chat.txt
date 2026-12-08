@@ -22,7 +22,7 @@ notext Approve
 # Details › Id is the only copy button.
 textcount 1 Copy ticket ID
 shot ticket-review
-click 1160 602                # copy t1 in Details › Id
+click 1160 576                # copy t1 in Details › Id
 clipboard t1
 text Copied
 click 700 218                 # Review row

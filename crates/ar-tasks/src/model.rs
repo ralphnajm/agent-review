@@ -84,10 +84,10 @@ pub struct Task {
     pub blocked_by: Vec<TaskId>,
     #[serde(default)]
     pub threads: TaskThreads,
-    /// Who looks at the result before it's done.
+    /// Who the finished work goes to.
     #[serde(default)]
     pub review: Review,
-    /// Whether the reviewer follows the assignee when the agent or party changes.
+    /// Whether who it goes to follows the assignee when the agent or party changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) review_follows_assignee: bool,
     /// The files kept with it, in the order they were added: those its
@@ -307,7 +307,9 @@ pub struct TaskThreads {
     pub attached: Vec<ThreadRef>,
 }
 
-/// Who looks at a task's result before it's done.
+/// Who a task's finished work goes to: completed, it waits in review on
+/// them (the operator, or a bot) until they move it on, or answer in its
+/// comments. Routing, not an approval: there's no approving a ticket.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Review {
@@ -321,7 +323,7 @@ pub enum Review {
 }
 
 impl Review {
-    /// Whether `actor` is this reviewer.
+    /// Whether the work goes to `actor`.
     pub fn is(&self, actor: &Actor) -> bool {
         match (self, actor) {
             (Self::Operator, Actor::Operator) => true,

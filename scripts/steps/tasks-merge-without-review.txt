@@ -16,7 +16,7 @@ text Leave a comment…
 text Merge
 notext Open review
 shot ticket
-click 1085 418                # Merge, in the sidebar
+click 1084 391                # Merge, in the sidebar's Code section
 within 30 entity task id=t1 status=done
 sql SELECT coalesce(json_extract(body, '$.idle'), 0) FROM entities WHERE kind = 'task' AND id = 't1' => 0
 item Merged into main as

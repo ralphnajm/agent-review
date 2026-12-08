@@ -479,18 +479,6 @@ impl WorkspaceView {
         )
     }
 
-    /// Approval for work completed without a separate review.
-    fn sidebar_approve_action(&self, task: &Task, cx: &mut Context<Self>) -> Option<Button> {
-        let id = task.id;
-        (task.status == Status::InReview && !task.is_review() && self.open_review_of(id).is_none()).then(|| {
-            Button::new("approve").label("Approve").primary().small().min_h_7().on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.task_op(Op::SetStatus { id, status: Status::Done, comment: Some("Approved".into()) }, cx);
-                },
-            ))
-        })
-    }
-
     /// Merge either the open review's branch or the ticket thread's worktree.
     fn sidebar_merge_action(&mut self, task: &Task, cx: &mut Context<Self>) -> Option<Button> {
         let button = Button::new("merge-review")
@@ -1189,26 +1177,6 @@ impl WorkspaceView {
             task.project.is_none(),
             cx,
         );
-        let review = chip(
-            self,
-            Field::Review,
-            match &task.review {
-                ar_tasks::Review::Operator => self.operator_face(IconSize::Md, cx),
-                ar_tasks::Review::Bot { .. } => {
-                    icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
-                }
-                ar_tasks::Review::None => {
-                    icon(IconName::Eye, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
-                }
-            },
-            match &task.review {
-                ar_tasks::Review::None => "No reviewer".to_owned(),
-                ar_tasks::Review::Operator => "You".to_owned(),
-                ar_tasks::Review::Bot { id } => self.bot_name(id),
-            },
-            task.review == ar_tasks::Review::None,
-            cx,
-        );
         let blockers: Vec<Task> =
             task.blocked_by.iter().filter_map(|by| self.tasks.tasks().get(*by).cloned()).collect();
         let blocking: Vec<Task> =
@@ -1277,15 +1245,9 @@ impl WorkspaceView {
                     })
                     .child(add_blocking),
             )
-            .child(
-                v_flex().gap_0p5().child(property_heading("Review", cx)).child(review).child(
-                    h_flex()
-                        .px_3()
-                        .gap_2()
-                        .children(self.sidebar_approve_action(task, cx))
-                        .children(self.sidebar_merge_action(task, cx)),
-                ),
-            )
+            .children(self.sidebar_merge_action(task, cx).map(|merge| {
+                v_flex().gap_0p5().child(property_heading("Code", cx)).child(h_flex().px_3().child(merge))
+            }))
             .child(
                 v_flex()
                     .gap_0p5()
@@ -1458,7 +1420,7 @@ pub fn describe(change: &Change) -> String {
             }
             (Field::Agent, Value::Null) => "removed the agent".into(),
             (Field::Agent, _) => "changed the agent".into(),
-            (Field::Review, _) => "changed the reviewer".into(),
+            (Field::Review, _) => "changed who it goes to when finished".into(),
             (Field::StartWhenUnblocked, _) => "changed when it starts".into(),
             (Field::Outcome, _) => "recorded the outcome".into(),
             (Field::BlockedReason, _) => "said why it's blocked".into(),

@@ -4,7 +4,7 @@
 //! Every thread opened keeps its own chat, and with it its agent's session,
 //! so switching threads or projects never stops or mixes conversations.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -198,6 +198,9 @@ pub struct WorkspaceView {
     pub(super) bots: Vec<Bot>,
     /// Task notices collected for each bot before delivery to its home thread.
     pub(super) bot_notices: HashMap<String, Vec<(String, ar_agents::delivery::MessageCard)>>,
+    /// Threads whose agent was sent the operator's comment on its task in
+    /// review: the turn it starts answers it, and leaves the task in review.
+    pub(super) answering_comments: HashSet<String>,
     /// The deleted bots in the trash, for the threads they started.
     pub(super) deleted_bots: Vec<Bot>,
     /// The Bots side's main area, which takes Delete for the bot it shows.
@@ -335,6 +338,7 @@ impl WorkspaceView {
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
             bots: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()).list(),
             bot_notices: HashMap::new(),
+            answering_comments: HashSet::new(),
             deleted_bots: Vec::new(),
             bot_focus: cx.focus_handle(),
             open_bot_id: None,

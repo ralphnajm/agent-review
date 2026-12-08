@@ -96,6 +96,17 @@ impl WorkspaceView {
 
     /// Moves the task of `thread` as `event` says.
     pub(crate) fn follow_thread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
+        // The agent answering the operator's comment on its task in review leaves it there.
+        let answering = match event {
+            ThreadEvent::Running => self.answering_comments.remove(&thread.id),
+            // Unless the comment goes next.
+            ThreadEvent::TurnEnded { more_waiting: false, .. } | ThreadEvent::Failed { .. } => {
+                self.answering_comments.remove(&thread.id);
+                false
+            }
+            _ => false,
+        };
+        let event = if answering { &ThreadEvent::Corresponding } else { event };
         let replied_to = self.fire_watches(thread, event, cx);
         let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, |recipient| match recipient {
             Actor::Bot { id } => self.bots.iter().any(|bot| bot.id == *id && replied_to.contains(&bot.thread)),
@@ -160,6 +171,12 @@ impl WorkspaceView {
                 // Agents open the task's files by their paths.
                 Effect::Deliver { task, thread, text } => {
                     let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                    self.deliver(&thread, task, text, cx);
+                }
+                // Known before the message goes, so the turn it starts is taken as an answer.
+                Effect::AnswerComment { task, thread, text } => {
+                    let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                    self.answering_comments.insert(thread.id.clone());
                     self.deliver(&thread, task, text, cx);
                 }
                 Effect::Notify { task, to: Actor::Agent { thread }, text } => {
