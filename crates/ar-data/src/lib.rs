@@ -14,13 +14,16 @@
 //! - **Changes**: [`Hub::subscribe`] hears every commit's changed entities,
 //!   so views re-read what they show.
 //! - **Versions**: the schema carries its version; opening an older file
-//!   backs it up first, then migrates it (see [`migrate`]).
+//!   backs it up first, then migrates it (see [`migrate`]). Data kept in an
+//!   older shape is converted at every start by the app's data migrations
+//!   (see [`data_migrations`]).
 //!
 //! The sync engine (connectors that pull external data in and push queued
 //! effects out) sits on top and writes through the same actions.
 
 mod action;
 pub mod catalog;
+pub mod data_migrations;
 mod entity;
 mod hub;
 pub mod import;
