@@ -138,7 +138,10 @@ pub enum Call {
         changes: Vec<Change>,
     },
     /// Ask the operator to review work: a new review task.
-    Review(NewTask),
+    Review {
+        new: NewTask,
+        target: Option<String>,
+    },
     /// Keep a copy of the file at `path` (from the caller's folder, when
     /// relative) with a task, in a comment that embeds it when there's one.
     AddFile {
@@ -322,7 +325,7 @@ pub fn carry_out(
     caller: &ThreadRef,
     call: Call,
 ) -> std::result::Result<std::result::Result<String, String>, Box<Call>> {
-    if matches!(call, Call::Review(_) | Call::ReviewMerged { .. } | Call::WorkMerged { .. }) {
+    if matches!(call, Call::Review { .. } | Call::ReviewMerged { .. } | Call::WorkMerged { .. }) {
         return Err(Box::new(call));
     }
     Ok(answer(base, role, caller, call))
@@ -394,7 +397,7 @@ fn answer(
             let task = base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
             Ok(line(task))
         }
-        Call::Review(_) | Call::ReviewMerged { .. } | Call::WorkMerged { .. } => {
+        Call::Review { .. } | Call::ReviewMerged { .. } | Call::WorkMerged { .. } => {
             Err("Only the app opens reviews and verifies merges".into())
         }
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), role, &filter)),
@@ -572,13 +575,21 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 items: review_items(arguments.get("items"))?,
                 ..ReviewRequest::default()
             };
-            Call::Review(NewTask {
-                title: args.text("title").context("title is missing")?.to_owned(),
-                kind: TaskKind::Review(request),
-                assignee: Assignee::Operator,
-                ready: true,
-                ..NewTask::default()
-            })
+            let target = arguments
+                .get("target")
+                .map(|target| target.as_str().filter(|target| !target.is_empty()).context("target must name a branch"))
+                .transpose()?
+                .map(str::to_owned);
+            Call::Review {
+                new: NewTask {
+                    title: args.text("title").context("title is missing")?.to_owned(),
+                    kind: TaskKind::Review(request),
+                    assignee: Assignee::Operator,
+                    ready: true,
+                    ..NewTask::default()
+                },
+                target,
+            }
         }
         "review_list" => Call::ReviewList(ReviewFilter {
             status: serde_json::from_value(arguments["status"].clone())
@@ -911,7 +922,12 @@ fn full_review(task: &Task, request: &ReviewRequest) -> String {
             (Some(branch), _) => format!("{branch}, "),
             _ => String::new(),
         };
-        let _ = write!(text, "\nShows: {branch}{} against {}", short(&snapshot.head), short(&snapshot.base));
+        let _ = write!(
+            text,
+            "\nLast requested comparison: {branch}{} against {}",
+            short(&snapshot.head),
+            short(&snapshot.base)
+        );
     }
     if let Some(merged) = &request.merged {
         let _ = write!(text, "\nMerged as {}: {}", merged.short_id(), merged.subject);
@@ -1287,12 +1303,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "request_review",
-        "description": "Asks for a review of your work in Agent Hub, as a pull request. Commit your work to your branch first: a review shows committed work, and the call is refused while tracked files have uncommitted changes (you commit on your task's branch; you don't push, and you merge only once the review is approved). The reviewer sees what your branch changed since it left its base branch, as it is at the commit you ask at, with your summary and your other items (links, text, command output), and answers Approve, or Request changes with comment threads on lines, on files and on the review as a whole. Your task has one review, which stays open until it's approved or closed: calling this again after you changed the work updates that same review (same id) to your new head commit, with summary saying what changed since. It returns at once with the review's id: end your turn after calling it. The answer comes as your next message: \"Review t12: changes requested\" followed by each comment with its thread number, file and line (reply to them or resolve them with review_comment, then commit and call this again), or \"Review t12: approved\" with how to squash-merge your branch into its base as one commit and report it with review_answer. Use it when work the reviewer should look at is ready, rather than asking in your reply.",
+        "description": "Use it to open or update the ticket's code review, like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. Name the branch to merge into with target, or omit it to use the repository's default. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. Call again to update the summary and ask the reviewer to look again. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": id("What to review, in a few words."),
                 "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown)."),
+                "target": id("The base branch to merge into, such as main or origin/main. Defaults to the repository's default branch."),
                 "items": {
                     "type": "array",
                     "description": "What to look at, most important first.",
@@ -1472,7 +1489,7 @@ mod tests {
     }
 
     fn ask_for_review(base: &mut HubTasks, role: &Role, title: &str, project: &Path) -> TaskId {
-        let Call::Review(mut new) = parse(
+        let Call::Review { mut new, .. } = parse(
             "request_review",
             &json!({
                 "title": title, "summary": "Check the redirect",
@@ -1775,7 +1792,8 @@ mod tests {
             }),
         )
         .unwrap();
-        let Call::Review(new) = call else { panic!("a review") };
+        let Call::Review { new, target } = call else { panic!("a review") };
+        assert_eq!(target, None);
         assert_eq!(new.assignee, Assignee::Operator);
         let TaskKind::Review(request) = new.kind else { panic!("a review") };
         assert_eq!(

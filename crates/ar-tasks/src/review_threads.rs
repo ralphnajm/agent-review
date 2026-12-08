@@ -35,7 +35,7 @@ const FINDABLE: usize = 8;
 /// before): a thread whose lines are as they were stays (moved along, when
 /// they're elsewhere in the file now), one whose lines changed is outdated.
 /// Threads on a whole file or on the review never are.
-pub(crate) fn follow(thread: &mut CommentThread, files: &[ReviewFile], texts: &Texts, changed: &[String]) {
+pub fn follow(thread: &mut CommentThread, files: &[ReviewFile], texts: &Texts, changed: &[String]) {
     let (Some(path), Some(line)) = (thread.path.as_deref(), thread.line) else { return };
     if thread.outdated {
         return;

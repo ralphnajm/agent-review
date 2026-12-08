@@ -149,7 +149,7 @@ A ticket has one review, like a pull request: a child task of kind `review`
 (`ReviewRequest` in [`ar_tasks::model`](../crates/ar-tasks/src/model.rs)) that stays open
 through its author's updates until it's approved, merged, closed or cancelled. There are no
 rounds. `Op::RequestReview` on a ticket whose review is open (or approved and not merged yet)
-updates that review in place: same id, the new summary, what it shows pinned again, and it
+updates that review in place: same id, the new summary and comparison snapshot, and it
 waits on its reviewer again. A ticket whose review is over gets a new one; the ticket's page
 shows the current one as a row and folds the ones before under "Earlier reviews".
 
@@ -170,20 +170,19 @@ shows the current one as a row and folds the ones before under "Earlier reviews"
   The Overview tab of the review screen shows it in order, each thread under the event that
   started it; earlier verdicts are history there. The Files tab shows the diff with the threads
   under their lines.
-- **What it shows.** A review shows committed work on a branch. `ar_repo::pinned::pin` takes
-  the branch's head commit and where it left its base branch, and refuses while tracked files
-  have uncommitted changes ("Commit your work to <branch> first; reviews show committed
-  work."). Both are kept in the review's `ReviewSnapshot` (with the branch, its base branch,
-  each file's blob id and the commits), and the head is kept alive by a ref of the app's own
-  in the repository, `refs/agent-hub/reviews/<id>/head`, so a rebase, a reset, a merge or
-  `git gc` afterwards never empties an open review. An update pins again. The screen reads
-  `pinned::changes(root, base, head)`, never the working tree, so a merged or closed review
-  still shows what was reviewed. Viewed marks are by blob id and carry over updates.
+- **What it shows.** An open review compares the current head of the author's branch
+  with its merge-base against the target, as in a GitHub pull request. The author can
+  name the target in `request_review`, which defaults to the branch named by
+  `origin/HEAD` when available. The comparison uses local Git refs and committed
+  content. The review screen follows those refs as they move. Each request records
+  the base and head commit IDs, file blob IDs and commits in a `ReviewSnapshot` for
+  the timeline and comment anchors. The app keeps the snapshot head alive at
+  `refs/agent-hub/reviews/<id>/head`. Viewed marks are by blob ID.
 - **Merging.** Approving work on a branch of its own doesn't finish the ticket yet: the answer
   the agent gets (`sync::merge_instructions`) tells it to squash-merge the branch into its base
   as one commit (no merge commit, no push) and to report the commit with `review_answer`
-  (`verdict: "merged"`). The app checks that the commit is on the base branch and isn't a merge
-  (`report_merge` in [`src/ui/review/mod.rs`](../src/ui/review/mod.rs)) and applies
+  (`verdict: "merged"`). The app checks that the commit is on the target and matches a squash of the head
+  branch (`report_merge` in [`src/ui/review/mod.rs`](../src/ui/review/mod.rs)) and applies
   `Op::ReviewMerged`: the review is over, the ticket done, and the timeline says "Merged as
   <short id>: <subject>". When the branch doesn't apply, the agent doesn't merge: it rebases,
   commits and calls `request_review` again, which voids the approval, so the reviewer sees the
@@ -191,8 +190,8 @@ shows the current one as a row and folds the ones before under "Earlier reviews"
   the same without a review. When the thread that asked is gone, the app starts one in the
   project for the ticket's agent to do the merge.
 - **Following the branch.** At startup and every minute the app looks at the open reviews
-  (`follow_review_branches`): when a pinned head is in its base branch, or a commit with the
-  same change is (`pinned::landed`, by ancestry or patch id), the review closes as merged with
+  (`follow_review_branches`): when the current head is in its target branch, or a commit with
+  the same change is (`pinned::branch_landed`, by ancestry or patch ID), the review closes as merged with
   that commit, whoever merged it.
 - **Answers given in chat.** An agent that isn't the reviewer records an answer the user gave
   in its conversation with `review_answer` (`approve`, `request_changes`, `close`, with the
@@ -209,11 +208,11 @@ review per chain at startup (`ar_tasks::data::merge_review_chains`, one action, 
 the database beside itself as `hub.db.v<version>-<unix seconds>.bak`): the newest review of a
 chain stays, with its id; the older ids are its `aliases`, so links, `review_get` and the
 ticket's history still open it; their comments become threads (resolved where a later round
-no longer carried them, outdated otherwise) and their answers timeline events. Reviews from
-before they were pinned recorded their files' blob ids: `pinned::recover` finds the commit
-that had them among every branch, remote and reflog (so one a rebase dropped is found), or
-builds one from the blobs on the base branch as it was then, and such a review whose work is
-in its base branch closes as merged with its diff still showing.
+no longer carried them, outdated otherwise) and their answers timeline events. The startup
+migration `migrate_legacy_review_branches` gives unsnapshotted reviews the requester's head
+branch, the default target and an initial committed comparison. A head already on its
+target has an empty compare.
+
 
 ## Sessions and message delivery
 

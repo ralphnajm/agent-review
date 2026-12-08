@@ -33,21 +33,21 @@ use gpui_component::{
 };
 
 use super::status_chip;
-use crate::reviews::{DELETED_VERSION, Reviews, ViewStatus, request_changes_label};
+use crate::reviews::{Reviews, ViewStatus, request_changes_label};
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
-use ar_repo::changes::ChangeKind;
-use ar_repo::files::{BranchChanges, FileChange, WorkspaceInfo};
-use ar_repo::git::Commit;
+use ar_repo::files::{BranchChanges, FileChange};
+use ar_repo::git::{Commit, Repo};
 use ar_repo::pinned;
 use ar_store::threads::relative_time;
 use ar_syntax::Language;
 use ar_tasks::model::{
-    Actor, CommentThread, LineComment, ReviewChange, ReviewEvent, ReviewItem, ReviewRequest, Verdict,
+    Actor, CommentThread, LineComment, ReviewChange, ReviewEvent, ReviewFile, ReviewItem, ReviewRequest,
+    ReviewSnapshot, Verdict,
 };
 use ar_tasks::{TaskId, ThreadRef};
 
@@ -55,6 +55,8 @@ use ar_tasks::{TaskId, ThreadRef};
 const FILES_WIDTH: f32 = 300.;
 /// How close below the top of the diff a file's header must be for the file to count as the one shown.
 const HEADER_SLACK: f32 = 48.;
+/// Check local refs for new commits while the review is displayed.
+const REF_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What the review screen asks of the workspace.
 #[derive(Debug, Clone)]
@@ -165,6 +167,8 @@ struct Loaded {
     files: Vec<FileChange>,
     versions: HashMap<String, String>,
     commits: Vec<Commit>,
+    range: Option<(String, String)>,
+    live_threads: HashMap<u64, CommentThread>,
 }
 
 /// A comment not sent yet, a thread or the comment box, under a line or a file's header.
@@ -283,13 +287,11 @@ pub struct ReviewScreen {
     reviews: Entity<Reviews>,
     /// The repository's top, which the files' paths start from.
     root: PathBuf,
-    /// The folder the thread works in.
-    folder: PathBuf,
     pub tab: ScreenTab,
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
-    /// The head commit the changes shown are pinned to; none while they're read from the folder.
-    pinned: Option<String>,
+    requested: Option<ReviewSnapshot>,
+    following: bool,
     viewed: HashSet<String>,
     diff: Entity<DiffState>,
     filter: Entity<InputState>,
@@ -307,6 +309,8 @@ pub struct ReviewScreen {
     scroll_selection: Rc<ScrollSelection>,
     focus: FocusHandle,
     loading: Task<()>,
+    loading_refs: bool,
+    _ref_check: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -334,18 +338,15 @@ impl ReviewScreen {
         });
         let subscriptions = vec![
             cx.observe(&reviews, |this, _, cx| {
-                // An update pins the review to a new head: its changes are read again.
-                if this.head(cx) != this.pinned {
+                let reviews = this.reviews.read(cx);
+                let request = reviews.request(this.id);
+                if request.and_then(|request| request.snapshot.as_ref()) != this.requested.as_ref()
+                    || this.following != request.is_some_and(follows_refs)
+                {
                     this.load(cx);
                 }
                 this.sync_viewed(cx);
                 cx.notify();
-            }),
-            cx.observe(folder, |this, _, cx| {
-                // Pinned changes don't follow the folder.
-                if this.pinned.is_none() {
-                    this.load(cx);
-                }
             }),
             cx.subscribe_in(&diff, window, |this, _, event: &DiffEvent, window, cx| {
                 if let DiffEvent::SelectionEnded(range) = event {
@@ -391,11 +392,11 @@ impl ReviewScreen {
             thread,
             reviews,
             root,
-            folder: path,
             tab,
             mode: DiffMode::Split,
             loaded: None,
-            pinned: None,
+            requested: None,
+            following: false,
             viewed: HashSet::new(),
             diff,
             filter,
@@ -409,6 +410,22 @@ impl ReviewScreen {
             scroll_selection: Rc::default(),
             focus: cx.focus_handle(),
             loading: Task::ready(()),
+            loading_refs: false,
+            _ref_check: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(REF_CHECK).await;
+                    if this
+                        .update(cx, |this, cx| {
+                            if this.following && !this.loading_refs {
+                                this.load(cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }),
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -437,31 +454,64 @@ impl ReviewScreen {
         }
     }
 
-    /// The head commit the review is pinned to now.
-    fn head(&self, cx: &App) -> Option<String> {
-        let request = self.reviews.read(cx).request(self.id)?;
-        request.snapshot.as_ref().map(|snapshot| snapshot.head.clone())
-    }
-
-    /// Reads what the work changed, in the background, and shows it: what
-    /// the review is pinned to, or (for one that isn't) what its folder
-    /// holds now.
+    /// Reads the current branch comparison, or the changes that landed in a merged review.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let (folder, root) = (self.folder.clone(), self.root.clone());
-        let snapshot = self.reviews.read(cx).request(self.id).and_then(|request| request.snapshot.clone());
-        self.pinned = snapshot.as_ref().map(|snapshot| snapshot.head.clone());
-        let pinned_files = snapshot.as_ref().map(|snapshot| snapshot.files.clone());
+        let request = self.reviews.read(cx).request(self.id);
+        let next = request.and_then(|request| request.snapshot.clone());
+        let request_changed = self.requested != next;
+        self.requested = next;
+        self.following = request.is_some_and(follows_refs);
+        let Some(snapshot) = self.requested.clone() else {
+            self.loaded = Some(Ok(Loaded::default()));
+            return;
+        };
+        self.loading_refs = true;
+        let root = self.root.clone();
+        let following = self.following;
+        let merged = request.and_then(|request| request.merged.as_ref()).map(|merged| merged.commit.clone());
+        let mut threads = request.map_or_else(Vec::new, |request| request.threads.clone());
+        let shown =
+            self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).and_then(|loaded| loaded.range.clone());
         let work = cx.background_spawn(async move {
-            match snapshot {
-                Some(snapshot) => pinned::changes(&root, &snapshot.base, &snapshot.head),
-                None => ar_repo::files::branch_changes(&WorkspaceInfo::of(&folder)),
+            let repo = Repo::discover(&root)?;
+            let requested = (snapshot.base, snapshot.head);
+            let range = match (following, snapshot.branch, snapshot.base_branch, merged) {
+                (true, Some(branch), Some(target), _) => repo.review_range(&branch, &target)?,
+                (_, _, _, Some(merged)) if repo.is_ancestor(&requested.1, &merged) => (requested.0.clone(), merged),
+                (_, _, _, Some(merged)) => (repo.parent_or_empty(&merged), merged),
+                _ => requested.clone(),
+            };
+            if !request_changed && shown.as_ref() == Some(&range) {
+                return Ok::<_, anyhow::Error>(None);
             }
+            let (base, head) = &range;
+            let changes = pinned::changes(&root, base, head)?;
+            let files: Vec<_> =
+                repo.blobs_between(base, head)?.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect();
+            let live_threads = if requested == range {
+                HashMap::new()
+            } else {
+                let paths = ar_tasks::review_threads::changed_paths(&snapshot.files, &files);
+                let texts = threads
+                    .iter()
+                    .filter_map(|thread| thread.path.as_ref())
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .filter_map(|path| pinned::text(&root, head, path).map(|text| (path.clone(), text)))
+                    .collect();
+                for thread in &mut threads {
+                    ar_tasks::review_threads::follow(thread, &files, &texts, &paths);
+                }
+                threads.into_iter().map(|thread| (thread.id, thread)).collect()
+            };
+            Ok(Some((changes, range, files, live_threads)))
         });
         self.loading = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
+                this.loading_refs = false;
                 match result {
-                    Ok(BranchChanges { files, patch, commits, .. }) => {
+                    Ok(Some((BranchChanges { files, patch, commits, .. }, range, versions, live_threads))) => {
                         let mut parsed: HashMap<String, DiffFile> = DiffFile::parse(&patch)
                             .unwrap_or_else(|err| {
                                 tracing::warn!("Couldn't read the review's diff: {err}");
@@ -471,28 +521,15 @@ impl ReviewScreen {
                             .map(|file| (file.path().to_string(), file))
                             .collect();
                         let diffs = files.iter().filter_map(|file| parsed.remove(&file.path)).collect();
-                        let reviews = this.reviews.read(cx);
-                        let versions = match pinned_files {
-                            Some(pinned) => pinned.into_iter().map(|file| (file.path, file.blob)).collect(),
-                            None => files
-                                .iter()
-                                .filter_map(|file| {
-                                    let version = if file.kind == ChangeKind::Deleted {
-                                        DELETED_VERSION.to_owned()
-                                    } else {
-                                        reviews.version(&this.root, &file.path)?
-                                    };
-                                    Some((file.path.clone(), version))
-                                })
-                                .collect(),
-                        };
+                        let versions = versions.into_iter().map(|file| (file.path, file.blob)).collect();
                         if this.selected.as_ref().is_none_or(|path| !files.iter().any(|file| file.path == *path)) {
                             this.selected = files.first().map(|file| file.path.clone());
                         }
                         set_files(&this.diff, diffs, cx);
-                        this.loaded = Some(Ok(Loaded { files, versions, commits }));
+                        this.loaded = Some(Ok(Loaded { files, versions, commits, range: Some(range), live_threads }));
                         this.sync_viewed(cx);
                     }
+                    Ok(None) => return,
                     Err(err) => {
                         this.loaded = Some(Err(format!("{err:#}")));
                         this.viewed.clear();
@@ -501,6 +538,15 @@ impl ReviewScreen {
                 cx.notify();
             });
         });
+    }
+
+    fn live_thread<'a>(&'a self, thread: &'a CommentThread) -> &'a CommentThread {
+        self.loaded
+            .as_ref()
+            .and_then(|loaded| loaded.as_ref().ok())
+            .and_then(|loaded| loaded.live_threads.get(&thread.id))
+            .filter(|_| !thread.outdated)
+            .unwrap_or(thread)
     }
 
     fn file_version(&self, path: &str) -> Option<&str> {
@@ -540,14 +586,6 @@ impl ReviewScreen {
     /// Marks the version of `path` now there viewed, folding it, or takes the mark back.
     pub fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
         let Some(blob) = self.file_version(path).map(str::to_owned) else { return };
-        if self.pinned.is_none()
-            && blob != DELETED_VERSION
-            && self.reviews.read(cx).keep_version(&self.root, path).as_deref() != Some(&blob)
-        {
-            // The worktree changed since this diff was loaded. Read it again before marking it.
-            self.load(cx);
-            return;
-        }
         let id = self.id;
         self.reviews.update(cx, |reviews, cx| reviews.set_reviewed(id, path, blob, viewed, cx));
         self.sync_viewed(cx);
@@ -606,7 +644,7 @@ impl ReviewScreen {
         let Some(composer) = self.composer.take() else { return };
         let text = composer.input.read(cx).value().trim().to_owned();
         let id = self.id;
-        let code = self.code_of(&composer.target, cx);
+        let code = self.code_of(&composer.target);
         self.reviews.update(cx, |reviews, cx| match composer.editing {
             Some(index) => reviews.edit_comment(id, index, &text, cx),
             None if !text.is_empty() => reviews.add_comment(id, composer.target.comment(text, code), cx),
@@ -617,15 +655,11 @@ impl ReviewScreen {
 
     /// The lines `target` is on, as the review shows them: what its thread
     /// is found by after an update, and shown with once it's outdated.
-    fn code_of(&self, target: &Target, cx: &App) -> Option<String> {
+    fn code_of(&self, target: &Target) -> Option<String> {
         let (side, first, last) = target.lines?;
-        let request = self.reviews.read(cx).request(self.id)?;
-        let text = match (&request.snapshot, side) {
-            (Some(snapshot), DiffSide::Original) => pinned::text(&self.root, &snapshot.base, &target.path)?,
-            (Some(snapshot), _) => pinned::text(&self.root, &snapshot.head, &target.path)?,
-            (None, DiffSide::Original) => return None,
-            (None, _) => std::fs::read_to_string(self.root.join(&target.path)).ok()?,
-        };
+        let (base, head) = self.loaded.as_ref()?.as_ref().ok()?.range.as_ref()?;
+        let commit = if side == DiffSide::Original { base } else { head };
+        let text = pinned::text(&self.root, commit, &target.path)?;
         lines_of(&text, first, last)
     }
 
@@ -827,7 +861,12 @@ impl ReviewScreen {
         let reviews = self.reviews.read(cx);
         let open = self.open(cx);
         let pending = reviews.pending(self.id);
-        let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some());
+        let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some())
+            && self
+                .loaded
+                .as_ref()
+                .and_then(|loaded| loaded.as_ref().ok())
+                .is_some_and(|loaded| !loaded.commits.is_empty());
         let busy = self.composer.is_some();
         let has_overall = !reviews.overall(self.id).trim().is_empty();
         let task = reviews.get(self.id).cloned();
@@ -1101,6 +1140,8 @@ impl ReviewScreen {
 
     /// A thread as its card shows it, saying where it is as `place`.
     fn thread_card(&self, thread: &CommentThread, place: String, cx: &App) -> ThreadCard {
+        let mut thread = thread.clone();
+        thread.outdated = self.live_thread(&thread).outdated;
         ThreadCard {
             place,
             authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
@@ -1108,7 +1149,7 @@ impl ReviewScreen {
             open: self.open(cx),
             reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
             now: crate::clock::now(),
-            thread: thread.clone(),
+            thread,
         }
     }
 
@@ -1133,9 +1174,10 @@ impl ReviewScreen {
         };
         let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
         for thread in threads {
-            let Some(target) = Target::of_thread(thread) else { continue };
+            let current = self.live_thread(thread);
+            let Some(target) = Target::of_thread(current) else { continue };
             // An outdated one says the lines it was on.
-            let said = if thread.outdated { thread.place() } else { target.place() };
+            let said = if current.outdated { thread.place() } else { target.place() };
             place(format!("thread-{}", thread.id), &target, Note::Thread(self.thread_card(thread, said, cx)));
         }
         let editing = self.composer.as_ref().and_then(|composer| composer.editing);
@@ -1173,6 +1215,16 @@ impl ReviewScreen {
                     .child(icon(IconName::TriangleAlert, IconSize::Xl).text_color(theme.muted_foreground))
                     .child("Couldn't read the changes")
                     .child(div().text_color(theme.muted_foreground).child(SharedString::from(err.clone())))
+                    .into_any_element();
+            }
+            Some(Ok(loaded)) if loaded.commits.is_empty() => {
+                let (title, hint) = ("No commits yet", "Reviews show committed changes only.");
+                return div()
+                    .id("review-no-commits")
+                    .role(gpui::Role::Status)
+                    .aria_label(format!("{title}. {hint}"))
+                    .size_full()
+                    .child(empty_state(IconName::FileDiff, title, hint, None, cx))
                     .into_any_element();
             }
             Some(Ok(loaded)) if loaded.files.is_empty() => {
@@ -1361,7 +1413,7 @@ impl ReviewScreen {
         if let Some((_, title)) = &self.thread {
             facts.push(format!("by {title}"));
         }
-        if let Some((branch, base)) = request.merges() {
+        if let Some((branch, base)) = request.branches() {
             facts.push(format!("{branch} into {base}"));
         }
         let mut body = v_flex().gap_6().w_full().max_w(px(820.)).mx_auto().px_6().py_6();
@@ -1564,6 +1616,11 @@ impl Render for ReviewScreen {
             .child(div().flex_1().min_h_0().child(content))
             .when(self.overall_open && self.open(cx), |this| this.child(self.render_overall(cx)))
     }
+}
+
+fn follows_refs(request: &ReviewRequest) -> bool {
+    request.merged.is_none()
+        && request.snapshot.as_ref().is_some_and(|snapshot| snapshot.branch.is_some() && snapshot.base_branch.is_some())
 }
 
 fn set_files(diff: &Entity<DiffState>, files: Vec<DiffFile>, cx: &mut App) {
@@ -1906,6 +1963,8 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use ar_repo::changes::ChangeKind;
 
     fn change(path: &str, kind: ChangeKind) -> FileChange {
         FileChange { path: path.to_owned(), kind, additions: 2, deletions: 1 }

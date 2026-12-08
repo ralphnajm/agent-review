@@ -96,6 +96,9 @@ pub fn open() -> Result<(), Error> {
         Ok(rewritten) => tracing::info!(rewritten, "Made the follow-up reviews from before one review a ticket"),
         Err(err) => tracing::error!("Could not make the follow-up reviews from before one review a ticket: {err}"),
     }
+    if let Err(err) = migrate_legacy_review_branches(&hub) {
+        tracing::error!("Could not migrate legacy review branches: {err}");
+    }
     if let Err(err) = ar_tasks::trash::purge_expired(&hub, &ar_tasks::FileStore::of_hub(&hub), crate::clock::now()) {
         tracing::error!("Could not purge expired tasks: {err}");
     }
@@ -114,6 +117,43 @@ pub fn open() -> Result<(), Error> {
         tracing::error!("Could not start pruning the action log daily: {err}");
     }
     let _ = DATABASE.set(hub);
+    Ok(())
+}
+
+/// Gives reviews from before branch pairs an initial committed comparison.
+/// Existing snapshots mark reviews that already went through this migration.
+fn migrate_legacy_review_branches(hub: &Hub) -> Result<(), Error> {
+    use ar_repo::{files::WorkspaceInfo, pinned};
+    use ar_store::thread_data::StoredThread;
+    use ar_tasks::data::TaskAction;
+    use ar_tasks::{Op, Role};
+
+    let tasks = hub.read(ar_tasks::data::load)?;
+    for task in tasks.all().filter(|task| task.review_request().is_some_and(|request| request.snapshot.is_none())) {
+        let folder = if let Some(thread) = tasks.requester(task.id) {
+            hub.read(|read| read.get::<StoredThread>(&thread.id))?
+                .and_then(|stored| stored.meta.workspace)
+                .unwrap_or(thread.project)
+        } else if let Some(project) = &task.project {
+            project.clone()
+        } else {
+            continue;
+        };
+        let info = WorkspaceInfo::of(&folder);
+        match pinned::legacy(&info) {
+            Ok(Some(pinned)) => {
+                if let Some(root) = info.root
+                    && let Err(err) = pinned::keep(&root, &pinned::head_ref(&task.id.to_string()), &pinned.head)
+                {
+                    tracing::warn!("Couldn't retain the snapshot for review {}: {err:#}", task.id);
+                }
+                let op = Op::PinReview { id: task.id, snapshot: crate::reviews::snapshot(pinned) };
+                hub.apply(&Actor::App, &TaskAction::new(Role::App, op))?;
+            }
+            Ok(None) => (),
+            Err(err) => tracing::warn!("Couldn't migrate review {}: {err:#}", task.id),
+        }
+    }
     Ok(())
 }
 

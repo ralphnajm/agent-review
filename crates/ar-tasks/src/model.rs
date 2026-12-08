@@ -411,13 +411,15 @@ impl ReviewRequest {
         self.snapshot.as_ref().map_or(&[], |snapshot| snapshot.files.as_slice())
     }
 
-    /// The branch its work is on and the branch that left, when approving it
-    /// means merging one into the other: its work is commits on a branch of
-    /// its own.
-    pub fn merges(&self) -> Option<(&str, &str)> {
+    /// The head branch and target branch of the comparison.
+    pub fn branches(&self) -> Option<(&str, &str)> {
         let snapshot = self.snapshot.as_ref()?;
-        let (branch, base) = (snapshot.branch.as_deref()?, snapshot.base_branch.as_deref()?);
-        (branch != base && snapshot.head != snapshot.base).then_some((branch, base))
+        Some((snapshot.branch.as_deref()?, snapshot.base_branch.as_deref()?))
+    }
+
+    /// The branch pair when there's a separate branch to merge.
+    pub fn merges(&self) -> Option<(&str, &str)> {
+        self.branches().filter(|(branch, base)| branch != base)
     }
 
     /// Whether it was approved (or its merge asked for) and its work isn't merged yet.
@@ -523,11 +525,8 @@ impl Task {
     }
 }
 
-/// What a review shows, pinned when it was asked for or last updated: the
-/// head commit of the work's branch against where it left its base branch.
-/// Rebasing, resetting or merging the branch afterwards doesn't change or
-/// empty the review: the app keeps the head alive with a ref of its own
-/// (`refs/agent-hub/reviews/<id>/head`).
+/// The branch pair and the committed comparison recorded at a review request.
+/// The branch refs move separately from this historical snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewSnapshot {
     /// The commit the changes are compared with: where the work left its base branch.

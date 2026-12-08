@@ -26,8 +26,7 @@ pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>
         return div().into_any_element();
     };
     let request = reviews.request(id);
-    let folder = chat.folder.read(cx).path().to_path_buf();
-    let (reviewed, total) = reviews.progress(id, &folder);
+    let (reviewed, total) = reviews.progress(id);
     let threads = request.map_or(0, |request| request.open_threads().count());
     // Only a review that waits on the operator stands out.
     let waits_on_you = task.awaits_reviewer() && task.assignee == ar_tasks::Assignee::Operator;
