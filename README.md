@@ -60,9 +60,9 @@ Claude Code history. The first message in a thread starts its session.
 - **Project settings.** Inspect the agent's configuration for a project and manage the
   repo's MCP servers.
 - **Settings.** Ctrl+, (⌘, on macOS) opens the app's settings: theme and text size, the
-  model, effort and instructions new threads start with, the agents' permission mode
-  (Auto or Full access), shortcuts, and
-  the app's folders. Search finds any setting; changes apply at once.
+  agents’ commands and permission mode (Auto or Full access), shortcuts, and the app’s folders.
+  Search finds any setting. New chats use the agent’s own model and effort unless you pick
+  them in the message box.
 
 When the agent asks you to review its work (its `request_review` tool), the review shows as a
 card in the thread and waits for you in Tasks. A ticket has one review, like a pull request: it

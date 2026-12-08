@@ -92,6 +92,12 @@ pub const STEPS: &[&str] = &[
      WHERE kind = 'task'
        AND json_extract(body, '$.created_by.type') = 'bot'
        AND json_type(body, '$.watchers') IS NULL;",
+    // 7: keep command overrides and discard the retired session defaults.
+    "UPDATE entities
+     SET body = json_remove(body,
+         '$.value.claude.model', '$.value.claude.effort', '$.value.claude.instructions',
+         '$.value.codex.model', '$.value.codex.effort', '$.value.codex.instructions')
+     WHERE kind = 'settings' AND id = 'agent_defaults';",
 ];
 
 /// Marks a step that can't run in a transaction, such as one that vacuums.

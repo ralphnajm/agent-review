@@ -84,10 +84,6 @@ pub struct Choice {
 pub enum Source {
     /// The user's projects.
     Projects,
-    /// The models the agent offers.
-    Models(AgentKind),
-    /// The effort levels the agent's models take.
-    Efforts(AgentKind),
     /// The themes from the themes folder.
     Themes,
 }
@@ -102,31 +98,16 @@ pub enum Kind {
     /// One of the options the app finds, or none (the default).
     Pick(Source),
     /// A number from `min` to `max`, in steps of `step`.
-    Number {
-        min: f64,
-        max: f64,
-        step: f64,
-        unit: &'static str,
-    },
-    Text {
-        multiline: bool,
-        placeholder: &'static str,
-    },
+    Number { min: f64, max: f64, step: f64, unit: &'static str },
     /// A file or folder, or none.
-    Path {
-        placeholder: &'static str,
-    },
+    Path { placeholder: &'static str },
     /// Several lines of text.
     List,
     /// Keys, as GPUI writes them (`ctrl-shift-tab`); `rebindable` unless the
     /// app gives it no choice.
-    Shortcut {
-        rebindable: bool,
-    },
+    Shortcut { rebindable: bool },
     /// A button; the app does what `id` names.
-    Action {
-        button: &'static str,
-    },
+    Action { button: &'static str },
     /// A value the app works out, such as a version.
     Info,
     /// Whether the agent is on: in the enabled agents' list, which the app
@@ -397,27 +378,20 @@ fn build() -> Vec<Def> {
         let name = kind.name();
         let key =
             serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
-        let id = |field: &str| format!("agent_defaults.{key}.{field}");
         defs.extend(
             [
                 Def::new(format!("agents.{key}.enabled"), Agents, "Enabled", Kind::AgentSwitch(kind))
                     .describe(format!("Use {name} in Agent Hub")),
-                Def::new(id("path"), Agents, "Command", Kind::Path { placeholder: "Found on PATH" })
-                    .describe(format!("The {name} CLI the app runs")),
+                Def::new(
+                    format!("agent_defaults.{key}.path"),
+                    Agents,
+                    "Command",
+                    Kind::Path { placeholder: "Found on PATH" },
+                )
+                .describe(format!("The {name} CLI the app runs")),
                 Def::new(format!("agents.{key}.version"), Agents, "Version", Kind::Info),
                 Def::new(format!("agents.{key}.status"), Agents, "Sign-in", Kind::Info)
                     .describe("Whether the CLI is signed in"),
-                Def::new(id("model"), Agents, "Default model", Kind::Pick(Source::Models(kind)))
-                    .describe("The model new threads start with"),
-                Def::new(id("effort"), Agents, "Default effort", Kind::Pick(Source::Efforts(kind)))
-                    .describe("How hard new threads think"),
-                Def::new(
-                    id("instructions"),
-                    Agents,
-                    "Extra instructions",
-                    Kind::Text { multiline: true, placeholder: "Told to every new session" },
-                )
-                .describe("Added to what every new session is told"),
             ]
             .map(|def| def.group(name)),
         );
@@ -479,7 +453,7 @@ mod tests {
         assert_eq!(def("appearance.text_scale").unwrap().default, 100);
         assert_eq!(def("appearance.animations").unwrap().default, true);
         assert_eq!(def("appearance.theme").unwrap().default, "dark");
-        assert_eq!(def("agent_defaults.claude.model").unwrap().default, Value::Null);
+        assert_eq!(def("agent_defaults.claude.path").unwrap().default, Value::Null);
         assert_eq!(def("shortcuts.new_thread").unwrap().default, Value::String(secondary("n")));
     }
 
@@ -562,7 +536,10 @@ mod tests {
         assert_eq!(ids("light dark"), ["appearance.theme"]);
         assert_eq!(ids("ANIMATIONS"), ["appearance.animations"]);
         assert_eq!(ids("licenses"), ["about.licenses"]);
-        assert_eq!(ids("codex model"), ["agent_defaults.codex.model"]);
+        assert_eq!(ids("codex command"), ["agent_defaults.codex.path"]);
+        for query in ["Default model", "Default effort", "Extra instructions"] {
+            assert!(ids(query).is_empty(), "{query} still appears in search");
+        }
         assert_eq!(ids("New bots"), Vec::<&str>::new());
         assert_eq!(ids("Tasks at once"), Vec::<&str>::new());
         assert_eq!(ids("Bots and automations"), Vec::<&str>::new());

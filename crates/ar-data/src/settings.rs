@@ -119,16 +119,12 @@ impl Default for Appearance {
     }
 }
 
-/// What new threads with an agent start with, unless the thread picks otherwise.
+/// Settings for the agent’s executable.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentDefaults {
     /// The agent's command, instead of the one found on `PATH`.
     pub path: Option<PathBuf>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    /// Added to what the app tells every session.
-    pub instructions: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +156,7 @@ pub struct Settings {
     pub appearance: Appearance,
     /// What every agent may do without asking, in every thread and bot.
     pub permission_mode: PermissionMode,
-    /// What new threads start with, by agent.
+    /// Executable overrides, by agent.
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
     /// The keys of the shortcuts the user changed, by shortcut id.
     pub shortcuts: BTreeMap<String, String>,
@@ -205,7 +201,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// What new threads with `kind` start with.
     /// Whether the user has `kind` on.
     pub fn agent_enabled(&self, kind: AgentKind) -> bool {
         self.agents.contains(&kind)
@@ -297,7 +292,7 @@ fn migrate(mut value: serde_json::Value, themes: &Path) -> std::io::Result<Setti
     {
         shortcuts.remove("full_screen");
     }
-    // Version 4 added a field with its default; the rest reads as it is.
+    // Version 4 added a field with its default. Deserialization drops retired settings.
     value["version"] = SETTINGS_VERSION.into();
     Ok(serde_json::from_value(value)?)
 }

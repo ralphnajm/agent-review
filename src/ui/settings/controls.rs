@@ -33,7 +33,7 @@ impl SettingsPage {
         let theme = cx.theme().clone();
         let compact = prefs(cx).compact();
         let highlighted = self.highlight == Some(def.id.as_str());
-        let wide = matches!(def.kind, Kind::Text { multiline: true, .. } | Kind::List);
+        let wide = matches!(def.kind, Kind::List);
         let text = v_flex()
             .flex_1()
             .min_w_0()
@@ -161,7 +161,7 @@ impl SettingsPage {
                 .into_any_element(),
             Kind::Choice(options) => Self::render_menu(def, options.clone(), &value, cx),
             Kind::Pick(source) => {
-                let options = self.options(*source, cx);
+                let options = Self::options(*source, cx);
                 Self::render_menu(def, options, &value, cx)
             }
             Kind::Number { min, max, step, unit } => {
@@ -188,7 +188,7 @@ impl SettingsPage {
                     )
                     .into_any_element()
             }
-            Kind::Text { .. } | Kind::List => match self.fields.get(def.id.as_str()) {
+            Kind::List => match self.fields.get(def.id.as_str()) {
                 Some(Field::Area(input)) => Textarea::new(input).w_full().into_any_element(),
                 Some(Field::Line(input)) => div().w(px(FIELD)).child(Input::new(input)).into_any_element(),
                 None => div().into_any_element(),
@@ -336,9 +336,8 @@ impl SettingsPage {
     }
 
     /// The options the app knows for `source`, after the default (none).
-    pub(super) fn options(&self, source: Source, cx: &App) -> Vec<Choice> {
+    fn options(source: Source, cx: &App) -> Vec<Choice> {
         let none = |label: &str| Choice { value: Value::Null, label: label.to_owned() };
-        let catalog = self.catalog.read(cx);
         match source {
             Source::Projects => std::iter::once(none("The first project"))
                 .chain(store().read(|settings| settings.projects.clone()).into_iter().map(|path| {
@@ -350,16 +349,6 @@ impl SettingsPage {
                     }
                 }))
                 .collect(),
-            Source::Models(kind) => std::iter::once(none("The agent's own"))
-                .chain(
-                    catalog
-                        .models
-                        .get(&kind)
-                        .into_iter()
-                        .flatten()
-                        .map(|model| Choice { value: Value::from(model.id.clone()), label: model.name.clone() }),
-                )
-                .collect(),
             Source::Themes => {
                 let mut names: Vec<String> = gpui_component::ThemeRegistry::global(cx)
                     .themes()
@@ -370,21 +359,6 @@ impl SettingsPage {
                 names.sort();
                 std::iter::once(none("The app's own"))
                     .chain(names.into_iter().map(|name| Choice { value: Value::from(name.clone()), label: name }))
-                    .collect()
-            }
-            Source::Efforts(kind) => {
-                let mut efforts: Vec<String> = Vec::new();
-                for effort in catalog.models.get(&kind).into_iter().flatten().flat_map(|model| model.efforts.iter()) {
-                    if !efforts.contains(effort) {
-                        efforts.push(effort.clone());
-                    }
-                }
-                std::iter::once(none("The agent's own"))
-                    .chain(
-                        efforts
-                            .into_iter()
-                            .map(|effort| Choice { label: capitalized(&effort), value: Value::from(effort) }),
-                    )
                     .collect()
             }
         }
@@ -494,10 +468,10 @@ impl SettingsPage {
                 options.iter().find(|option| option.value == value).map(|option| option.label.clone())
             }
             Kind::Pick(source) => {
-                self.options(*source, cx).into_iter().find(|option| option.value == value).map(|option| option.label)
+                Self::options(*source, cx).into_iter().find(|option| option.value == value).map(|option| option.label)
             }
             Kind::Number { unit, .. } => value.as_f64().map(|number| format!("{number}{unit}")),
-            Kind::Text { .. } | Kind::Path { .. } | Kind::Shortcut { .. } => value
+            Kind::Path { .. } | Kind::Shortcut { .. } => value
                 .as_str()
                 .filter(|text| !text.is_empty())
                 .map(|text| text.lines().next().unwrap_or_default().to_owned()),
@@ -518,9 +492,4 @@ pub(crate) fn keys_element(keys: &str, cx: &App) -> AnyElement {
         Some(stroke) => Kbd::new(stroke).into_any_element(),
         None => Kbd::label(keys.to_owned()).into_any_element(),
     }
-}
-
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }

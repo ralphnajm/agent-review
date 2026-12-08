@@ -223,8 +223,9 @@ in its base branch closes as merged with its diff still showing.
    The chat view observes the runner. Task starts can create or load runners
    without opening a chat view.
 2. The first message starts a session through the selected adapter. A saved session ID
-   lets the adapter resume the conversation. The runner supplies model and effort
-   selections, the MCP servers (the app's own tools and the user's, see [MCP servers](#mcp-servers)), and the thread's scratch directory.
+   lets the adapter resume the conversation. The runner passes model and effort selections
+   when the thread has them. Otherwise the agent uses its own defaults. The runner also
+   supplies the MCP servers (see [MCP servers](#mcp-servers)) and the thread's scratch directory.
    A new session can ask Claude Code to create a worktree. The runner follows
    workspace changes and the file viewer uses that folder.
 3. [`Session`](../crates/ar-agents/src/lib.rs) handles process I/O. The Claude adapter
@@ -644,7 +645,7 @@ below show the defaults when the corresponding XDG variables are unset.
 
 | Default path | Contents | Schema version |
 | --- | --- | --- |
-| `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, window, and the settings page's settings, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 3 |
+| `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, window, and the settings page's settings. Imported once into `hub.db` and no longer written. The import ignores retired per-agent model, effort and instruction settings | 4 |
 | `~/.config/agent-hub/themes/` | User theme files in gpui-component format | Theme format |
 | `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-project Always allow rules, as Agent Hub kept them before the data layer: imported once into `hub.db` (a `policy` entity per project, changed by `PolicyAction`s) and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/index.json` | Thread metadata, including state, session ID and plan, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
@@ -658,7 +659,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread's project is the bot's folder | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there) and no longer written | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state and profiles; other domains move in one at a time | `PRAGMA user_version` 4 |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs) |
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
