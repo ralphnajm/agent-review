@@ -57,21 +57,23 @@ impl EventEmitter<ReviewEvent> for Reviews {}
 #[serde(default)]
 pub struct Draft {
     pub comments: Vec<LineComment>,
-    /// The comment on the review as a whole.
+    /// The comment on the review as a whole, written at the end of its
+    /// Overview: the message any answer goes with.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub overall: String,
 }
 
 impl Draft {
-    /// How many comments the operator wrote on it: on lines, on files, and on the whole.
+    /// How many comments the operator wrote on its lines and files. What's
+    /// said on the whole doesn't count: it goes with an approval as well.
     pub fn written(&self) -> usize {
-        self.comments.len() + usize::from(!self.overall.trim().is_empty())
+        self.comments.len()
     }
 }
 
 /// As the button that requests changes with `written` comments says it.
 pub fn request_changes_label(written: usize) -> String {
-    format!("Request changes · {written}")
+    if written == 0 { "Request changes".to_owned() } else { format!("Request changes · {written}") }
 }
 
 /// The current file compared with the last Viewed mark on this ticket.
@@ -238,7 +240,7 @@ impl Reviews {
         self.drafts.get(&id).map_or("", |draft| draft.overall.as_str())
     }
 
-    /// How many comments wait to be sent on review `id`.
+    /// How many comments on lines and files wait to be sent on review `id`.
     pub fn pending(&self, id: TaskId) -> usize {
         self.drafts.get(&id).map_or(0, Draft::written)
     }
@@ -392,11 +394,58 @@ mod tests {
         assert_eq!(draft.written(), 0);
         draft.comments.push(comment("Handle the empty list"));
         assert_eq!(request_changes_label(draft.written()), "Request changes · 1");
-        // The comment on the whole counts too, once it says something.
-        draft.overall = "  ".into();
-        assert_eq!(draft.written(), 1);
+        // The comment on the whole doesn't: it goes with an approval too.
         draft.overall = "Close".into();
-        assert_eq!(draft.written(), 2);
+        assert_eq!(draft.written(), 1);
+        assert_eq!(request_changes_label(0), "Request changes");
+    }
+
+    #[test]
+    fn the_comment_on_the_whole_is_kept_and_posted_with_the_line_comments() {
+        use std::sync::Arc;
+
+        use gpui::{AppContext as _, TestAppContext};
+
+        let cx = TestAppContext::single();
+        let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
+        let reviews = cx.update(|cx| {
+            data::use_hub(hub.clone(), cx);
+            cx.new(Reviews::new)
+        });
+        let id = TaskId(2);
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = sent.clone();
+        cx.update(|cx| {
+            cx.subscribe(&reviews, move |_, event: &ReviewEvent, _| {
+                if let ReviewEvent::Answer { answer, .. } = event {
+                    heard.lock().unwrap().push(answer.clone());
+                }
+            })
+            .detach();
+        });
+        // Each change saves the whole draft, one after the other as they're typed.
+        reviews.update(&mut cx.clone(), |reviews, cx| reviews.add_comment(id, comment("Handle the empty list"), cx));
+        cx.run_until_parked();
+        reviews.update(&mut cx.clone(), |reviews, cx| reviews.set_overall(id, "Nearly there.", cx));
+        cx.run_until_parked();
+        // The draft is kept in the data layer, for the next time the review opens.
+        let stored = reviews.read_with(&cx, |reviews, _| reviews.stored_drafts.get(&id).cloned()).unwrap();
+        assert_eq!((stored.overall.as_str(), stored.comments.len()), ("Nearly there.", 1));
+        // Only the line comment waits for a request for changes.
+        assert_eq!(reviews.read_with(&cx, |reviews, _| reviews.pending(id)), 1);
+
+        reviews.update(&mut cx.clone(), |reviews, cx| reviews.answer(id, Verdict::Commented, cx));
+        cx.run_until_parked();
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].verdict, Verdict::Commented);
+        assert_eq!(sent[0].comment.as_deref(), Some("Nearly there."));
+        assert_eq!(sent[0].line_comments.len(), 1);
+        // Posted, nothing is left to send.
+        assert_eq!(
+            reviews.read_with(&cx, |reviews, _| (reviews.overall(id).to_owned(), reviews.pending(id))),
+            (String::new(), 0)
+        );
     }
 
     #[test]

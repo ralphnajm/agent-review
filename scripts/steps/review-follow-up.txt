@@ -20,11 +20,15 @@ sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND json_extract(
 shot asked
 # The user requests changes; the agent changes the test, adds a file and asks
 # again: the same review, with what's unchanged still viewed.
-click 1084 62                  # comment on the whole
+click 102 61                   # Overview
+click 693 455                  # its comment box
 type Please update the payment test.
-text Request changes · 1
+text Request changes
+# Out of the box, Ctrl+Enter requests changes with the message.
+click 102 61
 key ctrl+Return
 entity task id=t2 kind.waiting_on=author
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: changes requested%Please update the payment test.%' => 1
 sh printf 'assert second_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py"
 sh printf '\n// New in the update.\n' >> "$PROJECT/src/main.rs"
 sh scripts/commit-work.sh "$PROJECT" "Update the payment test"

@@ -41,7 +41,8 @@ text Approve
 text Filter files
 text 0 / 2 viewed
 text Merge
-text Comment on the whole
+notext Comment on the whole
+notext Add a comment…
 text Side by side
 text Unified
 shot files
@@ -50,7 +51,7 @@ text Claude Code asked for a review
 text 0 / 2 viewed
 text Merge
 text Approve
-text Comment on the whole
+text Add a comment…
 notext Side by side
 notext Unified
 shot overview

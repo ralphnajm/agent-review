@@ -1,5 +1,6 @@
-# A review the agent asked for: comment on a line of one of its files and
-# on the review as a whole, then request changes; the comments are kept as
+# A review the agent asked for: comment on a line of one of its files and,
+# at the end of the Overview, on the review as a whole, then request
+# changes from the tab row; the comments are kept as
 # a draft until then, and the answer with them reaches the agent's thread,
 # each comment a thread it can reply in. The review stays open.
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
@@ -17,12 +18,16 @@ key ctrl+Return
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%Say what the checks cover%' AND body LIKE '%"line":3%' => 1
 text Request changes · 1
 shot added
-# A comment on the whole counts too, and Ctrl+Enter answers.
-click 1010 62
+# The message on the whole is written at the end of the Overview, and
+# doesn't count as a comment to change something.
+click 102 61
+click 693 455
 type Nearly there.
-text Request changes · 2
+sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Nearly there."%' => 1
+text Request changes · 1
 shot overall
-key ctrl+Return
+# Request changes on the tab row sends the message with the line comments.
+click 1204 62
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: changes requested\n\nNearly there. (thread 1)\n\n- README.md:3 (thread 2): Say what the checks cover.%' => 1
 entity task id=t2 status=to_do kind.waiting_on=author
 # Answered: the draft is gone.
