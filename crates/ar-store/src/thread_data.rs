@@ -1132,7 +1132,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Item {
-        Item::Agent { text: text.into() }
+        Item::Agent { text: text.into(), at: None }
     }
 
     fn write(hub: &Hub, thread: &str, items: Vec<(usize, Item)>) {

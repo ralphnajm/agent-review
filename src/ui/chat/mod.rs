@@ -22,6 +22,7 @@ mod subagent;
 mod tool;
 mod tool_diff;
 mod updates;
+mod worked;
 mod workspace_picker;
 
 pub use items::activity_orb;
@@ -97,6 +98,12 @@ pub struct ChatView {
     toggled: std::collections::HashSet<usize>,
     /// The runs of reads and searches the user opened, by their first item.
     unfolded: std::collections::HashSet<usize>,
+    /// The turns whose work the user opened, by the place in the whole
+    /// conversation of their first item; kept with the app's UI state.
+    worked_open: std::collections::BTreeSet<usize>,
+    /// Whether the agent was working on a turn when last seen, to show the
+    /// turn's work closed once it ends.
+    busy: bool,
     /// The tool calls whose whole output the user asked to see.
     full_output: std::collections::HashSet<usize>,
     copy_feedback: Entity<CopyFeedback>,
@@ -135,6 +142,9 @@ impl ChatView {
                 thread.transcript.items.len() + 1,
             )
         };
+        let busy = runner.read(cx).is_busy();
+        let worked_open =
+            crate::ui::places::store().read(|state| state.worked_open.get(&id).cloned()).unwrap_or_default();
         let placeholder = match agents.get(active) {
             Some(agent) => format!("Message {}", agent.kind.name()),
             None => String::new(),
@@ -179,6 +189,7 @@ impl ChatView {
             // The thread may have gone on with an agent turned on after it started.
             this.agents.clone_from(&runner.read(cx).agents);
             this.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+            this.busy_changed(cx);
             cx.notify();
         }));
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -263,6 +274,8 @@ impl ChatView {
             history_at: None,
             toggled: std::collections::HashSet::new(),
             unfolded: std::collections::HashSet::new(),
+            worked_open,
+            busy,
             full_output: std::collections::HashSet::new(),
             copy_feedback: CopyFeedback::new(cx),
             questionnaire: None,
@@ -590,6 +603,15 @@ impl ChatView {
         let count = items.len() + 1;
         // A call that joins a run of reads changes how the run's first row looks.
         let first = fold::run_at(items, first).map_or(first, |run| run.start.min(first));
+        // So does one that joins the turn's work, or ends it.
+        let first = self.worked_start(first, cx).unwrap_or(first);
+        if self.scroller.read(cx).item_count() > count {
+            // The turns opened among the items taken back are forgotten.
+            let end = self.transcript(cx).offset + count - 1;
+            if !self.worked_open.split_off(&end).is_empty() {
+                self.save_worked_open();
+            }
+        }
         self.scroller.update(cx, |scroller, cx| {
             let known = scroller.item_count();
             if known < count {
@@ -604,6 +626,41 @@ impl ChatView {
         });
         self.update_find_documents(first, false, cx);
         cx.notify();
+    }
+
+    /// Where the turn's work starts that a change at `index` changes: the
+    /// work it's in, or the work before it that it ends. The agent's words
+    /// after the work change only themselves.
+    fn worked_start(&self, index: usize, cx: &App) -> Option<usize> {
+        let transcript = self.transcript(cx);
+        let items = &transcript.items;
+        let at = |index| worked::worked_at(items, index, transcript.busy).map(|worked| worked.range.start);
+        let before = match items.get(index) {
+            Some(ar_agents::transcript::Item::Agent { .. }) => None,
+            _ => index.checked_sub(1).and_then(at),
+        };
+        at(index).into_iter().chain(before).min()
+    }
+
+    /// The turn that ended shows its work closed, without its latest step.
+    fn busy_changed(&mut self, cx: &mut Context<Self>) {
+        let busy = self.thread(cx).is_busy();
+        if std::mem::replace(&mut self.busy, busy) == busy {
+            return;
+        }
+        let items = &self.transcript(cx).items;
+        let last = items.len().saturating_sub(1);
+        // The last turn's work, which ran until now.
+        let start = items
+            .iter()
+            .rposition(|item| matches!(item, ar_agents::transcript::Item::Tool(_)))
+            .and_then(|tool| worked::worked_at(items, tool, true))
+            .map_or(last, |worked| worked.range.start);
+        let count = items.len() + 1;
+        self.scroller.update(cx, |scroller, cx| {
+            let known = scroller.item_count().min(count);
+            scroller.remeasure_items(start.min(known)..known, cx);
+        });
     }
 }
 

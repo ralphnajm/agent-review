@@ -7,6 +7,7 @@ use super::marks::{
     old_task_status, render_app_prompt, render_compacted, render_continued, render_old_task_status, render_thinking,
 };
 use super::tool::render_tool;
+use super::worked;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
 use std::path::{Path, PathBuf};
@@ -158,6 +159,67 @@ pub(super) fn hidden(item: &Item) -> bool {
     }
 }
 
+/// The agent's message, with its copy button below it on hover.
+pub(super) fn render_agent(text: &str, index: usize, view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement {
+    let chat = view.read(cx);
+    let markdown = chat.find_document(index).map_or_else(
+        || {
+            let folder = chat.folder.read(cx);
+            let linked = link_markdown(text, folder.path(), |path| folder.has_file(path));
+            TextView::markdown(("agent", index), SharedString::from(linked))
+        },
+        TextView::new,
+    );
+    let feedback = chat.copy_feedback.clone();
+    let markdown = chat_links(markdown, view)
+        .selectable(true)
+        .selection_format(SelectionFormat::Plain)
+        // Each code block has its own copy button.
+        .code_block_actions(move |block, _, cx| {
+            let code = block.code();
+            let id = SharedString::from(format!("code-{index}-{}", hash::hex(code.as_bytes())));
+            CopyFeedback::button(&feedback, id.into(), code.to_string(), cx)
+        });
+    let group = SharedString::from(format!("agent-{index}"));
+    v_flex()
+        .group(group.clone())
+        .gap_1()
+        .child(markdown)
+        .child(h_flex().child(hover_copy(&group, ("copy-agent", index), text, view, cx)))
+        .into_any_element()
+}
+
+/// A tool call's card; a run of finished reads and searches shows as one row
+/// until opened, on its first call, so the others show nothing (`None`) then.
+pub(super) fn render_call(
+    tool: &ar_agents::transcript::Tool,
+    index: usize,
+    cwd: &Path,
+    cx: &App,
+    view: &Entity<ChatView>,
+) -> Option<gpui::AnyElement> {
+    let chat = view.read(cx);
+    let items = &chat.transcript(cx).items;
+    let open = |run: &std::ops::Range<usize>| {
+        chat.unfolded.contains(&run.start) || chat.find_item().is_some_and(|item| run.contains(&item))
+    };
+    match fold::run_at(items, index) {
+        Some(run) if run.start == index => {
+            let open = open(&run);
+            let header = fold::render_header(run, items, open, view, cx);
+            Some(
+                v_flex()
+                    .gap_1p5()
+                    .child(header)
+                    .when(open, |this| this.child(render_tool(tool, index, cwd, cx, view)))
+                    .into_any_element(),
+            )
+        }
+        Some(run) if !open(&run) => None,
+        _ => Some(render_tool(tool, index, cwd, cx, view)),
+    }
+}
+
 pub(super) fn render_item(
     item: &Item,
     index: usize,
@@ -177,6 +239,11 @@ pub(super) fn render_item(
             .is_user_chat(&ar_tasks::ThreadRef { project: cwd.to_path_buf(), id: view.read(cx).id.clone() }, cx)
     {
         return row.py_3().child(render_old_task_status(label, cx)).into_any_element();
+    }
+    // The turn's thoughts and tool calls fold into one row before its reply.
+    let transcript = view.read(cx).transcript(cx);
+    if let Some(worked) = worked::worked_at(&transcript.items, index, transcript.busy) {
+        return worked::render(item, index, &worked, cwd, cx, view);
     }
     match item {
         // What the app told the agent for the user, to go on: a line, not a message.
@@ -267,60 +334,11 @@ pub(super) fn render_item(
                     }),
             )
             .into_any_element(),
-        Item::Agent { text } => {
-            let chat = view.read(cx);
-            let markdown = chat.find_document(index).map_or_else(
-                || {
-                    let folder = chat.folder.read(cx);
-                    let linked = link_markdown(text, folder.path(), |path| folder.has_file(path));
-                    TextView::markdown(("agent", index), SharedString::from(linked))
-                },
-                TextView::new,
-            );
-            let feedback = chat.copy_feedback.clone();
-            let markdown = chat_links(markdown, view)
-                .selectable(true)
-                .selection_format(SelectionFormat::Plain)
-                // Each code block has its own copy button.
-                .code_block_actions(move |block, _, cx| {
-                    let code = block.code();
-                    let id = SharedString::from(format!("code-{index}-{}", hash::hex(code.as_bytes())));
-                    CopyFeedback::button(&feedback, id.into(), code.to_string(), cx)
-                });
-            // The message's copy button shows below it on hover.
-            let group = SharedString::from(format!("agent-{index}"));
-            row.child(v_flex().group(group.clone()).gap_1().child(markdown).child(h_flex().child(hover_copy(
-                &group,
-                ("copy-agent", index),
-                text,
-                view,
-                cx,
-            ))))
-            .into_any_element()
-        }
-        Item::Tool(tool) => {
-            // A run of finished reads and searches shows as one row until opened.
-            let chat = view.read(cx);
-            let items = &chat.transcript(cx).items;
-            let open = |run: &std::ops::Range<usize>| {
-                chat.unfolded.contains(&run.start) || chat.find_item().is_some_and(|item| run.contains(&item))
-            };
-            match fold::run_at(items, index) {
-                Some(run) if run.start == index => {
-                    let open = open(&run);
-                    let header = fold::render_header(run, items, open, view, cx);
-                    row.child(
-                        v_flex()
-                            .gap_1p5()
-                            .child(header)
-                            .when(open, |this| this.child(render_tool(tool, index, cwd, cx, view))),
-                    )
-                    .into_any_element()
-                }
-                Some(run) if !open(&run) => div().into_any_element(),
-                _ => row.child(render_tool(tool, index, cwd, cx, view)).into_any_element(),
-            }
-        }
+        Item::Agent { text, .. } => row.child(render_agent(text, index, view, cx)).into_any_element(),
+        Item::Tool(tool) => match render_call(tool, index, cwd, cx, view) {
+            Some(call) => row.child(call).into_any_element(),
+            None => div().into_any_element(),
+        },
         Item::Thinking { text, seconds } => {
             row.child(render_thinking(text, *seconds, index, cx, view)).into_any_element()
         }
