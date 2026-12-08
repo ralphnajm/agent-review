@@ -10,17 +10,17 @@ text Search settings
 click 115 184                 # Projects: the repo's setup, with the MCP servers first
 text Remove repo
 mark
-click 1141 258                # Add
-changed 500 280 670 120
+click 1141 327                # Add
+changed 500 349 670 120
 type oauth-docs
 key Tab
 type https://docs.example.com/mcp
-click 1137 345                # Add
+click 1137 414                # Add
 entity mcp_server name=oauth-docs transport.type=remote
 within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => needs_sign_in
 text Sign in
 shot needs
-click 1080 302                # Sign in
+click 1080 371                # Sign in
 within 30 entity mcp_sign_in agent=claude status=done
 within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => connected
 notext Sign in

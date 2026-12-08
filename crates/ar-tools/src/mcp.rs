@@ -119,6 +119,12 @@ pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
         let _ = write!(text, ", on the branch {branch}");
     }
     text.push('.');
+    if info.worktree_of.is_some() {
+        text.push_str(
+            " Keep build output in this worktree's own folders (such as its own target/), and don't create other \
+             worktrees.",
+        );
+    }
     if info.root.is_some() {
         text.push_str("\nThe user sees your work as the changes not committed yet, against this folder's HEAD.");
         text.push_str(
@@ -765,6 +771,7 @@ mod tests {
         };
         let prompt = session_prompt(&info, Path::new("/data/t1.scratch"));
         assert!(prompt.contains("You work in /p/app-fix, a git worktree of /p/app, on the branch fix."), "{prompt}");
+        assert!(prompt.contains("its own target/), and don't create other worktrees."), "{prompt}");
         assert!(prompt.contains("changes not committed yet, against this folder's HEAD"), "{prompt}");
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("reveal_file") && !prompt.contains(SERVER_NAME), "{prompt}");

@@ -12,9 +12,10 @@ use gpui::{
     ease_out_quint, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Paste, Textarea};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::runner::ThreadRunner;
 use crate::ui::assets::agent_icon;
@@ -23,7 +24,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{Readiness, StepStatus};
-use ar_repo::worktree::Landed;
+use ar_repo::worktree::{Kept, Landed};
 
 impl ChatView {
     /// Keep a new chat's box centered until its first message. Animate only
@@ -133,6 +134,52 @@ impl ChatView {
                 .border_color(theme.border)
                 .child(header)
                 .when(!self.plan_folded, |this| this.child(steps)),
+        )
+    }
+
+    /// The done thread's worktree, kept because removing it would lose work:
+    /// why, with the folder to open and Remove (asking first).
+    fn render_kept_worktree(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (folder, kept) = self.thread(cx).kept_worktree(cx)?;
+        let theme = cx.theme();
+        let text = format!("Worktree kept: {}", kept.describe());
+        let runner = self.runner.clone();
+        Some(
+            h_flex()
+                .id("kept-worktree")
+                .gap_2()
+                .pl_3()
+                .pr_1()
+                .py_0p5()
+                .rounded_md()
+                .bg(theme.muted)
+                .text(Text::Sm, cx)
+                .text_color(theme.muted_foreground)
+                .child(icon(IconName::FolderTree, IconSize::Sm).flex_none())
+                .child(
+                    div()
+                        .id("kept-worktree-why")
+                        .role(gpui::Role::Label)
+                        .aria_value(text.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(text)),
+                )
+                .child(
+                    Button::new("open-kept-worktree")
+                        .label("Open folder")
+                        .ghost()
+                        .small()
+                        .on_click(move |_, _, cx| cx.open_with_system(&folder)),
+                )
+                .child(
+                    Button::new("remove-kept-worktree")
+                        .label("Remove")
+                        .ghost()
+                        .small()
+                        .on_click(move |_, window, cx| confirm_remove_worktree(runner.clone(), kept, window, cx)),
+                ),
         )
     }
 
@@ -405,6 +452,7 @@ impl ChatView {
                         .child("Done. Send a message to reopen."),
                 )
             })
+            .when(!answering, |composer| composer.children(self.render_kept_worktree(cx)))
             .children(questionnaire)
             .when(!answering, |composer| composer.children(self.render_voice_problem(cx)))
             .when(!answering, |composer| {
@@ -553,4 +601,47 @@ impl ChatView {
         }
         self.attach_paths(paths, window, cx);
     }
+}
+
+/// Asks before removing a done thread's kept worktree, saying what goes with it.
+fn confirm_remove_worktree(runner: gpui::Entity<ThreadRunner>, kept: Kept, window: &mut Window, cx: &mut App) {
+    let message = match kept {
+        Kept::Uncommitted(_) => {
+            format!("Its {} will be lost. Its branch and commits stay.", kept.describe())
+        }
+        Kept::NotLanded(_) => format!("Its {} stay on its branch.", kept.describe()),
+        Kept::Detached => "Its commits on no branch will be lost.".to_owned(),
+    };
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let runner = runner.clone();
+        dialog
+            .title("Remove this worktree?")
+            .centered()
+            .close_button(false)
+            .on_ok(move |_, _, cx| {
+                runner.update(cx, ThreadRunner::force_remove_worktree);
+                true
+            })
+            .child(
+                div()
+                    .id("remove-worktree-message")
+                    .role(gpui::Role::Label)
+                    .aria_value(message.clone())
+                    .text(Text::Sm, cx)
+                    .child(SharedString::from(message.clone())),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("cancel-remove-worktree")
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("confirm-remove-worktree").label("Remove").danger().on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                        },
+                    )),
+            )
+    });
 }

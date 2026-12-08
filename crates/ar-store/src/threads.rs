@@ -267,6 +267,11 @@ impl Workspace {
         sort(threads);
     }
 
+    /// Every project's threads.
+    pub fn all_threads(&self) -> impl Iterator<Item = &ThreadMeta> {
+        self.threads.values().flatten()
+    }
+
     pub fn thread(&self, project: &Path, id: &str) -> Option<&ThreadMeta> {
         self.threads(project).iter().find(|thread| thread.id == id)
     }

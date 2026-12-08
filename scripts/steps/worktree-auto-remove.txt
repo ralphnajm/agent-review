@@ -1,0 +1,36 @@
+# A thread marked done has the worktree its agent made removed by itself: its
+# work is in the base branch, so the app asks the git connector to remove it
+# (an effect, checked again there), the worktree goes, its branch stays and
+# the thread is back in its project's folder.
+# setup: echo .claude/ >> "$PROJECT/.git/info/exclude" && git -C "$PROJECT" worktree add -q "$PROJECT/.claude/worktrees/fix" -b worktree-fix && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Fix the greeting" "$PROJECT/.claude/worktrees/fix"
+# env: AR_TEST_THREAD=19e0000000a-1-0
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+text Show files: demo · fix
+# The sweep at the start leaves the worktree of a thread that isn't done.
+within 10 sql SELECT count(*) FROM entities WHERE kind = 'worktree_summary' => 1
+sql SELECT json_array_length(body, '$.worktrees') FROM entities WHERE kind = 'worktree_summary' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'worktree_removal' => 0
+shot before
+click 674 834                 # Mark done, after the "demo · fix" chip
+entity thread state=done
+within 10 sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'worktree_removal' => done
+sql SELECT json_extract(body, '$.auto') FROM entities WHERE kind = 'worktree_removal' => 1
+sql SELECT json_extract(body, '$.branch') FROM entities WHERE kind = 'worktree_removal' => worktree-fix
+sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' AND state = 'done' => 1
+sh test ! -d "$PROJECT/.claude/worktrees/fix" && git -C "$PROJECT" rev-parse --verify -q worktree-fix
+sql SELECT json_extract(body, '$.workspace') IS NULL FROM entities WHERE kind = 'thread' => 1
+# The repo's summary no longer counts it.
+sql SELECT json_array_length(body, '$.worktrees') FROM entities WHERE kind = 'worktree_summary' => 0
+text Show files: demo · main
+log Removed a worktree
+shot removed
+# Sending a message reopens it: the worktree is made again from its branch
+# before the agent runs.
+click 835 795
+type go on
+key Return
+entity thread state=idle
+within 10 sh test "$(git -C "$PROJECT/.claude/worktrees/fix" branch --show-current)" = worktree-fix
+sql SELECT count(*) FROM entities WHERE kind = 'worktree_removal' => 0
+log Made the thread's worktree again
+shot restored

@@ -17,3 +17,4 @@ pub mod thread_data;
 pub mod threads;
 pub use ar_data::ui_state;
 pub mod usage;
+pub mod worktree_sweep;

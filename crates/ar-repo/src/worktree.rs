@@ -1,13 +1,21 @@
 //! Removing a linked worktree once its work has landed: only when nothing
-//! in it would be lost, its changes all committed and its commits merged
-//! into the main branch or pushed.
+//! in it would be lost, its changes all committed and its commits in the
+//! base (merged, cherry-picked or squashed) or pushed. Its branch stays.
+//!
+//! Also what a sweep of the agents' worktrees needs: listing them, whether
+//! an agent still holds one, when one was last used and its disk use.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 use anyhow::{Context as _, Result, bail};
 
 use crate::git::{Repo, main_checkout};
+
+/// The folders of a repository the agents make their worktrees in: Claude
+/// Code's (`--worktree`) and the one the app makes Codex's in.
+pub const AGENT_FOLDERS: [&str; 2] = [".claude/worktrees", ".codex/worktrees"];
 
 /// Whether a worktree can go, and why.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -16,7 +24,7 @@ pub enum Removal {
     Safe(Landed),
     /// It has changes not committed yet.
     Uncommitted,
-    /// Its commits are neither merged nor pushed.
+    /// Its commits are neither in the base nor pushed.
     NotLanded,
     /// It isn't a linked worktree (it's the main checkout, or no repository).
     NotWorktree,
@@ -25,10 +33,74 @@ pub enum Removal {
 /// Where a worktree's commits are.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Landed {
-    /// In this main branch.
+    /// In this branch: merged, cherry-picked or squashed into it.
     Merged(String),
     /// On a remote branch.
     Pushed,
+}
+
+/// What a worktree's commits must be for it to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    /// Landed: in the base (merged, cherry-picked or squashed) or pushed.
+    Landed,
+    /// Settled (its thread deleted, or its ticket done or cancelled): kept on
+    /// a branch is enough, since the branch stays.
+    Settled,
+}
+
+/// Why a worktree stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kept {
+    /// This many files changed and not committed, untracked ones included
+    /// (ignored ones, such as build output, don't count).
+    Uncommitted(usize),
+    /// This many commits in neither the base nor pushed.
+    NotLanded(usize),
+    /// Its commits are on no branch: removing it would lose them.
+    Detached,
+}
+
+impl Kept {
+    /// What it says in the thread, after "Worktree kept: ".
+    pub fn describe(self) -> String {
+        let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+        match self {
+            Self::Uncommitted(count) => plural(count, "uncommitted change", "uncommitted changes"),
+            Self::NotLanded(count) => plural(count, "commit not merged", "commits not merged"),
+            Self::Detached => "commits on no branch".to_owned(),
+        }
+    }
+}
+
+/// Whether a worktree can go under a [`Rule`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    Removable,
+    Kept(Kept),
+    /// It isn't a linked worktree.
+    NotWorktree,
+}
+
+/// Why a worktree wasn't removed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotRemoved {
+    /// It would lose work.
+    Kept(Kept),
+    /// Git refused, or it isn't a worktree.
+    Failed(String),
+}
+
+impl std::fmt::Display for NotRemoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Kept(kept) => write!(f, "The worktree has {}", kept.describe()),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
 }
 
 /// Whether the worktree at `folder` can be removed without losing anything.
@@ -43,62 +115,311 @@ pub fn removal(folder: &Path) -> Removal {
         Ok(false) => {}
         _ => return Removal::Uncommitted,
     }
-    if let Some(base) = Repo::discover(&main).ok().and_then(|main| main.main_branch())
-        && [base.clone(), format!("origin/{base}")]
-            .iter()
-            .any(|base| git_ok(folder, &["merge-base", "--is-ancestor", "HEAD", base]))
-    {
-        return Removal::Safe(Landed::Merged(base));
+    if let Some(base) = bases(folder, &main).into_iter().find(|base| landed_in(folder, base)) {
+        return Removal::Safe(Landed::Merged(base.strip_prefix("origin/").unwrap_or(&base).to_owned()));
     }
     let pushed =
         git_out(folder, &["branch", "--remotes", "--contains", "HEAD"]).is_some_and(|out| !out.trim().is_empty());
     if pushed { Removal::Safe(Landed::Pushed) } else { Removal::NotLanded }
 }
 
-/// Removes the worktree at `folder`, which [`removal`] found safe; git
-/// refuses itself if it has changes. Its branch stays.
-pub fn remove(folder: &Path) -> Result<PathBuf> {
-    if !matches!(removal(folder), Removal::Safe(_)) {
-        bail!("{} has work that isn't merged or pushed", folder.display());
+/// Whether the worktree at `folder` can go under `rule`, and if not, why.
+pub fn check(folder: &Path, rule: Rule) -> Check {
+    match removal(folder) {
+        Removal::NotWorktree => Check::NotWorktree,
+        Removal::Safe(_) => Check::Removable,
+        Removal::Uncommitted => Check::Kept(Kept::Uncommitted(uncommitted(folder))),
+        Removal::NotLanded => match rule {
+            Rule::Settled if on_a_branch(folder) => Check::Removable,
+            Rule::Settled => Check::Kept(Kept::Detached),
+            Rule::Landed => Check::Kept(Kept::NotLanded(unlanded(folder))),
+        },
     }
-    remove_checkout(folder)
+}
+
+/// The branches a worktree's work lands in: the repository's main branch,
+/// the branch its main checkout is on (the one worktrees are made from), and
+/// their remote copies, those that exist.
+fn bases(folder: &Path, main: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(repo) = Repo::discover(main) {
+        names.extend(repo.main_branch());
+        names.extend(repo.branch());
+    }
+    let mut bases = Vec::new();
+    for name in names {
+        for base in [name.clone(), format!("origin/{name}")] {
+            if !bases.contains(&base)
+                && git_ok(folder, &["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")])
+            {
+                bases.push(base);
+            }
+        }
+    }
+    bases
+}
+
+/// Whether `HEAD`'s work is all in `base`: merged (an ancestor), every
+/// commit cherry-picked or rebased (patch equivalence, `git cherry`), or
+/// squashed (the branch adds nothing to the base, or its whole change is
+/// one of the base's commits).
+fn landed_in(folder: &Path, base: &str) -> bool {
+    if git_ok(folder, &["merge-base", "--is-ancestor", "HEAD", base]) {
+        return true;
+    }
+    if git_out(folder, &["cherry", base, "HEAD"]).is_some_and(|out| !out.lines().any(|line| line.starts_with('+'))) {
+        return true;
+    }
+    // Merging it into the base changes nothing: its changes are there already.
+    let base_tree = git_out(folder, &["rev-parse", &format!("{base}^{{tree}}")]);
+    let merged = git_out(folder, &["merge-tree", "--write-tree", base, "HEAD"]);
+    if let (Some(base_tree), Some(merged)) = (base_tree, merged)
+        && merged.lines().next() == Some(base_tree.trim())
+    {
+        return true;
+    }
+    squashed_into(folder, base)
+}
+
+/// The most of the base's commits since the fork compared to a squashed branch.
+const SQUASH_SEARCH: &str = "--max-count=2000";
+
+/// Whether the branch's whole change since it forked from `base` is one of
+/// the base's commits since: squashed, with the base changed since over the
+/// same lines (so merging it again would conflict).
+fn squashed_into(folder: &Path, base: &str) -> bool {
+    let Some(fork) = git_out(folder, &["merge-base", base, "HEAD"]) else { return false };
+    let fork = fork.trim();
+    let Some(change) = patch_ids(folder, &["diff", "--no-color", "--no-ext-diff", fork, "HEAD"]) else { return false };
+    let [change] = change.as_slice() else { return false };
+    let range = format!("{fork}..{base}");
+    let args = ["log", "--no-merges", "--no-color", "--no-ext-diff", "-p", SQUASH_SEARCH, "--format=commit %H", &range];
+    patch_ids(folder, &args).is_some_and(|ids| ids.contains(change))
+}
+
+/// The stable patch ids of what `git <args>` writes.
+fn patch_ids(folder: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let mut source = command(folder, args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let stdout = source.stdout.take()?;
+    let output = command(folder, &["patch-id", "--stable"]).stdin(stdout).stderr(Stdio::null()).output();
+    let _ = source.wait();
+    let output = output.ok().filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(text.lines().filter_map(|line| line.split_whitespace().next()).map(str::to_owned).collect())
+}
+
+/// How many files have changes not committed in `folder`, untracked ones included.
+fn uncommitted(folder: &Path) -> usize {
+    git_out(folder, &["status", "--porcelain", "--untracked-files=normal"]).map_or(0, |out| out.lines().count())
+}
+
+/// How many of `HEAD`'s commits aren't in the base, or on a remote.
+fn unlanded(folder: &Path) -> usize {
+    let main = main_checkout(folder);
+    let base = main.as_deref().and_then(|main| bases(folder, main).into_iter().next());
+    let out = match base {
+        Some(base) => git_out(folder, &["cherry", &base, "HEAD"])
+            .map(|out| out.lines().filter(|line| line.starts_with('+')).count().to_string()),
+        None => git_out(folder, &["rev-list", "--count", "HEAD", "--not", "--remotes"]),
+    };
+    out.and_then(|count| count.trim().parse().ok()).unwrap_or(0)
+}
+
+/// Whether `HEAD` is on a branch, so removing the worktree loses no commit.
+fn on_a_branch(folder: &Path) -> bool {
+    git_out(folder, &["for-each-ref", "--contains", "HEAD", "--format=%(refname)", "refs/heads"])
+        .is_some_and(|out| !out.trim().is_empty())
+}
+
+/// Removes the worktree at `folder` if [`check`] finds it can go under
+/// `rule`; git refuses itself if it has changes. Its branch stays. The main
+/// checkout.
+pub fn remove(folder: &Path, rule: Rule) -> Result<PathBuf, NotRemoved> {
+    match check(folder, rule) {
+        Check::Removable => remove_checkout(folder, false).map_err(|err| NotRemoved::Failed(format!("{err:#}"))),
+        Check::Kept(kept) => Err(NotRemoved::Kept(kept)),
+        Check::NotWorktree => Err(NotRemoved::Failed(format!("{} isn't a git worktree", folder.display()))),
+    }
+}
+
+/// Removes the worktree at `folder` whatever it has, as the user confirmed:
+/// what isn't committed is lost; its branch, and the commits on it, stay.
+pub fn force_remove(folder: &Path) -> Result<PathBuf> {
+    if matches!(removal(folder), Removal::NotWorktree) {
+        bail!("{} isn't a git worktree", folder.display());
+    }
+    remove_checkout(folder, true)
 }
 
 /// A chat's clean worktree can also go if all its commits stay on its local branch.
 pub fn can_remove_for_deleted_chat(folder: &Path) -> bool {
-    match removal(folder) {
-        Removal::Safe(_) => true,
-        Removal::NotLanded => Repo::discover(folder).ok().and_then(|repo| repo.branch()).is_some(),
-        Removal::Uncommitted | Removal::NotWorktree => false,
-    }
+    check(folder, Rule::Settled) == Check::Removable
 }
 
-/// Removes a deleted chat's worktree, checking it again just before asking git.
-pub fn remove_for_deleted_chat(folder: &Path) -> Result<PathBuf> {
-    if !can_remove_for_deleted_chat(folder) {
-        bail!("{} has uncommitted changes or commits without a branch", folder.display());
-    }
-    remove_checkout(folder)
-}
-
-fn remove_checkout(folder: &Path) -> Result<PathBuf> {
+fn remove_checkout(folder: &Path, force: bool) -> Result<PathBuf> {
     let main = main_checkout(folder).context("It isn't in a git repository")?;
     // An agent locks the worktrees it makes while it might use them.
     let _ = git(&main, &["worktree", "unlock"], Some(folder));
-    let output = git(&main, &["worktree", "remove"], Some(folder)).context("Could not run git")?;
+    let args: &[&str] = if force { &["worktree", "remove", "--force"] } else { &["worktree", "remove"] };
+    let output = git(&main, args, Some(folder)).context("Could not run git")?;
     if !output.status.success() {
         bail!("git worktree remove failed: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
     Ok(main)
 }
 
-fn git(dir: &Path, args: &[&str], path: Option<&Path>) -> std::io::Result<std::process::Output> {
+/// Makes the worktree at `folder` again, on `branch`, for a thread whose
+/// worktree was removed and that runs again.
+pub fn restore(main: &Path, folder: &Path, branch: &str) -> Result<()> {
+    if !git_ok(main, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
+        bail!("Its branch {branch} is gone");
+    }
+    // A worktree removed by hand leaves its record behind until pruned.
+    let _ = git(main, &["worktree", "prune"], None);
+    let mut command = command(main, &["worktree", "add"]);
+    let output = command.arg(folder).arg(branch).stdin(Stdio::null()).output().context("Could not run git")?;
+    if !output.status.success() {
+        bail!("git worktree add failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
+/// A worktree in one of the agents' folders ([`AGENT_FOLDERS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub folder: PathBuf,
+    pub branch: Option<String>,
+    /// Why it's locked, if it is.
+    pub lock: Option<String>,
+}
+
+/// The worktrees of the repository whose main checkout is `main` that the
+/// agents made, in [`AGENT_FOLDERS`]; none outside a repository.
+pub fn agent_worktrees(main: &Path) -> Vec<Listed> {
+    let Ok(main) = main.canonicalize() else { return Vec::new() };
+    let folders: Vec<PathBuf> = AGENT_FOLDERS.iter().map(|folder| main.join(folder)).collect();
+    let Some(out) = git_out(&main, &["worktree", "list", "--porcelain"]) else { return Vec::new() };
+    let mut listed = Vec::new();
+    for entry in out.split("\n\n") {
+        let mut lines = entry.lines();
+        let Some(folder) = lines.next().and_then(|line| line.strip_prefix("worktree ")) else { continue };
+        let folder = PathBuf::from(folder);
+        if !folders.iter().any(|agents| folder.starts_with(agents) && folder != *agents) {
+            continue;
+        }
+        let mut worktree = Listed { folder, branch: None, lock: None };
+        for line in lines {
+            if let Some(branch) = line.strip_prefix("branch ") {
+                worktree.branch = Some(branch.strip_prefix("refs/heads/").unwrap_or(branch).to_owned());
+            } else if line == "locked" {
+                worktree.lock = Some(String::new());
+            } else if let Some(reason) = line.strip_prefix("locked ") {
+                worktree.lock = Some(reason.to_owned());
+            }
+        }
+        listed.push(worktree);
+    }
+    listed
+}
+
+/// Whether the agent that locked a worktree, saying so in `reason` (Claude
+/// Code's "claude session … (pid 123 start 456)", its process and when it
+/// started), still runs. Where that can't be told, a lock counts as held.
+pub fn lock_held(reason: &str) -> bool {
+    let number = |label: &str| {
+        reason
+            .split(label)
+            .nth(1)
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|number| number.parse::<u64>().ok())
+    };
+    match number("pid ") {
+        #[cfg(target_os = "linux")]
+        Some(pid) => {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+            // Another process given the same id since: its start differs.
+            let started = stat.rsplit_once(')').and_then(|(_, fields)| fields.split_whitespace().nth(19));
+            match (number("start "), started.and_then(|started| started.parse::<u64>().ok())) {
+                (Some(recorded), Some(started)) => recorded == started,
+                _ => true,
+            }
+        }
+        _ => true,
+    }
+}
+
+/// When git last recorded a change in the worktree at `folder`: its `HEAD`,
+/// index or `HEAD`'s log, whichever is newest.
+pub fn last_used(folder: &Path) -> Option<SystemTime> {
+    let git_dir = git_out(folder, &["rev-parse", "--absolute-git-dir"])?;
+    let git_dir = PathBuf::from(git_dir.trim());
+    ["HEAD", "index", "logs/HEAD"]
+        .iter()
+        .filter_map(|file| std::fs::metadata(git_dir.join(file)).and_then(|meta| meta.modified()).ok())
+        .max()
+}
+
+/// How much disk `folder` takes, in bytes, following no links; what can't
+/// be read counts nothing.
+pub fn disk_use(folder: &Path) -> u64 {
+    let mut total = 0;
+    // A file linked in several places (as build tools do) counts once.
+    let mut linked = std::collections::HashSet::new();
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            }
+            if let Some(id) = hard_link(&meta)
+                && !linked.insert(id)
+            {
+                continue;
+            }
+            total += allocated(&meta);
+        }
+    }
+    total
+}
+
+#[cfg(unix)]
+fn allocated(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    meta.blocks() * 512
+}
+
+#[cfg(not(unix))]
+fn allocated(meta: &std::fs::Metadata) -> u64 {
+    meta.len()
+}
+
+/// A file with more than one link, by its device and inode.
+#[cfg(unix)]
+fn hard_link(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    (meta.is_file() && meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn hard_link(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).arg("--no-optional-locks").args(args);
+    command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
+    command
+}
+
+fn git(dir: &Path, args: &[&str], path: Option<&Path>) -> std::io::Result<std::process::Output> {
+    let mut command = command(dir, args);
     if let Some(path) = path {
         command.arg(path);
     }
-    command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).output()
+    command.output()
 }
 
 fn git_ok(dir: &Path, args: &[&str]) -> bool {
@@ -106,91 +427,9 @@ fn git_ok(dir: &Path, args: &[&str]) -> bool {
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = git(dir, args, None).ok()?;
+    let output = command(dir, args).stderr(Stdio::null()).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
-
-    /// A repository on `main` with one commit, and a worktree of it on `work`.
-    fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let (main, tree) = (dir.path().join("main"), dir.path().join("tree"));
-        std::fs::create_dir(&main).unwrap();
-        run(&main, &["init", "-q", "-b", "main"]);
-        std::fs::write(main.join("a.txt"), "a\n").unwrap();
-        run(&main, &["add", "."]);
-        run(&main, &["commit", "-qm", "a"]);
-        run(&main, &["worktree", "add", "-q", "-b", "work", tree.to_str().unwrap()]);
-        (dir, main, tree)
-    }
-
-    #[test]
-    fn only_a_clean_worktree_whose_work_landed_can_go() {
-        let (_dir, main, tree) = setup();
-        assert_eq!(removal(&main), Removal::NotWorktree);
-        // Nothing done in it yet: its commit is the main branch's.
-        assert_eq!(removal(&tree), Removal::Safe(Landed::Merged("main".into())));
-
-        std::fs::write(tree.join("b.txt"), "b\n").unwrap();
-        assert_eq!(removal(&tree), Removal::Uncommitted);
-        run(&tree, &["add", "."]);
-        run(&tree, &["commit", "-qm", "b"]);
-        assert_eq!(removal(&tree), Removal::NotLanded);
-        assert!(remove(&tree).is_err());
-        assert!(tree.exists());
-
-        run(&main, &["merge", "-q", "work"]);
-        assert_eq!(removal(&tree), Removal::Safe(Landed::Merged("main".into())));
-        run(&main, &["worktree", "lock", tree.to_str().unwrap()]);
-        assert_eq!(remove(&tree).unwrap().canonicalize().unwrap(), main.canonicalize().unwrap());
-        assert!(!tree.exists());
-    }
-
-    #[test]
-    fn deleting_a_chat_can_remove_its_clean_worktree_with_local_commits() {
-        let (_dir, main, tree) = setup();
-        std::fs::write(tree.join("b.txt"), "b\n").unwrap();
-        assert!(!can_remove_for_deleted_chat(&tree));
-        assert!(remove_for_deleted_chat(&tree).is_err());
-        run(&tree, &["add", "."]);
-        run(&tree, &["commit", "-qm", "b"]);
-        let head = git_out(&tree, &["rev-parse", "HEAD"]).unwrap();
-        run(&tree, &["checkout", "--detach"]);
-        assert!(!can_remove_for_deleted_chat(&tree));
-        run(&tree, &["checkout", "work"]);
-        assert_eq!(removal(&tree), Removal::NotLanded);
-        remove_for_deleted_chat(&tree).unwrap();
-        assert!(!tree.exists());
-        assert_eq!(git_out(&main, &["rev-parse", "work"]), Some(head));
-    }
-
-    #[test]
-    fn pushed_work_can_go_too() {
-        let (dir, _main, tree) = setup();
-        let remote = dir.path().join("remote.git");
-        run(dir.path(), &["init", "-q", "--bare", remote.to_str().unwrap()]);
-        std::fs::write(tree.join("c.txt"), "c\n").unwrap();
-        run(&tree, &["add", "."]);
-        run(&tree, &["commit", "-qm", "c"]);
-        run(&tree, &["remote", "add", "origin", remote.to_str().unwrap()]);
-        assert_eq!(removal(&tree), Removal::NotLanded);
-        run(&tree, &["push", "-q", "origin", "work"]);
-        assert_eq!(removal(&tree), Removal::Safe(Landed::Pushed));
-    }
-}
+mod tests;

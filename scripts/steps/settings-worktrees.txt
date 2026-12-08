@@ -1,0 +1,22 @@
+# Settings › Projects shows how many worktrees the agents made in the repo
+# and the disk they take, as the sweep at the start left them; Clean up now
+# sweeps again, removing one no thread owns that went unused for a day, and
+# leaving the one an idle thread works in.
+# setup: echo .claude/ >> "$PROJECT/.git/info/exclude" && git -C "$PROJECT" worktree add -q "$PROJECT/.claude/worktrees/fix" -b worktree-fix && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Fix the greeting" "$PROJECT/.claude/worktrees/fix"
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+within 10 sql SELECT json_array_length(body, '$.worktrees') FROM entities WHERE kind = 'worktree_summary' => 1
+click 25 845
+text Search settings
+click 115 184
+text Clean up now
+shot before
+# A worktree no thread owns, last used two days ago.
+sh git -C "$PROJECT" worktree add -q "$PROJECT/.claude/worktrees/old" -b worktree-old && cd "$PROJECT/.git/worktrees/old" && touch -c -d '2 days ago' HEAD index logs/HEAD
+click 1105 222                # Clean up now
+within 10 sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' AND state = 'done' => 1
+sh test ! -d "$PROJECT/.claude/worktrees/old" && test -d "$PROJECT/.claude/worktrees/fix" && git -C "$PROJECT" rev-parse --verify -q worktree-old
+sql SELECT count(*) FROM entities WHERE kind = 'worktree_sweep' => 0
+sql SELECT json_array_length(body, '$.worktrees') FROM entities WHERE kind = 'worktree_summary' => 1
+log Removing a worktree no thread needs
+text Clean up now
+shot after

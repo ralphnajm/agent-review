@@ -18,11 +18,16 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_servers::{McpServersView, Place};
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::{Actor, Entity as _};
 use ar_profiles::{Avatar, GithubStatus, Profile};
 use ar_store::bots::BotStore;
 use ar_store::settings::schema::Tab;
 use ar_store::settings::{bots_dir, bots_trash_dir};
 use ar_store::threads::relative_time;
+use ar_store::worktree_sweep::{self, SweepAction, SweepRequest, WorktreeSummary};
+
+/// A repo's worktrees as last swept, and whether a sweep waits.
+pub(super) type Worktrees = (Option<WorktreeSummary>, bool);
 
 /// The widest the rows read, as the declared settings.
 const COLUMN: f32 = 720.;
@@ -98,6 +103,7 @@ impl SettingsPage {
         let mut rows = vec![
             column(row("Project", &project.display().to_string(), controls.into_any_element(), cx).into_any_element())
                 .into_any_element(),
+            column(self.render_worktrees(&project, cx)).into_any_element(),
         ];
         let enabled = store().read(|settings| settings.agents.clone());
         // The project's setup, as its agent reads it: MCP servers to turn on
@@ -123,6 +129,45 @@ impl SettingsPage {
         }
         let _ = window;
         rows
+    }
+
+    /// The worktrees the agents made in `project`, with their disk use as last
+    /// swept, and Clean up now, which sweeps it again.
+    fn render_worktrees(&mut self, project: &Path, cx: &mut Context<Self>) -> AnyElement {
+        let live = match &self.worktrees {
+            Some((repo, live)) if repo == project => live.clone(),
+            _ => {
+                let repo = project.to_path_buf();
+                let kinds = &[WorktreeSummary::KIND, SweepRequest::KIND];
+                let live = crate::data::Live::new(
+                    kinds,
+                    move |read| Ok((worktree_sweep::summary(read, &repo)?, worktree_sweep::asked(read, &repo)?)),
+                    cx,
+                );
+                cx.observe(&live, |_, _, cx| cx.notify()).detach();
+                self.worktrees = Some((project.to_path_buf(), live.clone()));
+                live
+            }
+        };
+        let (summary, asked) = live.read(cx).get().clone();
+        let description = summary.map_or_else(
+            || "Not looked at yet".to_owned(),
+            |summary| {
+                let count = summary.worktrees.len();
+                let worktrees = if count == 1 { "1 worktree".to_owned() } else { format!("{count} worktrees") };
+                format!("{worktrees} · {}", super::page::size_label(summary.bytes()))
+            },
+        );
+        let repo = project.to_path_buf();
+        let clean = Button::new("clean-up-worktrees")
+            .label(if asked { "Cleaning up…" } else { "Clean up now" })
+            .small()
+            .outline()
+            .disabled(asked)
+            .on_click(move |_, _, cx| {
+                crate::data::apply(Actor::Operator, SweepAction::Ask { repo: repo.clone() }, cx);
+            });
+        row("Worktrees", &description, clean.into_any_element(), cx).into_any_element()
     }
 
     /// The deleted bots, kept for a while to restore. Nothing when there are none.

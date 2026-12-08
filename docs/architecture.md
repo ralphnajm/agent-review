@@ -97,7 +97,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-routing`, `ar-tasks` |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
-| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, the app's MCP servers (`mcp`), and durable file helpers. | `ar-agents`, `ar-repo` |
+| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts, `routing_history` records each pick and how the work turned out, and `learning` keeps the picks learned from that. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
 | [`ar-routing`](../crates/ar-routing) | The kinds of work a ticket states (`WorkKind`), the built-in presets (a pick and a cross-vendor fallback per kind) and the resolver that turns a kind, the agents on, their usage and catalogs into an agent, model and effort with its source, keeping Fable to medium effort, and the learning rules over them (`learn`). See [Routing](#routing). | `ar-agents` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
@@ -152,11 +152,45 @@ first read named the git folder). The `Folder` model follows its folder's entity
 commits list show what was read last at once, offline too.
 
 A linked worktree's read also says whether it could be removed without losing anything (its
-changes committed, its commits merged into the main branch or pushed). Removing a done thread's
-worktree is `GitAction::RemoveWorktree`: it records a `worktree_removal` (pending) for the
-thread and queues an effect; the git connector checks again, removes it (its branch stays) and
-records what happened with the project's folder read again (`GitAction::Removed`). The thread
-follows that entity: done, it goes back to its project's folder; failed, it shows an error.
+changes committed, its commits landed). Landed means in a base (the main branch or the branch
+the main checkout is on, or their `origin/` copies) by ancestry, by patch equivalence
+(`git cherry`: every commit cherry-picked or rebased), because merging it into the base would
+change nothing, or because its whole change is one of the base's commits (patch id: squashed,
+the base changed since over the same lines); or pushed ([`ar_repo::worktree`](../crates/ar-repo/src/worktree.rs)).
+A thread deleted, or whose ticket is done or cancelled, is *settled*: its commits only need to be
+on a branch (`Rule::Settled`). Ignored files (build output such as `target/`) never count.
+
+Removing a thread's worktree is `GitAction::RemoveWorktree`: it records a `worktree_removal`
+(pending) for the thread, with its branch, and queues an effect in the same transaction; the git
+connector checks again, removes it (`git worktree remove`; its branch stays, and the app never
+commits, rebases or deletes branches) and records what happened with the project's folder read
+again (`GitAction::Removed`): done, the threads that worked there are back in their project's
+folder (their `workspace` cleared); kept, why (`Kept`: so many uncommitted changes, commits not
+landed, or commits on no branch); failed, the message. The user asks from a done thread (the
+menu's Remove worktree, which needs it landed, or a kept worktree's Remove, confirmed, which
+forces it). The app asks by itself (`How::Done`, `auto`) for a thread that is done, as the
+workspace follows the threads and tasks (`ui::worktrees`): only for a worktree an agent made
+(under `.claude/worktrees` or `.codex/worktrees`), once per time the thread is done, and again
+when its ticket settles a worktree kept for unlanded commits. The connector carries an app's
+removal out only while its thread is still done and no other thread that isn't works there
+(`git_data::still_wanted`), and treats its work as settled if the ticket is done or cancelled by
+then. A deleted chat's removal is queued in the deletion's own action. Each runner follows its
+thread's `worktree_removal`: pending, it ends its idle session; done, it moves to the project's
+folder; kept, the chat shows "Worktree kept: …" with Open folder and Remove; failed, the user who
+asked sees an error. When the thread's agent runs again, the runner makes the worktree again at
+the same path from its branch (`worktree::restore`, `GitAction::Restored`).
+
+The `worktrees` connector sweeps ([`ar_store::worktree_sweep`](../crates/ar-store/src/worktree_sweep.rs)):
+on its own worker, at start and once a day for every repo, and for a repo when Settings › Projects'
+Clean up now asks (`SweepAction::Ask`, a `worktree_sweep` request). It lists each repo's
+worktrees in the agents' folders and decides each with `verdict`: one a thread that isn't done
+works in (running, paused or waiting) stays; one no thread owns stays while an agent holds its
+lock (Claude Code's lock names its pid) or if git recorded a change in it in the last day; any
+other goes if the safety rule allows (settled if its thread's ticket is). What it decides lands as
+one `SweepAction::Swept`: `remove_worktree` effects for the git connector (with pending records
+for their threads), kept records for done threads, and the repo's `worktree_summary` (the
+worktrees left and the disk each takes), which Settings shows and which a removal updates. It
+logs what it removes.
 
 What still runs outside the data layer, and why: the agents' sessions (the runner drives each
 agent's CLI under the supervisor; that's what a thread is), the repository watcher (it watches

@@ -82,6 +82,8 @@ pub struct SettingsPage {
     /// The project picked in the Projects tab, and its setup.
     pub(super) project: Option<PathBuf>,
     pub(super) project_view: Option<Entity<crate::ui::project_settings::ProjectSettingsView>>,
+    /// The picked project's worktrees as last swept, and whether a sweep was asked for.
+    pub(super) worktrees: Option<(PathBuf, Entity<crate::data::Live<super::sections::Worktrees>>)>,
     /// The MCP servers every repo's sessions get, in the Agents tab.
     pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
     search: Entity<InputState>,
@@ -198,6 +200,7 @@ impl SettingsPage {
             profiles_asked: std::collections::HashSet::new(),
             project: None,
             project_view: None,
+            worktrees: None,
             servers_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
             search,

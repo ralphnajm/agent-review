@@ -12,17 +12,17 @@ text Search settings
 click 115 184                 # Projects: the repo's setup, with the MCP servers first
 text Remove repo
 mark
-click 1141 258                # Add
-changed 500 280 670 120
+click 1141 327                # Add
+changed 500 349 670 120
 type docs
 key Tab
 type npx -y docs-mcp
-click 557 383                 # Variable
+click 557 452                 # Variable
 type TOKEN
 key Tab
 type s3cret-value
 shot form
-click 1137 425                # Add
+click 1137 494                # Add
 entity mcp_server name=docs scope.kind=repo transport.type=stdio transport.command=npx transport.env.0=TOKEN enabled=true
 # The value is in the private file, and nowhere in the app's data.
 file data/agent-hub/mcp-secrets.json s3cret-value
@@ -58,9 +58,9 @@ text Search settings
 click 115 184
 text Remove repo
 mark
-click 1140 302                # its switch
+click 1140 371                # its switch
 entity mcp_server name=docs enabled=false
-changed 1050 292 60 20        # Off
+changed 1050 361 60 20        # Off
 shot off
 click 25 66                   # back to the new thread
 text Choose workspace: demo · main

@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ar_agents::usage::{ResetRequest, UsageStatus};
 use ar_agents::{
@@ -18,8 +18,11 @@ use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
 use ar_data::usage::{APPLY_RESET, AgentUsage, UsageAction, UsageRefresh, key as usage_key};
 use ar_data::{Action, Effect, Entity as _};
+use ar_repo::worktree::NotRemoved;
 use ar_store::git_data::{self, GitAction, GitRequest};
 use ar_store::mcp::{self as mcp_data, McpAction, McpServer, McpSignIn};
+use ar_store::thread_data;
+use ar_store::worktree_sweep::{self, SweepRequest};
 
 use crate::agents;
 use crate::clock::now;
@@ -350,11 +353,15 @@ fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents
     }
 }
 
-/// The app's own connectors, beside the agents': git, and the people the
-/// views show (`ar_profiles`).
+/// The app's own connectors, beside the agents': git, the sweep of the
+/// agents' worktrees, and the people the views show (`ar_profiles`).
 pub fn app_connectors() -> Vec<Box<dyn Connector>> {
     let profiles = ar_profiles::Profiles::new(ar_store::settings::cache_dir().join("profiles"));
-    vec![Box::new(GitConnector), Box::new(ar_profiles::data::ProfileConnector::new(profiles))]
+    vec![
+        Box::new(GitConnector),
+        Box::new(WorktreeConnector::default()),
+        Box::new(ar_profiles::data::ProfileConnector::new(profiles)),
+    ]
 }
 
 /// Git, as the sync engine's connector: it reads the folders the app asks
@@ -390,24 +397,111 @@ impl Connector for GitConnector {
         Ok(actions)
     }
 
-    /// Carries out what the app queued for git: removing a done thread's
-    /// worktree (checked again first). What happened is recorded for the
-    /// thread, with the project's folder read again.
+    /// Carries out what the app queued for git: removing a thread's worktree
+    /// (checked again first, and for the app's own, only while its thread is
+    /// still done). What happened is recorded for the thread, with the
+    /// project's folder read again; work that keeps it isn't a failure.
     fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
         if effect.kind != git_data::REMOVE_WORKTREE {
             return Ok(Outcome::Rejected { message: format!("Git doesn't do {}", effect.kind) });
         }
-        let request: git_data::RemoveWorktree = serde_json::from_value(effect.payload.clone())
+        let mut request: git_data::RemoveWorktree = serde_json::from_value(effect.payload.clone())
             .map_err(|err| SyncError::Failed(format!("Unreadable request: {err}")))?;
-        let result = git_data::remove_worktree(&request, now()).map(|main| main.map(Box::new));
-        if request.deleted_chat
-            && let Err(err) = &result
-        {
-            tracing::warn!(folder = %request.folder.display(), "Kept a deleted chat's worktree: {err}");
+        // The thread's ticket may have been settled since the app asked.
+        if request.auto && !request.settled {
+            request.settled = ctx.read(|read| Ok(settled(&ar_tasks::data::load(read)?, &request.thread)))?;
         }
-        let failed = result.as_ref().err().cloned();
+        let folder = request.folder.display().to_string();
+        let result = if ctx.read(|read| git_data::still_wanted(read, &request))? {
+            git_data::remove_worktree(&request, now()).map(|main| main.map(Box::new))
+        } else {
+            Err(NotRemoved::Failed("A thread works in it again".into()))
+        };
+        match &result {
+            Ok(_) => tracing::info!(folder, thread = request.thread, auto = request.auto, "Removed a worktree"),
+            Err(err) => tracing::info!(folder, thread = request.thread, "Kept a worktree: {err}"),
+        }
+        let failed = match &result {
+            Err(NotRemoved::Failed(message)) if !request.auto => Some(message.clone()),
+            _ => None,
+        };
         ctx.apply(&GitAction::Removed { thread: request.thread, folder: request.folder, result })?;
         Ok(failed.map_or(Outcome::Done, |message| Outcome::Rejected { message }))
+    }
+}
+
+/// Whether thread `thread`'s ticket is done or cancelled: its work is settled.
+fn settled(tasks: &ar_tasks::Tasks, thread: &str) -> bool {
+    tasks.all().any(|task| {
+        !task.status.is_open() && task.threads.executing.as_ref().is_some_and(|executing| executing.id == thread)
+    })
+}
+
+/// How often the agents' worktrees are swept while the app runs, after the sweep at its start.
+const SWEEP_EVERY: Duration = Duration::from_hours(24);
+
+/// The agents' worktrees, as the sync engine's connector: it sweeps every
+/// repo's at the start and once a day, and a repo's when the user asks
+/// (`ar_store::worktree_sweep`), removing those no thread needs through the
+/// git connector's outbox and measuring what's left.
+#[derive(Default)]
+pub struct WorktreeConnector {
+    /// When it last swept every repo, in this run of the app.
+    swept_all: Cell<Option<i64>>,
+}
+
+impl Connector for WorktreeConnector {
+    fn name(&self) -> &str {
+        worktree_sweep::CONNECTOR
+    }
+
+    fn schedule(&self) -> Schedule {
+        Schedule {
+            interval: Some(SWEEP_EVERY),
+            triggers: vec![Trigger::Change(SweepRequest::KIND)],
+            ..Schedule::default()
+        }
+    }
+
+    /// The worktrees are local: always there to sweep.
+    fn status(&self) -> ConnectorStatus {
+        ConnectorStatus::Synced { at: 0 }
+    }
+
+    fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        let started = now();
+        let mut repos: Vec<_> = ctx.read(worktree_sweep::requests)?.into_iter().map(|request| request.repo).collect();
+        let every = SWEEP_EVERY.as_secs().cast_signed();
+        let all = self.swept_all.get().is_none_or(|at| started - at >= every - 60);
+        if all {
+            for project in ctx.read(ar_data::settings::read)?.projects {
+                if !repos.contains(&project) {
+                    repos.push(project);
+                }
+            }
+        }
+        let (threads, tasks) = ctx.read(|read| Ok((thread_data::all(read)?, ar_tasks::data::load(read)?)))?;
+        let settled = |thread: &str| settled(&tasks, thread);
+        let mut actions: Vec<Box<dyn Action>> = Vec::new();
+        for repo in repos {
+            if ctx.is_stopping() {
+                return Ok(actions);
+            }
+            // Not a repository (such as the chats with no repo): nothing to sweep.
+            let planned = ar_repo::git::main_checkout(&repo).map_or_else(Vec::new, |main| {
+                let owners = |folder: &Path| worktree_sweep::owners_among(&threads, settled, folder);
+                worktree_sweep::plan(&main, owners, SystemTime::now())
+            });
+            actions.push(Box::new(worktree_sweep::swept(&repo, planned, started)));
+        }
+        if all {
+            self.swept_all.set(Some(started));
+        }
+        Ok(actions)
+    }
+
+    fn push(&self, effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        Ok(Outcome::Rejected { message: format!("The worktree sweep doesn't do {}", effect.kind) })
     }
 }
 
@@ -449,5 +543,51 @@ mod tests {
         with_files(&mut offered, vec![command("notes", true), command("tidy", true)], Vec::new());
         let commands: Vec<_> = offered.commands.iter().map(|c| (c.name.as_str(), c.skill)).collect();
         assert_eq!(commands, [("notes", true), ("tidy", true)]);
+    }
+
+    /// What a sweep would do with a copy of a real repository, its worktrees
+    /// linked to the copy, given a copy of the app's database: it says, and
+    /// removes nothing. `AR_SWEEP_REPO` is the copy, `AR_SWEEP_AS` the path of
+    /// the repository it copies (the threads' folders are there) and
+    /// `AR_SWEEP_DB` the database's copy.
+    #[test]
+    #[ignore = "plans a sweep of a copy given in the environment"]
+    #[allow(clippy::print_stdout)]
+    fn plans_a_sweep_of_a_copy() {
+        use ar_store::worktree_sweep::{Reason, Verdict};
+        let var = |name: &str| std::path::PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+        let (repo, real) = (var("AR_SWEEP_REPO").canonicalize().unwrap(), var("AR_SWEEP_AS"));
+        let hub = ar_data::Hub::open(&var("AR_SWEEP_DB")).unwrap();
+        let (threads, tasks) = hub.read(|read| Ok((thread_data::all(read)?, ar_tasks::data::load(read)?))).unwrap();
+        let owners = |folder: &Path| {
+            let real = real.join(folder.strip_prefix(&repo).unwrap());
+            worktree_sweep::owners_among(&threads, |thread| settled(&tasks, thread), &real)
+        };
+        let planned = worktree_sweep::plan(&repo, owners, SystemTime::now());
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        let mut freed = 0;
+        for planned in &planned {
+            let owner = if planned.owners.is_empty() { "no thread" } else { "thread" };
+            let states: Vec<_> = planned.owners.iter().map(|owner| format!("{:?}", owner.state)).collect();
+            let label = match &planned.verdict {
+                Verdict::Remove { rule, .. } => {
+                    // The disk the real worktree takes now, read only.
+                    freed +=
+                        ar_repo::worktree::disk_use(&real.join(planned.worktree.folder.strip_prefix(&repo).unwrap()));
+                    let landed = ar_repo::worktree::check(&planned.worktree.folder, ar_repo::worktree::Rule::Landed);
+                    let landed = if landed == ar_repo::worktree::Check::Removable { "landed" } else { "settled only" };
+                    format!("remove ({owner}, {rule:?}, {landed})")
+                }
+                Verdict::Keep(Reason::Kept(kept)) => format!("keep ({owner}): {}", kept.describe()),
+                Verdict::Keep(reason) => format!("keep ({owner} {}): {reason:?}", states.join(",")),
+            };
+            println!("{label}\t{}", planned.worktree.folder.display());
+            *counts.entry(label).or_default() += 1;
+        }
+        println!("{} worktrees; removing frees {} MB", planned.len(), freed / 1_000_000);
+        for (label, count) in counts {
+            println!("{count}\t{label}");
+        }
+        assert!(planned.iter().all(|planned| planned.worktree.folder.exists()), "a plan removes nothing");
     }
 }

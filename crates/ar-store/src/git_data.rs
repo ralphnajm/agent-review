@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 use ar_repo::files::{Changes, WorkspaceInfo};
-use ar_repo::worktree::Removal;
+use ar_repo::worktree::{Kept, NotRemoved, Removal, Rule};
 
 /// The connector's name.
 pub const CONNECTOR: &str = "git";
@@ -43,6 +43,9 @@ pub enum RemovalStatus {
     Done,
     /// Git refused, or the work wasn't landed after all.
     Failed { message: String },
+    /// Kept: removing it would lose work, until that's committed and landed
+    /// or the user removes it anyway.
+    Kept { kept: Kept },
 }
 
 /// A thread's request to remove its worktree, and what became of it.
@@ -54,6 +57,14 @@ pub struct WorktreeRemoval {
     pub status: RemovalStatus,
     /// When it was asked (Unix seconds).
     pub at: i64,
+    /// The worktree's branch, which stays: the worktree is made again from it
+    /// when the thread's agent runs again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Asked by the app, as the thread was done or in a sweep, rather than
+    /// by the user: what keeps it is no error in the thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 impl Entity for WorktreeRemoval {
@@ -68,28 +79,116 @@ pub fn removal(read: &Reader<'_>, thread: &str) -> Result<Option<WorktreeRemoval
     read.get::<WorktreeRemoval>(thread)
 }
 
+/// Every thread's last request to remove its worktree.
+pub fn removals(read: &Reader<'_>) -> Result<Vec<WorktreeRemoval>, Error> {
+    read.all::<WorktreeRemoval>()
+}
+
 /// The kind of the effect that removes a worktree.
 pub const REMOVE_WORKTREE: &str = "remove_worktree";
 
 /// What the remove-worktree effect carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoveWorktree {
+    /// The thread that worked in it; empty for a worktree no thread owns.
     pub thread: String,
     pub folder: PathBuf,
+    /// Its thread was deleted: its commits staying on its branch is enough.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted_chat: bool,
+    /// Its ticket is done or cancelled: its commits staying on its branch is enough.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
+    /// The user confirmed removing it whatever it keeps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+    /// Asked by the app: only while its thread is still done, and no other
+    /// thread works in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+}
+
+impl RemoveWorktree {
+    /// A removal of `folder` for `thread` with nothing else asked.
+    pub fn new(thread: &str, folder: &Path) -> Self {
+        Self {
+            thread: thread.to_owned(),
+            folder: folder.to_path_buf(),
+            deleted_chat: false,
+            settled: false,
+            force: false,
+            auto: false,
+        }
+    }
+
+    /// What its commits must be for it to go.
+    pub fn rule(&self) -> Rule {
+        if self.deleted_chat || self.settled { Rule::Settled } else { Rule::Landed }
+    }
+}
+
+/// How a worktree's removal was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// By the user, from the thread's menu: its work must have landed.
+    Asked,
+    /// By the user, confirming that what it keeps goes with it.
+    Forced,
+    /// By the app, as its thread is done: its work must have landed, or be
+    /// settled (its ticket done or cancelled) and on a branch.
+    Done { settled: bool },
 }
 
 /// Queues a deleted chat's worktree removal in the same action as the deletion.
 pub(crate) fn remove_deleted_chat_worktree(tx: &mut Tx<'_>, thread: &str, folder: &Path) -> Result<(), Refused> {
-    queue_removal(tx, thread, folder, true)
+    queue_removal(tx, &RemoveWorktree { deleted_chat: true, ..RemoveWorktree::new(thread, folder) })
 }
 
-fn queue_removal(tx: &mut Tx<'_>, thread: &str, folder: &Path, deleted_chat: bool) -> Result<(), Refused> {
-    let effect = RemoveWorktree { thread: thread.to_owned(), folder: folder.to_path_buf(), deleted_chat };
-    let payload = serde_json::to_value(effect).map_err(|err| Refused::Invalid(err.to_string()))?;
+/// Queues the effect that removes a worktree, for the git connector.
+pub(crate) fn queue_removal(tx: &mut Tx<'_>, request: &RemoveWorktree) -> Result<(), Refused> {
+    let payload = serde_json::to_value(request).map_err(|err| Refused::Invalid(err.to_string()))?;
     tx.effect(CONNECTOR, REMOVE_WORKTREE, payload);
     Ok(())
+}
+
+/// Whether a thread other than `thread` works in `folder` and isn't done:
+/// then the folder isn't the app's to remove.
+pub fn in_use_by_others(read: &Reader<'_>, thread: &str, folder: &Path) -> Result<bool, Error> {
+    let threads = crate::thread_data::all(read)?;
+    Ok(threads.iter().any(|other| {
+        other.meta.id != thread
+            && other.meta.state != crate::threads::ThreadState::Done
+            && [&other.meta.workspace, &other.meta.session_folder]
+                .into_iter()
+                .flatten()
+                .any(|path| same_path(path, folder))
+    }))
+}
+
+/// Whether `a` and `b` are the same folder, as written or once resolved.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
+/// Whether a thread in `state` is done with its worktree: marked done, or
+/// idle once its ticket is done or cancelled (`settled`).
+pub fn done_with(state: crate::threads::ThreadState, settled: bool) -> bool {
+    use crate::threads::ThreadState;
+    state == ThreadState::Done || settled && state == ThreadState::Idle
+}
+
+/// Whether the app's removal `request` is still wanted as the connector
+/// comes to it: its thread, if it's still there, still done with it, and no
+/// other thread working in the folder. The user's are always.
+pub fn still_wanted(read: &Reader<'_>, request: &RemoveWorktree) -> Result<bool, Error> {
+    if !request.auto {
+        return Ok(true);
+    }
+    let thread = read.get::<crate::thread_data::StoredThread>(&request.thread)?;
+    if thread.is_some_and(|thread| !done_with(thread.meta.state, request.settled)) {
+        return Ok(false);
+    }
+    Ok(!in_use_by_others(read, &request.thread, &request.folder)?)
 }
 
 impl Entity for GitState {
@@ -136,14 +235,15 @@ pub enum GitAction {
     /// What the connector read of a folder, for a read started at `asked_at`.
     Read { state: Box<GitState>, asked_at: i64 },
     /// Removes the worktree `folder` that thread `thread` works in, once the
-    /// git connector does (an effect): checked again there first.
-    RemoveWorktree { thread: String, folder: PathBuf },
-    /// What the connector did with a removal: done, with the project's folder
-    /// as git reads it now, or failed.
+    /// git connector does (an effect): checked again there first. `branch`
+    /// is its branch, to make it again from when the thread runs again.
+    RemoveWorktree { thread: String, folder: PathBuf, branch: Option<String>, how: How },
     /// What came of removing `folder`: its main checkout as git reads it after, or
     /// `None` when it was gone already (a removal carried out again after the app
-    /// stopped before recording it); or why it couldn't be.
-    Removed { thread: String, folder: PathBuf, result: Result<Option<Box<GitState>>, String> },
+    /// stopped before recording it); or why it wasn't removed.
+    Removed { thread: String, folder: PathBuf, result: Result<Option<Box<GitState>>, NotRemoved> },
+    /// Thread `thread`'s worktree was made again from its branch, as it runs again.
+    Restored { thread: String },
 }
 
 impl Action for GitAction {
@@ -153,6 +253,7 @@ impl Action for GitAction {
             Self::Read { .. } => "git.read",
             Self::RemoveWorktree { .. } => "git.remove_worktree",
             Self::Removed { .. } => "git.removed",
+            Self::Restored { .. } => "git.restored",
         }
     }
 
@@ -181,13 +282,26 @@ impl Action for GitAction {
                     tx.delete::<GitRequest>(&id);
                 }
             }
-            Self::RemoveWorktree { thread, folder } => {
-                if !matches!(tx.actor(), Actor::Operator | Actor::App) {
+            Self::RemoveWorktree { thread, folder, branch, how } => {
+                let by_app = matches!(how, How::Done { .. });
+                let allowed = match tx.actor() {
+                    Actor::Operator => !by_app,
+                    Actor::App => true,
+                    _ => false,
+                };
+                if !allowed {
                     return Err(Refused::NotAllowed("Only the user removes worktrees".into()));
                 }
+                let request = RemoveWorktree {
+                    settled: matches!(how, How::Done { settled: true }),
+                    force: matches!(how, How::Forced),
+                    auto: by_app,
+                    ..RemoveWorktree::new(thread, folder)
+                };
                 let status = RemovalStatus::Pending;
-                tx.put(&WorktreeRemoval { thread: thread.clone(), folder: folder.clone(), status, at: tx.now() });
-                queue_removal(tx, thread, folder, false)?;
+                let (thread, folder, branch, at) = (thread.clone(), folder.clone(), branch.clone(), tx.now());
+                tx.put(&WorktreeRemoval { thread, folder, status, at, branch, auto: by_app });
+                queue_removal(tx, &request)?;
             }
             Self::Removed { thread, folder, result } => {
                 if !matches!(tx.actor(), Actor::Connector { name } if name == CONNECTOR) {
@@ -200,15 +314,23 @@ impl Action for GitAction {
                         if let Some(main) = main {
                             tx.put(main.as_ref());
                         }
+                        removed(tx, folder)?;
                         RemovalStatus::Done
                     }
-                    Err(message) => RemovalStatus::Failed { message: message.clone() },
+                    Err(NotRemoved::Kept(kept)) => RemovalStatus::Kept { kept: *kept },
+                    Err(NotRemoved::Failed(message)) => RemovalStatus::Failed { message: message.clone() },
                 };
                 let requested =
                     tx.read().get::<WorktreeRemoval>(thread).map_err(|err| Refused::Invalid(err.to_string()))?;
-                if requested.is_some() {
-                    tx.put(&WorktreeRemoval { thread: thread.clone(), folder: folder.clone(), status, at });
+                if let Some(requested) = requested.filter(|requested| requested.folder == *folder) {
+                    tx.put(&WorktreeRemoval { status, at, ..requested });
                 }
+            }
+            Self::Restored { thread } => {
+                if !matches!(tx.actor(), Actor::Operator | Actor::App) {
+                    return Err(Refused::NotAllowed("Only the app makes worktrees again".into()));
+                }
+                tx.delete::<WorktreeRemoval>(thread);
             }
         }
         Ok(())
@@ -239,22 +361,34 @@ pub fn read_folder(folder: &Path, now: i64) -> GitState {
     GitState { folder: folder.to_path_buf(), info, changes, git_dir, removal, at: now }
 }
 
-/// Removes the worktree `folder`, as the connector does for the effect:
-/// checked again first ([`ar_repo::worktree::remove`]); what git reads of the
-/// project's folder after, or why it couldn't.
-/// Removes the worktree `folder` if git still says it's safe to: its main
-/// checkout as read after. One already gone counts as removed (`None`), so a
-/// removal carried out again, after the app stopped midway, isn't a failure.
-pub fn remove_worktree(request: &RemoveWorktree, now: i64) -> Result<Option<GitState>, String> {
+/// What follows a worktree's removal in the data layer: the threads that
+/// worked in it work in their project's folder again, and the sweeps'
+/// summaries no longer count it.
+fn removed(tx: &mut Tx<'_>, folder: &Path) -> Result<(), Refused> {
+    let threads = crate::thread_data::all(&tx.read()).map_err(|err| Refused::Invalid(err.to_string()))?;
+    for mut stored in threads {
+        if stored.meta.workspace.as_deref().is_some_and(|workspace| same_path(workspace, folder)) {
+            stored.meta.workspace = None;
+            tx.put(&stored);
+        }
+    }
+    crate::worktree_sweep::forget(tx, folder)
+}
+
+/// Removes the worktree `folder` if git still says it's safe to (or the
+/// user confirmed): its main checkout as read after. One already gone
+/// counts as removed (`None`), so a removal carried out again, after the app
+/// stopped midway, isn't a failure.
+pub fn remove_worktree(request: &RemoveWorktree, now: i64) -> Result<Option<GitState>, NotRemoved> {
     if !request.folder.exists() {
         return Ok(None);
     }
-    let removed = if request.deleted_chat {
-        ar_repo::worktree::remove_for_deleted_chat(&request.folder)
+    let removed = if request.force {
+        ar_repo::worktree::force_remove(&request.folder).map_err(|err| NotRemoved::Failed(format!("{err:#}")))
     } else {
-        ar_repo::worktree::remove(&request.folder)
+        ar_repo::worktree::remove(&request.folder, request.rule())
     };
-    removed.map(|main| Some(read_folder(&main, now))).map_err(|err| format!("{err:#}"))
+    removed.map(|main| Some(read_folder(&main, now)))
 }
 
 #[cfg(test)]
@@ -314,8 +448,8 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    #[test]
-    fn a_worktree_removal_is_queued_carried_out_by_the_connector_and_recorded() {
+    /// A repository on `main` with one commit, and a worktree of it at `wt` on branch `wt`.
+    fn repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let main = dir.path().join("main");
         std::fs::create_dir_all(&main).unwrap();
@@ -325,17 +459,64 @@ mod tests {
         git(&main, &["commit", "-qm", "Start"]);
         let worktree = dir.path().join("wt");
         git(&main, &["worktree", "add", "-q", worktree.to_str().unwrap(), "-b", "wt"]);
+        (dir, main, worktree)
+    }
+
+    fn commit(dir: &Path, file: &str) {
+        std::fs::write(dir.join(file), file).unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-qm", file]);
+    }
+
+    /// Thread `id`, done, working in `folder`.
+    fn done_thread(hub: &Hub, id: &str, folder: &Path) {
+        let meta = serde_json::from_value(serde_json::json!({
+            "id": id, "agent": "claude", "title": id, "created": 1, "updated": 1,
+            "state": "done", "workspace": folder,
+        }))
+        .unwrap();
+        let save = crate::thread_data::ThreadAction::Save { project: "/p".into(), meta };
+        hub.apply(&Actor::App, &save).unwrap();
+    }
+
+    fn workspace_of(hub: &Hub, id: &str) -> Option<PathBuf> {
+        hub.read(|read| read.get::<crate::thread_data::StoredThread>(id)).unwrap().unwrap().meta.workspace
+    }
+
+    /// Asks for `thread`'s worktree to go as the app does when it's done, and
+    /// carries the effect out as the git connector does: what became of it.
+    fn remove_as_done(hub: &Hub, thread: &str, folder: &Path, settled: bool) -> RemovalStatus {
+        let how = How::Done { settled };
+        let action = GitAction::RemoveWorktree { thread: thread.into(), folder: folder.into(), branch: None, how };
+        // Only the app removes a worktree by itself.
+        assert!(hub.apply(&Actor::Operator, &action).is_err());
+        let applied = hub.apply(&Actor::App, &action).unwrap();
+        let effect: RemoveWorktree = serde_json::from_value(applied.effects[0].payload.clone()).unwrap();
+        assert!(effect.auto && effect.settled == settled);
+        assert!(hub.read(|read| still_wanted(read, &effect)).unwrap());
+        let result = remove_worktree(&effect, 2).map(|main| main.map(Box::new));
+        let connector = Actor::Connector { name: CONNECTOR.into() };
+        hub.apply(&connector, &GitAction::Removed { thread: thread.into(), folder: folder.into(), result }).unwrap();
+        hub.read(|read| removal(read, thread)).unwrap().unwrap().status
+    }
+
+    #[test]
+    fn a_worktree_removal_is_queued_carried_out_by_the_connector_and_recorded() {
+        let (dir, main, worktree) = repo();
         // Its work is merged (it's main's commit): it can go.
         let read = read_folder(&worktree, 1);
         assert!(matches!(read.removal, Some(Removal::Safe(ar_repo::worktree::Landed::Merged(_)))));
 
         let hub = Hub::in_memory().unwrap();
-        let remove = GitAction::RemoveWorktree { thread: "t".into(), folder: worktree.clone() };
+        let branch = Some("wt".to_owned());
+        let remove =
+            GitAction::RemoveWorktree { thread: "t".into(), folder: worktree.clone(), branch, how: How::Asked };
         assert!(hub.apply(&Actor::Agent { thread: "t".into() }, &remove).is_err());
         let applied = hub.apply(&Actor::Operator, &remove).unwrap();
         let effect: RemoveWorktree = serde_json::from_value(applied.effects[0].payload.clone()).unwrap();
         assert_eq!((applied.effects[0].kind.as_str(), effect.folder.clone()), (REMOVE_WORKTREE, worktree.clone()));
-        assert_eq!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Pending);
+        let asked = hub.read(|read| removal(read, "t")).unwrap().unwrap();
+        assert_eq!((asked.status, asked.branch.as_deref(), asked.auto), (RemovalStatus::Pending, Some("wt"), false));
         // What the connector does for the effect.
         let connector = Actor::Connector { name: CONNECTOR.into() };
         let result = remove_worktree(&effect, 2).map(|main| main.map(Box::new));
@@ -353,10 +534,98 @@ mod tests {
         let other = dir.path().join("other");
         git(&main, &["worktree", "add", "-q", other.to_str().unwrap(), "-b", "other"]);
         std::fs::write(other.join("b.txt"), "b").unwrap();
-        let result =
-            remove_worktree(&RemoveWorktree { folder: other.clone(), ..effect }, 3).map(|main| main.map(Box::new));
+        let remove =
+            GitAction::RemoveWorktree { thread: "u".into(), folder: other.clone(), branch: None, how: How::Asked };
+        hub.apply(&Actor::Operator, &remove).unwrap();
+        let result = remove_worktree(&RemoveWorktree::new("u", &other), 3).map(|main| main.map(Box::new));
         assert!(result.is_err() && other.exists());
-        hub.apply(&connector, &GitAction::Removed { thread: "t".into(), folder: other, result }).unwrap();
-        assert!(matches!(hub.read(|read| removal(read, "t")).unwrap().unwrap().status, RemovalStatus::Failed { .. }));
+        hub.apply(&connector, &GitAction::Removed { thread: "u".into(), folder: other.clone(), result }).unwrap();
+        let kept = RemovalStatus::Kept { kept: Kept::Uncommitted(1) };
+        assert_eq!(hub.read(|read| removal(read, "u")).unwrap().unwrap().status, kept);
+        // The user confirms: it goes all the same, its branch staying.
+        let remove =
+            GitAction::RemoveWorktree { thread: "u".into(), folder: other.clone(), branch: None, how: How::Forced };
+        let applied = hub.apply(&Actor::Operator, &remove).unwrap();
+        let effect: RemoveWorktree = serde_json::from_value(applied.effects[0].payload.clone()).unwrap();
+        assert!(effect.force);
+        assert!(remove_worktree(&effect, 5).is_ok() && !other.exists());
+    }
+
+    #[test]
+    fn a_done_tickets_worktree_goes_once_its_commit_was_cherry_picked() {
+        let (_dir, main, worktree) = repo();
+        commit(&worktree, "b.txt");
+        commit(&main, "c.txt");
+        let hub = Hub::in_memory().unwrap();
+        done_thread(&hub, "t", &worktree);
+        // Not landed, and its ticket still open: kept.
+        assert_eq!(remove_as_done(&hub, "t", &worktree, false), RemovalStatus::Kept { kept: Kept::NotLanded(1) });
+        assert!(worktree.exists());
+        assert_eq!(workspace_of(&hub, "t").as_deref(), Some(worktree.as_path()));
+        // The work lands with a cherry-pick, and the ticket is done: it goes,
+        // and the thread is back in its project's folder.
+        git(&main, &["cherry-pick", "wt"]);
+        assert_eq!(remove_as_done(&hub, "t", &worktree, true), RemovalStatus::Done);
+        assert!(!worktree.exists());
+        assert_eq!(workspace_of(&hub, "t"), None);
+        git(&main, &["rev-parse", "--verify", "-q", "refs/heads/wt"]);
+    }
+
+    #[test]
+    fn a_dirty_worktree_is_kept_even_once_its_ticket_is_done() {
+        let (_dir, _main, worktree) = repo();
+        std::fs::write(worktree.join("a.txt"), "changed").unwrap();
+        std::fs::write(worktree.join("new.txt"), "new").unwrap();
+        let hub = Hub::in_memory().unwrap();
+        done_thread(&hub, "t", &worktree);
+        assert_eq!(remove_as_done(&hub, "t", &worktree, true), RemovalStatus::Kept { kept: Kept::Uncommitted(2) });
+        assert!(worktree.join("new.txt").exists());
+        assert_eq!(workspace_of(&hub, "t").as_deref(), Some(worktree.as_path()));
+    }
+
+    #[test]
+    fn an_unlanded_worktree_is_kept_and_settled_work_on_its_branch_goes() {
+        let (_dir, _main, worktree) = repo();
+        commit(&worktree, "b.txt");
+        commit(&worktree, "c.txt");
+        let hub = Hub::in_memory().unwrap();
+        done_thread(&hub, "t", &worktree);
+        assert_eq!(remove_as_done(&hub, "t", &worktree, false), RemovalStatus::Kept { kept: Kept::NotLanded(2) });
+        assert!(worktree.exists());
+        // Its ticket done or cancelled, the work is settled: its branch keeps it.
+        assert_eq!(remove_as_done(&hub, "t", &worktree, true), RemovalStatus::Done);
+        assert!(!worktree.exists());
+    }
+
+    #[test]
+    fn the_apps_removal_waits_for_no_thread_working_in_the_folder() {
+        let (_dir, _main, worktree) = repo();
+        let hub = Hub::in_memory().unwrap();
+        done_thread(&hub, "t", &worktree);
+        let request = RemoveWorktree { auto: true, ..RemoveWorktree::new("t", &worktree) };
+        assert!(hub.read(|read| still_wanted(read, &request)).unwrap());
+        // Another thread carries the work on there.
+        let meta = serde_json::from_value(serde_json::json!({
+            "id": "u", "agent": "codex", "title": "u", "created": 1, "updated": 1, "state": "running",
+            "session_folder": worktree,
+        }))
+        .unwrap();
+        hub.apply(&Actor::App, &crate::thread_data::ThreadAction::Save { project: "/p".into(), meta }).unwrap();
+        assert!(!hub.read(|read| still_wanted(read, &request)).unwrap());
+        // The user's own removal isn't the app's to hold back.
+        assert!(hub.read(|read| still_wanted(read, &RemoveWorktree::new("t", &worktree))).unwrap());
+        // Its own thread reopened: not wanted either.
+        hub.apply(
+            &Actor::App,
+            &crate::thread_data::ThreadAction::Delete { project: "/p".into(), id: "u".into(), worktree: None },
+        )
+        .unwrap();
+        let reopen = crate::thread_data::ThreadAction::SetState {
+            id: "t".into(),
+            state: crate::threads::ThreadState::Idle,
+            at: 3,
+        };
+        hub.apply(&Actor::App, &reopen).unwrap();
+        assert!(!hub.read(|read| still_wanted(read, &request)).unwrap());
     }
 }

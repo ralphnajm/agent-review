@@ -279,6 +279,8 @@ impl WorkspaceView {
             if seq >= this.threads_seq {
                 this.threads_seq = seq;
                 this.workspace.set_all(threads);
+                // A thread done: its worktree can go.
+                this.remove_done_worktrees();
                 cx.notify();
             }
         })
@@ -286,6 +288,8 @@ impl WorkspaceView {
         cx.observe(tasks.live(), |this: &mut Self, live, cx| {
             if this.tasks.follow(live.read(cx).get()) {
                 this.tasks_followed(cx);
+                // A ticket done or cancelled settles its thread's work.
+                this.remove_done_worktrees();
             }
         })
         .detach();

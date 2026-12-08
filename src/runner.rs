@@ -30,9 +30,9 @@ use ar_agents::{
     StartOptions,
 };
 use ar_data::Entity as _;
-use ar_repo::worktree::{Landed, Removal};
+use ar_repo::worktree::{Kept, Landed, Removal};
 use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover};
-use ar_store::git_data::{self, GitAction, RemovalStatus, WorktreeRemoval};
+use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
 use ar_store::threads::{
@@ -162,8 +162,14 @@ pub struct ThreadRunner {
     worktree_removal: Option<Removal>,
     /// Follows the folder's reads for the removal check, while the thread is done.
     folder_watch: Option<gpui::Subscription>,
-    /// The removal of its worktree under way: what the git connector says of it.
-    removing: Option<Entity<crate::data::Live<Option<WorktreeRemoval>>>>,
+    /// The last removal of its worktree asked for, by the user or the app:
+    /// what the git connector says of it.
+    removal: Entity<crate::data::Live<Option<WorktreeRemoval>>>,
+    /// What the record said when last followed, to act on its changes once.
+    removal_record: Option<WorktreeRemoval>,
+    /// Whether the user asked for that removal in this run of the app: a
+    /// failure shows in the conversation.
+    removal_asked: bool,
     /// The bot whose thread this is, if it's one's.
     pub bot: Option<BotLink>,
     /// Whether the session was started fresh, rather than resumed.
@@ -383,6 +389,11 @@ impl ThreadRunner {
             .as_ref()
             .and_then(|meta| meta.session_folder.clone())
             .or_else(|| ar_store::settings::is_no_repo(&cwd).then(|| ar_store::settings::no_repo_folder(&thread.id)));
+        let removal = {
+            let id = thread.id.clone();
+            crate::data::Live::new(&[WorktreeRemoval::KIND], move |read| git_data::removal(read, &id), cx)
+        };
+        cx.observe(&removal, |this: &mut Self, _, cx| this.on_removal(cx)).detach();
         let mut this = Self {
             id: thread.id,
             created: meta.as_ref().map_or_else(now, |meta| meta.created),
@@ -416,7 +427,9 @@ impl ThreadRunner {
             work_usage: ar_agents::WorkUsage::default(),
             worktree_removal: None,
             folder_watch: None,
-            removing: None,
+            removal,
+            removal_record: None,
+            removal_asked: false,
             bot: thread.bot,
             fresh_session: false,
             handoff: None,
@@ -693,9 +706,22 @@ impl ThreadRunner {
     /// Where the done thread's worktree's work landed, when it can be removed.
     pub fn removable_worktree(&self) -> Option<&Landed> {
         match &self.worktree_removal {
-            Some(Removal::Safe(landed)) if self.is_done() && self.removing.is_none() => Some(landed),
+            Some(Removal::Safe(landed)) if self.is_done() && !self.removal_pending() => Some(landed),
             _ => None,
         }
+    }
+
+    /// Whether a removal of its worktree waits for the git connector.
+    fn removal_pending(&self) -> bool {
+        self.removal_record.as_ref().is_some_and(|removal| removal.status == RemovalStatus::Pending)
+    }
+
+    /// The done thread's worktree, kept because removing it would lose work, and why.
+    pub fn kept_worktree(&self, cx: &App) -> Option<(PathBuf, Kept)> {
+        let removal = self.removal.read(cx).get().as_ref()?;
+        let RemovalStatus::Kept { kept } = removal.status else { return None };
+        (self.is_done() && git_data::same_path(&removal.folder, self.folder.read(cx).path()))
+            .then(|| (removal.folder.clone(), kept))
     }
 
     /// Removes the worktree the sidebar's menu found safe to, if the thread
@@ -712,40 +738,104 @@ impl ThreadRunner {
     /// first). Once done the thread goes back to the project's folder (its
     /// branch stays); a failure shows as an error.
     pub fn remove_worktree(&mut self, cx: &mut Context<Self>) {
-        if self.removable_worktree().is_none() {
-            return;
+        if self.removable_worktree().is_some() {
+            self.ask_removal(How::Asked, cx);
         }
-        self.stop_listening();
-        self.session = None;
-        self.delivery.ended();
+    }
+
+    /// Removes the done thread's kept worktree all the same, as the user
+    /// confirmed: what isn't committed in it is lost; its branch stays.
+    pub fn force_remove_worktree(&mut self, cx: &mut Context<Self>) {
+        if self.kept_worktree(cx).is_some() {
+            self.ask_removal(How::Forced, cx);
+        }
+    }
+
+    fn ask_removal(&mut self, how: How, cx: &mut Context<Self>) {
+        self.end_idle_session();
         self.worktree_removal = None;
-        let folder = self.folder.read(cx).path().to_path_buf();
-        let action = GitAction::RemoveWorktree { thread: self.id.clone(), folder };
+        let info = &self.folder.read(cx).info;
+        let (folder, branch) = (info.folder.clone(), info.branch.clone());
+        let action = GitAction::RemoveWorktree { thread: self.id.clone(), folder, branch, how };
         if let Err(err) = crate::data::database().apply(&ar_data::Actor::Operator, &action) {
             let changed = self.push_error(format!("Couldn't remove the worktree: {err}"));
             self.changed(changed, cx);
             return;
         }
-        let id = self.id.clone();
-        let status = crate::data::Live::new(&[WorktreeRemoval::KIND], move |read| git_data::removal(read, &id), cx);
-        cx.observe(&status, |this, status, cx| {
-            let Some(removal) = status.read(cx).get().clone() else { return };
-            match removal.status {
-                RemovalStatus::Pending => return,
-                RemovalStatus::Done => cx.emit(MoveWorkspace(None)),
-                RemovalStatus::Failed { message } => {
-                    let changed = this.push_error(message);
-                    this.changed(changed, cx);
-                    this.check_worktree(cx);
-                }
-            }
-            this.removing = None;
-            cx.emit(SaveThread);
-            cx.notify();
-        })
-        .detach();
-        self.removing = Some(status);
+        self.removal_asked = true;
         cx.notify();
+    }
+
+    /// Ends the thread's session, which waits for nothing, so its worktree can go.
+    fn end_idle_session(&mut self) {
+        if self.session.is_some() && !self.is_busy() {
+            self.stop_listening();
+            self.session = None;
+            self.delivery.ended();
+        }
+    }
+
+    /// Follows what the git connector says of the removal of its worktree:
+    /// asked, its session ends; done, the thread goes back to its project's
+    /// folder; failed, the user who asked hears why.
+    fn on_removal(&mut self, cx: &mut Context<Self>) {
+        let Some(removal) = self.removal.read(cx).get().clone() else {
+            self.removal_record = None;
+            return;
+        };
+        let here = git_data::same_path(&removal.folder, self.folder.read(cx).path());
+        let changed = self.removal_record.as_ref() != Some(&removal);
+        self.removal_record = Some(removal.clone());
+        if !changed || !here {
+            return;
+        }
+        match &removal.status {
+            RemovalStatus::Pending => self.end_idle_session(),
+            RemovalStatus::Done => {
+                self.end_idle_session();
+                cx.emit(MoveWorkspace(None));
+                cx.emit(SaveThread);
+            }
+            RemovalStatus::Failed { message } => {
+                if self.removal_asked && !removal.auto {
+                    let changed = self.push_error(message.clone());
+                    self.changed(changed, cx);
+                }
+                self.check_worktree(cx);
+            }
+            RemovalStatus::Kept { .. } => {}
+        }
+        if removal.status != RemovalStatus::Pending {
+            self.removal_asked = false;
+        }
+        cx.notify();
+    }
+
+    /// Makes the thread's worktree again from its branch if the app removed
+    /// it as the thread was done, now that its agent runs again: the folder
+    /// it's back in, which the thread follows.
+    fn restore_worktree(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let removal = self.removal.read(cx).get().clone()?;
+        if removal.status != RemovalStatus::Done || removal.folder.exists() {
+            return None;
+        }
+        let branch = removal.branch.as_deref()?;
+        let restored = ar_repo::worktree::restore(&self.cwd, &removal.folder, branch);
+        let hub = crate::data::database();
+        if let Err(err) = hub.apply(&ar_data::Actor::App, &GitAction::Restored { thread: self.id.clone() }) {
+            tracing::error!("Could not record the worktree made again: {err}");
+        }
+        match restored {
+            Ok(()) => {
+                tracing::info!(thread = %self.id, folder = %removal.folder.display(), "Made the thread's worktree again");
+                cx.emit(MoveWorkspace(Some(removal.folder.clone())));
+                Some(removal.folder)
+            }
+            Err(err) => {
+                tracing::warn!(thread = %self.id, "Could not make the thread's worktree again: {err:#}");
+                None
+            }
+        }
     }
 
     /// The items changed since the thread was last saved, to save now.
@@ -1649,6 +1739,8 @@ impl ThreadRunner {
             self.changed(changed, cx);
             return false;
         }
+        // A worktree the app removed as the thread was done is made again from its branch.
+        let restored = self.restore_worktree(cx);
         // A bot's sessions get the bot's tools, and start knowing who it is.
         let role = if self.bot.is_some() { ToolRole::Bot } else { ToolRole::Agent };
         // Its last handoff is the session's first message, or else part of what it starts knowing.
@@ -1656,7 +1748,7 @@ impl ThreadRunner {
         let bot_prompt = self.bot.as_ref().and_then(|bot| bot.prompt(handed_over));
         // The app's tools for the agent: the workspace, its changes, and showing files.
         let tools = std::env::current_exe().ok().map(|program| {
-            let folder = self.folder.read(cx).path().to_path_buf();
+            let folder = restored.clone().unwrap_or_else(|| self.folder.read(cx).path().to_path_buf());
             mcp::server_command(&program, &folder, &self.id, role, self.app_socket.as_deref())
         });
         // The scratch pad is the thread's own, outside the repository.
@@ -1674,7 +1766,8 @@ impl ThreadRunner {
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
                 .collect(),
             system_prompt: Some({
-                let context = mcp::session_prompt(&self.folder.read(cx).info, &scratch);
+                let info = restored.as_deref().map(ar_repo::files::WorkspaceInfo::of);
+                let context = mcp::session_prompt(info.as_ref().unwrap_or(&self.folder.read(cx).info), &scratch);
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
             // A bot keeps its memory in its home, without asking each time.
