@@ -993,6 +993,7 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
         let picked = match task.routed {
             Some(ar_routing::Source::Preset) => ", agent picked by Agent Hub from its preset",
             Some(ar_routing::Source::Fallback) => ", agent picked by Agent Hub from its fallback",
+            Some(ar_routing::Source::Exploration) => ", agent picked by Agent Hub to compare with its preset",
             Some(ar_routing::Source::Override) | None if task.agent.is_some() => ", agent given",
             _ => ", agent picked by Agent Hub when it starts",
         };

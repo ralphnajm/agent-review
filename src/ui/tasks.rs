@@ -348,14 +348,29 @@ impl WorkspaceView {
 
     /// Gives task `id` the agent, model and effort it starts with, when its
     /// kind of work picks them or Fable's limit lowers its effort
-    /// (`ar_tasks::routing`): the app's pick, made again at each start.
-    fn route_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> Result<(), String> {
+    /// (`ar_tasks::routing`): the app's pick, made again at each start, from
+    /// the picks learned so far (`ar_tasks::learning`). It may `explore` an
+    /// alternative, at a first start in a thread of its own.
+    fn route_task(&mut self, id: TaskId, explore: bool, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
         let offered = self.offered(cx);
         if task.work.is_some() && ar_tasks::routing::route(task, &offered).is_none() {
             return Err(format!("None of your agents can take {id}: turn one on"));
         }
-        let Some(op) = ar_tasks::routing::route_op(task, &offered) else { return Ok(()) };
+        let policy = if task.work.is_some() {
+            let hub = crate::data::hub(cx);
+            // Changes are logged as they're learned.
+            if let Err(err) = ar_tasks::learning::learn(&hub) {
+                tracing::warn!("Couldn't learn routing picks: {err}");
+            }
+            hub.read(ar_tasks::learning::policy).unwrap_or_else(|err| {
+                tracing::warn!("Couldn't read the learned routing picks, using the built-in ones: {err}");
+                ar_routing::learn::Policy::default()
+            })
+        } else {
+            ar_routing::learn::Policy::default()
+        };
+        let Some(op) = ar_tasks::routing::route_op_with(task, &offered, &policy, explore) else { return Ok(()) };
         if let Op::Route { agent, source, .. } = &op {
             let kind = task.work.map_or("no kind", ar_routing::WorkKind::name);
             tracing::info!("Routing {id} ({kind}) to {agent:?}, from {source:?}");
@@ -373,7 +388,7 @@ impl WorkspaceView {
         start: &StartTask,
         cx: &mut Context<Self>,
     ) -> Result<ThreadRef, String> {
-        self.route_task(id, cx)?;
+        self.route_task(id, start.thread.is_none(), cx)?;
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
         let ar_tasks::AgentSpec { kind, model, effort } =
             task.agent.ok_or_else(|| format!("Assign {id} to an agent first"))?;

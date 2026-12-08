@@ -7,10 +7,14 @@
 //! - [`resolve`]: what a ticket starts with, given the agents installed, their
 //!   usage and their catalogs, and the agent or model the ticket names, if any.
 //!   It says where its pick came from ([`Source`]), for recording outcomes.
+//! - [`learn`]: the picks adjusted from this user's own outcomes, on top of
+//!   the presets, with occasional exploration on low-risk kinds.
 //!
 //! Fable never runs above medium effort (the operator's rule): the resolver
 //! clamps every route it returns, whether from a preset, a fallback, an
-//! explicit choice or, later, a learned pick ([`resolve_from`]).
+//! explicit choice or a learned pick ([`resolve_from`]).
+
+pub mod learn;
 
 use ar_agents::{AgentKind, ModelOption};
 use serde::{Deserialize, Serialize};
@@ -109,7 +113,7 @@ pub const FABLE: &str = "claude-fable-5-2";
 pub const FABLE_MAX_EFFORT: &str = "medium";
 
 /// An agent, a model and an effort.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pick {
     pub agent: AgentKind,
     /// The model as its agent reports it, such as [`SOL`].
@@ -164,7 +168,7 @@ pub enum Source {
     Fallback,
     /// The agent or model the ticket names.
     Override,
-    /// A later routing policy tried another pick to measure its results.
+    /// Learning tried another pick, to have evidence to compare ([`learn`]).
     Exploration,
 }
 
