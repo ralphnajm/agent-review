@@ -235,6 +235,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- The task board's columns run down to the status bar, each scrolling on its own until its last card is fully in view, instead of stopping short and cutting cards off. When the columns don't fit across, the board scrolls sideways again, and its scrollbar follows.
 - Bots and watchers get one usage-limit notice for threads waiting on the same agent and reset time. Threads that have already resumed are left out.
 - Unread dots and counts only include conversations you take part in. A bot’s worker thread starts counting when you send it a message.
 - Long filenames in reviews shorten before reaching tags or counts.

@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::filter::chips::{OnEdit, chips};
@@ -1082,14 +1082,26 @@ impl WorkspaceView {
                 self.render_column(status, &cards, cx)
             })
             .collect();
-        div()
+        // A row, so the columns' row takes their width rather than the board's
+        // (the board scrolls as far as its children reach, not theirs).
+        let board = h_flex()
             .id("board")
-            .flex_1()
-            .min_h_0()
+            .size_full()
+            .items_stretch()
             .overflow_x_scroll()
             .track_scroll(&self.board.board_scroll)
-            .horizontal_scrollbar(&self.board.board_scroll)
-            .child(h_flex().items_start().h_full().p_4().gap_3().children(columns))
+            // No bottom padding: the columns run down to the status bar, and
+            // their cards keep the space at the end of their scroll instead.
+            .child(h_flex().flex_none().items_start().px_4().pt_4().gap_3().children(columns));
+        // The scrollbar beside the board rather than in it, where it would scroll away.
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(board)
+            .child(
+                div().absolute().inset_0().child(Scrollbar::horizontal(&self.board.board_scroll).id("board-scrollbar")),
+            )
             .into_any_element()
     }
 
@@ -1102,7 +1114,8 @@ impl WorkspaceView {
             .flex_none()
             .h_full()
             .gap_2()
-            .p_1p5()
+            .px_1p5()
+            .pt_1p5()
             .rounded(px(CARD_RADIUS + 2.))
             .drag_over::<DraggedTask>(|style, _, _, cx| style.bg(cx.theme().secondary.opacity(0.6)))
             .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| this.move_task(dragged.id, status, cx)))
@@ -1138,6 +1151,8 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h_0()
                     .gap_2()
+                    // Scrolls with the cards, so the last one comes fully into view.
+                    .pb_4()
                     .overflow_y_scrollbar()
                     .children(cards.iter().map(|task| self.render_card(task, cx))),
             )

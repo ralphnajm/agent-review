@@ -1,0 +1,68 @@
+# The board fills the main area down to the status bar: a column with more
+# cards than fit scrolls on its own, down to its last card; the board scrolls
+# sideways when its columns don't fit across.
+click 25 105
+text Search tasks
+click 1103 19                 # + in the title bar
+text Task title
+click 785 374                 # Create more
+click 600 199                 # back in the title
+type Card 01
+key ctrl+Return
+entity task "title=Card 01" status=to_do
+type Card 02
+key ctrl+Return
+entity task "title=Card 02" status=to_do
+type Card 03
+key ctrl+Return
+entity task "title=Card 03" status=to_do
+type Card 04
+key ctrl+Return
+entity task "title=Card 04" status=to_do
+type Card 05
+key ctrl+Return
+entity task "title=Card 05" status=to_do
+type Card 06
+key ctrl+Return
+entity task "title=Card 06" status=to_do
+type Card 07
+key ctrl+Return
+entity task "title=Card 07" status=to_do
+type Card 08
+key ctrl+Return
+entity task "title=Card 08" status=to_do
+type Card 09
+key ctrl+Return
+entity task "title=Card 09" status=to_do
+type Card 10
+key ctrl+Return
+entity task "title=Card 10" status=to_do
+type Card 11
+key ctrl+Return
+entity task "title=Card 11" status=to_do
+type Card 12
+key ctrl+Return
+entity task "title=Card 12" status=to_do
+type Card 13
+key ctrl+Return
+entity task "title=Card 13" status=to_do
+type Card 14
+key ctrl+Return
+entity task "title=Card 14" status=to_do
+type Card 15
+key ctrl+Return
+entity task "title=Card 15" status=to_do
+type Card 16
+key ctrl+Return
+entity task "title=Card 16" status=to_do
+click 981 151                 # the dialog's close button
+notext Task title
+shot board
+mark
+scroll 808 500 30             # To do, to its end
+changed 678 100 260 750
+shot column-end
+mark
+drag 600 866 900 866          # the horizontal scrollbar: the board scrolls sideways
+changed 380 60 900 40
+shot scrolled
