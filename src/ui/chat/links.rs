@@ -5,15 +5,27 @@ mod references;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use gpui::{App, ElementId, HighlightStyle, Hsla, InteractiveText, Rgba, StyledText, UnderlineStyle, Window, px};
+use gpui::{
+    App, ElementId, HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, Rgba, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, UnderlineStyle, Window, prelude::FluentBuilder as _, px,
+};
 use gpui_component::ActiveTheme as _;
-use gpui_component::text::TextView;
+use gpui_component::text::{
+    InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+    SelectionFormat, TextView,
+};
+use markdown::mdast;
 
 use self::references::Reference;
 use super::ChatView;
 use crate::ui::hover_card::{self, Place, Target};
 use crate::ui::workspace::WorkspaceView;
+use crate::ui::{
+    attachments,
+    lightbox::{self, Picture},
+};
 use ar_repo::links;
 
 /// The scheme of the links the app makes to files: `ar-file:src/main.rs#L12`.
@@ -70,6 +82,39 @@ pub(super) fn image_links(text: &str, images: &[PathBuf]) -> Vec<Link> {
         .collect()
 }
 
+/// A pasted or dropped path outside the workspace (including older messages).
+pub(super) fn outside_files(text: &str, folder: &Path) -> Vec<Link> {
+    let mut links = Vec::new();
+    for (at, _) in text.match_indices('@') {
+        if text[..at].ends_with(|c: char| c.is_alphanumeric()) {
+            continue;
+        }
+        let rest = text[at + 1..].lines().next().unwrap_or_default();
+        let line = rest.split_once(" @").map_or(rest, |(path, _)| path);
+        let first = line.find(char::is_whitespace).unwrap_or(line.len());
+        let trim = |end: usize| line[..end].trim_end_matches(['.', '!', '?', ',', ';', ')', '`']);
+        let word = trim(first);
+        if !Path::new(word).is_absolute() || word.contains("://") {
+            continue;
+        }
+        let path = std::iter::once(line.len())
+            .chain(line.char_indices().rev().filter(|(_, c)| c.is_whitespace()).map(|(index, _)| index))
+            .take_while(|end| *end > first)
+            .map(trim)
+            .find(|candidate| Path::new(candidate).is_file())
+            .unwrap_or(word);
+        if !Path::new(path).starts_with(folder) {
+            links.push(Link { range: at..at + 1 + path.len(), url: format!("{FILE_SCHEME}{path}") });
+        }
+    }
+    links
+}
+
+pub(super) fn add_links(links: &mut Vec<Link>, added: Vec<Link>) {
+    links.retain(|link| !added.iter().any(|other| overlaps(&link.range, &other.range)));
+    links.extend(added);
+}
+
 fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
@@ -78,10 +123,17 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
 /// Check links as they're drawn, even when a Markdown document was cached by
 /// chat search. An explicit Markdown link must pass the same check as an ID.
 pub(super) fn chat_links(text: TextView, view: &gpui::Entity<ChatView>) -> TextView {
+    chat_links_with_images(text, view, Arc::default())
+}
+
+fn chat_links_with_images(text: TextView, view: &gpui::Entity<ChatView>, gallery: Arc<[Picture]>) -> TextView {
     let workspace = view.downgrade();
     let hovered = view.downgrade();
     let view = view.clone();
-    text.link_tooltip(move |url, _, cx| {
+    text.link_tooltip(move |url, window, cx| {
+        if let Some(path) = url.strip_prefix(FILE_SCHEME) {
+            return gpui_component::tooltip::Tooltip::new(path.to_owned()).build(window, cx);
+        }
         let target = hovered.upgrade().and_then(|view| hover_target(url, view.read(cx).folder.read(cx).path()));
         hover_card::text_link_probe(target, cx)
     })
@@ -93,19 +145,30 @@ pub(super) fn chat_links(text: TextView, view: &gpui::Entity<ChatView>) -> TextV
         }
         Some(link.clone())
     })
-    .on_link_click(move |url, _, window, cx| {
-        if Reference::is_internal(url) {
-            if let Some(reference) = Reference::from_url(url) {
-                open_reference(reference, &view, window, cx);
-            }
-        } else if let Some((path, line)) = parse_url(url) {
-            view.update(cx, |this, cx| this.reveal(path, line, cx));
-        } else if let Some(path) = url.strip_prefix(FILE_SCHEME) {
-            cx.open_with_system(Path::new(path));
+    .on_link_click(move |url, _, window, cx| open_url(url, &view, &gallery, window, cx))
+}
+
+/// Opens what a link in the chat points at: a ticket or review, a file of
+/// the workspace in the viewer, an image in the lightbox (with the others of
+/// `gallery`), another file with the system's app, or a web page.
+fn open_url(url: &str, view: &gpui::Entity<ChatView>, gallery: &[Picture], window: &mut Window, cx: &mut App) {
+    if Reference::is_internal(url) {
+        if let Some(reference) = Reference::from_url(url) {
+            open_reference(reference, view, window, cx);
+        }
+    } else if let Some((path, line)) = parse_url(url) {
+        view.update(cx, |this, cx| this.open_link(path, line, window, cx));
+    } else if let Some(path) = url.strip_prefix(FILE_SCHEME) {
+        lightbox::open_attachment(Path::new(path), gallery, window, cx);
+    } else {
+        let folder = view.read(cx).folder.read(cx).path();
+        let path = folder.join(url);
+        if attachments::is_image(&path) && path.is_file() {
+            lightbox::open_file(&path, gallery, window, cx);
         } else {
             cx.open_url(url);
         }
-    })
+    }
 }
 
 /// What the link to `url` in a chat of the folder `folder` shows a card of.
@@ -187,51 +250,188 @@ pub(super) fn selectable_links(
     text: &str,
     links: &[Link],
     marks: &[(Range<usize>, Hsla)],
+    gallery: Arc<[Picture]>,
     view: &gpui::Entity<ChatView>,
 ) -> TextView {
-    let mut html = "<p>".to_owned();
-    let mut start = 0;
-    for link in links {
-        marked_html(&mut html, text, start..link.range.start, marks);
-        html.push_str("<a href=\"");
-        escape_html(&mut html, &link.url);
-        html.push_str("\">");
-        marked_html(&mut html, text, link.range.clone(), marks);
-        html.push_str("</a>");
-        start = link.range.end;
-    }
-    marked_html(&mut html, text, start..text.len(), marks);
-    html.push_str("</p>");
-    chat_links(TextView::html(id, html).selectable(true), view)
+    let id = id.into();
+    let (markdown, chips) = message_markdown(text, links, marks);
+    let chips = ChipPlugin { id: id.clone(), chips: chips.into(), view: view.clone(), gallery: gallery.clone() };
+    let text = TextView::markdown(id, markdown)
+        .markdown_extensions(MarkdownExtensions::default().parser_revision(1).plugin(chips))
+        .selectable(true)
+        .selection_format(SelectionFormat::Plain);
+    chat_links_with_images(text, view, gallery)
 }
 
-fn marked_html(output: &mut String, text: &str, visible: Range<usize>, marks: &[(Range<usize>, Hsla)]) {
+/// The link scheme of a chip in a sent message's Markdown, its number following.
+const CHIP_SCHEME: &str = "ar-chip:";
+
+/// A reference in a sent message that shows as the chip it was in the message
+/// box: what it stands for (the composer's chip id), its name, and the link
+/// it opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SentChip {
+    id: String,
+    label: SharedString,
+    url: String,
+    /// The whole path, for a file's chip.
+    tooltip: Option<SharedString>,
+}
+
+/// The chip the link to `url`, shown as `shown`, was in the message box:
+/// `[Image 2]` and `@path`; `None` for other links.
+fn sent_chip(shown: &str, url: &str) -> Option<SentChip> {
+    let name = |path: &str| {
+        Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
+    };
+    if let Some(path) = url.strip_prefix(FILE_SCHEME) {
+        if let Some(label) = shown.strip_prefix('[').and_then(|shown| shown.strip_suffix(']')) {
+            return Some(SentChip {
+                id: format!("{}{path}", super::attached::IMAGE),
+                label: label.to_owned().into(),
+                url: url.to_owned(),
+                tooltip: None,
+            });
+        }
+        return shown.starts_with('@').then(|| SentChip {
+            id: format!("file:{path}"),
+            label: name(path).into(),
+            url: url.to_owned(),
+            tooltip: Some(path.to_owned().into()),
+        });
+    }
+    let (path, line) = parse_url(url)?;
+    shown.starts_with('@').then(|| SentChip {
+        id: format!("file:{path}"),
+        label: line.map_or_else(|| name(&path), |line| format!("{}:{line}", name(&path))).into(),
+        url: url.to_owned(),
+        tooltip: Some(path.into()),
+    })
+}
+
+/// A sent message's `text` as Markdown that shows it as written, with its
+/// `links`, the find `marks` over it, and the chips its references were in
+/// the message box as links to [`CHIP_SCHEME`] and their number.
+fn message_markdown(text: &str, links: &[Link], marks: &[(Range<usize>, Hsla)]) -> (String, Vec<SentChip>) {
+    let mut markdown = String::with_capacity(text.len() * 2);
+    let mut chips = Vec::new();
+    let mut start = 0;
+    for link in links {
+        marked_markdown(&mut markdown, text, start..link.range.start, marks);
+        let shown = &text[link.range.clone()];
+        markdown.push('[');
+        if let Some(chip) = sent_chip(shown, &link.url) {
+            escape_markdown(&mut markdown, text, link.range.clone());
+            let _ = write!(markdown, "]({CHIP_SCHEME}{})", chips.len());
+            chips.push(chip);
+        } else {
+            marked_markdown(&mut markdown, text, link.range.clone(), marks);
+            markdown.push_str("](<");
+            for character in link.url.chars() {
+                if matches!(character, '<' | '>' | '\\') {
+                    markdown.push('\\');
+                }
+                markdown.push(character);
+            }
+            markdown.push_str(">)");
+        }
+        start = link.range.end;
+    }
+    marked_markdown(&mut markdown, text, start..text.len(), marks);
+    (markdown, chips)
+}
+
+fn marked_markdown(output: &mut String, text: &str, visible: Range<usize>, marks: &[(Range<usize>, Hsla)]) {
     let mut start = visible.start;
     for (range, color) in marks {
         let left = visible.start.max(range.start);
         let right = visible.end.min(range.end);
         if left < right {
-            escape_html(output, &text[start..left]);
+            escape_markdown(output, text, start..left);
             let color = u32::from(Rgba::from(*color));
             let _ = write!(output, "<mark color=\"#{color:08x}\">");
-            escape_html(output, &text[left..right]);
+            escape_markdown(output, text, left..right);
             output.push_str("</mark>");
             start = right;
         }
     }
-    escape_html(output, &text[start..visible.end]);
+    escape_markdown(output, text, start..visible.end);
 }
 
-fn escape_html(output: &mut String, text: &str) {
-    for character in text.chars() {
+/// `text[visible]` as Markdown that shows it as it is: its punctuation
+/// escaped, its line breaks kept and the spaces that start a line too.
+fn escape_markdown(output: &mut String, text: &str, visible: Range<usize>) {
+    for (at, character) in text[visible.clone()].char_indices() {
+        let at = visible.start + at;
         match character {
-            '&' => output.push_str("&amp;"),
-            '<' => output.push_str("&lt;"),
-            '>' => output.push_str("&gt;"),
-            '"' => output.push_str("&quot;"),
-            '\n' => output.push_str("<br>"),
+            // A break that only trailing blank lines follow would show a backslash.
+            '\n' if text[at..].trim().is_empty() => {}
+            '\n' => output.push_str("\\\n"),
+            ' ' | '\t' if text[..at].rsplit('\n').next().is_some_and(|line| line.trim().is_empty()) => {
+                let _ = write!(output, "&#{};", u32::from(character));
+            }
+            _ if character.is_ascii_punctuation() => {
+                output.push('\\');
+                output.push(character);
+            }
             _ => output.push(character),
         }
+    }
+}
+
+/// Draws the chips of a sent message (see [`message_markdown`]) with the
+/// message box's chip face; a click opens what they stand for.
+struct ChipPlugin {
+    /// The message's text's id, which the chips' own start with.
+    id: ElementId,
+    chips: Arc<[SentChip]>,
+    view: gpui::Entity<ChatView>,
+    gallery: Arc<[Picture]>,
+}
+
+impl MarkdownPlugin for ChipPlugin {
+    fn name(&self) -> &'static str {
+        "chip"
+    }
+
+    fn parse(&self, node: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let mdast::Node::Link(link) = node else { return None };
+        let number: usize = link.url.strip_prefix(CHIP_SCHEME)?.parse().ok()?;
+        let shown: String = link
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                mdast::Node::Text(text) => Some(text.value.as_str()),
+                _ => None,
+            })
+            .collect();
+        Some(MarkdownNode::new("chip", number).text(shown))
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        context: &InlineRenderContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let number = *node.data::<usize>()?;
+        let chip = self.chips.get(number)?.clone();
+        let (view, gallery) = (self.view.clone(), self.gallery.clone());
+        let face = super::mention::chip_face(&chip.id, chip.label.clone(), context.line_height(), false, cx)
+            .id(ElementId::NamedChild(Arc::new(self.id.clone()), format!("chip-{number}").into()))
+            .role(gpui::Role::Link)
+            .aria_label(chip.label.clone())
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().secondary_hover))
+            .when_some(chip.tooltip.clone(), |face, tooltip| {
+                face.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx))
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                open_url(&chip.url, &view, &gallery, window, cx);
+            });
+        Some(InlineElement::new(face))
     }
 }
 
@@ -359,9 +559,9 @@ pub(super) fn linked_text(
     let hovered: std::rc::Rc<std::cell::RefCell<Option<Target>>> = std::rc::Rc::default();
     let view = view.clone();
     InteractiveText::new(id, styled)
-        .on_click(ranges, move |index, _, cx| {
+        .on_click(ranges, move |index, window, cx| {
             if let Some((path, line)) = parse_url(&links[index].url) {
-                view.update(cx, |this, cx| this.reveal(path, line, cx));
+                view.update(cx, |this, cx| this.open_link(path, line, window, cx));
             }
         })
         .on_hover(move |index, event, window, cx| {
@@ -382,6 +582,58 @@ mod tests {
 
     fn is_file(path: &str) -> bool {
         ["src/main.rs", "README.md", "src/ui/chat/mod.rs"].contains(&path)
+    }
+
+    #[test]
+    fn sent_outside_files_keep_their_full_target_and_original_range() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("repo");
+        let notes = temp.path().join("meeting notes.txt");
+        std::fs::write(&notes, "notes").unwrap();
+        let text = format!("see @{} and @{}/README.md", notes.display(), folder.display());
+        let links = outside_files(&text, &folder);
+        assert_eq!(links.len(), 1);
+        assert_eq!(&text[links[0].range.clone()], format!("@{}", notes.display()));
+        assert_eq!(links[0].url, format!("{FILE_SCHEME}{}", notes.display()));
+    }
+
+    #[test]
+    fn sent_references_show_as_the_chips_they_were() {
+        let text = "see [Image 1] and @src/main.rs, @/tmp/in box/notes.txt or src/main.rs";
+        let link = |shown: &str, url: &str| {
+            let start = text.find(shown).unwrap();
+            Link { range: start..start + shown.len(), url: url.to_owned() }
+        };
+        let links = [
+            link("[Image 1]", "file:///scratch/a.png"),
+            link("@src/main.rs", "ar-file:src/main.rs"),
+            link("@/tmp/in box/notes.txt", "file:///tmp/in box/notes.txt"),
+            Link { range: text.len() - 11..text.len(), url: "ar-file:src/main.rs".to_owned() },
+        ];
+        let (markdown, chips) = message_markdown(text, &links, &[]);
+        assert_eq!(
+            markdown,
+            "see [\\[Image 1\\]](ar-chip:0) and [\\@src\\/main\\.rs](ar-chip:1)\\, \
+             [\\@\\/tmp\\/in box\\/notes\\.txt](ar-chip:2) or [src\\/main\\.rs](<ar-file:src/main.rs>)"
+        );
+        let shown: Vec<_> = chips.iter().map(|chip| (chip.id.as_str(), chip.label.as_ref())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("image:/scratch/a.png", "Image 1"),
+                ("file:src/main.rs", "main.rs"),
+                ("file:/tmp/in box/notes.txt", "notes.txt"),
+            ]
+        );
+        assert_eq!(chips[2].tooltip.as_deref(), Some("/tmp/in box/notes.txt"));
+    }
+
+    #[test]
+    fn sent_text_keeps_its_lines_and_leading_spaces() {
+        let mut markdown = String::new();
+        let text = "# not a heading\n\n    indented *x*\n";
+        escape_markdown(&mut markdown, text, 0..text.len());
+        assert_eq!(markdown, "\\# not a heading\\\n\\\n&#32;&#32;&#32;&#32;indented \\*x\\*");
     }
 
     #[test]

@@ -10,11 +10,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledText, Subscription, Task, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
@@ -38,6 +39,7 @@ use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::lightbox::{self, Picture};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
 use ar_repo::files::{BranchChanges, FileChange};
@@ -1210,6 +1212,43 @@ impl ReviewScreen {
         (annotations, notes)
     }
 
+    /// Images at the revisions the diff shows, including the base for a deletion.
+    fn image_gallery(&self) -> Vec<(String, Picture)> {
+        let Some(Ok(loaded)) = &self.loaded else { return Vec::new() };
+        let Some((base, head)) = &loaded.range else { return Vec::new() };
+        let root: Arc<Path> = self.root.clone().into();
+        let base: Arc<str> = base.as_str().into();
+        let head: Arc<str> = head.as_str().into();
+        loaded
+            .files
+            .iter()
+            .filter(|file| crate::ui::attachments::is_image(Path::new(&file.path)))
+            .map(|file| {
+                let revision = if self.file_version(&file.path) == Some(pinned::DELETED) { &base } else { &head };
+                (file.path.clone(), Picture::revision(root.clone(), revision.clone(), PathBuf::from(&file.path)))
+            })
+            .collect()
+    }
+
+    fn preview_link(&self, url: &str, window: &mut Window, cx: &mut App) -> bool {
+        let path = Path::new(url.strip_prefix("file://").unwrap_or(url));
+        if !crate::ui::attachments::is_image(path) || path.to_string_lossy().contains("://") {
+            return false;
+        }
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let images = self.image_gallery();
+        if let Some(index) = images.iter().position(|(name, _)| Path::new(name) == relative) {
+            lightbox::open(images.into_iter().map(|(_, picture)| picture).collect(), index, window, cx);
+        } else {
+            let path = self.root.join(path);
+            if !path.is_file() {
+                return false;
+            }
+            lightbox::open_file(&path, &[], window, cx);
+        }
+        true
+    }
+
     fn render_files(&self, viewed: &HashSet<String>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         match &self.loaded {
@@ -1247,6 +1286,7 @@ impl ReviewScreen {
         let notes = Rc::new(notes);
         let viewed = Rc::new(viewed.clone());
         let scroll = self.scroll_selection.clone();
+        let images = Arc::new(self.image_gallery());
         let diff = crate::ui::diff_view::view(&self.diff)
             .size_full()
             .annotations(annotations)
@@ -1274,8 +1314,27 @@ impl ReviewScreen {
                     let checked = viewed.contains(&path);
                     let (on_comment, on_viewed) = (view.clone(), view.clone());
                     let comment_path = path.clone();
+                    let image = images.iter().position(|(name, _)| *name == path);
                     h_flex()
                         .gap_2()
+                        .when_some(image, |row, index| {
+                            let images = images.clone();
+                            row.child(
+                                Button::new(SharedString::from(format!("preview-{path}")))
+                                    .icon(icon(IconName::Image, IconSize::Sm))
+                                    .label("Preview image")
+                                    .ghost()
+                                    .small()
+                                    .on_click(move |_, window, cx| {
+                                        lightbox::open(
+                                            images.iter().map(|(_, picture)| picture.clone()).collect(),
+                                            index,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            )
+                        })
                         .when(open, |this| {
                             this.child(
                                 Button::new(SharedString::from(format!("comment-file-{comment_path}")))
@@ -1445,13 +1504,18 @@ impl ReviewScreen {
                 .child(div().text_color(theme.muted_foreground).child(SharedString::from(facts.join(" · ")))),
         );
         if !request.summary.trim().is_empty() {
-            body = body.child(section("Summary", cx).child(
-                TextView::markdown("review-summary", SharedString::from(request.summary.clone())).selectable(true),
-            ));
+            body = body.child(section("Summary", cx).child(markdown(
+                "review-summary",
+                request.summary.clone(),
+                &cx.entity().downgrade(),
+            )));
         }
-        let entity = cx.entity_id();
-        let items: Vec<AnyElement> =
-            request.items.iter().enumerate().filter_map(|(index, item)| render_item(index, item, entity, cx)).collect();
+        let items: Vec<AnyElement> = request
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| render_item(index, item, &cx.entity(), cx))
+            .collect();
         if !items.is_empty() {
             body = body.child(section("Notes", cx).child(v_flex().gap_2().children(items)));
         }
@@ -1551,10 +1615,7 @@ impl ReviewScreen {
                                     .border_1()
                                     .border_color(theme.border)
                                     .bg(theme.secondary)
-                                    .child(
-                                        TextView::markdown(("review-said", index), SharedString::from(said))
-                                            .selectable(true),
-                                    )
+                                    .child(markdown(("review-said", index), said, &view))
                             }))
                             .children(threads),
                     )
@@ -1654,19 +1715,33 @@ fn section(title: &'static str, cx: &App) -> gpui::Div {
     )
 }
 
+fn open_review_link(url: &str, view: &WeakEntity<ReviewScreen>, window: &mut Window, cx: &mut App) {
+    if !view.update(cx, |this, cx| this.preview_link(url, window, cx)).unwrap_or(false) {
+        cx.open_url(url);
+    }
+}
+
+fn markdown(id: impl Into<ElementId>, text: String, view: &WeakEntity<ReviewScreen>) -> TextView {
+    let view = view.clone();
+    TextView::markdown(id, SharedString::from(text))
+        .selectable(true)
+        .on_link_click(move |url, _, window, cx| open_review_link(url, &view, window, cx))
+}
+
 /// A review item that isn't a file: a link, a note or a command's output.
-/// `entity` hears when a command's output is highlighted.
-fn render_item(index: usize, item: &ReviewItem, entity: EntityId, cx: &App) -> Option<AnyElement> {
+/// The view hears when a command's output is highlighted.
+fn render_item(index: usize, item: &ReviewItem, view: &Entity<ReviewScreen>, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
     Some(match item {
         ReviewItem::File { .. } => return None,
         ReviewItem::Link { url } => {
             let link = url.clone();
+            let view = view.downgrade();
             h_flex()
                 .id(("review-link", index))
                 .gap_2()
                 .cursor_pointer()
-                .on_click(move |_, _, cx| cx.open_url(&link))
+                .on_click(move |_, window, cx| open_review_link(&link, &view, window, cx))
                 .child(icon(IconName::ExternalLink, IconSize::Sm).text_color(theme.muted_foreground))
                 .child(div().min_w_0().truncate().text_color(theme.link).child(SharedString::from(url.clone())))
                 .into_any_element()
@@ -1704,7 +1779,7 @@ fn render_item(index: usize, item: &ReviewItem, entity: EntityId, cx: &App) -> O
                         // What a command such as `git diff` prints is highlighted.
                         let shown = tail(output, 20);
                         let styles = Language::for_command(command)
-                            .map_or_default(|language| syntax::text(language, &shown, false, entity, cx));
+                            .map_or_default(|language| syntax::text(language, &shown, false, view.entity_id(), cx));
                         StyledText::new(shown).with_highlights(styles)
                     }),
             )
@@ -1829,13 +1904,11 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                                 .child(SharedString::from(relative_time(card.now, comment.at))),
                         ),
                 )
-                .child(
-                    TextView::markdown(
-                        SharedString::from(format!("thread-{id}-comment-{index}")),
-                        SharedString::from(comment.text.clone()),
-                    )
-                    .selectable(true),
-                ),
+                .child(markdown(
+                    SharedString::from(format!("thread-{id}-comment-{index}")),
+                    comment.text.clone(),
+                    view,
+                )),
         );
     }
     if !card.open {
@@ -1960,9 +2033,7 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                             }),
                     ),
             )
-            .child(
-                TextView::markdown(("comment-text", index), SharedString::from(comment.text.clone())).selectable(true),
-            )
+            .child(markdown(("comment-text", index), comment.text.clone(), view))
             .into_any_element()
         }
     }

@@ -21,5 +21,26 @@ shot board
 click 1060 125                # its card opens its page
 text Leave a comment…
 shot description
-scroll 700 500 10             # down to the comment
+click 575 270
+text Image preview
+text 1 of 3
+text 480 × 200
+shot preview-description
+key Right
+text 2 of 3
+key Escape
+notext Image preview
+click 435 518
+text Image preview
+text 2 of 3
+shot preview-attachment
+click 20 430
+notext Image preview
+scroll 700 500 10
 shot comment
+click 576 446
+text Image preview
+text 2 of 3
+shot preview-comment
+key Escape
+notext Image preview

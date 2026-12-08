@@ -11,6 +11,7 @@ use super::worked;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{
     App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -23,6 +24,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::lightbox::Picture;
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
@@ -32,12 +34,15 @@ use ar_orbs::{OrbSize, OrbState};
 use ar_repo::hash;
 
 /// A message of the user's, with clickable references.
-fn user_text(text: &str, images: &[PathBuf], index: usize, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
-    let folder = view.read(cx).folder.read(cx);
-    let mut found = links::find_message_links(text, folder.path(), |path| folder.has_file(path));
-    // Its references to the images sent with it open them.
-    found.extend(links::image_links(text, images));
-    found.sort_by_key(|link| link.range.start);
+fn user_text(
+    text: &str,
+    images: &[PathBuf],
+    gallery: Arc<[Picture]>,
+    index: usize,
+    cx: &App,
+    view: &Entity<ChatView>,
+) -> gpui::AnyElement {
+    let found = message_links(text, images, view.read(cx).folder.read(cx));
     if found.is_empty() {
         // Code the user fenced is highlighted as it is in the agent's messages.
         let styles = ar_syntax::fenced_blocks(text)
@@ -52,7 +57,18 @@ fn user_text(text: &str, images: &[PathBuf], index: usize, cx: &App, view: &Enti
         return find::styled_text(("user-text", index), text, styles, index, Part::Text, view, cx).into_any_element();
     }
     let marks = view.read(cx).find_marks(index, Part::Text, cx);
-    links::selectable_links(("user-text", index), text, &found, &marks, view).into_any_element()
+    links::selectable_links(("user-text", index), text, &found, &marks, gallery, view).into_any_element()
+}
+
+/// The links in a message of the user's to `text` in the workspace at
+/// `folder`: its files, tickets and reviews, files from elsewhere, and its
+/// references to the `images` sent with it.
+pub(super) fn message_links(text: &str, images: &[PathBuf], folder: &crate::ui::files::Folder) -> Vec<links::Link> {
+    let mut found = links::find_message_links(text, folder.path(), |path| folder.has_file(path));
+    links::add_links(&mut found, links::outside_files(text, folder.path()));
+    links::add_links(&mut found, links::image_links(text, images));
+    found.sort_by_key(|link| link.range.start);
+    found
 }
 
 /// A message's copy button, which shows while the pointer is over the message
@@ -254,8 +270,13 @@ pub(super) fn render_item(
         Item::User { text, origin, cards, .. } if super::updates::is_update(*origin) => {
             row.pb_2().child(super::updates::render(cards, text, *origin, index, view, cx)).into_any_element()
         }
-        Item::User { text, attachments, images, origin, .. } => row
-            .child(
+        Item::User { text, attachments, images, origin, .. } => {
+            let gallery: Arc<[Picture]> = super::attached::gallery(images, &view.read(cx).thread(cx).scratch()).into();
+            let referenced: Vec<usize> =
+                super::attached::references(text).into_iter().map(|(_, number)| number).collect();
+            let mut unreferenced =
+                images.iter().enumerate().filter(|(number, _)| !referenced.contains(&(number + 1))).peekable();
+            row.child(
                 v_flex()
                     .items_end()
                     .gap_1p5()
@@ -297,18 +318,21 @@ pub(super) fn render_item(
                             },
                         )))
                     })
-                    .when(!images.is_empty(), |this| {
-                        this.child(h_flex().flex_wrap().justify_end().gap_1p5().children(
-                            images.iter().enumerate().map(|(number, path)| {
+                    // An image shows as its chip where the text refers to it; one it
+                    // doesn't (sent before chips, or by the app) shows above it.
+                    .when(unreferenced.peek().is_some(), |this| {
+                        this.child(h_flex().flex_wrap().justify_end().gap_1p5().children(unreferenced.map(
+                            |(number, path)| {
                                 crate::ui::attachments::image_tile(
                                     ("user-image", index * 100 + number),
                                     path,
+                                    gallery.clone(),
                                     160.,
                                     120.,
                                     cx,
                                 )
-                            }),
-                        ))
+                            },
+                        )))
                     })
                     .when(!text.is_empty(), |this| {
                         // Its copy button shows beside it on hover.
@@ -328,12 +352,13 @@ pub(super) fn render_item(
                                         .rounded_lg()
                                         .bg(theme.secondary)
                                         .text_color(theme.secondary_foreground)
-                                        .child(user_text(text, images, index, cx, view)),
+                                        .child(user_text(text, images, gallery.clone(), index, cx, view)),
                                 ),
                         )
                     }),
             )
-            .into_any_element(),
+            .into_any_element()
+        }
         Item::Agent { text, .. } => row.child(render_agent(text, index, view, cx)).into_any_element(),
         Item::Tool(tool) => match render_call(tool, index, cwd, cx, view) {
             Some(call) => row.child(call).into_any_element(),

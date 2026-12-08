@@ -440,15 +440,22 @@ impl ChatView {
                         .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                             this.attach_paths(paths.paths().to_vec(), window, cx);
                         }))
-                        .child(Textarea::new(&self.input).appearance(false).large().token(render_chip).on_token_click(
-                            {
-                                let view = cx.entity();
-                                move |click, _, cx| {
-                                    let id = click.token().id().to_string();
-                                    view.update(cx, |this, cx| this.chip_clicked(&id, cx));
-                                }
-                            },
-                        ))
+                        .child(
+                            Textarea::new(&self.input)
+                                .appearance(false)
+                                .large()
+                                .token({
+                                    let view = cx.entity().downgrade();
+                                    move |token, _, cx| render_chip(token, view.clone(), cx)
+                                })
+                                .on_token_click({
+                                    let view = cx.entity();
+                                    move |click, window, cx| {
+                                        let id = click.token().id().to_string();
+                                        view.update(cx, |this, cx| this.chip_clicked(&id, window, cx));
+                                    }
+                                }),
+                        )
                         .child(toolbar),
                 )
             })

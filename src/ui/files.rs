@@ -465,6 +465,15 @@ impl FilesPanel {
         self.show(path, None, line, cx);
     }
 
+    fn pick_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let absolute = self.folder.read(cx).path().join(path);
+        if super::attachments::is_image(&absolute) && absolute.is_file() {
+            super::lightbox::open_file(&absolute, &[], window, cx);
+        } else {
+            self.reveal(path.to_owned(), None, cx);
+        }
+    }
+
     fn show(&mut self, path: String, requested: Option<Mode>, line: Option<u32>, cx: &mut Context<Self>) {
         let folder = self.folder.read(cx);
         let diff = folder.changes.diff(&path);
@@ -682,7 +691,7 @@ impl FilesPanel {
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.accent))
                 .when(open == Some(file.path.as_str()), |row| row.bg(theme.sidebar_accent))
-                .on_click(cx.listener(move |this, _, _, cx| this.reveal(path.clone(), None, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_file(&path, window, cx)))
                 .child(kind_badge(file.kind, cx))
                 .child(
                     h_flex()
@@ -750,11 +759,11 @@ impl FilesPanel {
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.accent))
                 .when(!entry.is_dir && open.as_deref() == Some(entry.path.as_str()), |row| row.bg(theme.sidebar_accent))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     if entry.is_dir {
                         this.toggle_dir(path.clone(), cx);
                     } else {
-                        this.reveal(path.clone(), None, cx);
+                        this.pick_file(&path, window, cx);
                     }
                 }))
                 .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
@@ -928,6 +937,17 @@ impl FilesPanel {
                 .children(layouts)
                 .child(div().flex_1())
                 .children(steps)
+        });
+        let absolute = self.folder.read(cx).path().join(&open.path);
+        let title = title.when(super::attachments::is_image(&absolute) && absolute.is_file(), |title| {
+            title.child(
+                Button::new("preview-file-image")
+                    .icon(icon(IconName::Image, IconSize::Sm))
+                    .label("Preview image")
+                    .ghost()
+                    .small()
+                    .on_click(move |_, window, cx| super::lightbox::open_file(&absolute, &[], window, cx)),
+            )
         });
         let header = v_flex().flex_none().pb_1().border_b_1().border_color(theme.border).child(title).children(toolbar);
 

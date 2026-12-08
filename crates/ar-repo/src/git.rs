@@ -354,12 +354,17 @@ impl Repo {
     /// The text of `path` as commit `id` left it. `None` for files too large
     /// to show, or that the commit deleted.
     pub fn commit_text(&self, id: &str, path: &str) -> Result<Option<String>> {
+        let bytes = self.commit_bytes(id, path)?;
+        Ok(bytes
+            .filter(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= diff::MAX_TEXT_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// The bytes of a file at a commit, or none if the commit has no such blob.
+    pub fn commit_bytes(&self, id: &str, path: &str) -> Result<Option<Vec<u8>>> {
         let output =
             self.command().args(["cat-file", "blob", &format!("{id}:{path}")]).output().context("Could not run git")?;
-        if !output.status.success() || u64::try_from(output.stdout.len()).unwrap_or(u64::MAX) > diff::MAX_TEXT_BYTES {
-            return Ok(None);
-        }
-        Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+        Ok(output.status.success().then_some(output.stdout))
     }
 
     /// The tracked files and the untracked ones git doesn't ignore, in the

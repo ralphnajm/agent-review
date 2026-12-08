@@ -22,6 +22,7 @@ use gpui_component::input::{InlineToken, InlineTokenContext, InputContent, Texta
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
+use super::lightbox::{self, Picture};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::Image;
@@ -103,7 +104,14 @@ pub fn media_type(format: ImageFormat) -> Option<&'static str> {
 }
 
 /// An image's tile, cut to `width` by `height`; clicking it opens it full size.
-pub fn image_tile(id: impl Into<ElementId>, path: &Path, width: f32, height: f32, cx: &App) -> impl IntoElement {
+pub fn image_tile(
+    id: impl Into<ElementId>,
+    path: &Path,
+    gallery: Arc<[Picture]>,
+    width: f32,
+    height: f32,
+    cx: &App,
+) -> impl IntoElement {
     let open = path.to_path_buf();
     div()
         .id(id)
@@ -113,7 +121,7 @@ pub fn image_tile(id: impl Into<ElementId>, path: &Path, width: f32, height: f32
         .overflow_hidden()
         .border_1()
         .border_color(cx.theme().border)
-        .on_click(move |_, _, cx| cx.open_with_system(&open))
+        .on_click(move |_, window, cx| lightbox::open_file(&open, &gallery, window, cx))
         .child(img(path.to_path_buf()).w(px(width)).h(px(height)).object_fit(ObjectFit::Cover))
 }
 
@@ -141,9 +149,9 @@ fn fit(size: Option<(f32, f32)>) -> (f32, f32) {
 
 /// An image shown where it's placed in a text, as wide as it is up to a
 /// limit; clicking it opens it full size.
-pub fn inline_image(id: impl Into<ElementId>, path: &Path, name: &str, cx: &App) -> AnyElement {
+fn inline_image(id: impl Into<ElementId>, path: &Path, name: &str, gallery: Arc<[Picture]>, cx: &App) -> AnyElement {
     if !path.is_file() {
-        return file_chip(id, path, name, None, cx);
+        return file_chip(id, path, name, None, gallery, cx);
     }
     let (width, height) = fit(image_size(path));
     let open = path.to_path_buf();
@@ -157,18 +165,24 @@ pub fn inline_image(id: impl Into<ElementId>, path: &Path, name: &str, cx: &App)
         .border_color(cx.theme().border)
         .w(px(width))
         .h(px(height))
-        .on_click(move |_, _, cx| {
+        .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            cx.open_with_system(&open);
+            lightbox::open_file(&open, &gallery, window, cx);
         })
         .child(img(path.to_path_buf()).size_full().object_fit(ObjectFit::Contain))
         .into_any_element()
 }
 
-/// A file's chip: its icon, name and size. Clicking it opens it with the
-/// system's app; its folder button shows it in its folder. A file that's gone
-/// says so.
-pub fn file_chip(id: impl Into<ElementId>, path: &Path, name: &str, size: Option<u64>, cx: &App) -> AnyElement {
+/// A file's icon, name and size. Images preview in the gallery, and other
+/// files open with the system's app. The folder button shows where it lives.
+fn file_chip(
+    id: impl Into<ElementId>,
+    path: &Path,
+    name: &str,
+    size: Option<u64>,
+    gallery: Arc<[Picture]>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let id = id.into();
     let present = path.is_file();
@@ -189,9 +203,9 @@ pub fn file_chip(id: impl Into<ElementId>, path: &Path, name: &str, size: Option
         .bg(theme.secondary)
         .text(Text::Sm, cx)
         .when(present, |chip| {
-            chip.cursor_pointer().hover(|style| style.bg(theme.secondary_hover)).on_click(move |_, _, cx| {
+            chip.cursor_pointer().hover(|style| style.bg(theme.secondary_hover)).on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                cx.open_with_system(&open);
+                lightbox::open_attachment(&open, &gallery, window, cx);
             })
         })
         .child(icon(file_icon(path), IconSize::Md).flex_none().text_color(theme.muted_foreground))
@@ -234,20 +248,21 @@ pub fn file_icon(path: &Path) -> IconName {
 /// file as its chip), found from `dir`, the ticket's folder. `files` are the
 /// ticket's, for their sizes.
 pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App) -> AnyElement {
+    let gallery = ticket_images(dir, files);
     let mut blocks = v_flex().gap_2().min_w_0();
     for (number, block) in blocks_of(text).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{id}-{number}"));
         blocks = match block {
-            Block::Text(text) => blocks.child(markdown(block_id, &text, dir)),
+            Block::Text(text) => blocks.child(markdown(block_id, &text, dir, gallery.clone())),
             Block::Files(embeds) => blocks.child(h_flex().flex_wrap().items_start().gap_2().children(
                 embeds.into_iter().enumerate().map(|(index, embed)| {
                     let path = files::resolve(dir, &embed.link);
                     let id = ElementId::NamedInteger(block_id.clone(), index as u64);
                     if embed.image {
-                        inline_image(id, &path, &embed.name, cx)
+                        inline_image(id, &path, &embed.name, gallery.clone(), cx)
                     } else {
                         let size = files.iter().find(|file| file.id == embed.file()).map(|file| file.size);
-                        file_chip(id, &path, &embed.name, size, cx)
+                        file_chip(id, &path, &embed.name, size, gallery.clone(), cx)
                     }
                 }),
             )),
@@ -256,9 +271,21 @@ pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App)
     blocks.into_any_element()
 }
 
+/// Images shared by the ticket's description, comments and Attachments section.
+pub(super) fn ticket_images(dir: &Path, files: &[TaskFile]) -> Arc<[Picture]> {
+    files
+        .iter()
+        .filter(|file| file.is_image())
+        .filter_map(|file| {
+            let path = files::resolve(dir, &file.link());
+            path.is_file().then(|| Picture::file(&path))
+        })
+        .collect()
+}
+
 /// Markdown whose links and images to the ticket's files lead to them in `dir`,
 /// and whose ticket and review references open them.
-fn markdown(id: SharedString, text: &str, dir: &Path) -> TextView {
+fn markdown(id: SharedString, text: &str, dir: &Path, gallery: Arc<[Picture]>) -> TextView {
     let images = dir.to_path_buf();
     let links = dir.to_path_buf();
     let text = crate::ui::chat::link_references(text);
@@ -272,7 +299,7 @@ fn markdown(id: SharedString, text: &str, dir: &Path) -> TextView {
                 return;
             }
             match files::split_link(url) {
-                Some(_) => cx.open_with_system(&files::resolve(&links, url)),
+                Some(_) => lightbox::open_attachment(&files::resolve(&links, url), &gallery, window, cx),
                 None => cx.open_url(url),
             }
         })
@@ -385,7 +412,12 @@ pub fn render_file_token(token: &InlineTokenContext, _: &mut Window, cx: &mut Ap
     let theme = cx.theme();
     let path = PathBuf::from(token.token().id().strip_prefix("file:").unwrap_or_default());
     let mark = if is_image(&path) && path.is_file() {
-        img(path.clone()).size(IconSize::Md.px()).rounded_sm().object_fit(ObjectFit::Cover).into_any_element()
+        img(path.clone())
+            .flex_none()
+            .size(super::sizes::CHIP_THUMBNAIL)
+            .rounded_sm()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element()
     } else {
         icon(file_icon(&path), IconSize::Sm).flex_none().text_color(theme.muted_foreground).into_any_element()
     };
@@ -404,9 +436,9 @@ pub fn render_file_token(token: &InlineTokenContext, _: &mut Window, cx: &mut Ap
 }
 
 /// Opens the file a chip in a text being written stands for.
-pub fn open_file_token(id: &str, cx: &mut App) {
+pub fn open_file_token(id: &str, window: &mut Window, cx: &mut App) {
     if let Some(path) = id.strip_prefix("file:") {
-        cx.open_with_system(Path::new(path));
+        lightbox::open_attachment(Path::new(path), &[], window, cx);
     }
 }
 
