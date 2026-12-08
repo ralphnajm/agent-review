@@ -35,7 +35,7 @@ text Request changes · 2
 shot commented
 # Requesting changes keeps the review open: it waits on its author now, and
 # nothing on the ticket stands out.
-key ctrl+Return
+click 1200 62                 # Request changes
 entity task id=t2 status=to_do kind.waiting_on=author
 text Changes requested
 shot changes-requested
@@ -71,7 +71,7 @@ text You resolved the thread on src/main.rs:7
 shot overview
 # Approving ends it: the agent squash-merges the branch into main as one
 # commit and reports it, and the ticket is done with its one review.
-click 1134 19
+click 1240 62                 # Approve on Overview
 within 30 entity task id=t1 status=done
 entity task id=t2 status=done kind.answer.verdict.type=approved
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1

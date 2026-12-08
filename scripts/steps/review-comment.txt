@@ -18,7 +18,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%Sa
 text Request changes · 1
 shot added
 # A comment on the whole counts too, and Ctrl+Enter answers.
-click 901 19
+click 1010 62
 type Nearly there.
 text Request changes · 2
 shot overall

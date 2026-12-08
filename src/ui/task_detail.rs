@@ -442,7 +442,6 @@ impl WorkspaceView {
                         }))
                         .child(icon(IconName::ChevronRight, IconSize::Sm))
                         .child(div().text_color(theme.foreground).child(SharedString::from(id.to_string())))
-                        .child(CopyFeedback::ticket_button(&self.ticket_copy, "task-crumb-copy", id, cx))
                         .child(
                             div()
                                 .min_w_0()

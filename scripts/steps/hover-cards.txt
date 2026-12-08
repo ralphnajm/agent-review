@@ -79,13 +79,13 @@ notext Ticket t3 Write the card tests · To do
 move 490 466                  # the thread row
 text Thread Show the links · In review
 shot page-thread
-# The review screen's top bar links its thread and ticket.
+# The review screen’s tab row links its thread and ticket.
 click 640 256                 # Review row
 text Filter files
-move 918 19                   # its thread
+move 1020 62                   # its thread
 text Thread Show the links · In review
-shot top-thread
-move 950 19                   # its ticket
+shot review-thread
+move 1052 62                   # its ticket
 text Ticket t1 Check the greeting · In review
 notext Thread Show the links · In review
-shot top-ticket
+shot review-ticket
