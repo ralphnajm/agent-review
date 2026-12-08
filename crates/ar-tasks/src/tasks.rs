@@ -1114,7 +1114,10 @@ impl Run<'_> {
     fn work_merged(&mut self, id: TaskId, outcome: &str) -> Result<(), Refused> {
         let task = self.task(id)?;
         if task.status == Status::Cancelled || self.tasks.review_of(id).is_some() {
-            return Err(Refused::Invalid(format!("{id} can't be recorded as merged without a review")));
+            return Err(Refused::Invalid(format!(
+                "{id} can't be recorded as merged by commit: report a review's merge with review_answer, or \
+                 complete {id} with an outcome saying where the work landed"
+            )));
         }
         let outcome = non_empty(outcome, "Say where the work was merged")?;
         self.finish_merged_ticket(id, Cause::Completed, Some(outcome));

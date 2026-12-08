@@ -1,5 +1,7 @@
-# A ticket's worktree can be squash-merged without a review. The verified
-# merge completes the ticket and uses Git's abbreviation in its activity.
+# A ticket with finished, unmerged work has no Merge of its own: merging
+# happens in its review, or by its agent when the operator tells it to skip
+# the review. The agent's squash merge is verified, completes the ticket and
+# uses Git's abbreviation in its activity.
 # setup: git -C "$PROJECT" config core.abbrev 10 && git -C "$PROJECT" worktree add -q "$PROJECT/../wt" -b work && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$PROJECT")/wt" idle
 # setup: cd "$PROJECT/../wt" && printf '\nMore about the demo.\n' >> README.md && git -c user.name=Demo -c user.email=demo@example.com commit -qam "Expand the README" && printf 'Notes\n' > notes.md && git add notes.md && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add notes"
 # env: AR_TEST_THREAD=19e0000000a-1-0
@@ -13,15 +15,18 @@ text Search tasks
 click 1166 19
 click 520 105
 text Leave a comment…
-text Merge
+notext Merge
+notext Code
 notext Open review
 shot ticket
-click 1084 441                # Merge, in the sidebar's Code section
+# The operator tells the agent to merge without a review, in a comment.
+click 600 615                 # the comment box
+type Skip the review. Squash-merge work into main as one commit, then call task_complete with id "t1".
+key ctrl+Return
 within 30 entity task id=t1 status=done
 sql SELECT coalesce(json_extract(body, '$.idle'), 0) FROM entities WHERE kind = 'task' AND id = 't1' => 0
 item Merged into main as
-notext Agent idle
-sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 0
+sql SELECT count(*) FROM entities WHERE kind = 'review' => 0
 sh test "$(git -C "$PROJECT" rev-list --count main)" = 2
 sh test -z "$(git -C "$PROJECT" rev-list --merges main)"
 sh test "$(git -C "$PROJECT" log -1 --format=%s main)" = "Merge the work of work"

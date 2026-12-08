@@ -467,16 +467,6 @@ pub fn merge_instructions(id: ReviewId, branch: &str, base: &str) -> String {
     )
 }
 
-/// What the operator asks of the agent when merging a ticket directly.
-pub fn merge_ticket_instructions(id: TaskId, branch: &str, base: &str) -> String {
-    format!(
-        "The operator asked you to merge {id}. {} Merge only the committed work on {branch}. If the change is already \
-         on {base}, report that without making another commit. If it doesn't apply cleanly, leave {base} unchanged and \
-         report the conflict. Once merged, call task_complete with id \"{id}\" and the commit's id in the commit field.",
-        squash_instructions(branch, base)
-    )
-}
-
 fn squash_instructions(branch: &str, base: &str) -> String {
     format!(
         "Squash-merge {branch} into {base} as one commit with a proper message, then report the commit. Write the \
