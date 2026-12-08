@@ -1,0 +1,41 @@
+# A bot's worker has no review state of its own: it asks for a review, is idle
+# while the review waits, and shows running again as it works on the answer,
+# also when its agent goes on by itself once a job it left running in the
+# background ends. Its card links its review, with the review's own state.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Search conversations
+click 140 135
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Probe the job\", \"purpose\": \"Say hello.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task t1: Probe the job" state=idle
+# The worker asks for a review, which waits on its bot, the ticket's assignee: it's idle, not in review, and its review waits.
+sh python3 scripts/mcp-call.py "Task t1: Probe the job" request_review '{"title": "Look at the job", "summary": "Said hello."}' "Review r1 is open for the bot watcher"
+entity review id=r1 reviewers.0.party.type=bot reviewers.0.party.id=watcher
+entity thread "title=Task t1: Probe the job" state=idle
+sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[idle] Task t1: Probe the job (Claude Code), works on t1, asked for review r1 (review requested)"
+shot asked
+# The bot asks for changes: the worker runs the job in the background and ends its turn.
+sh python3 scripts/mcp-call.py "hello watcher" review_answer '{"review": "r1", "verdict": "request_changes", "note": "Run the background job."}' "Review r1"
+item Started the job.
+entity thread "title=Task t1: Probe the job" state=idle
+shot job-running
+# The job ends and its agent goes on by itself, with no message: running, live and saved.
+entity thread "title=Task t1: Probe the job" state=running
+sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running] Task t1: Probe the job (Claude Code), works on t1, asked for review r1 (changes requested)"
+text 1 task running
+click 553 746                 # the pill opens the running tasks
+move 680 698                  # the worker's row
+text Thread Task t1: Probe the job · Running
+shot running
+key Escape
+# Its turn ends: idle again.
+within 30 item step 30.
+entity thread "title=Task t1: Probe the job" state=idle
+sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[idle] Task t1: Probe the job"
+shot idle

@@ -38,6 +38,10 @@ Each user message plays a recorded turn picked by a word in it:
     slow               a reply streamed a word every 0.4 s, for Stop and the queue
     busy               a Bash call of 20 s, then one of 4 s, then "Done.", and
                        "Noted: <…>" with the messages it took in meanwhile
+    background job     starts a command in the background and ends its turn with
+                       "Started the job."; 2 s later the command ends and it goes
+                       on by itself, as Claude Code does, with no message: a reply
+                       "The job passed, going on: step 1. … step 30." a word every 0.3 s
     fills              the reply "OK: <the message>", and from then on the session
                        says its context is 90% full (a bot's session then hands over
                        to a fresh one); with `gradually`, it writes its handoff a word
@@ -564,6 +568,19 @@ class Session:
             self.emit(line)
         return None
 
+    def background_job(self):
+        """A turn that leaves a command running in the background, and the turn the agent
+        takes by itself when it ends, with no message to start it."""
+        task = f"bg_{uuid.uuid4().hex[:8]}"
+        self.emit({"type": "system", "subtype": "task_started", "task_id": task, "task_type": "local_bash",
+                   "description": "The job", "session_id": self.id})
+        self.reply(["Started", "the", "job."], 0.01)
+        if self.interrupted(2):
+            return None
+        self.emit({"type": "system", "subtype": "task_notification", "task_id": task, "status": "completed",
+                   "summary": "passed", "session_id": self.id})
+        return self.reply(["The", "job", "passed,", "going", "on:"] + [f"step {n}." for n in range(1, 31)], 0.3)
+
     def turn(self, message):
         text = text_of(message)
         lowered = text.lower()
@@ -621,6 +638,8 @@ class Session:
             return self.reply(["The", "build", "passes."], 0.01, work=(1, 1, NARRATED[0], 1, NARRATED[1], 1, last))
         if "busy" in lowered:
             return self.reply(["Done."], 0.01, work=(20, 4), multiline="multiline" in lowered)
+        if "background job" in lowered:
+            return self.background_job()
         if "slow" in lowered:
             return self.reply(["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4)
         if "questions" in lowered:

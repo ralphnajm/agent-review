@@ -94,7 +94,7 @@ impl WorkspaceView {
                             Doing::Other(runner.state())
                         }
                     }
-                    None => Doing::Other(meta.map_or(ThreadState::Idle, |meta| meta.state)),
+                    None => Doing::Other(meta.map_or(ThreadState::Idle, |meta| self.thread_state(meta, cx))),
                 };
                 let since = meta.map_or(task.updated, |meta| meta.created);
                 Some(Row { id: task.id, title: task.title.clone(), thread, agent, model, doing, since })

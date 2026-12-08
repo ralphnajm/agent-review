@@ -147,6 +147,10 @@ impl WorkspaceView {
                 if let Some(task) = self.tasks.tasks().executed_by(&thread) {
                     let _ = write!(line, ", works on {}", task.id);
                 }
+                if let Some(review) = self.tasks.tasks().review_asked_by(&thread) {
+                    let _ =
+                        write!(line, ", asked for review {} ({})", review.id, review.state().label().to_lowercase());
+                }
                 if let Some(bot) = self.bot_of_thread(&meta.id) {
                     let _ = write!(line, ", the bot {}'s own thread (bot:{})", bot.name, bot.id);
                 }
@@ -176,28 +180,18 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// Where `thread` stands, in a word.
+    /// Where `thread` stands, in a word: from its runner when it's loaded,
+    /// which knows what its agent is doing now, else as it was saved.
     fn reach_state(&self, thread: &ThreadRef, meta: &ThreadMeta, cx: &Context<Self>) -> &'static str {
-        if let Some(runner) = self.runners.get(&thread.id) {
-            let runner = runner.read(cx);
-            if runner.transcript.items.iter().rev().take(5).any(|item| {
-                matches!(item, Item::Tool(tool) if matches!(tool.status, ar_agents::transcript::ToolStatus::Asking(_)))
-            }) {
-                return "asking";
-            }
-            if runner.is_busy() {
-                return "running";
-            }
+        let Some(runner) = self.runners.get(&thread.id).map(|runner| runner.read(cx)) else {
+            return state_word(self.thread_state(meta, cx));
+        };
+        if runner.transcript.items.iter().rev().take(5).any(|item| {
+            matches!(item, Item::Tool(tool) if matches!(tool.status, ar_agents::transcript::ToolStatus::Asking(_)))
+        }) {
+            return "asking";
         }
-        match meta.state {
-            ThreadState::Running => "running",
-            ThreadState::Idle => "idle",
-            ThreadState::NeedsReview => "in review",
-            ThreadState::Interrupted => "interrupted",
-            ThreadState::Failed => "failed",
-            ThreadState::Paused => "paused",
-            ThreadState::Done => "done",
-        }
+        state_word(runner.state())
     }
 
     /// What `read` asks of `thread`'s whole conversation, as text; `own`
@@ -430,6 +424,18 @@ fn shortened(text: &str) -> String {
     match text.char_indices().nth(MESSAGE_MOST) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_owned(),
+    }
+}
+
+/// A thread's state, in a word, as other agents read it.
+fn state_word(state: ThreadState) -> &'static str {
+    match state {
+        ThreadState::Running => "running",
+        ThreadState::Idle => "idle",
+        ThreadState::Interrupted => "interrupted",
+        ThreadState::Failed => "failed",
+        ThreadState::Paused => "paused",
+        ThreadState::Done => "done",
     }
 }
 

@@ -874,8 +874,6 @@ impl WorkspaceView {
         let cwd = project.to_path_buf();
         let id = init.id.clone();
         let runner = cx.new(|cx| ThreadRunner::new(app, cwd, init, folder, policy, cx));
-        let awaiting = self.awaits_review(&runner, cx);
-        runner.update(cx, |runner, cx| runner.set_awaiting_review(awaiting, cx));
         let subscriptions = vec![
             cx.subscribe(&runner, |this, runner, _: &SaveThread, cx| this.save_thread(&runner, cx)),
             cx.subscribe(&runner, |this, runner, MoveWorkspace(folder): &MoveWorkspace, cx| {

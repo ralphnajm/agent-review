@@ -55,7 +55,7 @@ fn a_sweep_leaves_the_worktrees_threads_work_in_and_removes_the_rest_it_safely_c
     let threads = vec![
         thread("r", "running", &folder("running")),
         thread("p", "paused", &folder("paused")),
-        thread("w", "needs_review", &folder("waiting")),
+        thread("w", "idle", &folder("waiting")),
         thread("d", "done", &folder("done")),
         thread("x", "done", &folder("dirty")),
     ];

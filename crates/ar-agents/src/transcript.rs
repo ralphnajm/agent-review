@@ -420,6 +420,18 @@ impl Transcript {
             | Event::ThinkingStarted => self.end_thinking(),
             _ => None,
         };
+        // The agent at work with no message that started it went on by itself,
+        // as when work it left running in the background ended: it's busy again.
+        if matches!(
+            event,
+            Event::TextStarted
+                | Event::TextDelta(_)
+                | Event::ThinkingStarted
+                | Event::ThinkingDelta(_)
+                | Event::ToolCall(_)
+        ) {
+            self.busy = true;
+        }
         let changed = self.apply_event(event);
         match (thought, changed) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -1077,6 +1089,26 @@ mod tests {
             r#""continued":{"with":"Claude Opus 5.5","from":"Codex","reason":"Codex reached its usage limit"}"#
         ));
         assert_eq!(serde_json::from_str::<Item>(&saved).unwrap(), chat.items[4]);
+    }
+
+    #[test]
+    fn an_agent_that_goes_on_by_itself_is_busy_until_its_turn_ends() {
+        let mut chat = Transcript::default();
+        chat.push_user("check it".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.apply(Event::BackgroundWork { running: 1 });
+        chat.apply(Event::TurnFinished { error: None });
+        assert!(!chat.busy);
+        // What it left running ended: it takes up its work again, with no message.
+        chat.apply(Event::BackgroundWork { running: 0 });
+        assert!(!chat.busy, "nothing from the agent yet");
+        chat.apply(Event::TextStarted);
+        chat.apply(Event::TextDelta("The check passed".into()));
+        assert!(chat.busy);
+        chat.apply(Event::TurnFinished { error: None });
+        assert!(!chat.busy);
+        // A subagent's progress alone isn't the agent at work.
+        chat.apply(Event::SubagentProgress { tool_call_id: "call".into(), description: "Counting".into() });
+        assert!(!chat.busy);
     }
 
     #[test]

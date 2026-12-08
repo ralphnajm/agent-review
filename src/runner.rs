@@ -134,8 +134,6 @@ pub struct ThreadRunner {
     stopping: bool,
     /// Whether the thread is marked done; a new message reopens it.
     finished_at: Option<i64>,
-    /// Whether its agent asked for a review that isn't answered yet.
-    awaiting_review: bool,
     /// Whether the thread's first session starts in a new git worktree, which its agent makes.
     pub in_worktree: bool,
     /// The folder the agent's session was started in, when it isn't the
@@ -412,7 +410,6 @@ impl ThreadRunner {
             folder,
             stopping: false,
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
-            awaiting_review: false,
             in_worktree: false,
             session_folder,
             unsaved_from: None,
@@ -651,17 +648,7 @@ impl ThreadRunner {
             Some(Item::Error { .. }) => ThreadState::Failed,
             Some(Item::Tool(tool)) if tool.status == ToolStatus::Interrupted => ThreadState::Interrupted,
             _ if self.interrupted => ThreadState::Interrupted,
-            _ if self.awaiting_review => ThreadState::NeedsReview,
             _ => ThreadState::Idle,
-        }
-    }
-
-    /// Whether its agent waits for the answer to a review it asked for.
-    pub fn set_awaiting_review(&mut self, awaiting: bool, cx: &mut Context<Self>) {
-        if self.awaiting_review != awaiting {
-            self.awaiting_review = awaiting;
-            cx.emit(SaveThread);
-            cx.notify();
         }
     }
 
@@ -1658,6 +1645,8 @@ impl ThreadRunner {
         let files = message.attachments.iter().cloned().map(Attachment::Path);
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
         let sent = session.send(&message.text, &attachments);
+        // A turn starting ends any usage pause: the agent takes work again.
+        self.end_pause();
         let mut changed = self.transcript.items.len();
         if message.origin == Origin::Handoff {
             // What a bot wrote for its fresh session starts that session's first turn
@@ -1914,6 +1903,9 @@ impl ThreadRunner {
         );
         // What the agent writes is saved as it comes, a moment at a time.
         let streamed = writes(&event);
+        // A turn its agent started by itself (as when its background work ended)
+        // is saved as running at once, as one a message starts is.
+        let was_busy = self.transcript.busy;
         // A turn the user stopped ends with its own notice and Retry; others cut short can go on.
         let stopped = self.stopping;
         // The usage limit's error shows once: refused again, the turn ends without another.
@@ -1946,7 +1938,12 @@ impl ThreadRunner {
         if ready && let Some(session) = &self.session {
             let _ = session.request_context_usage();
         }
-        if save {
+        let went_on = !was_busy && self.transcript.busy;
+        if went_on {
+            // Working again, by itself: no usage limit holds it.
+            self.end_pause();
+        }
+        if save || went_on {
             self.stream_save = None;
             cx.emit(SaveThread);
         } else if streamed {
@@ -3655,6 +3652,60 @@ mod continue_tests {
         // What Claude said is still Claude's in what the next agent is told.
         let handoff = bench.handoff();
         assert!(handoff.contains("Claude Code: OK: draft it"), "{handoff}");
+    }
+
+    #[test]
+    fn a_thread_whose_agent_goes_on_by_itself_is_running_and_saved_so() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        // Every save, as the state it saved.
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _saves = bench.cx.update(|cx| {
+            let saved = saved.clone();
+            cx.subscribe(&bench.runner, move |runner, _: &SaveThread, cx| {
+                saved.borrow_mut().push(runner.read(cx).state());
+            })
+        });
+        bench.send("run the background job");
+        // The job ends and the agent takes up its work with no message.
+        bench.wait("the agent to go on by itself and finish", |runner| answered(runner, "step 30."));
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        // Its first turn ended idle with the job running; the turn it took by itself was
+        // saved as running as soon as it started, and idle again once it ended.
+        let saved = saved.borrow();
+        let first_ended = saved.iter().position(|state| *state == ThreadState::Idle).expect("an idle save");
+        let after = &saved[first_ended..];
+        let went_on = after.iter().position(|state| *state == ThreadState::Running);
+        assert!(went_on.is_some(), "saved as running when it went on: {saved:?}");
+        assert!(after[..went_on.unwrap_or(0)].iter().all(|state| *state == ThreadState::Idle), "{saved:?}");
+        assert_eq!(saved.last(), Some(&ThreadState::Idle));
+    }
+
+    #[test]
+    fn a_usage_pause_ends_when_the_agent_starts_a_turn() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _saves = bench.cx.update(|cx| {
+            let saved = saved.clone();
+            cx.subscribe(&bench.runner, move |runner, _: &SaveThread, cx| {
+                let runner = runner.read(cx);
+                saved.borrow_mut().push((runner.state(), runner.meta(cx).and_then(|meta| meta.paused).is_some()));
+            })
+        });
+        bench.send("run the background job");
+        // A usage limit pauses it with its job running, until a reset hours away.
+        bench.runner.update(&mut bench.cx, ThreadRunner::test_pause);
+        // The limit lifts early (a reset the user applied) and the agent goes on by
+        // itself as its job ends: no longer paused, running, then idle.
+        bench.wait("the agent to go on by itself and finish", |runner| answered(runner, "step 30."));
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        assert!(bench.read(|runner| runner.pause().is_none()));
+        assert!(bench.meta().paused.is_none());
+        let saved = saved.borrow();
+        let paused = saved.iter().position(|(state, _)| *state == ThreadState::Paused).expect("saved paused");
+        let after = &saved[paused..];
+        let went_on = after.iter().position(|(state, _)| *state == ThreadState::Running).expect("then running");
+        assert!(!after[went_on].1, "saved without its pause as it went on: {saved:?}");
+        assert_eq!(saved.last(), Some(&(ThreadState::Idle, false)));
     }
 
     #[test]

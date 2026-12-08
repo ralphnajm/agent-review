@@ -139,9 +139,26 @@ impl ThreadMeta {
     pub fn finished_at(&self) -> i64 {
         self.finished_at.unwrap_or(self.updated)
     }
+
+    /// Where the saved thread stands at `now`, when no runner follows it: a
+    /// usage pause holds only while its agent's limit does. `limited` is what
+    /// a read of the agent's usage since the pause says, if there's one; else
+    /// the pause holds until its reset time, when it said one.
+    pub fn state_now(&self, limited: Option<bool>, now: i64) -> ThreadState {
+        if self.state != ThreadState::Paused {
+            return self.state;
+        }
+        let held = match (limited, self.paused) {
+            (Some(limited), _) => limited,
+            (None, Some(Pause { until: Some(until), .. })) => until > now,
+            (None, _) => true,
+        };
+        if held { ThreadState::Paused } else { ThreadState::Idle }
+    }
 }
 
-/// Where a thread stands.
+/// Where a thread stands: what its agent is doing. A review it asked for
+/// is its own thing, with its own state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadState {
@@ -150,8 +167,6 @@ pub enum ThreadState {
     /// Waiting for the user.
     #[default]
     Idle,
-    /// The agent asked the user to review its work.
-    NeedsReview,
     /// The agent stopped before finishing, such as when the app quit.
     Interrupted,
     /// The agent's turn ended with an error.
@@ -165,7 +180,7 @@ pub enum ThreadState {
 impl ThreadState {
     /// Whether the thread waits on the user to look at it.
     pub fn needs_user(self) -> bool {
-        matches!(self, Self::NeedsReview | Self::Interrupted | Self::Failed)
+        matches!(self, Self::Interrupted | Self::Failed)
     }
 }
 
@@ -509,6 +524,38 @@ pub(crate) fn read_v0(path: &Path) -> Option<Vec<Item>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_stopped_agent_waits_on_the_user() {
+        use ThreadState::{Done, Failed, Idle, Interrupted, Paused, Running};
+        let waiting: Vec<_> =
+            [Running, Idle, Interrupted, Failed, Paused, Done].into_iter().filter(|state| state.needs_user()).collect();
+        assert_eq!(waiting, [Interrupted, Failed]);
+        // A thread has no review state: a review is its own thing.
+        assert!(serde_json::from_str::<ThreadState>("\"needs_review\"").is_err());
+    }
+
+    #[test]
+    fn a_saved_pause_holds_only_while_the_agents_limit_does() {
+        let paused = ThreadMeta {
+            state: ThreadState::Paused,
+            paused: Some(Pause { since: 100, until: Some(1_000) }),
+            ..meta("p", 100)
+        };
+        // No read of the agent's usage since: until its reset time.
+        assert_eq!(paused.state_now(None, 500), ThreadState::Paused);
+        assert_eq!(paused.state_now(None, 1_000), ThreadState::Idle);
+        // Its usage says the limit is gone early, as after a reset the user applied: not paused.
+        assert_eq!(paused.state_now(Some(false), 500), ThreadState::Idle);
+        assert_eq!(paused.state_now(Some(true), 2_000), ThreadState::Paused);
+        // A pause with no reset time holds until the usage says otherwise.
+        let open = ThreadMeta { paused: Some(Pause { since: 100, until: None }), ..paused.clone() };
+        assert_eq!(open.state_now(None, 9_999), ThreadState::Paused);
+        assert_eq!(open.state_now(Some(false), 9_999), ThreadState::Idle);
+        // Other states are as saved.
+        let running = ThreadMeta { state: ThreadState::Running, ..paused };
+        assert_eq!(running.state_now(Some(true), 500), ThreadState::Running);
+    }
 
     #[test]
     fn worktree_names_are_short_safe_and_distinct() {

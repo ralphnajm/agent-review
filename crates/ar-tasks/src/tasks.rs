@@ -588,6 +588,14 @@ impl Tasks {
         })
     }
 
+    /// The review `thread`'s agent asked for, to show with the thread: its
+    /// open one, or else the last it had.
+    pub fn review_asked_by(&self, thread: &ThreadRef) -> Option<&CodeReview> {
+        let asked: Vec<&CodeReview> =
+            self.reviews().filter(|review| self.requester(review.id).as_ref() == Some(thread)).collect();
+        asked.iter().rfind(|review| review.is_open()).or_else(|| asked.last()).copied()
+    }
+
     /// What unassigns the open tasks assigned to the bot `bot`, as when it's
     /// deleted; each leaves an entry in its task's history.
     pub fn unassigning_bot(&self, bot: &str) -> Vec<Op> {

@@ -38,7 +38,7 @@ item The greeting is ready
 wait 500
 shot second
 move 580 286                  # the message's thread
-text Thread Show the links · In review
+text Thread Show the links · Idle
 shot thread
 # On the task page: the parent, then the ticket's subtask, review and thread.
 click 25 105                  # Tasks
@@ -79,15 +79,15 @@ shot page-subtask
 move 1000 700
 notext Ticket t2 Write the card tests · To do
 move 490 411                  # the thread row
-text Thread Show the links · In review
+text Thread Show the links · Idle
 shot page-thread
 # The review screen’s tab row links its thread and ticket.
 click 640 131                 # Review row
 text Filter files
 move 1052 62                   # its thread
-text Thread Show the links · In review
+text Thread Show the links · Idle
 shot review-thread
 move 1084 62                   # its ticket
 text Ticket t1 Check the greeting · In review
-notext Thread Show the links · In review
+notext Thread Show the links · Idle
 shot review-ticket

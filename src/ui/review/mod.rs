@@ -58,14 +58,10 @@ fn verified_merge(repo: &Repo, commit: &str, base: Option<&str>) -> Result<Commi
 }
 
 impl WorkspaceView {
-    /// The tasks changed: the reviews follow, and the threads that wait for one.
+    /// The tasks changed: the reviews follow.
     pub(crate) fn tasks_changed(&mut self, cx: &mut Context<Self>) {
         let reviews = self.reviews.clone();
         reviews.update(cx, |reviews, cx| reviews.sync(self.tasks.tasks(), cx));
-        for runner in self.runners.values().cloned().collect::<Vec<_>>() {
-            let awaiting = self.awaits_review(&runner, cx);
-            runner.update(cx, |runner, cx| runner.set_awaiting_review(awaiting, cx));
-        }
         if let Some(screen) = self.review_screen.clone() {
             let (names, parties) = (self.review_names(screen.read(cx).id), self.review_parties());
             screen.update(cx, |screen, cx| screen.set_names(names, parties, cx));
@@ -96,14 +92,6 @@ impl WorkspaceView {
             }
         }
         names
-    }
-
-    /// Whether `runner`'s agent asked for a review that waits on its reviewer.
-    pub(crate) fn awaits_review(&self, runner: &Entity<ThreadRunner>, cx: &App) -> bool {
-        let runner = runner.read(cx);
-        let thread = ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() };
-        let tasks = self.tasks.tasks();
-        tasks.reviews().any(|review| review.awaits_reviewer() && tasks.requester(review.id).as_ref() == Some(&thread))
     }
 
     /// The agent of `caller` asks for a review of the work committed on its

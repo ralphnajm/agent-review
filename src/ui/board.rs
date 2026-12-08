@@ -208,10 +208,10 @@ pub fn assignee_mark(assignee: &Assignee, project: Option<&Path>, cx: &App) -> O
 impl WorkspaceView {
     /// Whether the thread asks the user or has stopped and needs attention.
     fn thread_needs_user(&self, thread: &ThreadRef, cx: &App) -> bool {
-        let state = self.runners.get(&thread.id).map_or_else(
-            || self.workspace.thread(&thread.project, &thread.id).map(|meta| meta.state),
-            |runner| Some(runner.read(cx).state()),
-        );
+        let state = match self.runners.get(&thread.id) {
+            Some(runner) => Some(runner.read(cx).state()),
+            None => self.workspace.thread(&thread.project, &thread.id).map(|meta| self.thread_state(meta, cx)),
+        };
         matches!(state, Some(ThreadState::Failed | ThreadState::Interrupted))
             || self.runners.get(&thread.id).is_some_and(|runner| runner.read(cx).asks_operator())
     }

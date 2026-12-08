@@ -649,15 +649,16 @@ pub struct ThreadFacts {
     pub agent: AgentKind,
     /// Its model, as the app names it.
     pub model: Option<String>,
+    /// What its agent is doing: from its runner when it's loaded, else as saved.
     pub state: ThreadState,
-    /// Its agent is at work now.
-    pub busy: bool,
     /// Its agent waits on the user for an answer or a permission.
     pub asking: bool,
     /// When a paused thread goes on, as a time of day.
     pub paused_until: Option<String>,
     /// The task it works on.
     pub task: Option<(TaskId, String)>,
+    /// The review its agent asked for, and where that stands.
+    pub review: Option<(String, String)>,
     pub updated: i64,
 }
 
@@ -666,13 +667,10 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
     let Some(facts) = facts else { return deleted(Kind::Thread(None), None, Some("Thread")) };
     let state = if facts.asking {
         Some(state("Waiting for you", Tone::Warning))
-    } else if facts.busy {
-        Some(state("Running", Tone::Info))
     } else {
         match facts.state {
             ThreadState::Running => Some(state("Running", Tone::Info)),
             ThreadState::Idle => Some(state("Idle", Tone::Muted)),
-            ThreadState::NeedsReview => Some(state("In review", Tone::Warning)),
             ThreadState::Interrupted => Some(state("Interrupted", Tone::Warning)),
             ThreadState::Failed => Some(state("Failed", Tone::Danger)),
             ThreadState::Paused => match &facts.paused_until {
@@ -690,6 +688,9 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
     let mut lines = vec![fact("Agent", agent)];
     if let Some((task, title)) = &facts.task {
         lines.push(fact("Works on", format!("{task} {title}")));
+    }
+    if let Some((review, review_state)) = &facts.review {
+        lines.push(fact("Review", format!("{review} · {review_state}")));
     }
     let title = facts.title.trim();
     Card {
@@ -787,11 +788,15 @@ impl WorkspaceView {
             title: meta.title.clone(),
             agent: meta.agent,
             model: meta.model.as_ref().map(|model| self.model_name(meta.agent, model, cx)),
-            state: meta.state,
-            busy: runner.is_some_and(crate::runner::ThreadRunner::is_busy),
+            state: self.thread_state(meta, cx),
             asking: runner.is_some_and(crate::runner::ThreadRunner::asks_operator),
             paused_until,
             task: self.tasks.tasks().executed_by(thread).map(|task: &ar_tasks::Task| (task.id, task.title.clone())),
+            review: self
+                .tasks
+                .tasks()
+                .review_asked_by(thread)
+                .map(|review| (review.id.to_string(), review.state().label())),
             updated: meta.updated,
         })
     }
@@ -1066,10 +1071,10 @@ mod tests {
             agent: AgentKind::Claude,
             model: Some("Opus".into()),
             state: ThreadState::Paused,
-            busy: false,
             asking: false,
             paused_until: Some("14:05".into()),
             task: Some((TaskId(91), "Hover cards".into())),
+            review: None,
             updated: 1_000,
         };
         let card = thread_card(Some(&facts), 1_000 + 300);
@@ -1079,8 +1084,20 @@ mod tests {
         assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · Opus"));
         assert_eq!(fact_of(&card, "Works on"), Some("t91 Hover cards"));
         assert_eq!(card.footer.as_deref(), Some("Active 5m ago"));
-        let running = ThreadFacts { busy: true, ..facts.clone() };
+        assert_eq!(fact_of(&card, "Review"), None);
+        let running = ThreadFacts { state: ThreadState::Running, ..facts.clone() };
         assert_eq!(thread_card(Some(&running), 1_000).state, Some(state("Running", Tone::Info)));
+        // A thread that asked for a review is idle, not in review: the review has its own state.
+        let asked = ThreadFacts {
+            state: ThreadState::Idle,
+            review: Some(("r1".into(), "Review requested".into())),
+            ..facts.clone()
+        };
+        let card = thread_card(Some(&asked), 1_000);
+        assert_eq!(card.state, Some(state("Idle", Tone::Muted)));
+        assert_eq!(fact_of(&card, "Review"), Some("r1 · Review requested"));
+        let working = ThreadFacts { state: ThreadState::Running, ..asked };
+        assert_eq!(thread_card(Some(&working), 1_000).state, Some(state("Running", Tone::Info)));
         let done = ThreadFacts { state: ThreadState::Done, ..facts };
         assert_eq!(thread_card(Some(&done), 1_000).state, Some(state("Done", Tone::Success)));
         assert_eq!(thread_card(None, 1_000).state, Some(state("Deleted", Tone::Muted)));

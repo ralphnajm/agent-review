@@ -199,6 +199,20 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
 }
 
 #[test]
+fn a_thread_shows_the_review_it_asked_for_open_or_last() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    assert!(tasks.review_asked_by(&thread("a")).is_none());
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    assert_eq!(tasks.review_asked_by(&thread("a")).map(|review| review.id), Some(id));
+    assert!(tasks.review_asked_by(&thread("b")).is_none(), "another thread asked for none");
+    // Answered, it's still the one it had, with its own state.
+    tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 4).unwrap();
+    let shown = tasks.review_asked_by(&thread("a")).unwrap();
+    assert_eq!((shown.id, shown.state()), (id, ReviewState::Approved));
+}
+
+#[test]
 fn approving_and_closing_end_the_review() {
     let mut tasks = Tasks::default();
     let work = ticket(&mut tasks);

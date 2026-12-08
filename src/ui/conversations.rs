@@ -315,8 +315,21 @@ impl WorkspaceView {
         UserChats::new(self.tasks.tasks(), homes)
     }
 
-    pub(super) fn thread_state(&self, thread: &ThreadMeta, cx: &App) -> ThreadState {
-        self.runners.get(&thread.id).map_or(thread.state, |runner| runner.read(cx).state())
+    /// Where `thread` stands now: its runner's state when it's loaded, which
+    /// knows what its agent is doing; else as saved, a usage pause holding only
+    /// while its agent's usage says the limit does. Every display of a
+    /// thread's state reads it here.
+    pub(crate) fn thread_state(&self, thread: &ThreadMeta, cx: &App) -> ThreadState {
+        if let Some(runner) = self.runners.get(&thread.id) {
+            return runner.read(cx).state();
+        }
+        let since = thread.paused.map_or(i64::MIN, |pause| pause.since);
+        let now = now();
+        let limited = crate::usage::UsageBook::global(cx).and_then(|book| {
+            let book = book.read(cx);
+            book.status(thread.agent).filter(|status| status.read_at > since).map(|status| status.is_limited(now))
+        });
+        thread.state_now(limited, now)
     }
 
     /// The chats matching `query` (the operator's own, without one), across repos.
@@ -371,12 +384,12 @@ impl WorkspaceView {
 
     /// When the usage limit holding thread `id` lets it go on, if one does and says when.
     pub(super) fn paused_until(&self, meta: Option<&ThreadMeta>, id: &str, cx: &App) -> Option<i64> {
-        let runner = self.runners.get(id).map(|runner| runner.read(cx));
-        runner
-            .and_then(crate::runner::ThreadRunner::pause)
-            .or(meta.and_then(|meta| meta.paused))
-            .and_then(|pause| pause.until)
-            .filter(|until| *until > now())
+        // A loaded thread's pause is its runner's, which ends it; the saved one may be past.
+        let pause = match self.runners.get(id) {
+            Some(runner) => runner.read(cx).pause(),
+            None => meta.and_then(|meta| meta.paused),
+        };
+        pause.and_then(|pause| pause.until).filter(|until| *until > now())
     }
 
     /// What bot `bot` and its task threads are at, for its row's mark.
@@ -388,7 +401,10 @@ impl WorkspaceView {
         let mut resumes = None::<i64>;
         for (index, (project, id)) in threads.enumerate() {
             let meta = self.workspace.thread(project, id);
-            let state = self.runners.get(id).map(|runner| runner.read(cx).state()).or(meta.map(|meta| meta.state));
+            let state = match self.runners.get(id) {
+                Some(runner) => Some(runner.read(cx).state()),
+                None => meta.map(|meta| self.thread_state(meta, cx)),
+            };
             activity.unread |= self.thread_unread_for_user(project, id, cx);
             match state {
                 Some(ThreadState::Running) if index == 0 => activity.working = true,
@@ -958,7 +974,6 @@ pub(super) fn state_mark(state: ThreadState, cx: &App) -> (IconName, gpui::Hsla,
         ThreadState::Interrupted => (IconName::CircleAlert, theme.warning, "Interrupted"),
         ThreadState::Failed => (IconName::CircleX, theme.danger, "Failed"),
         ThreadState::Paused => (IconName::CirclePause, theme.warning, "Paused: usage limit"),
-        ThreadState::NeedsReview => (IconName::Eye, theme.warning, "Needs review"),
         ThreadState::Done => (IconName::CircleCheck, theme.success, "Done"),
         ThreadState::Idle => (IconName::Circle, theme.muted_foreground, "Idle"),
     }

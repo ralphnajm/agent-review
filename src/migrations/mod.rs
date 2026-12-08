@@ -28,6 +28,8 @@ mod reviews_have_reviewers;
 mod split_task_assignments;
 #[path = "2026_12_04_thread_participants.rs"]
 mod thread_participants;
+#[path = "2026_12_08_threads_without_review_state.rs"]
+mod threads_without_review_state;
 #[path = "2026_12_08_tickets_have_people.rs"]
 mod tickets_have_people;
 
@@ -42,6 +44,7 @@ pub const SCRIPTS: &[Script] = &[
     reviews_as_branch_pairs::SCRIPT,
     bots_without_access::SCRIPT,
     queued_usage_limit_notices::SCRIPT,
+    threads_without_review_state::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.
