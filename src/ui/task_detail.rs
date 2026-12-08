@@ -601,9 +601,15 @@ impl WorkspaceView {
                     .child("Subtask of")
                     .child(SharedString::from(format!("{other} {}", parent.title)))
             }))
-            .child(v_flex().gap_3().child(title).when(task.idle, |this| this.child(idle_mark(cx))).child(purpose))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(title)
+                    .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .children(review)
+                    .child(purpose),
+            )
             .children(files)
-            .children(review)
             .child(
                 v_flex()
                     .gap_1()
@@ -719,10 +725,11 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The ticket's review, in one row: where it stands, its open threads
-    /// and when something last happened to it. The separate reviews it had
-    /// before are folded under "Earlier reviews". Completed without a
-    /// review, a word to look at its outcome and changes.
+    /// The ticket's review, in one row under its title: where it stands,
+    /// its open threads and when something last happened to it. The
+    /// separate reviews it had before are folded under "Earlier reviews",
+    /// in the same rows. Completed without a review, a word to look at its
+    /// outcome and changes.
     fn review_section(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let tasks = self.tasks.tasks();
@@ -736,7 +743,7 @@ impl WorkspaceView {
             });
         };
         let now = now();
-        let mut section = section.child(section_heading("Review".into(), cx)).child(Self::review_row(review, now, cx));
+        let mut section = section.child(Self::review_row(review, now, cx));
         let earlier = tasks.earlier_reviews_of(task.id);
         if !earlier.is_empty() {
             let ticket = task.id;
@@ -765,57 +772,48 @@ impl WorkspaceView {
         Some(section.into_any_element())
     }
 
-    /// A review as a row that opens it. Only one that waits on the operator stands out.
+    /// A review as a row that opens it, alike whatever its state: its
+    /// state shows once, in the colour of its icon and in a few muted words.
     fn review_row(review: &CodeReview, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = review.id;
-        let prominent = review.awaits_operator();
+        let (glyph, color) = crate::ui::review::state_icon(review, cx);
+        let state = crate::ui::review::state_words(review);
+        let facts = crate::ui::review::facts(review, now);
         h_flex()
             .id(SharedString::from(format!("review-{id}")))
             .role(gpui::accesskit::Role::Link)
-            .aria_label(if prominent { "Open review" } else { "Review" })
-            .aria_description(SharedString::from(format!("{id} {}", review.title)))
+            .aria_label("Open review")
+            .aria_description(SharedString::from(format!("{id} {} · {state} · {facts}", review.title)))
             .hover_card(Link::Review(id.into()))
             .gap_2()
             .px_2()
+            .h_8()
             .rounded_md()
             .cursor_pointer()
-            .when(prominent, |this| {
-                this.py_2()
-                    .border_1()
-                    .border_color(theme.primary.opacity(0.5))
-                    .bg(theme.primary.opacity(0.08))
-                    .hover(|style| style.bg(theme.primary.opacity(0.14)))
-            })
-            .when(!prominent, |this| this.h_8().hover(|style| style.bg(theme.secondary)))
+            .hover(|style| style.bg(theme.secondary))
             .on_click(cx.listener(move |this, _, window, cx| this.open_review(id, window, cx)))
-            .child(icon(IconName::Eye, IconSize::Sm).text_color(if prominent {
-                theme.primary
-            } else {
-                theme.muted_foreground
-            }))
+            .child(icon(glyph, IconSize::Sm).text_color(color))
             .child(
                 div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(id.to_string())),
             )
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(review.title.clone())))
             .child(
-                div()
+                h_flex()
                     .flex_none()
+                    .gap_1()
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(crate::ui::review::facts(review, now))),
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("review-state-{id}")))
+                            .role(gpui::accesskit::Role::Status)
+                            .aria_label(SharedString::from(state.clone()))
+                            .child(SharedString::from(state)),
+                    )
+                    .child("·")
+                    .child(SharedString::from(facts)),
             )
-            .child(crate::ui::review::status_chip(review, cx))
-            .when(prominent, |this| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1()
-                        .text_color(theme.primary)
-                        .child("Open review")
-                        .child(icon(IconName::ArrowRight, IconSize::Sm)),
-                )
-            })
             .into_any_element()
     }
 

@@ -28,7 +28,7 @@ notext Cancel task
 # Details › Id is the only copy button.
 textcount 1 Copy ticket ID
 shot ticket
-click 700 218                 # Review row
+click 700 131                 # Review row
 text Filter files
 text Merge
 shot files
@@ -43,7 +43,7 @@ text Merged
 notext Merge
 shot merged
 # The merged review still opens, and its timeline says how it went.
-click 700 212
+click 700 131                 # the merged review row
 text Filter files
 text Collapse README.md
 click 102 61

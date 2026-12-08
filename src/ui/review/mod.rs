@@ -509,20 +509,44 @@ pub(crate) fn status_chip(review: &CodeReview, cx: &App) -> impl IntoElement + u
         .child(label)
 }
 
+/// Where a review stands, as the rows that link it show it: one
+/// pull-request icon coloured by its state, the only signal of it.
+pub(crate) fn state_icon(review: &CodeReview, cx: &App) -> (IconName, Hsla) {
+    let theme = cx.theme();
+    if review.request.merged.is_some() {
+        return (IconName::GitMerge, theme.success);
+    }
+    match review.state() {
+        ReviewState::WaitingOnReviewer => (IconName::GitPullRequest, theme.info),
+        ReviewState::ChangesRequested => (IconName::GitPullRequestArrow, theme.warning),
+        ReviewState::Approved | ReviewState::Chose(_) => (IconName::GitPullRequest, theme.success),
+        ReviewState::Merged => (IconName::GitMerge, theme.success),
+        ReviewState::Cancelled | ReviewState::Closed => (IconName::GitPullRequestClosed, theme.muted_foreground),
+    }
+}
+
+/// Where a review stands, in a word or two: waiting on you, when it does.
+pub(crate) fn state_words(review: &CodeReview) -> String {
+    if review.request.merged.is_some() {
+        ReviewState::Merged.label()
+    } else if review.awaits_operator() {
+        "Waiting on you".to_owned()
+    } else {
+        review.state().label()
+    }
+}
+
 /// A review in a few words, beside where it stands: its open threads and
 /// when something last happened to it.
 pub(crate) fn facts(review: &CodeReview, now: i64) -> String {
     let request = &review.request;
     let mut facts = Vec::new();
-    // A finished review says how its work was merged rather than what stayed open in it.
+    // A finished review says how it ended rather than what stayed open in it.
     let open = if review.is_open() { request.open_threads().count() } else { 0 };
     match open {
         0 => {}
         1 => facts.push("1 open thread".to_owned()),
         open => facts.push(format!("{open} open threads")),
-    }
-    if let Some(merge) = &request.merged {
-        facts.push(format!("merged as {}", merge.short_id()));
     }
     let updated = request.last_activity().unwrap_or(review.created);
     facts.push(format!("updated {}", ar_store::threads::relative_time(now, updated)));
@@ -547,5 +571,35 @@ mod tests {
         assert_eq!(relative(folder, "/work/app/src/a.rs"), "src/a.rs");
         assert_eq!(relative(folder, "./src/a.rs"), "src/a.rs");
         assert_eq!(relative(folder, "src/a.rs"), "src/a.rs");
+    }
+
+    fn review(reviewer: Party) -> CodeReview {
+        CodeReview {
+            id: ReviewId(4),
+            title: "Check the greeting".to_owned(),
+            project: None,
+            on: ReviewOn::Ticket { ticket: TaskId(1) },
+            reviewer,
+            requester: None,
+            created_by: Actor::Operator,
+            status: ar_tasks::ReviewStatus::Open,
+            request: ar_tasks::model::ReviewRequest::default(),
+            created: 1_000,
+            updated: 1_000,
+        }
+    }
+
+    #[test]
+    fn a_review_says_where_it_stands_once() {
+        let mine = review(Party::operator());
+        assert_eq!(state_words(&mine), "Waiting on you");
+        assert_eq!(facts(&mine, 1_000 + 4 * 60), "updated 4m");
+        let bots = review(Party::Bot { id: "hubie".to_owned() });
+        assert_eq!(state_words(&bots), "Review requested");
+        let mut merged = mine;
+        merged.status = ar_tasks::ReviewStatus::Closed;
+        merged.request.merged =
+            Some(ar_tasks::model::MergeCommit { commit: "abc1234def".to_owned(), subject: String::new(), at: 1_000 });
+        assert_eq!(state_words(&merged), "Merged");
     }
 }

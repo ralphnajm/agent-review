@@ -17,8 +17,8 @@ click 1166 19
 entity review id=r1 on.ticket=t1
 click 520 105
 textcount 1 Open review
-text Review requested
-click 700 218
+text Waiting on you
+click 700 131
 text Filter files
 # The diff viewer prepares its highlights off the UI thread, and a click on a
 # line number while they arrive is lost (gpui-component); nothing tells when
@@ -51,9 +51,9 @@ sh scripts/commit-work.sh "$PROJECT" "Greet the signed-in user"
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets the signed-in user now."}' "Review r1 on t1 is updated"
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 entity task id=t1 status=in_review
-text Review requested
+text Waiting on you
 shot ticket-review
-click 700 218
+click 700 131
 text Filter files
 text Claude Code: Kept hello: it matches the README.
 text Thread on src/main.rs:3 · Outdated
@@ -83,10 +83,11 @@ sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
 sh test "$(git -C "$PROJECT" rev-list --count main)" = 2
 sh test -z "$(git -C "$PROJECT" rev-list --merges main)"
-text Approved
+# On the ticket, its row says it was merged, its work having landed.
+text Merged
 shot approved
 # The finished review still opens on what was reviewed, and says how it ended.
-click 700 212
+click 700 131
 text Filter files
 text Collapse src/main.rs
 notext Approve
