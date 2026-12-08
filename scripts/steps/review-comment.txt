@@ -11,7 +11,7 @@ text Approve
 # while they arrive is lost (gpui-component); nothing tells when they're in.
 wait 1000
 click 847 173
-text Add
+text Comment
 shot picked
 type Say what the checks cover.
 key ctrl+Return

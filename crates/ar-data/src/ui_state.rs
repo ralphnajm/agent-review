@@ -212,6 +212,20 @@ pub struct UiState {
     pub filters: BTreeMap<String, FilterSet>,
     /// Each section's quick filters, by section: see [`TASKS`].
     pub quick_filters: BTreeMap<String, QuickFilters>,
+    /// How reviews lay out a diff, as the user last picked.
+    pub review_layout: ReviewLayout,
+}
+
+/// How a review lays out the two versions of a diff.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewLayout {
+    /// One above the other.
+    Unified,
+    /// Side by side, also for a layout this version doesn't know.
+    #[default]
+    #[serde(other)]
+    Split,
 }
 
 impl Default for UiState {
@@ -235,6 +249,7 @@ impl Default for UiState {
             board_drafts: BoardDrafts::default(),
             filters: BTreeMap::new(),
             quick_filters: BTreeMap::new(),
+            review_layout: ReviewLayout::default(),
         }
     }
 }
@@ -783,6 +798,21 @@ mod tests {
         store.scrolled(BOARD_VIEW.into(), Anchor::default());
         let state = store.get();
         assert!(state.projects.is_empty() && state.scroll.is_empty());
+    }
+
+    #[test]
+    fn the_review_layout_picked_last_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        let store = open(&path);
+        // None picked yet: side by side, as before there was a choice.
+        assert_eq!(store.read(|state| state.review_layout), ReviewLayout::Split);
+        store.update(|state| state.review_layout = ReviewLayout::Unified);
+        store.flush().unwrap();
+        assert_eq!(open(&path).get().review_layout, ReviewLayout::Unified);
+        // A layout this version doesn't know reads as the default.
+        let state: UiState = serde_json::from_str(r#"{"review_layout": "stacked"}"#).unwrap();
+        assert_eq!(state.review_layout, ReviewLayout::Split);
     }
 
     #[test]
