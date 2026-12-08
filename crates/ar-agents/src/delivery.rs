@@ -46,6 +46,18 @@ pub struct Queued {
     /// Operator-facing cards. The prompt sent to the agent is always `text`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<MessageCard>,
+    /// Usage-limit notices stay structured until the receiving agent can take them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pauses: Vec<PauseNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseNotice {
+    pub origin: Origin,
+    pub thread: String,
+    pub since: i64,
+    pub label: String,
+    pub card: MessageCard,
 }
 
 /// One update in the conversation. Several updates may share a single prompt.
@@ -186,6 +198,7 @@ pub struct Delivery {
     refused: bool,
     /// The caller has the session for a turn of its own: nothing is sent until it gives it back.
     reserved: bool,
+    prepare_pauses: Option<fn(Queued) -> Option<Queued>>,
 }
 
 impl Default for Delivery {
@@ -198,6 +211,7 @@ impl Default for Delivery {
             paused: false,
             refused: false,
             reserved: false,
+            prepare_pauses: None,
         }
     }
 }
@@ -212,6 +226,11 @@ impl Delivery {
             delivery.enqueue(message);
         }
         delivery
+    }
+
+    /// Renders pause batches at the point of sending, or drops a batch that is no longer relevant.
+    pub fn set_pause_renderer(&mut self, render: fn(Queued) -> Option<Queued>) {
+        self.prepare_pauses = Some(render);
     }
 
     /// How the session's agent takes messages during a turn, once it has started.
@@ -492,7 +511,7 @@ impl Delivery {
             return steps;
         }
         if matches!(self.session, Session::None | Session::Idle) {
-            let Some(next) = self.queue.pop_front() else { return steps };
+            let Some(next) = self.next_turn() else { return steps };
             if self.session == Session::None {
                 steps.push(Step::Start);
             }
@@ -501,12 +520,36 @@ impl Delivery {
         }
         let merging = self.sent.iter().any(|sent| sent.recall == Some(Recall::Merge));
         if self.session == Session::Busy && self.steering != Steering::BetweenTurns && !self.refused && !merging {
-            while let Some(next) = self.queue.pop_front() {
+            // Pause notices must be checked when they can go in, rather than left with
+            // an adapter that may hold a steered message until its next point.
+            while self.queue.front().is_some_and(|next| next.pauses.is_empty()) {
+                let next = self.queue.pop_front().expect("checked the head of the queue");
                 steps.push(Step::Steer(next.clone()));
                 self.sent.push(Sent { message: next, recall: None });
             }
         }
         steps
+    }
+
+    fn next_turn(&mut self) -> Option<Queued> {
+        while let Some(mut next) = self.queue.pop_front() {
+            if next.pauses.is_empty() {
+                return Some(next);
+            }
+            // The recipient is ready for its next pause notice. Fold in any others
+            // that accumulated while it waited, leaving ordinary messages in order.
+            self.queue.retain_mut(|other| {
+                if other.pauses.is_empty() {
+                    return true;
+                }
+                next.pauses.append(&mut other.pauses);
+                false
+            });
+            if let Some(message) = self.prepare_pauses.and_then(|render| render(next)) {
+                return Some(message);
+            }
+        }
+        None
     }
 }
 
@@ -522,6 +565,7 @@ mod tests {
             images: Vec::new(),
             origin: Origin::User,
             cards: Vec::new(),
+            pauses: Vec::new(),
         }
     }
 

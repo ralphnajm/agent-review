@@ -10,7 +10,7 @@ use gpui::Context;
 
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use ar_agents::delivery::{MessageCard, MessageSource, Origin};
+use ar_agents::delivery::{MessageCard, MessageSource, Origin, PauseNotice};
 use ar_agents::transcript::Item;
 use ar_store::bots::Bot;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
@@ -285,21 +285,23 @@ impl WorkspaceView {
         event: &ThreadEvent,
         cx: &mut Context<Self>,
     ) -> Vec<String> {
-        let (event, said) = match event {
-            ThreadEvent::TurnEnded { more_waiting: false, last_reply, .. } => (WatchEvent::TurnEnd, last_reply.clone()),
-            ThreadEvent::Failed { error } => (WatchEvent::Error, Some(error.clone())),
-            ThreadEvent::Interrupted => (WatchEvent::Error, None),
-            ThreadEvent::Paused { .. } => (WatchEvent::Paused, None),
-            ThreadEvent::MarkedDone => (WatchEvent::Done, None),
+        let (event, said, pause) = match event {
+            ThreadEvent::TurnEnded { more_waiting: false, last_reply, .. } => {
+                (WatchEvent::TurnEnd, last_reply.clone(), None)
+            }
+            ThreadEvent::Failed { error } => (WatchEvent::Error, Some(error.clone()), None),
+            ThreadEvent::Interrupted => (WatchEvent::Error, None, None),
+            ThreadEvent::Paused { since } => (WatchEvent::Paused, None, Some(*since)),
+            ThreadEvent::MarkedDone => (WatchEvent::Done, None, None),
             ThreadEvent::Running | ThreadEvent::Corresponding | ThreadEvent::TurnEnded { .. } => return Vec::new(),
         };
-        self.tell_watchers_but(thread, event, said.as_deref(), None, cx)
+        self.tell_watchers_but(thread, event, said.as_deref(), pause, None, cx)
     }
 
     /// Tells the threads watching `thread` it asks something, but for
     /// `asked`, the bot's thread it asked, which knows.
     pub(crate) fn thread_asking(&mut self, thread: &ThreadRef, asked: Option<&str>, cx: &mut Context<Self>) {
-        self.tell_watchers_but(thread, WatchEvent::Question, None, asked, cx);
+        self.tell_watchers_but(thread, WatchEvent::Question, None, None, asked, cx);
     }
 
     fn tell_watchers_but(
@@ -307,6 +309,7 @@ impl WorkspaceView {
         thread: &ThreadRef,
         event: WatchEvent,
         said: Option<&str>,
+        pause: Option<i64>,
         except: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Vec<String> {
@@ -328,10 +331,22 @@ impl WorkspaceView {
                 continue;
             }
             let body = if watch.reply && event == WatchEvent::TurnEnd { said } else { shortened_body.as_deref() };
-            let text = notice(&name, event, watch.reply, body);
             let to = ThreadRef { project: watch.watcher.project.clone(), id: watch.watcher.id.clone() };
             match self.load_runner(&to.project, &to.id, cx) {
                 Some(runner) => {
+                    if let Some(since) = pause {
+                        let card = self.thread_card(thread, String::new());
+                        let notice = PauseNotice {
+                            origin: Origin::Thread,
+                            thread: thread.id.clone(),
+                            since,
+                            label: name.clone(),
+                            card,
+                        };
+                        runner.update(cx, |runner, cx| runner.queue_pause_notice(notice, cx));
+                        continue;
+                    }
+                    let text = notice(&name, event, watch.reply, body);
                     let display = match (watch.reply, event, body) {
                         (true, WatchEvent::TurnEnd, Some(reply)) => reply.to_owned(),
                         _ => notice("This thread", event, watch.reply, body),
@@ -401,10 +416,7 @@ fn notice(name: &str, event: WatchEvent, reply: bool, said: Option<&str>) -> Str
         (false, WatchEvent::TurnEnd) => format!("{name} finished a turn{said}"),
         (false, WatchEvent::Question) => format!("{name} asks the user something and waits."),
         (false, WatchEvent::Error) => format!("{name}'s turn failed or stopped{said}"),
-        (false, WatchEvent::Paused) => format!(
-            "{name} is paused: its agent's usage limit is reached. It goes on by itself when the limit resets; \
-             thread_continue_with carries it on now with an agent that has room (usage_status shows which)."
-        ),
+        (false, WatchEvent::Paused) => unreachable!("pause notices are rendered on delivery"),
         (false, WatchEvent::Done) => format!("{name} was marked done; watching it ends."),
     }
 }
@@ -442,7 +454,6 @@ mod tests {
             "thread b (Fix login) asks the user something and waits."
         );
         assert!(notice(name, WatchEvent::Error, true, Some("Overloaded")).ends_with("stopped:\n\nOverloaded"));
-        assert!(notice(name, WatchEvent::Paused, false, None).contains("thread_continue_with"));
         assert_eq!(shortened(&"x".repeat(MESSAGE_MOST + 5)).chars().count(), MESSAGE_MOST + 1);
     }
 

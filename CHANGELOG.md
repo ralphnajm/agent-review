@@ -226,6 +226,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- Bots and watchers get one usage-limit notice for threads waiting on the same agent and reset time. Threads that have already resumed are left out.
 - Unread dots and counts only include conversations you take part in. A bot’s worker thread starts counting when you send it a message.
 - Long filenames in reviews shorten before reaching tags or counts.
 - A bot shows "Needs you" only when it asks you something in its own conversation, no longer because of its tasks: what its task threads ask goes to the bot, and a task the bot reviews isn't in Tasks › Waiting on me, even when its agent asks you for a review. Hover the bot to see what it asks, and click it to open on the question or request. A task thread you take part in shows "Needs you" on its own row when it asks you directly.

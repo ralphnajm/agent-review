@@ -40,8 +40,8 @@ pub enum ThreadEvent {
     /// The user marked the thread done.
     MarkedDone,
     /// The agent's usage limit stopped the turn: the thread goes on by itself
-    /// when it resets, at `until` (Unix seconds) if the agent said.
-    Paused { agent: String, until: Option<i64> },
+    /// when it resets. `since` identifies the pause that stopped the turn.
+    Paused { since: i64 },
 }
 
 /// What the app does to threads for the tasks.
@@ -60,6 +60,8 @@ pub enum Effect {
     AnswerComment { task: TaskId, thread: ThreadRef, text: String },
     /// Tell `to` (the agent of a thread, or a bot) about a task.
     Notify { task: TaskId, to: Actor, text: String },
+    /// Tell a watcher about a usage pause, if it still holds when delivered.
+    NotifyPause { task: TaskId, thread: ThreadRef, to: Actor, since: i64 },
     /// Tell the operator, who watches the task, what changed on it.
     NotifyOperator { task: TaskId, notice: Notice },
     /// Tell `to`, who runs the task `thread` executes (its bot, or the
@@ -148,17 +150,12 @@ pub fn thread_notices(
     let text = match event {
         ThreadEvent::Failed { error } => format!("{} ({}) failed: {error}", task.id, task.title),
         ThreadEvent::Interrupted => format!("{} ({}) was interrupted", task.id, task.title),
-        ThreadEvent::Paused { agent, until } => {
-            let when = until
-                .and_then(|until| jiff::Timestamp::from_second(until).ok())
-                .map_or_else(|| "when it resets".to_owned(), |until| format!("at {until}"));
-            format!(
-                "{} ({}) is paused: {agent}'s usage limit is reached. It goes on by itself {when}; to go on sooner, \
-                 continue it with an agent that has room: thread_continue_with, giving thread \"{}\" and the agent \
-                 (usage_status shows which has room). It carries on in the same thread and folder, and the task's \
-                 agent follows.",
-                task.id, task.title, thread.id
-            )
+        ThreadEvent::Paused { since } => {
+            return watchers(tasks, task, &Actor::App)
+                .into_iter()
+                .filter(|to| *to != Actor::Operator)
+                .map(|to| Effect::NotifyPause { task: task.id, thread: thread.clone(), to, since: *since })
+                .collect();
         }
         _ => return Vec::new(),
     };
@@ -802,13 +799,16 @@ mod tests {
         let child = NewTask { parent: Some(parent), ..new("Split") };
         let child = tasks.apply(&Role::Agent { thread: thread("a") }, Op::Create(child), 3).unwrap().created.unwrap();
         tasks.apply(&Role::Operator, Op::Start { id: child, thread: thread("b") }, 4).unwrap();
-        let paused = ThreadEvent::Paused { agent: "Codex".into(), until: Some(1_796_144_400) };
-        let effects = follow(&mut tasks, &thread("b"), &paused);
-        assert!(matches!(&effects[..], [Effect::Notify { text, .. }]
-            if text.starts_with("t2 (Split) is paused: Codex's usage limit is reached. It goes on by itself at 2026-12-01T17:00:00Z")
-                // Whoever waits on it can move the work to an agent with room by itself.
-                && text.contains("thread_continue_with, giving thread \"b\" and the agent")
-                && text.contains("usage_status")));
+        let paused = ThreadEvent::Paused { since: 1_796_144_400 };
+        assert_eq!(
+            follow(&mut tasks, &thread("b"), &paused),
+            [Effect::NotifyPause {
+                task: child,
+                thread: thread("b"),
+                to: Actor::Agent { thread: thread("a") },
+                since: 1_796_144_400,
+            }]
+        );
         let event = ThreadEvent::Failed { error: "Overloaded".into() };
         let text = "t2 (Split) failed: Overloaded".to_owned();
         assert_eq!(

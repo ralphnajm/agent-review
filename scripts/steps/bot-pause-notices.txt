@@ -1,0 +1,36 @@
+# The bot is busy when its Codex workers pause. One goes on with Claude
+# before the bot is free, so its queued notice is dropped and the other
+# two workers share one notice for their common limit.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 835 444
+type plain chat
+key Return
+item OK: plain chat
+click 140 128
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"First worker\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Second worker\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Third worker\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}"
+sh python3 scripts/mcp-call.py "plain chat" thread_send '{"thread": "bot:watcher", "message": "Work slowly.", "reply": false}'
+entity thread id=19d0000000a-1-0 state=running
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task t1: First worker" agent=codex state=paused
+sql SELECT count(*) FROM entities, json_each(body, '$.items') AS item WHERE kind = 'thread_queue' AND entities.id = '19d0000000a-1-0' AND json_extract(item.value, '$.pauses[0].label') = 't1 (First worker)' => 1
+sh python3 scripts/mcp-call.py "hello watcher" thread_continue_with '{"thread": "@Task t1: First worker", "agent": "claude"}' "goes on with Claude"
+entity thread "title=Task t1: First worker" agent=claude state=idle
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}' && python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
+entity thread "title=Task t2: Second worker" state=paused
+entity thread "title=Task t3: Third worker" state=paused
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%are paused%usage limit%' AND json_extract(body, '$.text') LIKE '%Second worker%' AND json_extract(body, '$.text') LIKE '%Third worker%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%First worker%paused%' => 0
+# A thread explicitly watching for pauses receives the same current-state notice.
+sh python3 scripts/mcp-call.py "plain chat" thread_watch '{"thread": "@Task t1: First worker", "events": ["paused"]}' "Watching thread"
+sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread": "@Task t1: First worker", "message": "Hit the limit.", "reply": false}'
+entity thread "title=Task t1: First worker" agent=claude state=paused
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'plain chat') AND json_extract(body, '$.origin') = 'thread' AND json_extract(body, '$.text') LIKE '%First worker%is paused%Claude Code%thread_continue_with%' => 1

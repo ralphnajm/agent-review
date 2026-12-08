@@ -842,6 +842,7 @@ mod tests {
             images: vec![],
             origin: Origin::User,
             cards: Vec::new(),
+            pauses: Vec::new(),
         }
     }
 
