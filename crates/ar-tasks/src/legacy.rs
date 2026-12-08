@@ -179,8 +179,10 @@ fn record_id(value: &Value) -> Option<TaskId> {
     split_assignment(value.clone(), &[]).ok().map(|task| task.id)
 }
 
-/// Reads an old task, upgrading its assignment and subscriptions.
-pub(crate) fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Result<Task> {
+/// Reads an old task, upgrading its assignment and subscriptions. The
+/// import reads the folder's tasks with it, and the app's data migration
+/// `2026_12_04_split_task_assignments` the rows kept before the split.
+pub fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Result<Task> {
     if value["assignee"]["type"] == "agent" {
         let agent: AgentSpec = serde_json::from_value(value["assignee"].take())?;
         let creator: TaskActor = serde_json::from_value(value["created_by"].clone())?;

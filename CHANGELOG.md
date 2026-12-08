@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- Data kept by an older version of Agent Hub is converted to the current format each time it starts, by small conversions that leave the data alone once it's current. When one has something to change, Agent Hub first copies its database beside itself (`hub.db.v…bak` in its data folder); a start with nothing to convert writes no copy. A conversion that fails is logged and doesn't stop Agent Hub from starting.
 - Code reviews work like pull requests: they show the committed changes of the agent's branch against the branch it merges into, and pick up new commits by themselves. Agents can name that branch when they ask for a review; it defaults to the remote's default branch, so a local `main` that's behind no longer adds hundreds of unrelated files. Uncommitted changes aren't part of a review: a branch with nothing committed yet shows "No commits yet". Approving squash-merges into that branch. Older reviews become such a pair of branches when Agent Hub starts.
 - Review actions now sit beside the viewed count on the Overview and Files tab row. Copy a ticket ID from Details on the ticket page.
 - A new chat shows its repo and branch in one chip. Open it to search repos and their checked-out branches or start in a new worktree.

@@ -57,49 +57,6 @@ impl Entity for Counter {
 /// The kinds a view of the tasks follows.
 pub const KINDS: &[&str] = &[Task::KIND, Counter::KIND];
 
-/// The pre-split task rows, read in full so their other fields survive migration.
-#[derive(Deserialize, Serialize)]
-#[serde(transparent)]
-struct CombinedAssignment(serde_json::Value);
-
-impl Entity for CombinedAssignment {
-    const KIND: &'static str = Task::KIND;
-
-    fn id(&self) -> String {
-        self.0["id"].as_str().unwrap_or_default().to_owned()
-    }
-}
-
-const COMBINED: &str = "json_extract(body, '$.assignee.type') = 'agent'";
-
-#[derive(Debug)]
-struct SplitAssignments;
-
-impl Action for SplitAssignments {
-    fn name(&self) -> &'static str {
-        "task.split_assignments"
-    }
-
-    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
-        for row in tx.read().filter::<CombinedAssignment>(COMBINED, &[]).map_err(invalid)? {
-            let id: TaskId = row.id().parse().map_err(DataRefused::Invalid)?;
-            let entries = history(&tx.read(), id).map_err(invalid)?;
-            let task = crate::legacy::split_assignment(row.0, &entries)
-                .map_err(|err| DataRefused::Invalid(format!("Could not migrate {id}: {err}")))?;
-            tx.put(&task);
-        }
-        Ok(())
-    }
-}
-
-/// Upgrades combined assignments before the app or its tool servers read tasks.
-pub fn migrate(hub: &ar_data::Hub) -> Result<(), Error> {
-    if hub.read(|read| read.count_where::<CombinedAssignment>(COMBINED, &[]))? > 0 {
-        hub.apply(&ar_data::Actor::App, &SplitAssignments)?;
-    }
-    Ok(())
-}
-
 /// Every task (the deleted ones too, for restoring) and the next number.
 pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
     let next = read.get::<Counter>("next")?.map_or(1, |counter| counter.next);
@@ -331,7 +288,7 @@ fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> R
 }
 
 /// Gives the reviews kept from before reviews belonged to tickets theirs
-/// ([`Tasks::ticket_reviews`]), as the app starts.
+/// ([`Tasks::ticket_reviews`]); the app's data migrations run it.
 pub struct TicketReviews;
 
 impl Action for TicketReviews {
@@ -352,18 +309,9 @@ impl Action for TicketReviews {
     }
 }
 
-/// Moves the reviews on no ticket onto tickets of their own, in one action;
-/// how many it moved. Safe at every start: once moved, there are none.
-pub fn ticket_reviews(hub: &ar_data::Hub) -> Result<usize, Error> {
-    let orphans = hub.read(|read| Ok(load(read)?.all().filter(|t| t.is_review() && t.parent.is_none()).count()))?;
-    if orphans > 0 {
-        hub.apply(&ar_data::Actor::App, &TicketReviews)?;
-    }
-    Ok(orphans)
-}
-
 /// Makes each chain of follow-up reviews kept from before a ticket had one
-/// review one review ([`crate::review_threads::merge_chains`]), as the app starts.
+/// review one review ([`crate::review_threads::merge_chains`]); the app's
+/// data migrations run it.
 pub struct MergeReviewChains;
 
 impl Action for MergeReviewChains {
@@ -389,21 +337,6 @@ impl Action for MergeReviewChains {
     }
 }
 
-/// Makes the follow-up reviews kept from before part of one review per
-/// chain, in one action, after backing the data up beside itself; how many
-/// reviews it rewrote. Safe at every start: once rewritten, there are none.
-pub fn merge_review_chains(hub: &ar_data::Hub) -> Result<usize, Error> {
-    let legacy =
-        hub.read(|read| Ok(load(read)?.records().filter(|task| crate::review_threads::is_legacy(task)).count()))?;
-    if legacy > 0 {
-        if let Some(backup) = hub.backup()? {
-            tracing::info!("Backed up the data layer as {} before merging follow-up reviews", backup.display());
-        }
-        hub.apply(&ar_data::Actor::App, &MergeReviewChains)?;
-    }
-    Ok(legacy)
-}
-
 /// The tasks' refusal, as the data layer's.
 pub fn refused(refused: Refused) -> DataRefused {
     match refused {
@@ -417,145 +350,4 @@ pub fn refused(refused: Refused) -> DataRefused {
 #[allow(clippy::needless_pass_by_value)]
 pub(crate) fn invalid(err: Error) -> DataRefused {
     DataRefused::Invalid(err.to_string())
-}
-
-#[cfg(test)]
-mod migration_tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::history::Change;
-    use crate::{Actor, Assignee, Review};
-
-    #[test]
-    fn splits_existing_rows_using_history_and_keeps_review_and_deleted_tasks() {
-        #[derive(Debug)]
-        struct BeforeTheSplit;
-
-        impl Action for BeforeTheSplit {
-            fn name(&self) -> &'static str {
-                "test.old_tasks"
-            }
-
-            fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
-                for (id, creator) in [
-                    ("t1", json!({"type": "bot", "id": "creator"})),
-                    ("t2", json!({"type": "bot", "id": "creator"})),
-                    ("t3", json!({"type": "operator"})),
-                ] {
-                    tx.put(&CombinedAssignment(json!({
-                        "id": id, "title": id, "created_by": creator,
-                        "assignee": {"type": "agent", "kind": "claude", "model": "opus", "effort": "high"},
-                        "status": "in_progress", "review": {"type": "none"},
-                        "created": 1, "updated": 2, "deleted": id == "t2"
-                    })));
-                }
-                for (n, actor) in [(1, Actor::Bot { id: "starter".into() }), (2, Actor::App)] {
-                    tx.put(&HistoryEntry {
-                        task: TaskId(1),
-                        n,
-                        entry: Entry {
-                            at: 2,
-                            actor,
-                            change: Change::Status { from: Status::ToDo, to: Status::InDevelopment, cause: None },
-                        },
-                    });
-                }
-                Ok(())
-            }
-        }
-
-        let hub = ar_data::Hub::in_memory().unwrap();
-        hub.apply(&ar_data::Actor::App, &BeforeTheSplit).unwrap();
-        migrate(&hub).unwrap();
-        migrate(&hub).unwrap();
-        let tasks = hub.read(load).unwrap();
-        let owner = |id| tasks.get_including_deleted(TaskId(id)).unwrap().assignee.clone();
-        assert_eq!(owner(1), Assignee::Bot { id: "starter".into() });
-        assert_eq!(owner(2), Assignee::Bot { id: "creator".into() });
-        assert_eq!(owner(3), Assignee::Operator);
-        assert!(tasks.get(TaskId(2)).is_none());
-        let task = tasks.get(TaskId(1)).unwrap();
-        assert_eq!(task.watchers, [Actor::Bot { id: "creator".into() }]);
-        assert_eq!(tasks.get(TaskId(3)).unwrap().watchers, []);
-        let spec = task.agent.as_ref().unwrap();
-        assert_eq!(
-            (spec.kind, spec.model.as_deref(), spec.effort.as_deref()),
-            (ar_agents::AgentKind::Claude, Some("opus"), Some("high"))
-        );
-        assert_eq!(task.review, Review::None);
-        assert_eq!(task.status, Status::InDevelopment);
-        assert_eq!(hub.read(|read| history(read, TaskId(1))).unwrap().len(), 2);
-
-        let filter = Filter {
-            assignee: Some(AssigneeFilter::Bot("starter".into())),
-            agent: Some(spec.kind),
-            ..Filter::default()
-        };
-        assert_eq!(hub.read(|read| select(read, &Role::Operator, &filter)).unwrap(), std::slice::from_ref(task));
-    }
-
-    #[test]
-    fn follow_up_reviews_become_one_review_once_after_a_backup() {
-        #[derive(Debug)]
-        struct BeforeReviewsStayedOpen;
-
-        impl Action for BeforeReviewsStayedOpen {
-            fn name(&self) -> &'static str {
-                "test.old_reviews"
-            }
-
-            fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
-                let author = json!({"type": "agent", "thread": {"project": "/work/app", "id": "a"}});
-                tx.put(&CombinedAssignment(json!({
-                    "id": "t1", "title": "Fix login", "project": "/work/app", "status": "in_review",
-                    "created_by": {"type": "operator"}, "created": 1, "updated": 2
-                })));
-                let changes = json!({
-                    "verdict": {"type": "changes_requested"},
-                    "line_comments": [{"path": "a.rs", "line": 4, "text": "Check for None"}]
-                });
-                for (id, previous, status, answer) in [
-                    (2, None, "done", Some(changes.clone())),
-                    (3, Some("t2"), "done", Some(changes.clone())),
-                    (4, Some("t3"), "done", Some(changes)),
-                    (5, Some("t4"), "to_do", None),
-                ] {
-                    tx.put(&CombinedAssignment(json!({
-                        "id": format!("t{id}"), "title": "Login fix", "project": "/work/app", "parent": "t1",
-                        "kind": {"type": "review", "summary": "", "previous": previous, "answer": answer},
-                        "assignee": {"type": "operator"}, "status": status, "created_by": author,
-                        "created": id * 10, "updated": id * 10 + 5
-                    })));
-                }
-                Ok(())
-            }
-        }
-
-        let folder = tempfile::tempdir().unwrap();
-        let hub = ar_data::Hub::open(&folder.path().join("hub.db")).unwrap();
-        hub.apply(&ar_data::Actor::App, &BeforeReviewsStayedOpen).unwrap();
-        let backups = || {
-            let names = std::fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name());
-            names.filter(|name| name.to_string_lossy().ends_with(".bak")).count()
-        };
-        assert_eq!(backups(), 0);
-
-        assert_eq!(merge_review_chains(&hub).unwrap(), 4);
-        assert_eq!(backups(), 1);
-        let tasks = hub.read(load).unwrap();
-        let reviews: Vec<&Task> = tasks.reviews_of(TaskId(1));
-        assert_eq!(reviews.iter().map(|task| task.id).collect::<Vec<_>>(), [TaskId(5)]);
-        let request = reviews[0].review_request().unwrap();
-        assert_eq!(request.aliases, [TaskId(2), TaskId(3), TaskId(4)]);
-        assert_ne!(request.timeline, Vec::new());
-        // The ids the follow-ups had still name it.
-        for old in [2, 3, 4] {
-            assert_eq!(tasks.review(TaskId(old)).map(|task| task.id), Some(TaskId(5)));
-        }
-
-        // Nothing is left to rewrite: no second backup.
-        assert_eq!(merge_review_chains(&hub).unwrap(), 0);
-        assert_eq!(backups(), 1);
-    }
 }

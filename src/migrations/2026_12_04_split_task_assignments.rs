@@ -1,0 +1,138 @@
+//! Tasks from before a task had a party assignee and an agent working for it
+//! kept the agent as their assignee (`"assignee": {"type": "agent", …}`).
+//! Each is assigned to the party that started its work (the bot that moved it
+//! into development, or else its creator) with the agent as its `agent`, as
+//! [`ar_tasks::legacy::split_assignment`] reads the tasks folder from before.
+
+use ar_data::data_migrations::{Run, Script};
+use ar_data::{Action, Entity, Error, Refused, Tx};
+use ar_tasks::data::history;
+use ar_tasks::{Task, TaskId};
+
+pub const SCRIPT: Script = Script { name: "2026_12_04_split_task_assignments", run };
+
+/// The task rows in the old shape, read in full so their other fields survive.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+pub(super) struct CombinedAssignment(pub serde_json::Value);
+
+impl Entity for CombinedAssignment {
+    const KIND: &'static str = Task::KIND;
+
+    fn id(&self) -> String {
+        self.0["id"].as_str().unwrap_or_default().to_owned()
+    }
+}
+
+/// Indexed (`tasks_by_assignee`).
+const COMBINED: &str = "json_extract(body, '$.assignee.type') = 'agent'";
+
+fn run(run: &mut Run<'_>) -> Result<usize, Error> {
+    let old = run.read(|read| read.count_where::<CombinedAssignment>(COMBINED, &[]))?;
+    if old > 0 {
+        run.apply(&SplitAssignments)?;
+    }
+    Ok(old)
+}
+
+#[derive(Debug)]
+struct SplitAssignments;
+
+impl Action for SplitAssignments {
+    fn name(&self) -> &'static str {
+        "task.split_assignments"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        let invalid = |err: Error| Refused::Invalid(err.to_string());
+        for row in tx.read().filter::<CombinedAssignment>(COMBINED, &[]).map_err(invalid)? {
+            let id: TaskId = row.id().parse().map_err(Refused::Invalid)?;
+            let entries = history(&tx.read(), id).map_err(invalid)?;
+            let task = ar_tasks::legacy::split_assignment(row.0, &entries)
+                .map_err(|err| Refused::Invalid(format!("Could not migrate {id}: {err}")))?;
+            tx.put(&task);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use ar_data::{Actor as DataActor, Hub};
+    use ar_tasks::data::{HistoryEntry, load, select};
+    use ar_tasks::history::{Change, Entry};
+    use ar_tasks::query::{AssigneeFilter, Filter};
+    use ar_tasks::{Actor, Assignee, Review, Role, Status};
+
+    use super::*;
+
+    #[test]
+    fn splits_existing_rows_using_history_and_keeps_review_and_deleted_tasks() {
+        #[derive(Debug)]
+        struct BeforeTheSplit;
+
+        impl Action for BeforeTheSplit {
+            fn name(&self) -> &'static str {
+                "test.old_tasks"
+            }
+
+            fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+                for (id, creator) in [
+                    ("t1", json!({"type": "bot", "id": "creator"})),
+                    ("t2", json!({"type": "bot", "id": "creator"})),
+                    ("t3", json!({"type": "operator"})),
+                ] {
+                    tx.put(&CombinedAssignment(json!({
+                        "id": id, "title": id, "created_by": creator,
+                        "assignee": {"type": "agent", "kind": "claude", "model": "opus", "effort": "high"},
+                        "status": "in_progress", "review": {"type": "none"},
+                        "created": 1, "updated": 2, "deleted": id == "t2"
+                    })));
+                }
+                for (n, actor) in [(1, Actor::Bot { id: "starter".into() }), (2, Actor::App)] {
+                    tx.put(&HistoryEntry {
+                        task: TaskId(1),
+                        n,
+                        entry: Entry {
+                            at: 2,
+                            actor,
+                            change: Change::Status { from: Status::ToDo, to: Status::InDevelopment, cause: None },
+                        },
+                    });
+                }
+                Ok(())
+            }
+        }
+
+        let hub = Hub::in_memory().unwrap();
+        hub.apply(&DataActor::App, &BeforeTheSplit).unwrap();
+        assert_eq!(super::super::run_one(&hub, SCRIPT), 3);
+        assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
+        let tasks = hub.read(load).unwrap();
+        let owner = |id| tasks.get_including_deleted(TaskId(id)).unwrap().assignee.clone();
+        assert_eq!(owner(1), Assignee::Bot { id: "starter".into() });
+        assert_eq!(owner(2), Assignee::Bot { id: "creator".into() });
+        assert_eq!(owner(3), Assignee::Operator);
+        assert!(tasks.get(TaskId(2)).is_none());
+        let task = tasks.get(TaskId(1)).unwrap();
+        assert_eq!(task.watchers, [Actor::Bot { id: "creator".into() }]);
+        assert_eq!(tasks.get(TaskId(3)).unwrap().watchers, []);
+        let spec = task.agent.as_ref().unwrap();
+        assert_eq!(
+            (spec.kind, spec.model.as_deref(), spec.effort.as_deref()),
+            (ar_agents::AgentKind::Claude, Some("opus"), Some("high"))
+        );
+        assert_eq!(task.review, Review::None);
+        assert_eq!(task.status, Status::InDevelopment);
+        assert_eq!(hub.read(|read| history(read, TaskId(1))).unwrap().len(), 2);
+
+        let filter = Filter {
+            assignee: Some(AssigneeFilter::Bot("starter".into())),
+            agent: Some(spec.kind),
+            ..Filter::default()
+        };
+        assert_eq!(hub.read(|read| select(read, &Role::Operator, &filter)).unwrap(), std::slice::from_ref(task));
+    }
+}

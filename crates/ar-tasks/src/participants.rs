@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ar_data::{Action, Actor as DataActor, Error, Hub, Refused, Tx};
+use ar_data::{Action, Error, Refused, Tx};
 use ar_store::thread_data::{self, StoredThread};
 use ar_store::threads::{Participant, Participants};
 
@@ -98,8 +98,11 @@ pub fn may_continue(role: &Role, participants: &Participants, history: &[Entry])
     }
 }
 
+/// Gives the threads from before participants were kept theirs, and brings
+/// ticket threads in step with their tasks' assignees ([`pending`]); the
+/// app's data migrations run it.
 #[derive(Debug)]
-struct MigrateParticipants;
+pub struct MigrateParticipants;
 
 impl Action for MigrateParticipants {
     fn name(&self) -> &'static str {
@@ -115,7 +118,8 @@ impl Action for MigrateParticipants {
     }
 }
 
-fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Participants)>, Error> {
+/// The threads whose participants aren't those the rules give them, with those.
+pub fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Participants)>, Error> {
     let homes: BTreeSet<_> = ar_store::bots::all(read)?.into_iter().map(|bot| bot.thread).collect();
     let tasks = crate::data::load(read)?;
     // An open task takes precedence if the same thread was used by an earlier ticket.
@@ -143,16 +147,6 @@ fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Participants
         .collect())
 }
 
-/// Fills pre-participant threads and brings ticket threads in step with
-/// migrated assignments. Safe to run again after an interrupted upgrade.
-pub fn migrate(hub: &Hub) -> Result<usize, Error> {
-    let count = hub.read(pending)?.len();
-    if count > 0 {
-        hub.apply(&DataActor::App, &MigrateParticipants)?;
-    }
-    Ok(count)
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -164,6 +158,16 @@ mod tests {
 
     use super::*;
     use crate::{AgentChange, AgentSpec, NewTask, Op, Role, TaskAction};
+    use ar_data::{Actor as DataActor, Hub};
+
+    /// What the app's data migration does: how many threads it gave participants.
+    fn migrate(hub: &Hub) -> Result<usize, Error> {
+        let count = hub.read(pending)?.len();
+        if count > 0 {
+            hub.apply(&DataActor::App, &MigrateParticipants)?;
+        }
+        Ok(count)
+    }
 
     const PROJECT: &str = "/home/user/projects/demo";
 

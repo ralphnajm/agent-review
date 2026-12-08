@@ -37,7 +37,8 @@ pub fn use_hub(hub: Arc<Hub>, cx: &mut App) {
 static DATABASE: OnceLock<Arc<Hub>> = OnceLock::new();
 
 /// Opens the app's data (`hub.db` in its data folder), importing what older
-/// builds kept in files, before anything reads it. When it can't be opened,
+/// builds kept in files and converting what they kept in an older shape
+/// ([`crate::migrations`]), before anything reads it. When it can't be opened,
 /// such as a file a newer build wrote, the app shows why and quits instead
 /// of starting over with nothing ([`crate::ui::run_data_error`]).
 pub fn open() -> Result<(), Error> {
@@ -52,7 +53,6 @@ pub fn open() -> Result<(), Error> {
     if let Err(err) = ar_data::ui_state::import(&hub, &file, &data_dir) {
         tracing::error!("Could not import {}: {err}", file.display());
     }
-    ar_tasks::data::migrate(&hub)?;
     let dir = settings::tasks_dir();
     if let Err(err) = ar_tasks::legacy::import(&hub, &dir, &data_dir) {
         tracing::error!("Could not import the tasks in {}: {err}", dir.display());
@@ -78,27 +78,8 @@ pub fn open() -> Result<(), Error> {
             Err(err) => tracing::error!("Could not import {}: {err}", dir.display()),
         }
     }
-    // Threads from before participants were kept get theirs.
-    match ar_tasks::participants::migrate(&hub) {
-        Ok(0) => {}
-        Ok(filled) => tracing::info!(filled, "Gave the threads from before their participants"),
-        Err(err) => tracing::error!("Could not give the threads from before their participants: {err}"),
-    }
-    // Reviews from before they belonged to tickets get theirs.
-    match ar_tasks::data::ticket_reviews(&hub) {
-        Ok(0) => {}
-        Ok(moved) => tracing::info!(moved, "Put the reviews from before on tickets"),
-        Err(err) => tracing::error!("Could not put the reviews from before on tickets: {err}"),
-    }
-    // The follow-up reviews from before a ticket had one review become part of it.
-    match ar_tasks::data::merge_review_chains(&hub) {
-        Ok(0) => {}
-        Ok(rewritten) => tracing::info!(rewritten, "Made the follow-up reviews from before one review a ticket"),
-        Err(err) => tracing::error!("Could not make the follow-up reviews from before one review a ticket: {err}"),
-    }
-    if let Err(err) = migrate_legacy_review_branches(&hub) {
-        tracing::error!("Could not migrate legacy review branches: {err}");
-    }
+    // Data kept in an older shape takes the current one.
+    crate::migrations::run(&hub);
     if let Err(err) = ar_tasks::trash::purge_expired(&hub, &ar_tasks::FileStore::of_hub(&hub), crate::clock::now()) {
         tracing::error!("Could not purge expired tasks: {err}");
     }
@@ -117,43 +98,6 @@ pub fn open() -> Result<(), Error> {
         tracing::error!("Could not start pruning the action log daily: {err}");
     }
     let _ = DATABASE.set(hub);
-    Ok(())
-}
-
-/// Gives reviews from before branch pairs an initial committed comparison.
-/// Existing snapshots mark reviews that already went through this migration.
-fn migrate_legacy_review_branches(hub: &Hub) -> Result<(), Error> {
-    use ar_repo::{files::WorkspaceInfo, pinned};
-    use ar_store::thread_data::StoredThread;
-    use ar_tasks::data::TaskAction;
-    use ar_tasks::{Op, Role};
-
-    let tasks = hub.read(ar_tasks::data::load)?;
-    for task in tasks.all().filter(|task| task.review_request().is_some_and(|request| request.snapshot.is_none())) {
-        let folder = if let Some(thread) = tasks.requester(task.id) {
-            hub.read(|read| read.get::<StoredThread>(&thread.id))?
-                .and_then(|stored| stored.meta.workspace)
-                .unwrap_or(thread.project)
-        } else if let Some(project) = &task.project {
-            project.clone()
-        } else {
-            continue;
-        };
-        let info = WorkspaceInfo::of(&folder);
-        match pinned::legacy(&info) {
-            Ok(Some(pinned)) => {
-                if let Some(root) = info.root
-                    && let Err(err) = pinned::keep(&root, &pinned::head_ref(&task.id.to_string()), &pinned.head)
-                {
-                    tracing::warn!("Couldn't retain the snapshot for review {}: {err:#}", task.id);
-                }
-                let op = Op::PinReview { id: task.id, snapshot: crate::reviews::snapshot(pinned) };
-                hub.apply(&Actor::App, &TaskAction::new(Role::App, op))?;
-            }
-            Ok(None) => (),
-            Err(err) => tracing::warn!("Couldn't migrate review {}: {err:#}", task.id),
-        }
-    }
     Ok(())
 }
 

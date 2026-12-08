@@ -1,9 +1,13 @@
 # On startup a review without a snapshot gets the requester's head branch and
-# remote default base. Dirty files alone leave an empty committed comparison.
+# remote default base, through the data migrations, after one backup of the
+# database. Dirty files alone leave an empty committed comparison.
 # setup: git -C "$PROJECT" checkout -qb work && printf 'Upstream\n' > "$PROJECT/upstream.txt" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Already on the remote" work && git -C "$PROJECT" update-ref refs/remotes/origin/main HEAD && git -C "$PROJECT" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf '\nDraft\n' >> "$PROJECT/README.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in the old review"
 # setup: python3 -c 'import json, os, pathlib; p = os.environ["PROJECT"]; folder = pathlib.Path(os.environ["XDG"], "data", "agent-hub", "tasks"); folder.mkdir(parents=True, exist_ok=True); fields = dict(project=p, created=1796000001, updated=1796000001, assignee={"type":"operator"}, created_by={"type":"operator"}); work = dict(fields, id="t1", title="Legacy task", status="in_review"); review = dict(fields, id="t2", parent="t1", title="Legacy review", status="to_do", kind={"type":"review","summary":"Legacy work"}, threads={"attached":[{"project":p,"id":"19e0000000a-1-0"}]}); (folder / "index.json").write_text(json.dumps(dict(version=2, next=3, tasks=[work,review])))'
 entity task id=t2 kind.snapshot.branch=work kind.snapshot.base_branch=origin/main
+log 2026_12_08_reviews_as_branch_pairs
+nolog Could not migrate data
+sh test "$(ls "$XDG"/data/agent-hub/hub.db.v*.bak | wc -l)" -eq 1
 sql SELECT json_extract(body, '$.kind.snapshot.base') = json_extract(body, '$.kind.snapshot.head') FROM entities WHERE kind = 'task' AND id = 't2' => 1
 click 26 105
 click 1166 19

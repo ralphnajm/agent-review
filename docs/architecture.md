@@ -34,6 +34,28 @@ migrated past this one's schema (`Error::Newer`), the app shows why on a screen 
 Quit (`ui::run_data_error`) and leaves the file alone: it never starts over with empty data,
 which would look like a first run.
 
+### Data migrations
+
+The schema (tables and indexes) changes through `ar_data::migrate::STEPS`, one version at a
+time as the file opens. Data kept in an older shape changes through data migrations: small
+scripts in [`src/migrations/`](../src/migrations), one file each, named for the day it was added
+and what it converts (`2026_12_08_reviews_as_branch_pairs.rs`), with a doc comment saying what
+and why, listed in order in `migrations::SCRIPTS`. Every script runs at every start
+([`ar_data::data_migrations::run`](../crates/ar-data/src/data_migrations.rs)), after the schema
+steps and the imports of the files from before the data layer and before anything reads the
+data; nothing records that one ran, and they stay. So each is idempotent and cheap when there's
+nothing to do: it finds the rows still in the old shape with one indexed query or a cheap scan
+and converts only those, in a transaction, through `Run::apply`. The first `Run::apply` of a
+start copies the database beside itself (`hub.db.v<version>-<unix seconds>.bak`); a start that
+converts nothing writes no backup. A failing script is logged and the next one runs; each logs
+how many rows it converted. With nothing to convert, the five scripts take about 6 ms together
+on a 239 MB database (119 tasks, 91 threads, release build).
+
+The rest of the code only knows the current shape: changing how something is stored is a new
+script that converts the old rows, not a fallback where they're read. The files from before the
+data layer are imported once each (`imported` entities) and keep their own versioned readers;
+small settings files kept by `ar_store::durable` keep theirs too.
+
 The action log (`actions` with their `changes`) is pruned at start and once a day
 (`Hub::prune`): the operator's, agents' and bots' actions after 30 days, everything else
 (connectors' reads, the app's own asks such as reading git again) after 24 hours, never past
@@ -74,7 +96,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-routing`, `ar-tasks` |
-| [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes and versioned migrations that back the file up first. Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
+| [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, the app's MCP servers (`mcp`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts, `routing_history` records each pick and how the work turned out, and `learning` keeps the picks learned from that. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
 | [`ar-routing`](../crates/ar-routing) | The kinds of work a ticket states (`WorkKind`), the built-in presets (a pick and a cross-vendor fallback per kind) and the resolver that turns a kind, the agents on, their usage and catalogs into an agent, model and effort with its source, keeping Fable to medium effort, and the learning rules over them (`learn`). See [Routing](#routing). | `ar-agents` |
@@ -204,12 +226,11 @@ shows the current one as a row and folds the ones before under "Earlier reviews"
   Nothing prompts in a chat the user isn't part of ([Participants and notifications](#participants-and-notifications)).
 
 Reviews kept as follow-up chains (one task a round, each naming the one before) are made one
-review per chain at startup (`ar_tasks::data::merge_review_chains`, one action, after copying
-the database beside itself as `hub.db.v<version>-<unix seconds>.bak`): the newest review of a
-chain stays, with its id; the older ids are its `aliases`, so links, `review_get` and the
-ticket's history still open it; their comments become threads (resolved where a later round
-no longer carried them, outdated otherwise) and their answers timeline events. The startup
-migration `migrate_legacy_review_branches` gives unsnapshotted reviews the requester's head
+review per chain by the data migration `2026_12_07_review_chains_as_one_review`: the newest
+review of a chain stays, with its id; the older ids are its `aliases`, so links, `review_get`
+and the ticket's history still open it; their comments become threads (resolved where a later
+round no longer carried them, outdated otherwise) and their answers timeline events. The data
+migration `2026_12_08_reviews_as_branch_pairs` gives unsnapshotted reviews the requester's head
 branch, the default target and an initial committed comparison. A head already on its
 target has an empty compare.
 
@@ -658,7 +679,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread's project is the bot's folder | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there) and no longer written | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs) |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
@@ -741,10 +762,11 @@ agent or model, and Waiting on me follows the party and the separate reviewer wh
 `task_create` and `task_assign` accept `assignee` (`operator`, `bot:<name>` or
 `unassigned`) separately from `agent` (`claude` or `codex`), with optional `model`
 and `effort`. The old combined assignment, such as `assignee: "claude:opus"`, gives the
-agent to the caller's party. At startup, combined rows are split through a data action.
-The migration uses the bot that moved the ticket into development or the bot that created
-it, with the operator as fallback. The same conversion runs when importing legacy files.
-The participant migration brings old executing threads in step with the converted tickets.
+agent to the caller's party. Combined rows are split by the data migration
+`2026_12_04_split_task_assignments`, which uses the bot that moved the ticket into development
+or the bot that created it, with the operator as fallback. The same conversion runs when
+importing legacy files. The data migration `2026_12_04_thread_participants` brings old
+executing threads in step with the converted tickets.
 
 The first start with tasks in the hub imports the `tasks` folder (index and logs of every
 version, deleted tasks and their restore data included, a log's latest record winning over the

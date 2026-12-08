@@ -8,6 +8,7 @@ mod connectors;
 mod data;
 mod logging;
 mod mcp;
+mod migrations;
 mod projects;
 mod reviews;
 mod runner;
