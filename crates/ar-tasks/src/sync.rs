@@ -73,8 +73,8 @@ pub enum Effect {
     /// Send a message about a review to the agent of the thread that asked
     /// for it, as soon as it can take it.
     ReviewDeliver { review: ReviewId, thread: ThreadRef, text: String },
-    /// Tell `to` (the review's reviewer: the operator, or a bot, or the
-    /// agent of a thread) about a review.
+    /// Tell `to` (one of the review's reviewers: the operator, or a bot; or
+    /// the agent of a thread) about a review.
     ReviewNotify { review: ReviewId, to: Actor, text: String },
 }
 
@@ -227,8 +227,9 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
 
 /// What follows on threads from what happened to reviews in `applied`: its
 /// requester hears the reviewer's answer and what they say in its threads,
-/// and that it was cancelled; its reviewer hears what an agent says in them
-/// and that it was updated. Resolving a thread wakes nobody.
+/// and that it was cancelled; its reviewers hear what an agent says in them
+/// and that it was updated, and a bot that it waits on them, with what
+/// whoever added them said. Resolving a thread wakes nobody.
 fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
     let mut effects = Vec::new();
     for (id, actor, news) in &applied.reviews {
@@ -236,7 +237,9 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
         let requester = tasks.requester(*id);
         // An agent hears what it did itself as its tool's reply.
         let to_requester = requester.filter(|thread| *actor != Actor::Agent { thread: thread.clone() });
-        let reviewer = review.reviewer_actor();
+        // Each of its reviewers but whoever did it.
+        let reviewers: Vec<Actor> = review.reviewer_actors().into_iter().filter(|to| to != actor).collect();
+        let bots = || reviewers.iter().filter(|to| matches!(to, Actor::Bot { .. }));
         let request = &review.request;
         match news {
             ReviewNews::Answered { .. } => {
@@ -252,7 +255,9 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 let name = format!("thread {number} of review {id} ({})", thread.place());
                 if matches!(actor, Actor::Agent { .. }) {
                     let text = format!("{} replied in {name}: {}", capitalised(&actor_name(actor)), said.text);
-                    effects.push(Effect::ReviewNotify { review: *id, to: reviewer, text });
+                    for to in &reviewers {
+                        effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
+                    }
                 } else if let Some(thread) = to_requester {
                     let text = format!(
                         "{} said in {name}: {}\n\nReply there, or resolve it, with review_comment.",
@@ -263,19 +268,35 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 }
             }
             // A bot asked to review hears of it; the operator sees it waiting on them.
-            ReviewNews::Opened if matches!(reviewer, Actor::Bot { .. }) && reviewer != *actor => {
+            ReviewNews::Opened => {
                 let text = format!("Review {id} ({}) is ready for you. Use review_get to read it.", review.title);
-                effects.push(Effect::ReviewNotify { review: *id, to: reviewer, text });
+                for to in bots() {
+                    effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
+                }
+            }
+            ReviewNews::ReviewerAdded { party, note } => {
+                let Some(to) = party.actor().filter(|to| matches!(to, Actor::Bot { .. }) && to != actor) else {
+                    continue;
+                };
+                let said = note.as_ref().map_or_default(|note| format!(": {note}"));
+                let text = format!(
+                    "{} asked you to review {id} ({}) too{said}\n\nUse review_get to read it.",
+                    capitalised(&actor_name(actor)),
+                    review.title
+                );
+                effects.push(Effect::ReviewNotify { review: *id, to, text });
             }
             // The operator hears of it as the review waiting on them again.
-            ReviewNews::Updated if reviewer != *actor && reviewer != Actor::Operator => {
+            ReviewNews::Updated => {
                 let summary = match &request.timeline.last().map(|event| &event.what) {
                     Some(ReviewChange::Updated { summary, .. }) => summary.clone(),
                     _ => None,
                 };
                 let said = summary.map_or_default(|summary| format!(": {summary}"));
                 let text = format!("Review {id} ({}) was updated{said}", review.title);
-                effects.push(Effect::ReviewNotify { review: *id, to: reviewer, text });
+                for to in bots() {
+                    effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
+                }
             }
             // A requester needs to know that the answer they asked for won't come.
             ReviewNews::Cancelled => {
@@ -1187,12 +1208,11 @@ mod tests {
     #[test]
     fn a_bot_reviewer_hears_that_the_review_is_ready_and_was_updated() {
         let mut tasks = Tasks::default();
-        started(&mut tasks, &Role::Operator, new("Fix login"), "a");
+        // The bot's ticket: its worker's review waits on the bot.
+        let for_bot = NewTask { assignee: Assignee::Bot { id: "reviewer".into() }, ..new("Fix login") };
+        started(&mut tasks, &Role::Operator, for_bot, "a");
         let agent = Role::Agent { thread: thread("a") };
-        let mut ask = review("Login fix");
-        let Op::RequestReview { review: new, .. } = &mut ask else { unreachable!() };
-        new.reviewer = Some(Party::Bot { id: "reviewer".into() });
-        let applied = tasks.apply(&agent, ask, 3).unwrap();
+        let applied = tasks.apply(&agent, review("Login fix"), 3).unwrap();
         let id = applied.review.unwrap();
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
@@ -1212,6 +1232,19 @@ mod tests {
             to: Actor::Bot { id: "reviewer".into() },
             text: "Review r1 (Login fix) was updated: Tested".into()
         }));
+        // A bot asked to review it too hears so, with what it was told.
+        let add = Op::AddReviewer { id, party: Party::Bot { id: "second".into() }, note: Some("Check the SQL".into()) };
+        let applied = tasks.apply(&Role::Operator, add, 6).unwrap();
+        assert_eq!(
+            effects_of(&tasks, &applied),
+            [Effect::ReviewNotify {
+                review: id,
+                to: Actor::Bot { id: "second".into() },
+                text: "The operator asked you to review r1 (Login fix) too: Check the SQL\n\nUse review_get to \
+                       read it."
+                    .into()
+            }]
+        );
     }
 
     #[test]

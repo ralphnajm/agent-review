@@ -11,7 +11,7 @@ use gpui_component::ActiveTheme as _;
 use ar_agents::Prompt;
 use ar_agents::transcript::{Item, ToolStatus};
 use ar_store::threads::Participants;
-use ar_tasks::{Actor, ReviewId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
+use ar_tasks::{Actor, Party, ReviewId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
 use super::workspace::WorkspaceView;
@@ -181,7 +181,7 @@ impl WorkspaceView {
         self.mark_unread(thread, cx);
         if bot_thread.is_none() && !self.thread_visible(thread, cx) {
             let title = self.thread_title(thread);
-            self.desktop_notify(title, reason, Opens::Thread(thread.clone()), cx);
+            self.desktop_notify(title, reason.to_owned(), Opens::Thread(thread.clone()), cx);
         }
         self.thread_asking(thread, bot_thread.as_deref(), cx);
     }
@@ -214,18 +214,31 @@ impl WorkspaceView {
         if let Some(task) = self.tasks.tasks().get(id)
             && !self.task_visible(id)
         {
-            self.desktop_notify(format!("{id}: {}", task.title), reason, Opens::Task(id), cx);
+            self.desktop_notify(format!("{id}: {}", task.title), reason.to_owned(), Opens::Task(id), cx);
         }
     }
 
     /// Tells the operator about review `id` with `reason`, unless they're looking at it.
-    pub(super) fn notify_review(&mut self, id: ReviewId, reason: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn notify_review(&mut self, id: ReviewId, reason: impl Into<String>, cx: &mut Context<Self>) {
         let shown = self.review_screen.as_ref().is_some_and(|screen| screen.read(cx).id == id);
         if let Some(review) = self.tasks.tasks().review(id)
             && !shown
         {
-            self.desktop_notify(format!("Review {id}: {}", review.title), reason, Opens::Review(id), cx);
+            let title = format!("Review {id}: {}", review.title);
+            self.desktop_notify(title, reason.into(), Opens::Review(id), cx);
         }
+    }
+
+    /// Why review `id` waits on the operator, when someone asked them: who
+    /// added them as a reviewer, and what they said.
+    fn asked_to_review(&self, id: ReviewId) -> Option<String> {
+        let review = self.tasks.tasks().review(id)?;
+        let reviewer = review.reviewer(&Party::operator())?;
+        let by = self.actor_name(reviewer.added_by.as_ref()?);
+        Some(match &reviewer.note {
+            Some(note) => format!("{by} asks you to review: {note}"),
+            None => format!("{by} asks you to review"),
+        })
     }
 
     fn thread_visible(&self, thread: &ThreadRef, cx: &App) -> bool {
@@ -261,7 +274,8 @@ impl WorkspaceView {
             let new: Vec<ReviewId> = reviews.difference(&self.operator_reviews).copied().collect();
             self.operator_reviews = reviews;
             for id in new {
-                self.notify_review(id, "Review requested", cx);
+                let reason = self.asked_to_review(id).unwrap_or_else(|| "Review requested".to_owned());
+                self.notify_review(id, reason, cx);
             }
         }
         let now = operator_requests(self.tasks.tasks());
@@ -279,7 +293,10 @@ impl WorkspaceView {
             }
             let Some(task) = self.tasks.tasks().get(id) else { continue };
             let title = format!("{id}: {}", task.title);
-            let reason = if self.open_review_of(id).is_some() { "Review requested" } else { task_reason(task) };
+            let reason = match self.open_review_of(id) {
+                Some(review) => self.asked_to_review(review).unwrap_or_else(|| "Review requested".to_owned()),
+                None => task_reason(task).to_owned(),
+            };
             self.desktop_notify(title, reason, Opens::Task(id), cx);
         }
     }
@@ -291,7 +308,7 @@ impl WorkspaceView {
 
     /// Shows a desktop notification, if the settings have them, which opens
     /// what it's about when clicked.
-    fn desktop_notify(&mut self, title: String, reason: &'static str, opens: Opens, cx: &mut Context<Self>) {
+    fn desktop_notify(&mut self, title: String, reason: String, opens: Opens, cx: &mut Context<Self>) {
         if !super::settings::store().read(|settings| settings.general.desktop_notifications) {
             return;
         }
@@ -359,7 +376,7 @@ impl WorkspaceView {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-async fn desktop_notification(title: String, reason: &str) -> bool {
+async fn desktop_notification(title: String, reason: String) -> bool {
     use notify_rust::{Hint, Notification, get_capabilities};
 
     let actions = get_capabilities().is_ok_and(|caps| caps.iter().any(|cap| cap == "actions"));
@@ -367,7 +384,7 @@ async fn desktop_notification(title: String, reason: &str) -> bool {
     notification
         .appname("Agent Hub")
         .summary(&title)
-        .body(reason)
+        .body(&reason)
         .icon("io.github.ralphnajm.AgentHub")
         .hint(Hint::DesktopEntry("io.github.ralphnajm.AgentHub".into()));
     if actions {
@@ -392,10 +409,9 @@ async fn desktop_notification(title: String, reason: &str) -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-async fn desktop_notification(title: String, reason: &str) -> bool {
+async fn desktop_notification(title: String, reason: String) -> bool {
     // The native notification APIs wait for user input synchronously.
     let (send, receive) = async_channel::bounded(1);
-    let reason = reason.to_owned();
     let started = std::thread::Builder::new().name("desktop-notification".into()).spawn(move || {
         let opened = match notify_rust::Notification::new().appname("Agent Hub").summary(&title).body(&reason).show() {
             Ok(handle) => {

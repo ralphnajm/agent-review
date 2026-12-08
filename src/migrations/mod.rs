@@ -22,6 +22,8 @@ mod queued_usage_limit_notices;
 mod reviews_as_branch_pairs;
 #[path = "2026_12_08_reviews_as_their_own_entities.rs"]
 mod reviews_as_their_own_entities;
+#[path = "2026_12_08_reviews_have_reviewers.rs"]
+mod reviews_have_reviewers;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
 #[path = "2026_12_04_thread_participants.rs"]
@@ -35,6 +37,8 @@ pub const SCRIPTS: &[Script] = &[
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,
     reviews_as_their_own_entities::SCRIPT,
+    // Before anything rewrites a review whole, so none loses its reviewer.
+    reviews_have_reviewers::SCRIPT,
     reviews_as_branch_pairs::SCRIPT,
     bots_without_access::SCRIPT,
     queued_usage_limit_notices::SCRIPT,
@@ -86,6 +90,9 @@ mod tests {
         use ar_tasks::reviews::ReviewDraft;
         use ar_tasks::{CodeReview, ReviewRef};
 
+        const ONE_REVIEWER: &str = "json_type(body, '$.reviewers') IS NULL";
+        const ON_A_BOT: &str = "json_extract(body, '$.reviewer.type') = 'bot' \
+             OR json_extract(body, '$.reviewers[0].party.type') = 'bot'";
         let Some(source) = std::env::var_os("AR_MIGRATE_DB").map(std::path::PathBuf::from) else { return };
         let folder = tempfile::tempdir().unwrap();
         let copy = folder.path().join("hub.db");
@@ -104,6 +111,8 @@ mod tests {
                     ("reviews", read.count_where::<CodeReview>("1 = 1", &[])?),
                     ("drafts", read.count_where::<ReviewDraft>("1 = 1", &[])?),
                     ("drafts under task ids", read.count_where::<ReviewDraft>(TASK_DRAFTS, &[])?),
+                    ("reviews with one reviewer", read.count_where::<CodeReview>(ONE_REVIEWER, &[])?),
+                    ("reviews waiting on a bot", read.count_where::<CodeReview>(ON_A_BOT, &[])?),
                 ])
             })
             .unwrap()
@@ -121,17 +130,18 @@ mod tests {
         }
         let after = counts(&hub);
         println!("After: {after:?}");
-        assert_eq!((after[1].1, after[4].1), (0, 0), "nothing left to convert");
+        assert_eq!((after[1].1, after[4].1, after[5].1), (0, 0, 0), "nothing left to convert");
         let tasks = hub.read(ar_tasks::data::load).unwrap();
         for review in tasks.review_records() {
             let aliases: Vec<String> = review.request.aliases.iter().map(ToString::to_string).collect();
             println!(
-                "{} {:?} on {:?}: {:?}, {:?}, also {}, {} threads, {} events",
+                "{} {:?} on {:?}: {:?}, {:?}, waits on {:?}, also {}, {} threads, {} events",
                 review.id,
                 review.title,
                 review.on,
                 review.status,
                 review.state(),
+                review.reviewers.iter().map(|reviewer| &reviewer.party).collect::<Vec<_>>(),
                 aliases.join(" "),
                 review.request.threads.len(),
                 review.request.timeline.len()

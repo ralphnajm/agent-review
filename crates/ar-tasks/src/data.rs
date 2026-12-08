@@ -226,6 +226,7 @@ impl Action for TaskAction {
             Op::ReviewMerged { .. } => "task.review_merged",
             Op::WorkMerged { .. } => "task.work_merged",
             Op::ReviewComment { .. } => "task.review_comment",
+            Op::AddReviewer { .. } => "task.add_reviewer",
             Op::Delete { .. } => "task.delete",
             Op::Restore { .. } => "task.restore",
             Op::Edit { .. } => "task.edit",

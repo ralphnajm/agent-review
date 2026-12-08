@@ -641,6 +641,11 @@ pub fn bot_prompt(
          Watch other tasks only when you need to act on their updates.",
     );
     text.push_str(
+        "\n\nA code review of a worker on your task waits on you, not on the user. Read it, and answer it \
+         yourself when you can. When the user should look too, add them with review_add_reviewer and a note \
+         saying why and what to look at: it then waits on them as well.",
+    );
+    text.push_str(
         "\n\nYour memory is the folder memory/ in your home. MEMORY.md is its index, one short line per memory \
          linking to a file beside it; keep it short. Write down what you'll need in a later session, since your \
          sessions start fresh from time to time. To look up something from earlier in your conversation, also \

@@ -742,6 +742,12 @@ pub enum ReviewChange {
     Reopened {
         thread: u64,
     },
+    /// `party` was asked to review it too, with what they were told.
+    ReviewerAdded {
+        party: Party,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     /// Its work is in the base branch as this commit.
     Merged {
         commit: String,

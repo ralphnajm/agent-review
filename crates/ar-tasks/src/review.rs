@@ -9,6 +9,13 @@
 //! What it shows and what was said on it is its [`ReviewRequest`]; reviews
 //! from when they were tasks keep their task ids as aliases, which still
 //! name them ([`ReviewRef`]).
+//!
+//! Whom it waits on is its [`Reviewer`]s. The first comes from where the
+//! work came from, never from its author: the assignee of the ticket, so a
+//! bot's worker's review waits on the bot; for a thread without a ticket,
+//! whoever started the thread. Anyone but its author can add another, as on
+//! a pull request; that only says whom it waits on and who hears of it:
+//! anyone may still comment on it and answer it.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -118,9 +125,9 @@ pub struct CodeReview {
     #[serde(default)]
     pub project: Option<PathBuf>,
     pub on: ReviewOn,
-    /// Who answers it: the operator, or a bot.
-    #[serde(default = "Party::operator")]
-    pub reviewer: Party,
+    /// Whom it waits on: the one its work is for first, then those added.
+    #[serde(default)]
+    pub reviewers: Vec<Reviewer>,
     /// The thread whose agent asked for it, which hears its answer; none
     /// when it was asked for outside a thread (then the ticket's thread does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,14 +184,63 @@ impl CodeReview {
         self.state() == ReviewState::WaitingOnReviewer
     }
 
-    /// Whether it waits on the operator: open, their turn, theirs to answer.
+    /// Whether it waits on the operator: open, the reviewers' turn, and
+    /// they're one.
     pub fn awaits_operator(&self) -> bool {
-        self.awaits_reviewer() && self.reviewer.is_operator()
+        self.awaits(&Party::operator())
     }
 
-    /// Who answers it, as an actor.
-    pub fn reviewer_actor(&self) -> Actor {
-        self.reviewer.actor().unwrap_or(Actor::Operator)
+    /// Whether it waits on `party`: open, the reviewers' turn, and they're one.
+    pub fn awaits(&self, party: &Party) -> bool {
+        self.awaits_reviewer() && self.has_reviewer(party)
+    }
+
+    /// Whether `party` is one of its reviewers.
+    pub fn has_reviewer(&self, party: &Party) -> bool {
+        self.reviewers.iter().any(|reviewer| reviewer.party == *party)
+    }
+
+    /// Its reviewer `party`, if they're one.
+    pub fn reviewer(&self, party: &Party) -> Option<&Reviewer> {
+        self.reviewers.iter().find(|reviewer| reviewer.party == *party)
+    }
+
+    /// Its reviewers who act in the app, as actors (people from elsewhere don't).
+    pub fn reviewer_actors(&self) -> Vec<Actor> {
+        self.reviewers.iter().filter_map(|reviewer| reviewer.party.actor()).collect()
+    }
+
+    /// Whether `actor` is its author: who asked for it, or the agent of the
+    /// thread that asked for it or works on its ticket (`working`).
+    pub fn is_author(&self, actor: &Actor, working: Option<&ThreadRef>) -> bool {
+        if *actor == self.created_by {
+            return true;
+        }
+        let Actor::Agent { thread } = actor else { return false };
+        let on = match &self.on {
+            ReviewOn::Thread { thread } => Some(thread),
+            ReviewOn::Ticket { .. } => None,
+        };
+        [self.requester.as_ref(), on, working].into_iter().flatten().any(|author| author == thread)
+    }
+}
+
+/// Someone a review waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviewer {
+    pub party: Party,
+    /// Who added them; none for the one the work is for, who it waited on from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<Actor>,
+    /// What whoever added them said to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Reviewer {
+    /// The one the work is for, whom a review waits on from the start.
+    pub fn first(party: Party) -> Self {
+        Self { party, added_by: None, note: None }
     }
 }
 
@@ -198,9 +254,6 @@ pub struct NewReview {
     pub ticket: Option<TaskId>,
     /// The thread that asks for it.
     pub thread: Option<ThreadRef>,
-    /// Who to ask: the operator when none is named for a new review; an
-    /// update names one to change it.
-    pub reviewer: Option<Party>,
     /// What it shows: summary, items, choices and the snapshot of the work.
     pub request: ReviewRequest,
 }
@@ -223,6 +276,11 @@ pub enum ReviewNews {
     Resolved {
         thread: u64,
         resolved: bool,
+    },
+    /// `party` was asked to review it too.
+    ReviewerAdded {
+        party: Party,
+        note: Option<String>,
     },
     Merged {
         commit: String,

@@ -38,7 +38,7 @@ use ar_agents::AgentKind;
 use ar_repo::files::FileChange;
 use ar_store::threads::{ThreadState, relative_time};
 use ar_tasks::model::ReviewState;
-use ar_tasks::{AgentSpec, Assignee, Party, Priority, ReviewOn, ReviewRef, Status, TaskId, Tasks, ThreadRef};
+use ar_tasks::{AgentSpec, Assignee, Priority, ReviewOn, ReviewRef, Status, TaskId, Tasks, ThreadRef};
 
 /// How long the pointer rests on a link before its card opens.
 pub const OPEN_DELAY: Duration = Duration::from_millis(350);
@@ -611,15 +611,23 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
         lines.push(fact("Threads", format!("{open_threads} open")));
     }
     let waiting = match review_state {
-        ReviewState::WaitingOnReviewer => Some((names.assignee)(&match &review.reviewer {
-            Party::Person { id } => Assignee::Person { id: id.clone() },
-            Party::Bot { id } => Assignee::Bot { id: id.clone() },
-        })),
+        ReviewState::WaitingOnReviewer => Some(
+            review
+                .reviewers
+                .iter()
+                .map(|reviewer| (names.assignee)(&Assignee::from(reviewer.party.clone())))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         ReviewState::ChangesRequested => facts.requester.clone(),
         _ => None,
     };
     if let Some(waiting) = waiting {
         lines.push(fact("Waiting on", waiting));
+    }
+    // What whoever asked the operator to review it told them.
+    if let Some(note) = review.reviewer(&ar_tasks::Party::operator()).and_then(|reviewer| reviewer.note.clone()) {
+        lines.push(fact("Note", note));
     }
     let updated = request.last_activity().unwrap_or(review.created);
     Card {

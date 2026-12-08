@@ -12,7 +12,9 @@
 //! requesting changes keeps it open and moves the ticket back into
 //! development, approving work on a branch has it merged, and its merge
 //! finishes the ticket. A review asked for in a thread that works on no
-//! ticket is on that thread.
+//! ticket is on that thread. Whom it waits on comes from where the work
+//! came from ([`Run::first_reviewer`]), and anyone but its author can add
+//! reviewers ([`Op::AddReviewer`]).
 //!
 //! An op is checked whole before anything changes ([`crate::permissions`],
 //! then its own checks), so a refused op changes nothing. What changed comes
@@ -26,7 +28,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use ar_routing::{Source, WorkKind};
-use ar_store::threads::{ThreadMeta, ThreadState};
+use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
 use crate::history::{Cause, Change, Entry, Field};
 use crate::model::{
@@ -35,7 +37,7 @@ use crate::model::{
     WaitingOn,
 };
 use crate::permissions::{self, Role};
-use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus};
+use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
 use crate::review_threads::{self, Texts};
 
 /// A new task, as its creator describes it.
@@ -195,6 +197,13 @@ pub enum Op {
         review: NewReview,
         texts: Texts,
     },
+    /// Asks `party` to review `id` too, telling them `note`: it then waits
+    /// on them as well, and they hear of it. Its author can't.
+    AddReviewer {
+        id: ReviewId,
+        party: Party,
+        note: Option<String>,
+    },
     /// Pins what review `id` shows, when it has no snapshot yet: a review
     /// from before they were pinned (the app, once it found what it showed).
     PinReview {
@@ -267,6 +276,7 @@ impl Op {
             Self::Create(_)
             | Self::RequestReview { .. }
             | Self::ReviewComment { .. }
+            | Self::AddReviewer { .. }
             | Self::PinReview { .. }
             | Self::ReviewRequester { .. }
             | Self::ReviewMerged { .. }
@@ -300,6 +310,7 @@ impl Op {
     pub fn review(&self) -> Option<ReviewId> {
         match self {
             Self::ReviewComment { id, .. }
+            | Self::AddReviewer { id, .. }
             | Self::PinReview { id, .. }
             | Self::ReviewRequester { id, .. }
             | Self::ReviewMerged { id, .. }
@@ -631,7 +642,8 @@ impl Run<'_> {
     ) -> Result<(), Refused> {
         match op {
             Op::Create(new) => self.create(new),
-            Op::RequestReview { review, texts } => self.request_review(review, &texts),
+            Op::RequestReview { review, texts } => self.request_review(review, &texts, &thread_meta),
+            Op::AddReviewer { id, party, note } => self.add_reviewer(id, party, note),
             Op::PinReview { id, snapshot } => {
                 // What was pinned when it was asked for stays.
                 self.review_mut(id)?.request.snapshot.get_or_insert(snapshot);
@@ -978,7 +990,12 @@ impl Run<'_> {
     /// (or thread): the open one, or the one approved whose work isn't
     /// merged yet. A review is on the ticket it names, or else the one the
     /// asking thread works on, or else on that thread.
-    fn request_review(&mut self, mut new: NewReview, texts: &Texts) -> Result<(), Refused> {
+    fn request_review(
+        &mut self,
+        mut new: NewReview,
+        texts: &Texts,
+        thread_meta: &impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
+    ) -> Result<(), Refused> {
         let title = non_empty(&new.title, "A review needs a title")?;
         let thread = new.thread.clone().or_else(|| match &self.actor {
             Actor::Agent { thread } => Some(thread.clone()),
@@ -1004,16 +1021,10 @@ impl Run<'_> {
         };
         if let Some(current) = current {
             let request = std::mem::take(&mut new.request);
-            // Named again, the reviewer can change; left out, it stays.
-            if let Some(reviewer) = new.reviewer.take()
-                && let Some(review) = self.tasks.reviews.get_mut(&current)
-            {
-                review.reviewer = reviewer;
-            }
             self.update_review(current, request, texts);
             return Ok(());
         }
-        let reviewer = new.reviewer.take().unwrap_or_else(Party::operator);
+        let reviewer = self.first_reviewer(ticket, thread.as_ref(), thread_meta)?;
         let asked = ReviewEvent { at: self.now, by: self.actor.clone(), what: ReviewChange::Requested };
         let request = ReviewRequest {
             summary: std::mem::take(&mut new.request.summary),
@@ -1031,7 +1042,7 @@ impl Run<'_> {
             title,
             project,
             on,
-            reviewer,
+            reviewers: vec![Reviewer::first(reviewer)],
             requester: thread,
             created_by: self.actor.clone(),
             status: ReviewStatus::Open,
@@ -1044,6 +1055,57 @@ impl Run<'_> {
         self.applied.review_opened = true;
         self.tell(id, ReviewNews::Opened);
         self.awaits_review(id);
+        Ok(())
+    }
+
+    /// Whom a new review of `ticket`'s work (or, with none, `thread`'s)
+    /// waits on: the party the work is for, never one its author picks. A
+    /// ticket's work is for its assignee, so a bot's worker's review waits on
+    /// the bot; a thread's without one, for whoever started the thread (the
+    /// operator for their chats, a bot for its threads). Work its author is
+    /// for itself (a bot asking about its own ticket) goes to the operator.
+    fn first_reviewer(
+        &self,
+        ticket: Option<TaskId>,
+        thread: Option<&ThreadRef>,
+        thread_meta: &impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
+    ) -> Result<Party, Refused> {
+        let assignee = ticket.and_then(|ticket| self.tasks.get(ticket)?.assignee.party());
+        let starter = match (assignee.is_none(), thread) {
+            (true, Some(thread)) => thread_meta(thread)?.and_then(|meta| {
+                meta.participants.starter().map(|starter| match starter {
+                    Participant::Operator => Party::operator(),
+                    Participant::Bot(id) => Party::Bot { id: id.clone() },
+                })
+            }),
+            _ => None,
+        };
+        Ok(assignee.or(starter).filter(|party| !party.is(&self.actor)).unwrap_or_else(Party::operator))
+    }
+
+    /// Asks `party` to review `id` too: its author can't, and the review
+    /// must still be open. It then waits on them as well, and they hear of it.
+    fn add_reviewer(&mut self, id: ReviewId, party: Party, note: Option<String>) -> Result<(), Refused> {
+        let review = self.review_ref(id)?;
+        let working = review.ticket().and_then(|ticket| self.tasks.get(ticket)?.threads.executing.as_ref());
+        if !matches!(self.actor, Actor::Operator | Actor::App) && review.is_author(&self.actor, working) {
+            return Err(Refused::NotAllowed(format!(
+                "Review {id} is yours: it waits on whom your work is for, and they add reviewers"
+            )));
+        }
+        if !review.is_open() {
+            return Err(Refused::Invalid(format!("Review {id} is {}", review.state().label().to_lowercase())));
+        }
+        if review.has_reviewer(&party) {
+            return Err(Refused::Invalid(format!("They already review {id}")));
+        }
+        let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
+        let (at, by) = (self.now, self.actor.clone());
+        let review = self.review_mut(id)?;
+        review.reviewers.push(Reviewer { party: party.clone(), added_by: Some(by.clone()), note: note.clone() });
+        let what = ReviewChange::ReviewerAdded { party: party.clone(), note: note.clone() };
+        review.request.timeline.push(ReviewEvent { at, by, what });
+        self.tell(id, ReviewNews::ReviewerAdded { party, note });
         Ok(())
     }
 

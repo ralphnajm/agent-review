@@ -6,7 +6,8 @@
 //! their diffs in one scroll on the right, with the threads under their
 //! lines, comments on lines, ranges and files, and viewed marks. Its answer
 //! is Approve (or Merge, without a review) while nothing was written, and
-//! Request changes or a plain Comment with what was.
+//! Request changes or a plain Comment with what was. Its reviewers, whom it
+//! waits on, head the Overview, where the operator can add another.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,7 @@ use gpui_component::diff::{
     DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
@@ -53,7 +55,7 @@ use ar_tasks::model::{
     Actor, CommentThread, LineComment, ReviewChange, ReviewEvent, ReviewFile, ReviewItem, ReviewRequest,
     ReviewSnapshot, Verdict,
 };
-use ar_tasks::{ReviewId, TaskId, ThreadRef};
+use ar_tasks::{CodeReview, Party, ReviewId, TaskId, ThreadRef};
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
@@ -223,7 +225,12 @@ pub fn lines_of(text: &str, first: u32, last: u32) -> Option<String> {
 /// What happened to a review, as its timeline says it: the icon and the
 /// sentence. `who` did it and `place` says where a thread is. An answer an
 /// agent wrote down is the operator's, given in the chat.
-pub fn event_line(event: &ReviewEvent, who: &str, place: impl Fn(u64) -> String) -> (IconName, String) {
+pub fn event_line(
+    event: &ReviewEvent,
+    who: &str,
+    place: impl Fn(u64) -> String,
+    party: impl Fn(&Party) -> String,
+) -> (IconName, String) {
     let recorded = matches!(event.by, Actor::Agent { .. });
     match &event.what {
         ReviewChange::Requested => (IconName::Eye, format!("{who} asked for a review")),
@@ -268,6 +275,10 @@ pub fn event_line(event: &ReviewEvent, who: &str, place: impl Fn(u64) -> String)
             let short = commit.get(..7).unwrap_or(commit);
             let by = if matches!(event.by, Actor::App) { String::new() } else { format!(" by {who}") };
             (IconName::GitMerge, format!("Merged as {short}{by}: {subject}"))
+        }
+        ReviewChange::ReviewerAdded { party: added, .. } => {
+            let whom = if added.is_operator() { "you".to_owned() } else { party(added) };
+            (IconName::UserPlus, format!("{who} asked {whom} to review"))
         }
         ReviewChange::Cancelled => (IconName::CircleX, format!("{who} cancelled the review")),
     }
@@ -353,6 +364,8 @@ pub struct ReviewScreen {
     reply: Option<(u64, Entity<TextareaState>)>,
     /// Who the review's actors are, in words.
     names: Vec<(Actor, String)>,
+    /// Who could review it, in words: the operator, the bots and the people.
+    parties: Vec<(Party, String)>,
     /// The comment on the whole, at the end of the Overview.
     overall: Entity<TextareaState>,
     scroll_selection: Rc<ScrollSelection>,
@@ -457,6 +470,7 @@ impl ReviewScreen {
             expanded: HashSet::new(),
             reply: None,
             names: Vec::new(),
+            parties: Vec::new(),
             overall,
             scroll_selection: Rc::default(),
             add_drag: Rc::default(),
@@ -488,10 +502,20 @@ impl ReviewScreen {
         self.focus.focus(window, cx);
     }
 
-    /// Says who the review's actors are.
-    pub fn set_names(&mut self, names: Vec<(Actor, String)>, cx: &mut Context<Self>) {
+    /// Says who the review's actors are, and who could review it.
+    pub fn set_names(&mut self, names: Vec<(Actor, String)>, parties: Vec<(Party, String)>, cx: &mut Context<Self>) {
         self.names = names;
+        self.parties = parties;
         cx.notify();
+    }
+
+    fn party_name(&self, party: &Party) -> String {
+        if let Some((_, name)) = self.parties.iter().find(|(named, _)| named == party) {
+            return name.clone();
+        }
+        match party {
+            Party::Person { id } | Party::Bot { id } => id.clone(),
+        }
     }
 
     fn name(&self, actor: &Actor) -> String {
@@ -1617,6 +1641,7 @@ impl ReviewScreen {
         if !items.is_empty() {
             body = body.child(section("Notes", cx).child(v_flex().gap_2().children(items)));
         }
+        body = body.child(self.render_reviewers(task, cx));
         let timeline = self.render_timeline(request, now, cx);
         if !timeline.is_empty() {
             body = body.child(section("Timeline", cx).child(v_flex().gap_4().children(timeline)));
@@ -1652,6 +1677,54 @@ impl ReviewScreen {
         div().id("review-overview").size_full().overflow_y_scroll().child(body).into_any_element()
     }
 
+    /// Whom the review waits on: the one its work is for, then those added,
+    /// with who added them (what they were told is in the timeline); and, while it's open,
+    /// Add reviewer, offering whoever isn't one yet.
+    fn render_reviewers(&self, review: &CodeReview, cx: &App) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows = review.reviewers.iter().enumerate().map(|(index, reviewer)| {
+            let name = self.party_name(&reviewer.party);
+            let glyph = if matches!(reviewer.party, Party::Bot { .. }) { IconName::Bot } else { IconName::CircleUser };
+            let added = reviewer.added_by.as_ref().map(|by| format!("added by {}", self.name(by)));
+            let label =
+                added.as_ref().map_or_else(|| format!("Reviewer {name}"), |added| format!("Reviewer {name}, {added}"));
+            // The note is the timeline's: it says it where they were added.
+            h_flex()
+                .id(("review-reviewer", index))
+                .role(gpui::Role::ListItem)
+                .aria_label(SharedString::from(label))
+                .gap_2()
+                .child(icon(glyph, IconSize::Md).text_color(theme.muted_foreground))
+                .child(SharedString::from(name))
+                .children(added.map(|added| {
+                    div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(added))
+                }))
+        });
+        let candidates: Vec<(Party, String)> =
+            self.parties.iter().filter(|(party, _)| !review.has_reviewer(party)).cloned().collect();
+        let (id, reviews) = (self.id, self.reviews.clone());
+        let add = (review.is_open() && !candidates.is_empty()).then(|| {
+            Button::new("review-add-reviewer")
+                .icon(icon(IconName::UserPlus, IconSize::Sm))
+                .label("Add reviewer")
+                .ghost()
+                .small()
+                .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
+                    for (party, name) in &candidates {
+                        let (party, reviews) = (party.clone(), reviews.clone());
+                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                            reviews.update(cx, |_, cx| Reviews::add_reviewer(id, party.clone(), cx));
+                        }));
+                    }
+                    menu
+                })
+        });
+        section("Reviewers", cx)
+            .child(v_flex().gap_2().children(rows))
+            .children(add.map(|add| h_flex().child(add)))
+            .into_any_element()
+    }
+
     /// What happened to the review, oldest first: each event in a line,
     /// with what was said on the whole and the threads it started under it.
     /// Threads no event names (from before reviews had a timeline) come last.
@@ -1665,8 +1738,9 @@ impl ReviewScreen {
         let mut shown = HashSet::new();
         let mut rows = Vec::new();
         for (index, event) in request.timeline.iter().enumerate() {
-            let (glyph, line) = event_line(event, &self.name(&event.by), place);
+            let (glyph, line) = event_line(event, &self.name(&event.by), place, |party| self.party_name(party));
             let (said, started) = match &event.what {
+                ReviewChange::ReviewerAdded { note, .. } => (note.clone(), Vec::new()),
                 ReviewChange::Updated { summary, .. } => (summary.clone(), Vec::new()),
                 ReviewChange::Submitted { comment, threads, .. } => (comment.clone(), threads.clone()),
                 ReviewChange::Commented { thread } => (None, vec![*thread]),
@@ -2241,7 +2315,9 @@ mod tests {
     fn the_timeline_says_who_did_what() {
         let event = |by: Actor, what: ReviewChange| ReviewEvent { at: 0, by, what };
         let agent = || Actor::Agent { thread: ThreadRef { project: "/p".into(), id: "a".into() } };
-        let line = |event: &ReviewEvent, who: &str| event_line(event, who, |_| "src/a.rs:4".to_owned()).1;
+        let line = |event: &ReviewEvent, who: &str| {
+            event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}")).1
+        };
         let submitted = |verdict| ReviewChange::Submitted { verdict, comment: None, threads: Vec::new() };
         assert_eq!(line(&event(agent(), ReviewChange::Requested), "Claude Code"), "Claude Code asked for a review");
         let updated = ReviewChange::Updated { summary: None, changed: vec!["a".into(), "b".into()] };
@@ -2265,5 +2341,10 @@ mod tests {
         assert_eq!(line(&event(agent(), merged()), "Claude Code"), "Merged as 6072c50 by Claude Code: Add the list");
         // Found on the base branch by the app: nobody reported it.
         assert_eq!(line(&event(Actor::App, merged()), "Agent Hub"), "Merged as 6072c50: Add the list");
+        let hubie = Actor::Bot { id: "hubie".into() };
+        let added = |party| ReviewChange::ReviewerAdded { party, note: Some("Yours to settle".into()) };
+        assert_eq!(line(&event(hubie.clone(), added(Party::operator())), "Hubie"), "Hubie asked you to review");
+        let other = Party::Bot { id: "other".into() };
+        assert_eq!(line(&event(hubie, added(other)), "Hubie"), "Hubie asked Bot { id: \"other\" } to review");
     }
 }

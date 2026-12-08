@@ -85,6 +85,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "review_get" => shown("Read a review", None),
         "review_comment" => shown("Commented on a review", None),
         "review_answer" => shown("Answered a review", None),
+        "review_add_reviewer" => shown("Added a reviewer", None),
         "usage_status" => shown("Checked the agents' usage", None),
         "workspace_info" => shown("Looked at the workspace", None),
         "changed_files" => shown("Listed the changes", None),

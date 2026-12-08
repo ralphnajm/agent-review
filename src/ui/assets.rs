@@ -98,6 +98,7 @@ gpui_kit_assets::icon_assets!(
         TextQuote,
         Trash,
         UserPen,
+        UserPlus,
         X
     ]
 );

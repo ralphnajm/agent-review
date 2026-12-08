@@ -12,9 +12,10 @@ use crate::model::{
     ReviewSnapshot, ReviewState, Status, Task, TaskId, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
-use crate::review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus};
+use crate::review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
 use crate::review_threads::Texts;
 use crate::tasks::{NewTask, Op, Refused, Tasks};
+use ar_store::threads::{Participant, Participants, ThreadMeta};
 
 fn project() -> PathBuf {
     PathBuf::from("/work/app")
@@ -139,7 +140,10 @@ fn a_review_is_its_own_record_on_its_ticket_never_a_task() {
     assert_eq!(id.to_string(), "r1");
     let review = the(&tasks, id);
     assert_eq!(review.on, ReviewOn::Ticket { ticket: work });
-    assert_eq!((review.requester.clone(), review.reviewer.clone()), (Some(thread("a")), Party::operator()));
+    assert_eq!(
+        (review.requester.clone(), review.reviewers.clone()),
+        (Some(thread("a")), vec![Reviewer::first(Party::operator())])
+    );
     // Requesting it moves the ticket into review; no task is made.
     assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
     assert_eq!(tasks.all().map(|task| task.id).collect::<Vec<_>>(), [work]);
@@ -480,15 +484,12 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
 #[test]
 fn a_bot_can_answer_a_review_requested_from_another_bot() {
     let mut tasks = Tasks::default();
-    let reviewer = Party::Bot { id: "reviewer".into() };
+    let reviewer = vec![Reviewer::first(Party::Bot { id: "owner".into() })];
     let other = Role::Bot { id: "planner".into() };
     let work = ticket_for(&mut tasks, Assignee::Bot { id: "owner".into() });
-    let new =
-        NewReview { reviewer: Some(reviewer.clone()), ..request("Fixed", Some(snapshot("h1", &[("a.rs", "a1")]))) };
-    let asked = Op::RequestReview { review: new, texts: Texts::new() };
-    let id = tasks.apply(&worker(), asked, 3).unwrap().review.unwrap();
-    // The review is the bot's to answer, not the operator's to find waiting.
-    assert_eq!(the(&tasks, id).reviewer, reviewer);
+    let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
+    // The review waits on the bot whose ticket it is, not on the operator.
+    assert_eq!(the(&tasks, id).reviewers, reviewer);
     assert_eq!(tasks.waiting_on_operator(|_| false), Vec::<&Task>::new());
 
     let changes = answer(Verdict::ChangesRequested, None, vec![on_line("a.rs", 1, "x", "Name it")]);
@@ -497,7 +498,7 @@ fn a_bot_can_answer_a_review_requested_from_another_bot() {
     tasks.apply(&other, say(id, Some(1), None, Some(true)), 6).unwrap();
     assert!(review(&tasks, id).thread(1).unwrap().resolved);
     ask(&mut tasks, "Named it", Some(snapshot("h2", &[("a.rs", "a2")])), &[], 7);
-    assert_eq!(the(&tasks, id).reviewer, reviewer);
+    assert_eq!(the(&tasks, id).reviewers, reviewer);
     tasks.apply(&other, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 8).unwrap();
     assert!(review(&tasks, id).awaits_merge());
     assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
@@ -519,4 +520,99 @@ fn only_the_app_pins_what_an_old_review_showed_or_hands_it_to_another_thread() {
     assert!(tasks.apply(&worker(), hand.clone(), 6).is_err());
     tasks.apply(&Role::App, hand, 6).unwrap();
     assert_eq!(tasks.requester(id), Some(thread("merger")));
+}
+
+/// A thread's record, started by `starter`.
+fn thread_started_by(id: &str, starter: Participant) -> ThreadMeta {
+    let mut meta: ThreadMeta = serde_json::from_value(serde_json::json!({
+        "id": id, "agent": "claude", "title": id, "created": 1, "updated": 1
+    }))
+    .unwrap();
+    meta.participants = Participants::started_by(starter);
+    meta
+}
+
+fn add_reviewer(id: ReviewId, party: Party, note: Option<&str>) -> Op {
+    Op::AddReviewer { id, party, note: note.map(str::to_owned) }
+}
+
+#[test]
+fn a_bots_workers_review_waits_on_the_bot_until_it_adds_the_operator() {
+    let mut tasks = Tasks::default();
+    let hubie = Party::Bot { id: "hubie".into() };
+    let work = ticket_for(&mut tasks, Assignee::Bot { id: "hubie".into() });
+    let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
+    // It waits on the bot, whose ticket it is, and not on the operator.
+    assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(hubie.clone())]);
+    assert!(the(&tasks, id).awaits(&hubie));
+    assert!(!the(&tasks, id).awaits_operator());
+    assert_eq!(tasks.waiting_on_operator(|_| false), Vec::<&Task>::new());
+
+    // The bot asks the operator too: it waits on both, and is on the operator's needs-you list.
+    let bot = Role::Bot { id: "hubie".into() };
+    tasks.apply(&bot, add_reviewer(id, Party::operator(), Some(" Your call on the API ")), 4).unwrap();
+    let review = the(&tasks, id);
+    assert!(review.awaits(&hubie) && review.awaits_operator());
+    let added = review.reviewer(&Party::operator()).unwrap();
+    assert_eq!(added.added_by, Some(Actor::Bot { id: "hubie".into() }));
+    assert_eq!(added.note.as_deref(), Some("Your call on the API"));
+    let note = Some("Your call on the API".to_owned());
+    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::ReviewerAdded { party: Party::operator(), note }));
+    assert_eq!(tasks.waiting_on_operator(|_| false).iter().map(|task| task.id).collect::<Vec<_>>(), [work]);
+    // Once is enough.
+    assert!(matches!(tasks.apply(&bot, add_reviewer(id, Party::operator(), None), 5), Err(Refused::Invalid(_))));
+}
+
+#[test]
+fn the_author_cant_add_reviewers_to_its_own_review() {
+    let mut tasks = Tasks::default();
+    ticket_for(&mut tasks, Assignee::Bot { id: "hubie".into() });
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    let refused = tasks.apply(&worker(), add_reviewer(id, Party::operator(), Some("Look now")), 4);
+    assert!(matches!(refused, Err(Refused::NotAllowed(_))), "{refused:?}");
+    assert!(!the(&tasks, id).awaits_operator());
+    // Nor can a bot that asked for a review itself.
+    let mut own_tasks = Tasks::default();
+    let bot = Role::Bot { id: "planner".into() };
+    let work = ticket_for(&mut own_tasks, Assignee::Bot { id: "planner".into() });
+    let own = NewReview { ticket: Some(work), ..request("Mine", None) };
+    let asked = Op::RequestReview { review: own, texts: Texts::new() };
+    let own = own_tasks.apply(&bot, asked, 5).unwrap().review.unwrap();
+    assert!(own_tasks.apply(&bot, add_reviewer(own, Party::Bot { id: "x".into() }, None), 6).is_err());
+    // Anyone else can, the operator included.
+    tasks.apply(&Role::Bot { id: "other".into() }, add_reviewer(id, Party::Bot { id: "x".into() }, None), 7).unwrap();
+    tasks.apply(&Role::Operator, add_reviewer(id, Party::operator(), None), 8).unwrap();
+    assert!(the(&tasks, id).awaits_operator());
+}
+
+#[test]
+fn a_review_waits_on_whom_the_work_is_for_never_on_whom_its_author_picks() {
+    // An operator-started ticket's worker: the operator.
+    let mut tasks = Tasks::default();
+    ticket_for(&mut tasks, Assignee::operator());
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(Party::operator())]);
+    assert!(the(&tasks, id).awaits_operator());
+
+    // A bot asking about its own ticket's work: whom the bot works for, the operator.
+    let mut tasks = Tasks::default();
+    let work = ticket_for(&mut tasks, Assignee::Bot { id: "hubie".into() });
+    let own = NewReview { ticket: Some(work), ..request("Mine", None) };
+    let bot = Role::Bot { id: "hubie".into() };
+    let id = tasks.apply(&bot, Op::RequestReview { review: own, texts: Texts::new() }, 3).unwrap().review.unwrap();
+    assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(Party::operator())]);
+
+    // A thread without a ticket: whoever started it.
+    for (starter, party) in [
+        (Participant::Bot("hubie".into()), Party::Bot { id: "hubie".into() }),
+        (Participant::Operator, Party::operator()),
+    ] {
+        let mut tasks = Tasks::default();
+        let chat = Role::Agent { thread: thread("chat") };
+        let op = Op::RequestReview { review: request("Look", None), texts: Texts::new() };
+        let meta = |_: &ThreadRef| Ok(Some(thread_started_by("chat", starter.clone())));
+        let id = tasks.apply_with_threads(&chat, op, 3, meta).unwrap().review.unwrap();
+        assert_eq!(the(&tasks, id).on, ReviewOn::Thread { thread: thread("chat") });
+        assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(party)]);
+    }
 }

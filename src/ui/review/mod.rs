@@ -67,9 +67,22 @@ impl WorkspaceView {
             runner.update(cx, |runner, cx| runner.set_awaiting_review(awaiting, cx));
         }
         if let Some(screen) = self.review_screen.clone() {
-            let names = self.review_names(screen.read(cx).id);
-            screen.update(cx, |screen, cx| screen.set_names(names, cx));
+            let (names, parties) = (self.review_names(screen.read(cx).id), self.review_parties());
+            screen.update(cx, |screen, cx| screen.set_names(names, parties, cx));
         }
+    }
+
+    /// Who can review, in words: the operator, the bots and the people.
+    fn review_parties(&self) -> Vec<(Party, String)> {
+        let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
+        let people = self.tasks.people().iter().map(|person| Party::Person { id: person.id.clone() });
+        let mut parties: Vec<Party> = Vec::new();
+        for party in std::iter::once(Party::operator()).chain(bots).chain(people) {
+            if !parties.contains(&party) {
+                parties.push(party);
+            }
+        }
+        parties.into_iter().map(|party| (party.clone(), self.party_name(&party))).collect()
     }
 
     /// Who said and did things on review `id`, in words.
@@ -159,12 +172,16 @@ impl WorkspaceView {
             let at = head.map_or_default(|head| format!(" Snapshot recorded at {}.", &head[..head.len().min(7)]));
             return Ok(format!("Review {id}{on} is updated and waits for its reviewer again.{at} {wait}"));
         }
-        let reviewer = match &review.reviewer {
-            Party::Bot { id } => format!("the bot {id}"),
-            party @ Party::Person { id } if !party.is_operator() => format!("person:{id}"),
-            Party::Person { .. } => "the operator".to_owned(),
-        };
-        Ok(format!("Review {id} is open for {reviewer}{on}. {wait}"))
+        let reviewers: Vec<String> = review
+            .reviewers
+            .iter()
+            .map(|reviewer| match &reviewer.party {
+                Party::Bot { id } => format!("the bot {id}"),
+                party @ Party::Person { id } if !party.is_operator() => format!("person:{id}"),
+                Party::Person { .. } => "the operator".to_owned(),
+            })
+            .collect();
+        Ok(format!("Review {id} is open for {}{on}. {wait}", reviewers.join(" and ")))
     }
 
     /// The agent of `caller` says the work of `review` is on its base branch
@@ -312,6 +329,12 @@ impl WorkspaceView {
                     tracing::error!("Couldn't comment on review {id}: {err}");
                 }
             }
+            ReviewEvent::AddReviewer { id, party } => {
+                let add = Op::AddReviewer { id: *id, party: party.clone(), note: None };
+                if let Err(err) = self.apply_task(&Role::Operator, add, cx) {
+                    tracing::error!("Couldn't add a reviewer to review {id}: {err}");
+                }
+            }
         }
     }
 
@@ -336,10 +359,10 @@ impl WorkspaceView {
         let folder = self.folder(&folder, cx);
         let thread = thread.map(|thread| (thread, title.unwrap_or_else(|| "The thread".to_owned())));
         let reviews = self.reviews.clone();
-        let names = self.review_names(id);
+        let (names, parties) = (self.review_names(id), self.review_parties());
         let screen = cx.new(|cx| {
             let mut screen = ReviewScreen::new(id, ticket, thread, reviews, &folder, window, cx);
-            screen.set_names(names, cx);
+            screen.set_names(names, parties, cx);
             screen
         });
         self.review_events =

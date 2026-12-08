@@ -1,5 +1,6 @@
-# A named reviewer hears the request. The bot can also approve after the
-# review goes to someone else. The author still squash-merges the approval.
+# A worker on a bot's ticket asks for a review: it waits on the bot, whose
+# ticket it is, which hears it's ready, and not on you. The bot approves it
+# and the author still squash-merges the approval.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
@@ -7,13 +8,16 @@ click 835 444
 type review the demo
 key Return
 item OK: review the demo
-sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo","assignee":"bot:watcher"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more.","reviewer":"bot:watcher"}' "Review r1 is open for the bot watcher on t1"
-entity review id=r1 on.ticket=t1 reviewer.type=bot reviewer.id=watcher
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE 'Review r1 (Check the demo) is ready for you.%' => 1
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more.","reviewer":"operator"}' "Review r1 on t1 is updated"
-entity review id=r1 reviewer.type=person reviewer.id=operator
+# The worker can't pick its reviewer.
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more.","reviewer":"operator"}' 2>&1 | grep -q "leave out reviewer"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review r1 is open for the bot watcher on t1"
+entity review id=r1 on.ticket=t1 reviewers.0.party.type=bot reviewers.0.party.id=watcher
+noentity review id=r1 reviewers.1.party.id=operator
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%Review r1 (Check the demo) is ready for you.%' => 1
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review r1 on t1 is updated"
+entity review id=r1 reviewers.0.party.id=watcher
 sh python3 scripts/mcp-call.py "Watcher chat" review_answer '{"review":"r1","verdict":"approve"}' "Review r1: approved"
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed

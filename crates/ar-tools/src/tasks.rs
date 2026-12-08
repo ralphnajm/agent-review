@@ -73,6 +73,7 @@ const AGENT_TOOLS: &[&str] = &[
     "review_get",
     "review_comment",
     "review_answer",
+    "review_add_reviewer",
     "thread_list",
     "thread_read",
     "thread_send",
@@ -100,6 +101,7 @@ const BOT_TOOLS: &[&str] = &[
     "review_get",
     "review_comment",
     "review_answer",
+    "review_add_reviewer",
     "automation_create",
     "automation_list",
     "automation_update",
@@ -164,6 +166,12 @@ pub enum Call {
     ReviewAnswer {
         review: ReviewRef,
         answer: ReviewAnswer,
+    },
+    /// Ask `party` to review it too, telling them `note`.
+    ReviewAddReviewer {
+        review: ReviewRef,
+        party: Party,
+        note: Option<String>,
     },
     /// The work of a review was merged into its base branch as `commit`,
     /// which the app looks up.
@@ -462,6 +470,12 @@ fn answer(
                 (false, _) => format!("Thread {thread} of review {id} is {state}"),
             })
         }
+        Call::ReviewAddReviewer { review, party, note } => {
+            let id = review_named(base.tasks(), review)?.id;
+            base.apply(role, Op::AddReviewer { id, party: party.clone(), note })?;
+            let review = base.tasks().review(id).ok_or("The review is gone")?;
+            Ok(format!("Review {id} now waits on {}", reviewer_names(review)))
+        }
         Call::ReviewAnswer { review, answer } => {
             let id = review_named(base.tasks(), review)?.id;
             base.apply(role, Op::Answer { id, answer })?;
@@ -679,20 +693,16 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 .map(|target| target.as_str().filter(|target| !target.is_empty()).context("target must name a branch"))
                 .transpose()?
                 .map(str::to_owned);
-            let reviewer = arguments
-                .get("reviewer")
-                .map(|_| {
-                    args.text("reviewer")
-                        .and_then(party)
-                        .filter(|party| *party != Assignee::Unassigned)
-                        .context("reviewer is operator, bot:<id> or person:<id>")
-                })
-                .transpose()?;
+            if arguments.get("reviewer").is_some() {
+                bail!(
+                    "A review waits on whom the work is for (its ticket's assignee, or whoever started this thread), \
+                     not on whom you pick: leave out reviewer. They can add reviewers with review_add_reviewer."
+                );
+            }
             Call::Review {
                 new: Box::new(NewReview {
                     title: args.text("title").context("title is missing")?.to_owned(),
                     request,
-                    reviewer: reviewer.as_ref().and_then(Assignee::party),
                     ..NewReview::default()
                 }),
                 target,
@@ -713,6 +723,15 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             resolve: args.flag("resolve"),
             path: args.text("path").map(str::to_owned),
             line: line_of(arguments),
+        },
+        "review_add_reviewer" => Call::ReviewAddReviewer {
+            review: args.review("review")?,
+            party: args
+                .text("reviewer")
+                .and_then(party)
+                .and_then(|reviewer| reviewer.party())
+                .context("reviewer is operator, bot:<id> or person:<id>")?,
+            note: args.text("note").map(str::to_owned),
         },
         "review_answer" => {
             let review = args.review("review")?;
@@ -1010,7 +1029,11 @@ fn review_lines(tasks: &Tasks, filter: &ReviewFilter) -> String {
             let updated = ar_store::threads::relative_time(now, review.updated);
             let open = review.request.open_threads().count();
             let threads = if open == 1 { "1 open thread".to_owned() } else { format!("{open} open threads") };
-            format!("{} · {threads} · updated {updated}", review_heading(review))
+            format!(
+                "{} · reviewers: {} · {threads} · updated {updated}",
+                review_heading(review),
+                reviewer_names(review)
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1052,6 +1075,16 @@ fn full_review(review: &CodeReview) -> String {
             short(&snapshot.head),
             short(&snapshot.base)
         );
+    }
+    text.push_str("\nReviewers:");
+    for reviewer in &review.reviewers {
+        let _ = write!(text, "\n- {}", party_name(&reviewer.party));
+        if let Some(by) = &reviewer.added_by {
+            let _ = write!(text, ", added by {}", actor_name(by));
+        }
+        if let Some(note) = &reviewer.note {
+            let _ = write!(text, ": {note}");
+        }
     }
     if let Some(merged) = &request.merged {
         let _ = write!(text, "\nMerged as {}: {}", merged.short_id(), merged.subject);
@@ -1108,6 +1141,10 @@ fn full_review(review: &CodeReview) -> String {
             ReviewChange::Reopened { thread } => format!("reopened thread {thread}"),
             ReviewChange::Merged { commit, subject } => {
                 format!("merged it as {}: {subject}", commit.get(..7).unwrap_or(commit))
+            }
+            ReviewChange::ReviewerAdded { party, note } => {
+                let said = note.as_deref().map_or_default(|note| format!(": {note}"));
+                format!("asked {} to review it too{said}", party_name(party))
             }
             ReviewChange::Cancelled => "cancelled it".to_owned(),
         };
@@ -1225,6 +1262,12 @@ fn priority_name(priority: Priority) -> &'static str {
 
 fn assignee_name(assignee: &Assignee) -> String {
     assignee.party().map_or_else(|| "unassigned".into(), |party| party_name(&party))
+}
+
+/// Whom `review` waits on, by name.
+fn reviewer_names(review: &CodeReview) -> String {
+    let names: Vec<String> = review.reviewers.iter().map(|reviewer| party_name(&reviewer.party)).collect();
+    if names.is_empty() { "nobody".to_owned() } else { names.join(", ") }
 }
 
 fn party_name(party: &Party) -> String {
@@ -1425,13 +1468,12 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "request_review",
-        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. Name the branch to merge into with target, or omit it to use the repository's default. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. Call again to update the summary and ask the reviewer to look again. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
+        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. Name the branch to merge into with target, or omit it to use the repository's default. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. Call again to update the summary and ask the reviewers to look again. It waits on whom your work is for: your ticket's assignee (a bot's ticket goes to the bot, which decides whether the operator should look too), or, without a ticket, whoever started this thread. You don't pick the reviewer and can't add reviewers to your own review. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": id("What to review, in a few words."),
                 "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown)."),
-                "reviewer": id("Who to ask: operator, bot:<id> or person:<id>. Defaults to the operator for a new review. Leave it out to keep the current reviewer on an update."),
                 "target": id("The base branch to merge into, such as main or origin/main. Defaults to the repository's default branch."),
                 "items": {
                     "type": "array",
@@ -1456,21 +1498,21 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_list",
-        "description": "Lists reviews in all projects, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewer; changes requested: waiting on its author; approved, merged, closed), open threads and last update. A ticket has one review, which stays open through updates. Use it to find a review or see what is pending for the operator. Write Review r12 in chat to link to that review, and a bare ticket id to link to its ticket.",
+        "description": "Lists reviews in all projects, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one review, which stays open through updates. Use it to find a review or see what is pending for the operator. Write Review r12 in chat to link to that review, and a bare ticket id to link to its ticket.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "status": { "type": "string", "enum": ["open", "changes_requested", "approved", "merged", "closed"] },
                 "ticket": id("Only reviews on this ticket, such as t42."),
                 "project": id("Only this project's reviews, by its folder."),
-                "pending_for_operator": { "type": "boolean", "description": "Only open reviews waiting for the operator." },
+                "pending_for_operator": { "type": "boolean", "description": "Only open reviews waiting for the operator: the operator is one of their reviewers." },
             },
         },
         "annotations": { "readOnlyHint": true },
     }));
     tools.push(json!({
         "name": "review_get",
-        "description": "Reads a review: its ticket, state, the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, merged). Use it to read a review by id. Write Review r12 in chat to link to it, or use a Markdown link like [Review r12](agent-hub://review/r12).",
+        "description": "Reads a review: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, merged). Use it to read a review by id. Write Review r12 in chat to link to it, or use a Markdown link like [Review r12](agent-hub://review/r12).",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too).") },
@@ -1519,6 +1561,19 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 },
             },
             "required": ["review", "verdict"],
+        },
+    }));
+    tools.push(json!({
+        "name": "review_add_reviewer",
+        "description": "Asks someone else to review a review too, like adding a reviewer to a pull request: it then waits on them as well, and they hear of it with your note (the operator finds it among what needs them). A review starts out waiting on whom its work is for. Use it when they want another look, such as a bot deciding the operator should review its worker's work. Its author can't add reviewers to its own review. Anyone can still read, comment on and answer any review.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "review": id("The review's id, such as r12."),
+                "reviewer": id("Whom to add: operator, bot:<id> or person:<id>."),
+                "note": id("What to tell them: why they should look, and at what."),
+            },
+            "required": ["review", "reviewer"],
         },
     }));
     tools.extend(crate::threads::definitions());
@@ -1681,7 +1736,9 @@ mod tests {
         let pending = json!({"pending_for_operator": true, "ticket": ticket});
         let list = call(&mut base, &agent, &caller, "review_list", pending.clone()).unwrap();
         assert!(
-            list.starts_with(&format!("Review {review} · Ticket {ticket} · First pass [open] · 0 open threads")),
+            list.starts_with(&format!(
+                "Review {review} · Ticket {ticket} · First pass [open] · reviewers: the operator · 0 open threads"
+            )),
             "{list}"
         );
         assert!(!list.contains("Round") && list.lines().count() == 1, "{list}");
@@ -1690,7 +1747,11 @@ mod tests {
         // Waiting on its author, it's no longer pending for the operator.
         assert_eq!(call(&mut base, &agent, &caller, "review_list", pending.clone()).unwrap(), "No reviews.");
         let changes = call(&mut base, &bot, &caller, "review_list", json!({"status": "changes_requested"})).unwrap();
-        assert!(changes.contains("[changes requested] · 2 open threads") && changes.lines().count() == 1, "{changes}");
+        assert!(
+            changes.contains("[changes requested] · reviewers: the operator · 2 open threads")
+                && changes.lines().count() == 1,
+            "{changes}"
+        );
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
         for expected in [
             "Check the redirect",
@@ -1791,7 +1852,7 @@ mod tests {
         let worker = ThreadRef { project: caller.project.clone(), id: "worker".into() };
         let agent = Role::Agent { thread: worker.clone() };
         let review = ask_for_review(&mut base, &agent, "Search", &caller.project);
-        assert!(base.tasks().review(review).unwrap().reviewer.is_operator());
+        assert!(base.tasks().review(review).unwrap().awaits_operator());
 
         let comment = json!({"review": review, "verdict": "comment", "note": "Checking the search"});
         call(&mut base, &bot, &caller, "review_answer", comment).unwrap();
@@ -1815,29 +1876,49 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_can_request_a_named_reviewer() {
+    fn a_bots_workers_review_waits_on_the_bot_which_can_add_the_operator() {
         let (_dir, mut base, caller, _) = base_with_review();
-        let agent = Role::Agent { thread: ThreadRef { id: "another".into(), ..caller } };
-        let request = |base: &mut HubTasks, reviewer: Option<&str>| {
-            let mut args = json!({"title": "Check the change", "summary": "Ready"});
-            if let Some(reviewer) = reviewer {
-                args["reviewer"] = json!(reviewer);
-            }
-            let Call::Review { new, .. } = parse("request_review", &args).unwrap() else { panic!("a review request") };
-            base.apply(&agent, Op::RequestReview { review: *new, texts: std::collections::BTreeMap::new() })
-                .unwrap()
-                .review
-                .unwrap()
+        let work = NewTask {
+            title: "Search".into(),
+            project: Some(caller.project.clone()),
+            assignee: Assignee::Bot { id: "hubie".into() },
+            agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
+            ready: true,
+            ..NewTask::default()
         };
+        let work = base.apply(&Role::Bot { id: "hubie".into() }, Op::Create(work)).unwrap().created.unwrap();
+        let worker = ThreadRef { project: caller.project.clone(), id: "worker".into() };
+        base.apply(&Role::Bot { id: "hubie".into() }, Op::Start { id: work, thread: worker.clone() }).unwrap();
+        let agent = Role::Agent { thread: worker.clone() };
 
-        let id = request(&mut base, Some("bot:planner"));
-        let review = base.tasks().review(id).unwrap();
-        assert_eq!(review.reviewer, Party::Bot { id: "planner".into() });
-        assert!(!review.awaits_operator());
-        assert_eq!(request(&mut base, None), id);
-        assert_eq!(base.tasks().review(id).unwrap().reviewer, Party::Bot { id: "planner".into() });
-        assert_eq!(request(&mut base, Some("person:ada")), id);
-        assert_eq!(base.tasks().review(id).unwrap().reviewer, Party::Person { id: "ada".into() });
+        // The worker can't pick its reviewer: its review waits on its bot.
+        let picked = json!({"title": "Search", "summary": "Ready", "reviewer": "operator"});
+        assert!(parse("request_review", &picked).unwrap_err().to_string().contains("leave out reviewer"));
+        let review = ask_for_review(&mut base, &agent, "Search", &caller.project);
+        assert!(base.tasks().review(review).unwrap().awaits(&Party::Bot { id: "hubie".into() }));
+        let pending = json!({"pending_for_operator": true, "ticket": work});
+        assert_eq!(call(&mut base, &agent, &worker, "review_list", pending.clone()).unwrap(), "No reviews.");
+        // Nor add one to its own review.
+        let add = json!({"review": review, "reviewer": "operator", "note": "Look at the ranking"});
+        let refused = carry_out(&mut base, &agent, &worker, parse("review_add_reviewer", &add).unwrap()).unwrap();
+        assert!(refused.unwrap_err().contains("is yours"));
+
+        // Its bot asks the operator: then it's pending for them, with the bot's note.
+        let bot = Role::Bot { id: "hubie".into() };
+        assert_eq!(
+            call(&mut base, &bot, &caller, "review_add_reviewer", add).unwrap(),
+            format!("Review {review} now waits on bot:hubie, the operator")
+        );
+        let list = call(&mut base, &agent, &worker, "review_list", pending).unwrap();
+        assert!(list.contains("reviewers: bot:hubie, the operator"), "{list}");
+        let detail = call(&mut base, &agent, &worker, "review_get", json!({"id": review})).unwrap();
+        for expected in [
+            "Reviewers:\n- bot:hubie\n- the operator, added by bot:hubie: Look at the ranking",
+            "- bot:hubie asked the operator to review it too: Look at the ranking",
+        ] {
+            assert!(detail.contains(expected), "{detail}");
+        }
+        assert!(parse("review_add_reviewer", &json!({"review": review, "reviewer": "unassigned"})).is_err());
     }
 
     #[test]
@@ -1944,7 +2025,7 @@ mod tests {
         )
         .unwrap();
         let Call::Review { new, target } = call else { panic!("a review") };
-        assert_eq!((target, new.ticket, new.thread, new.reviewer), (None, None, None, None));
+        assert_eq!((target, new.ticket, new.thread), (None, None, None));
         assert_eq!(
             new.request.items,
             [

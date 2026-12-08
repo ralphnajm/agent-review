@@ -662,14 +662,17 @@ fn a_bots_work_can_have_a_code_review_for_the_operator() {
     let chat = Role::Agent { thread: thread("chat") };
     let filed = create(&mut tasks, &chat, NewTask { assignee: planner.clone(), ..new("Filed") });
     set(&mut tasks, &Role::Operator, filed, Status::ToDo).unwrap();
-    // A code review follows its reviewer, independently of the ticket's assignee.
+    // A code review waits on the bot whose ticket it is, until the bot asks the operator too.
     let work = create(&mut tasks, &bot(), NewTask { assignee: planner, agent: Some(agent()), ..new("Work") });
     assert!(tasks.get(work).unwrap().goes_to_assignee());
     tasks.apply(&bot(), Op::Start { id: work, thread: thread("w") }, 1).unwrap();
     let ask = NewReview { title: "Look at it".into(), ..NewReview::default() };
     let asked = Op::RequestReview { review: ask, texts: Texts::new() };
     let review = tasks.apply(&Role::Agent { thread: thread("w") }, asked, 2).unwrap().review.unwrap();
-    assert!(tasks.review(review).unwrap().reviewer.is_operator());
+    assert!(!tasks.review(review).unwrap().awaits_operator());
+    let add = Op::AddReviewer { id: review, party: Party::operator(), note: None };
+    tasks.apply(&bot(), add, 3).unwrap();
+    assert!(tasks.review(review).unwrap().awaits_operator());
     assert_eq!(status(&tasks, work), Status::InReview);
     // The operator's own task, which the bot watches, in review: it waits on the
     // operator, its assignee; watching doesn't make it the bot's.

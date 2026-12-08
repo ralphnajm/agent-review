@@ -22,7 +22,7 @@ use ar_repo::pinned::Pinned;
 use ar_store::reviewed::{Mark, Marks, project_key};
 use ar_tasks::model::{LineComment, ReviewAnswer, ReviewCommit, ReviewFile, ReviewRequest, ReviewSnapshot, Verdict};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
-use ar_tasks::{CodeReview, ReviewId, ReviewOn, ReviewRef, TaskId, Tasks};
+use ar_tasks::{CodeReview, Party, ReviewId, ReviewOn, ReviewRef, TaskId, Tasks};
 
 /// What a pinned branch shows, as a review keeps it.
 pub(crate) fn snapshot(pinned: Pinned) -> ReviewSnapshot {
@@ -48,6 +48,8 @@ pub enum ReviewEvent {
     Answer { id: ReviewId, answer: ReviewAnswer },
     /// Said something in a thread, resolved it or opened it again.
     Comment { id: ReviewId, thread: u64, text: Option<String>, resolve: Option<bool> },
+    /// Asked someone else to review it too.
+    AddReviewer { id: ReviewId, party: Party },
 }
 
 impl EventEmitter<ReviewEvent> for Reviews {}
@@ -307,6 +309,11 @@ impl Reviews {
         let answer = ReviewAnswer { verdict, comment, line_comments: draft.comments };
         cx.emit(ReviewEvent::Answer { id, answer });
         cx.notify();
+    }
+
+    /// Asks `party` to review `id` too.
+    pub fn add_reviewer(id: ReviewId, party: Party, cx: &mut Context<Self>) {
+        cx.emit(ReviewEvent::AddReviewer { id, party });
     }
 
     /// Says `text` in thread `thread` of review `id`, and resolves it or opens it again.

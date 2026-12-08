@@ -23,7 +23,7 @@ shot asked
 # The user requests changes; the agent changes the test, adds a file and asks
 # again: the same review, with what's unchanged still viewed.
 click 102 61                   # Overview
-click 693 455                  # its comment box
+click 693 529                  # its comment box
 type Please update the payment test.
 text Request changes
 # Out of the box, Ctrl+Enter requests changes with the message.

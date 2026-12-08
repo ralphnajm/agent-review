@@ -7,7 +7,9 @@
 //! An agent's new tasks default to its project and its own task as parent.
 //! A plain chat files work in the backlog. An agent's review is of its own
 //! ticket's work, or of its thread's when it has none, and defaults to its
-//! project. A new review defaults to the operator, and any bot can answer it.
+//! project. Whom a review waits on isn't the asker's to pick: it's whom the
+//! work is for (`Run::first_reviewer` in [`crate::tasks`]), and anyone but its
+//! author can add reviewers. Any bot can answer any review.
 //! A conversation agent records answers the user gave it, with their words,
 //! and links only its own thread.
 //!
@@ -167,6 +169,7 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         | Op::Edit { .. }
         | Op::Assign { .. }
         | Op::ReviewComment { .. }
+        | Op::AddReviewer { .. }
         | Op::ReviewMerged { .. }
         | Op::Continue { .. }
         | Op::Comment { .. }
