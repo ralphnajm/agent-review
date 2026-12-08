@@ -5,8 +5,10 @@ click 835 444
 type review the release
 key Return
 item OK: review the release
-sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Updates the demo.","target":"release"}' "Review t2 is open for the operator on t1"
-entity task id=t2 kind.snapshot.base_branch=release kind.snapshot.branch=work
+sh python3 scripts/mcp-call.py "review the release" task_create '{"title":"Check the release work"}'
+sh python3 scripts/mcp-call.py "review the release" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Updates the demo.","target":"release"}' "Review r1 is open for the operator on t1"
+entity review id=r1 request.snapshot.base_branch=release request.snapshot.branch=work
 sh test "$(git -C "$PROJECT" rev-parse release)" != "$(git -C "$PROJECT" rev-parse main)"
 click 26 105
 click 1166 19
@@ -19,10 +21,11 @@ sh printf 'Follow-up\n' > "$PROJECT/follow-up.txt" && scripts/commit-work.sh "$P
 within 15 text Collapse follow-up.txt
 notext Collapse draft.txt
 # The snapshot still belongs to the original request.
-sql SELECT json_array_length(json_extract(body, '$.kind.snapshot.files')) FROM entities WHERE kind = 'task' AND id = 't2' => 1
+sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 # The fake agent uses the stored target when it squashes.
 click 1150 62                 # Merge, on the Files tab row
-within 30 entity task id=t2 status=done
+within 30 entity review id=r1 status=closed
+entity task id=t1 status=done
 sh test "$(git -C "$PROJECT" rev-list --count main)" = 1
 sh test "$(git -C "$PROJECT" log -1 --format=%s release)" = "Merge the work of work"
 sh test "$(git -C "$PROJECT" show release:follow-up.txt)" = Follow-up

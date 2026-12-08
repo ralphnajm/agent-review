@@ -5,10 +5,12 @@ click 835 444
 type review the demo
 key Return
 item OK: review the demo
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"The payment test"}' "Review t2"
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"The payment test"}' "Review r1"
 click 26 105
 click 1166 19
-entity task id=t2 kind.type=review parent=t1
+entity review id=r1 on.ticket=t1
 click 520 105
 textcount 1 Open review
 click 700 218                 # Review row
@@ -16,7 +18,7 @@ text Filter files
 text 0 / 2 viewed
 key v j v
 text 2 / 2 viewed
-sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND json_extract(body, '$.review') = 't2' AND json_extract(body, '$.reviewed') = 1 => 2
+sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND json_extract(body, '$.review') = 'r1' AND json_extract(body, '$.reviewed') = 1 => 2
 shot asked
 # The user requests changes; the agent changes the test, adds a file and asks
 # again: the same review, with what's unchanged still viewed.
@@ -27,13 +29,16 @@ text Request changes
 # Out of the box, Ctrl+Enter requests changes with the message.
 click 102 61
 key ctrl+Return
-entity task id=t2 kind.waiting_on=author
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: changes requested%Please update the payment test.%' => 1
+entity review id=r1 request.waiting_on=author status=open
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review r1: changes requested%Please update the payment test.%' => 1
+# Requesting changes sends the ticket back to development.
+entity task id=t1 status=in_development
 sh printf 'assert second_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py"
 sh printf '\n// New in the update.\n' >> "$PROJECT/src/main.rs"
 sh scripts/commit-work.sh "$PROJECT" "Update the payment test"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Updated the payment test"}' "Review t2 on t1 is updated"
-sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Updated the payment test"}' "Review r1 on t1 is updated"
+sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
+entity task id=t1 status=in_review
 text Review requested
 click 700 218
 text Filter files

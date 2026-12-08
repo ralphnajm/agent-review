@@ -1,5 +1,5 @@
 //! Code reviews and their local state:
-//! the review tasks (kept in step with the tasks by the workspace), the
+//! the reviews (kept in step with the tasks by the workspace), the
 //! versions of their files and which of those the operator marked reviewed,
 //! and the comments being written on each before they're sent. The marks
 //! and drafts live in the data layer (`ar_tasks::reviews`), followed here
@@ -22,7 +22,7 @@ use ar_repo::pinned::Pinned;
 use ar_store::reviewed::{Mark, Marks, project_key};
 use ar_tasks::model::{LineComment, ReviewAnswer, ReviewCommit, ReviewFile, ReviewRequest, ReviewSnapshot, Verdict};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
-use ar_tasks::{Task, TaskId, TaskKind, Tasks};
+use ar_tasks::{CodeReview, ReviewId, ReviewOn, ReviewRef, TaskId, Tasks};
 
 /// What a pinned branch shows, as a review keeps it.
 pub(crate) fn snapshot(pinned: Pinned) -> ReviewSnapshot {
@@ -45,9 +45,9 @@ pub(crate) fn snapshot(pinned: Pinned) -> ReviewSnapshot {
 #[derive(Debug, Clone)]
 pub enum ReviewEvent {
     /// Sent their comments, with a verdict or without.
-    Answer { id: TaskId, answer: ReviewAnswer },
+    Answer { id: ReviewId, answer: ReviewAnswer },
     /// Said something in a thread, resolved it or opened it again.
-    Comment { id: TaskId, thread: u64, text: Option<String>, resolve: Option<bool> },
+    Comment { id: ReviewId, thread: u64, text: Option<String>, resolve: Option<bool> },
 }
 
 impl EventEmitter<ReviewEvent> for Reviews {}
@@ -76,7 +76,8 @@ pub fn request_changes_label(written: usize) -> String {
     if written == 0 { "Request changes".to_owned() } else { format!("Request changes · {written}") }
 }
 
-/// The current file compared with the last Viewed mark on this ticket.
+/// The current file compared with the last Viewed mark on this ticket (or
+/// thread, for a review on none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewStatus {
     Unviewed,
@@ -87,11 +88,12 @@ pub enum ViewStatus {
 fn viewed_status<'a>(
     mut marks: impl DoubleEndedIterator<Item = &'a Mark>,
     blob: &str,
-    ticket: TaskId,
-    ticket_of: impl Fn(TaskId) -> Option<TaskId>,
+    on: &ReviewOn,
+    on_of: impl Fn(ReviewRef) -> Option<ReviewOn>,
 ) -> ViewStatus {
+    // A mark names its review as it was named then: by its id, or the task id it had.
     let latest =
-        marks.rfind(|mark| mark.review.as_deref().and_then(|id| id.parse().ok()).and_then(&ticket_of) == Some(ticket));
+        marks.rfind(|mark| mark.review.as_deref().and_then(|id| id.parse().ok()).and_then(&on_of).as_ref() == Some(on));
     match latest {
         Some(mark) if mark.reviewed && mark.blob == blob => ViewStatus::Viewed,
         Some(mark) if mark.reviewed => ViewStatus::Changed,
@@ -101,14 +103,14 @@ fn viewed_status<'a>(
 
 /// Every review, and what the operator did with them.
 pub struct Reviews {
-    tasks: BTreeMap<TaskId, Task>,
-    /// The follow-up reviews made part of another, by their old ids.
-    aliases: HashMap<TaskId, TaskId>,
+    reviews: BTreeMap<ReviewId, CodeReview>,
+    /// The reviews by the task ids they had when reviews were tasks.
+    aliases: HashMap<TaskId, ReviewId>,
     /// Each project's marks, by its key ([`project_key`]), as the data layer has them.
     marks: HashMap<String, Marks>,
     /// The drafts as the data layer has them.
-    stored_drafts: HashMap<TaskId, Draft>,
-    drafts: HashMap<TaskId, Draft>,
+    stored_drafts: HashMap<ReviewId, Draft>,
+    drafts: HashMap<ReviewId, Draft>,
     /// The live queries the marks and drafts come from, kept running.
     _marks: Entity<Live<Vec<ReviewedMark>>>,
     _drafts: Entity<Live<Vec<ReviewDraft>>>,
@@ -128,7 +130,7 @@ impl Reviews {
         })
         .detach();
         Self {
-            tasks: BTreeMap::new(),
+            reviews: BTreeMap::new(),
             aliases: HashMap::new(),
             marks: by_project(marks.read(cx).get()),
             stored_drafts: by_review(drafts.read(cx).get()),
@@ -140,22 +142,18 @@ impl Reviews {
 
     /// Takes the reviews from `tasks` again, after they changed.
     pub fn sync(&mut self, tasks: &Tasks, cx: &mut Context<Self>) {
-        self.tasks =
-            tasks.all().filter(|task| matches!(task.kind, TaskKind::Review(_))).map(|t| (t.id, t.clone())).collect();
+        self.reviews = tasks.reviews().map(|review| (review.id, review.clone())).collect();
         self.aliases = self
-            .tasks
+            .reviews
             .values()
-            .flat_map(|task| {
-                let aliases = task.review_request().map_or_default(|request| request.aliases.clone());
-                aliases.into_iter().map(move |alias| (alias, task.id))
-            })
+            .flat_map(|review| review.request.aliases.iter().map(move |alias| (*alias, review.id)))
             .collect();
         // What was written on open reviews before, and nothing of closed ones.
-        let closed: Vec<TaskId> = self
+        let closed: Vec<ReviewId> = self
             .drafts
             .keys()
             .chain(self.stored_drafts.keys())
-            .filter(|id| !self.tasks.get(id).is_some_and(Task::is_open))
+            .filter(|id| !self.reviews.get(id).is_some_and(CodeReview::is_open))
             .copied()
             .collect();
         for id in closed {
@@ -164,7 +162,8 @@ impl Reviews {
                 self.keep_draft(id, cx);
             }
         }
-        let open: Vec<TaskId> = self.tasks.values().filter(|task| task.is_open()).map(|task| task.id).collect();
+        let open: Vec<ReviewId> =
+            self.reviews.values().filter(|review| review.is_open()).map(|review| review.id).collect();
         for id in open {
             if !self.drafts.contains_key(&id)
                 && let Some(draft) = self.stored_drafts.get(&id)
@@ -175,39 +174,46 @@ impl Reviews {
         cx.notify();
     }
 
-    /// The review `id` names: its own id, or that of a follow-up made part of it.
-    pub fn get(&self, id: TaskId) -> Option<&Task> {
-        self.tasks.get(&id).or_else(|| self.tasks.get(self.aliases.get(&id)?))
+    pub fn get(&self, id: ReviewId) -> Option<&CodeReview> {
+        self.reviews.get(&id)
     }
 
-    pub fn request(&self, id: TaskId) -> Option<&ReviewRequest> {
-        self.get(id)?.review_request()
+    /// The review `name` names: by its id, or a task id it had when reviews were tasks.
+    pub fn named(&self, name: ReviewRef) -> Option<&CodeReview> {
+        match name {
+            ReviewRef::Id(id) => self.get(id),
+            ReviewRef::Task(id) => self.get(*self.aliases.get(&id)?),
+        }
+    }
+
+    pub fn request(&self, id: ReviewId) -> Option<&ReviewRequest> {
+        Some(&self.get(id)?.request)
     }
 
     /// Whether review `id` still takes comments and an answer.
-    pub fn is_open(&self, id: TaskId) -> bool {
-        self.get(id).and_then(Task::review_state).is_some_and(|state| state.is_open())
+    pub fn is_open(&self, id: ReviewId) -> bool {
+        self.get(id).is_some_and(|review| review.state().is_open())
     }
 
     /// Viewed status on this ticket: a mark made on a version of the file
     /// stands for that version through the review's updates.
-    pub fn viewed_status(&self, id: TaskId, path: &str, blob: Option<&str>) -> ViewStatus {
+    pub fn viewed_status(&self, id: ReviewId, path: &str, blob: Option<&str>) -> ViewStatus {
         let Some((review, blob)) = self.get(id).zip(blob) else { return ViewStatus::Unviewed };
         let Some(marks) = review.project.as_ref().and_then(|project| self.marks.get(&project_key(project))) else {
             return ViewStatus::Unviewed;
         };
-        viewed_status(marks.history(path), blob, review.parent.unwrap_or(review.id), |marked| {
-            self.get(marked).map(|marked| marked.parent.unwrap_or(marked.id))
+        viewed_status(marks.history(path), blob, &review.on, |marked| {
+            self.named(marked).map(|marked| marked.on.clone())
         })
     }
 
     /// The file versions recorded when this review was last requested.
-    pub fn versions(&self, id: TaskId) -> &[ReviewFile] {
+    pub fn versions(&self, id: ReviewId) -> &[ReviewFile] {
         self.request(id).map_or(&[], ReviewRequest::changed_files)
     }
 
     /// The Viewed marks for the versions recorded in the request.
-    pub fn progress(&self, id: TaskId) -> (usize, usize) {
+    pub fn progress(&self, id: ReviewId) -> (usize, usize) {
         let files = self.versions(id);
         let viewed = files
             .iter()
@@ -217,8 +223,8 @@ impl Reviews {
     }
 
     /// Marks the given version of `path` viewed in review `id`, or takes the mark back.
-    pub fn set_reviewed(&mut self, id: TaskId, path: &str, blob: String, reviewed: bool, cx: &mut Context<Self>) {
-        let Some(project) = self.get(id).and_then(|task| task.project.clone()) else { return };
+    pub fn set_reviewed(&mut self, id: ReviewId, path: &str, blob: String, reviewed: bool, cx: &mut Context<Self>) {
+        let Some(project) = self.get(id).and_then(|review| review.project.clone()) else { return };
         // Who: the operator as their project's git config names them (the profile connector read it).
         let by =
             crate::ui::avatar::operator(Some(&project), cx).map(|profile| profile.name).filter(|name| !name.is_empty());
@@ -231,21 +237,21 @@ impl Reviews {
 
     /// The comments the operator wrote on open review `id` and hasn't sent,
     /// in the order written; a comment's index among them names it.
-    pub fn written(&self, id: TaskId) -> &[LineComment] {
+    pub fn written(&self, id: ReviewId) -> &[LineComment] {
         self.drafts.get(&id).map_or(&[], |draft| draft.comments.as_slice())
     }
 
     /// The comment written on open review `id` as a whole, not sent yet.
-    pub fn overall(&self, id: TaskId) -> &str {
+    pub fn overall(&self, id: ReviewId) -> &str {
         self.drafts.get(&id).map_or("", |draft| draft.overall.as_str())
     }
 
     /// How many comments on lines and files wait to be sent on review `id`.
-    pub fn pending(&self, id: TaskId) -> usize {
+    pub fn pending(&self, id: ReviewId) -> usize {
         self.drafts.get(&id).map_or(0, Draft::written)
     }
 
-    pub fn add_comment(&mut self, id: TaskId, comment: LineComment, cx: &mut Context<Self>) {
+    pub fn add_comment(&mut self, id: ReviewId, comment: LineComment, cx: &mut Context<Self>) {
         if comment.text.trim().is_empty() {
             return;
         }
@@ -255,7 +261,7 @@ impl Reviews {
     }
 
     /// Changes the text of the comment written `index`th; an empty text removes it.
-    pub fn edit_comment(&mut self, id: TaskId, index: usize, text: &str, cx: &mut Context<Self>) {
+    pub fn edit_comment(&mut self, id: ReviewId, index: usize, text: &str, cx: &mut Context<Self>) {
         let Some(draft) = self.drafts.get_mut(&id) else { return };
         if text.trim().is_empty() {
             if index < draft.comments.len() {
@@ -269,12 +275,12 @@ impl Reviews {
     }
 
     /// Removes the comment written `index`th.
-    pub fn remove_comment(&mut self, id: TaskId, index: usize, cx: &mut Context<Self>) {
+    pub fn remove_comment(&mut self, id: ReviewId, index: usize, cx: &mut Context<Self>) {
         self.edit_comment(id, index, "", cx);
     }
 
     /// Keeps `text` as the comment on review `id` as a whole.
-    pub fn set_overall(&mut self, id: TaskId, text: &str, cx: &mut Context<Self>) {
+    pub fn set_overall(&mut self, id: ReviewId, text: &str, cx: &mut Context<Self>) {
         let draft = self.drafts.entry(id).or_default();
         if draft.overall == text {
             return;
@@ -285,7 +291,7 @@ impl Reviews {
     }
 
     /// Saves what was written on review `id`, or forgets it when there's nothing.
-    fn keep_draft(&self, id: TaskId, cx: &mut Context<Self>) {
+    fn keep_draft(&self, id: ReviewId, cx: &mut Context<Self>) {
         let draft = self.drafts.get(&id).filter(|draft| **draft != Draft::default());
         let draft = draft.and_then(|draft| serde_json::to_value(draft).ok());
         data::apply(Actor::Operator, ReviewAction::Draft { review: id, draft }, cx);
@@ -293,7 +299,7 @@ impl Reviews {
 
     /// Sends what was written on open review `id` with `verdict`: its
     /// comments become threads, and what's said on the whole goes with them.
-    pub fn answer(&mut self, id: TaskId, verdict: Verdict, cx: &mut Context<Self>) {
+    pub fn answer(&mut self, id: ReviewId, verdict: Verdict, cx: &mut Context<Self>) {
         let draft = self.drafts.remove(&id).unwrap_or_default();
         // Sending forgets the draft with it.
         self.stored_drafts.remove(&id);
@@ -304,7 +310,7 @@ impl Reviews {
     }
 
     /// Says `text` in thread `thread` of review `id`, and resolves it or opens it again.
-    pub fn reply(id: TaskId, thread: u64, text: Option<String>, resolve: Option<bool>, cx: &mut Context<Self>) {
+    pub fn reply(id: ReviewId, thread: u64, text: Option<String>, resolve: Option<bool>, cx: &mut Context<Self>) {
         let text = text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
         if text.is_some() || resolve.is_some() {
             cx.emit(ReviewEvent::Comment { id, thread, text, resolve });
@@ -328,12 +334,12 @@ fn by_project(marks: &[ReviewedMark]) -> HashMap<String, Marks> {
 }
 
 /// The drafts that read as drafts, by review.
-fn by_review(drafts: &[ReviewDraft]) -> HashMap<TaskId, Draft> {
+fn by_review(drafts: &[ReviewDraft]) -> HashMap<ReviewId, Draft> {
     drafts.iter().filter_map(|draft| Some((draft.review, serde_json::from_value(draft.draft.clone()).ok()?))).collect()
 }
 
 /// The id of the review a `request_review` call opened, from what it answered.
-pub fn review_id(output: &str) -> Option<TaskId> {
+pub fn review_id(output: &str) -> Option<ReviewRef> {
     let rest = output.strip_prefix("Review ")?;
     rest.split_whitespace().next()?.parse().ok()
 }
@@ -345,33 +351,34 @@ mod tests {
     #[test]
     fn viewed_carries_over_by_blob_on_the_same_ticket_until_unmarked() {
         let path = "src/file.rs";
-        let ticket = TaskId(1);
+        let ticket = ReviewOn::Ticket { ticket: TaskId(1) };
         let status = |marks: &Marks, blob| {
-            viewed_status(marks.history(path), blob, ticket, |round| match round {
-                TaskId(2 | 3) => Some(ticket),
-                TaskId(5) => Some(TaskId(4)),
+            viewed_status(marks.history(path), blob, &ticket, |review| match review {
+                // A mark from when reviews were tasks names the review by the task id it had.
+                ReviewRef::Id(ReviewId(2)) | ReviewRef::Task(TaskId(3)) => Some(ticket.clone()),
+                ReviewRef::Id(ReviewId(5)) => Some(ReviewOn::Ticket { ticket: TaskId(4) }),
                 _ => None,
             })
         };
-        let mark = |review: TaskId, blob: &str, reviewed| Mark {
+        let mark = |review: &str, blob: &str, reviewed| Mark {
             path: path.into(),
             blob: blob.into(),
             reviewed,
             by: None,
             at: 0,
-            review: Some(review.to_string()),
+            review: Some(review.to_owned()),
         };
 
         let mut marks = Marks::default();
         assert_eq!(status(&marks, "first"), ViewStatus::Unviewed);
-        marks.push(mark(TaskId(2), "first", true));
-        marks.push(mark(TaskId(5), "second", true));
+        marks.push(mark("r2", "first", true));
+        marks.push(mark("r5", "second", true));
         assert_eq!(status(&marks, "first"), ViewStatus::Viewed);
         assert_eq!(status(&marks, "second"), ViewStatus::Changed);
-        marks.push(mark(TaskId(3), "second", true));
+        marks.push(mark("t3", "second", true));
         assert_eq!(status(&marks, "second"), ViewStatus::Viewed);
         assert_eq!(status(&marks, "first"), ViewStatus::Changed);
-        marks.push(mark(TaskId(3), "second", false));
+        marks.push(mark("t3", "second", false));
         assert_eq!(status(&marks, "second"), ViewStatus::Unviewed);
         assert_eq!(status(&marks, "first"), ViewStatus::Unviewed);
     }
@@ -412,7 +419,7 @@ mod tests {
             data::use_hub(hub.clone(), cx);
             cx.new(Reviews::new)
         });
-        let id = TaskId(2);
+        let id = ReviewId(1);
         let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
         let heard = sent.clone();
         cx.update(|cx| {
@@ -458,8 +465,10 @@ mod tests {
 
     #[test]
     fn reads_the_review_a_call_opened() {
-        assert_eq!(review_id("Review t13 is open for the operator."), Some(TaskId(13)));
-        assert_eq!(review_id("Review t13 is updated on t4."), Some(TaskId(13)));
+        assert_eq!(review_id("Review r13 is open for the operator."), Some(ReviewRef::Id(ReviewId(13))));
+        assert_eq!(review_id("Review r13 is updated on t4."), Some(ReviewRef::Id(ReviewId(13))));
+        // As reviews that were tasks said it: their task id still names them.
+        assert_eq!(review_id("Review t13 is updated on t4."), Some(ReviewRef::Task(TaskId(13))));
         assert_eq!(review_id("Something else"), None);
     }
 }

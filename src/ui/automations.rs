@@ -102,11 +102,16 @@ impl WorkspaceView {
         for (id, entry) in &applied.entries {
             let Some(task) = self.tasks.tasks().get(*id) else { continue };
             let Actor::Bot { id: bot } = &task.created_by else { continue };
-            match &entry.change {
-                Change::Status { to, .. } => events
-                    .push((AppEvent::TaskStatus { status: ar_tools::tasks::status_name(*to).to_owned() }, bot.clone())),
-                Change::Answered { .. } => events.push((AppEvent::ReviewAnswered, bot.clone())),
-                _ => {}
+            if let Change::Status { to, .. } = &entry.change {
+                events
+                    .push((AppEvent::TaskStatus { status: ar_tools::tasks::status_name(*to).to_owned() }, bot.clone()));
+            }
+        }
+        for (id, _, news) in &applied.reviews {
+            let Some(review) = self.tasks.tasks().review(*id) else { continue };
+            if let (Actor::Bot { id: bot }, ar_tasks::review::ReviewNews::Answered { .. }) = (&review.created_by, news)
+            {
+                events.push((AppEvent::ReviewAnswered, bot.clone()));
             }
         }
         for (event, bot) in events {

@@ -14,7 +14,7 @@ use ar_tasks::history::Entry;
 use ar_tasks::model::ReviewAnswer;
 use ar_tasks::people::{self, Person};
 use ar_tasks::reviews::ReviewAction;
-use ar_tasks::{Applied, Op, Role, TaskId, Tasks};
+use ar_tasks::{Applied, Op, ReviewId, Role, TaskId, Tasks};
 
 /// Every task as last committed, and the people they can be for, with the
 /// change log's position it was read at.
@@ -137,7 +137,7 @@ impl TaskBook {
     }
 
     /// Answers review `id` as the operator, forgetting what was drafted on it.
-    pub fn answer(&mut self, id: TaskId, answer: ReviewAnswer) -> Result<Applied, TaskError> {
+    pub fn answer(&mut self, id: ReviewId, answer: ReviewAnswer) -> Result<Applied, TaskError> {
         let action = ReviewAction::answer(id, answer);
         let committed = self.hub.apply(&ar_data::Actor::Operator, &action)?;
         self.done(committed.changes.seq, action.take())

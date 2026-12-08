@@ -29,7 +29,7 @@ shot kept
 click 693 455
 key ctrl+Return
 text You commented
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: comments%Looks good so far.%' => 1
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review r1: comments%Looks good so far.%' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 text Add a comment…
 text Approve
@@ -39,9 +39,9 @@ shot posted
 click 693 653
 type One more thing.
 click 1020 712
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: comments%One more thing.%' => 1
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review r1: comments%One more thing.%' => 1
 # Still open: a comment isn't an answer.
-entity task id=t2 status=to_do kind.type=review
-noentity task id=t2 kind.waiting_on=author
+entity review id=r1 status=open
+noentity review id=r1 request.waiting_on=author
 text Approve
 shot button

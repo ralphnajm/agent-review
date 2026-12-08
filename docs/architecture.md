@@ -98,7 +98,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-routing`, `ar-tasks` |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, the app's MCP servers (`mcp`), and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts, `routing_history` records each pick and how the work turned out, and `learning` keeps the picks learned from that. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts, `routing_history` records each pick and how the work turned out, and `learning` keeps the picks learned from that. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
 | [`ar-routing`](../crates/ar-routing) | The kinds of work a ticket states (`WorkKind`), the built-in presets (a pick and a cross-vendor fallback per kind) and the resolver that turns a kind, the agents on, their usage and catalogs into an agent, model and effort with its source, keeping Fable to medium effort, and the learning rules over them (`learn`). See [Routing](#routing). | `ar-agents` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
@@ -168,13 +168,23 @@ its script) isn't wired to the UI yet; when it is, it belongs in a connector's e
 
 ## Reviews
 
-A ticket has one review, like a pull request: a child task of kind `review`
-(`ReviewRequest` in [`ar_tasks::model`](../crates/ar-tasks/src/model.rs)) that stays open
-through its author's updates until it's approved, merged, closed or cancelled. There are no
-rounds. `Op::RequestReview` on a ticket whose review is open (or approved and not merged yet)
-updates that review in place: same id, the new summary and comparison snapshot, and it
-waits on its reviewer again. A ticket whose review is over gets a new one; the ticket's page
-shows the current one as a row and folds the ones before under "Earlier reviews".
+A review is an entity of its own, like a pull request, never a task: a `CodeReview` (kind
+`review`, ids `r1`, `r2`… from the `review_counter` entity) in
+[`ar_tasks::review`](../crates/ar-tasks/src/review.rs). It's on the ticket whose work it
+reviews (`ReviewOn::Ticket`), or, for work on no ticket, on the thread that asked for it
+(`ReviewOn::Thread`). It keeps who reviews it (the operator, or a bot or person the author named), the thread that asked
+(which hears the answers), its status (open, closed, cancelled) and its `ReviewRequest`
+(snapshot, threads, timeline, answer). It never shows on the board or in the task list.
+
+A ticket has one open review at a time, and the review drives it: `Op::RequestReview` moves
+the ticket to In review, an answer requesting changes moves it back to In development, and its
+work landing on the base branch makes it Done. A request while the ticket's review is open (or
+approved and not merged yet) updates that review in place: same id, the new summary and
+comparison snapshot, and it waits on its reviewer again. A ticket whose review is over gets a
+new one; the ticket's page shows the current one in its Review row and folds the ones before
+under "Earlier reviews". Cancelling a ticket cancels its open review; deleting it hides its
+reviews, which come back with it or go when it's deleted forever. Every role sees every
+review, as it does every ticket.
 
 - **State.** `waiting_on` (reviewer or author), `answer` (the last verdict) and `merged` give
   the `ReviewState`: review requested, changes requested, approved, merged, closed, cancelled.
@@ -223,16 +233,20 @@ shows the current one as a row and folds the ones before under "Earlier reviews"
   `request_changes`, `close`), quoting the user's words in `note`. The timeline says
   "Approved by you in chat (recorded by <agent>)".
 - **Who hears what.** An answer goes to the thread that asked, with each comment's thread
-  number, file and line. A reply in a thread reaches the other side: the agent as a message,
+  number, file and line. A bot asked to review hears that the review is ready, and that it was
+  updated. A reply in a thread reaches the other side: the agent as a message,
   the operator as a desktop notification ("The agent replied") unless the review is on screen.
   Nothing prompts in a chat the user isn't part of ([Participants and notifications](#participants-and-notifications)).
 
-Reviews kept as follow-up chains (one task a round, each naming the one before) are made one
-review per chain by the data migration `2026_12_07_review_chains_as_one_review`: the newest
-review of a chain stays, with its id; the older ids are its `aliases`, so links, `review_get`
-and the ticket's history still open it; their comments become threads (resolved where a later
-round no longer carried them, outdated otherwise) and their answers timeline events. The data
-migration `2026_12_08_reviews_as_branch_pairs` gives unsnapshotted reviews the requester's head
+Reviews were tasks (a subtask of kind `review`, and before that one follow-up task a round).
+The data migration `2026_12_08_reviews_as_their_own_entities` makes each of them, or each
+follow-up chain, one review entity, numbered in order of creation, with the task ids it had as
+`aliases`: "Review t71" in a chat, a link, `review_get t71` and the ticket's history still name
+it (`ReviewRef`), and `task_get t71` points to it. Their comments become threads (resolved where
+a later round no longer carried them, outdated otherwise) and their answers timeline events; a
+ticket keeps its newest open review open and the others are cancelled; drafts and history
+causes are re-keyed to the new ids, and the review tasks are removed, freeing their ids in the
+task list. The data migration `2026_12_08_reviews_as_branch_pairs` gives unsnapshotted reviews the requester's head
 branch, the default target and an initial committed comparison. A head already on its
 target has an empty compare.
 
@@ -482,8 +496,8 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. Any role can move a ticket across projects, reopen it or mark it done. An agent’s new task defaults to its own project. A bot’s new task has no project unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
 | `task_add_file` | Copies a file (a path, relative to the caller's project) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
-| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review, or updates the one already open (same id). The optional `reviewer` takes `operator`, `bot:<id>` or `person:<id>`. A new review defaults to the operator. Updates keep the current reviewer unless one is specified. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
-| `review_list`, `review_get` | List the reviews of every project with their state, open threads and last update, and read one: what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline. An id a follow-up review had before still reads the review it became part of. |
+| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id). The optional `reviewer` takes `operator`, `bot:<id>` or `person:<id>`. A new review defaults to the operator. Updates keep the current reviewer unless one is specified. Refused while tracked files have uncommitted changes. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
+| `review_list`, `review_get` | List the reviews of every project with their state, open threads and last update, and read one (`r12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
 | `review_comment` | Replies in a review's thread, resolves it or opens it again, or starts a thread. Any bot or conversation agent can use it. |
 | `review_answer` | Any bot can comment, approve or request changes on any review. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
 | `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every project and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
@@ -796,8 +810,8 @@ lines each couldn't read (cut off by a crash, or of a kind this build doesn't kn
 thread's scratch folder.
 
 The tasks live in the data layer ([`ar_tasks::data`](../crates/ar-tasks/src/data.rs)): a `task`
-entity per task (deleted ones too, with what restoring needs), a `task_entry` per history entry
-and the `task_counter`, with expression indexes for the board's queries (status, kind of
+entity per task (deleted ones too, with what restoring needs), a `task_entry` per history entry,
+the `task_counter`, and a `review` entity per code review with its `review_counter`, with expression indexes for the board's queries (status, kind of
 assignee, project, parent, last change) and for a task's history. Every change is a
 `TaskAction` for a role, which must be the action's actor: it loads the tasks in its
 transaction, runs the `ar_tasks` rules and permission checks on them, and writes back what

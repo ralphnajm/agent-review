@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use ar_agents::AgentKind;
 
 use crate::model::{Actor, Assignee, Status, Task, TaskId, ThreadRef};
+use crate::review::CodeReview;
 use crate::tasks::Tasks;
 
 /// How long done and cancelled tasks stay on the board, in seconds.
@@ -88,12 +89,8 @@ impl Tasks {
 
     /// How many of `id`'s subtasks are done, of those not cancelled.
     pub fn progress(&self, id: TaskId) -> (usize, usize) {
-        let counted: Vec<Status> = self
-            .children(id)
-            .filter(|task| !task.is_review())
-            .map(|task| task.status)
-            .filter(|status| *status != Status::Cancelled)
-            .collect();
+        let counted: Vec<Status> =
+            self.children(id).map(|task| task.status).filter(|status| *status != Status::Cancelled).collect();
         (counted.iter().filter(|status| **status == Status::Done).count(), counted.len())
     }
 
@@ -107,7 +104,7 @@ impl Tasks {
     pub fn waiting_on_operator(&self, thread_needs_user: impl Fn(&ThreadRef) -> bool) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .all()
-            .filter(|task| task.is_open() && !task.is_review())
+            .filter(|task| task.is_open())
             .filter(|task| {
                 // Theirs, or nobody's: unassigned work comes back to them too.
                 let mine = task.assignee.is_operator() || task.assignee == Assignee::Unassigned;
@@ -117,8 +114,7 @@ impl Tasks {
                     && !at_work
                     && (!task.has_agent() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
                 // A review that waits on its author (changes requested) waits on nobody here.
-                let review_requested =
-                    self.children(task.id).any(|child| child.awaits_reviewer() && child.assignee.is_operator());
+                let review_requested = self.open_review_of(task.id).is_some_and(CodeReview::awaits_operator);
                 // Their finished work in review comes back to them, unless it
                 // waits for a review its agent asked for: that review is what's waiting.
                 let to_review = review_requested
@@ -130,6 +126,15 @@ impl Tasks {
             .collect();
         sort(&mut tasks);
         tasks
+    }
+
+    /// The reviews on a thread rather than a ticket that wait on the
+    /// operator (those on tickets wait through their ticket), newest first.
+    pub fn thread_reviews_waiting_on_operator(&self) -> Vec<&CodeReview> {
+        let mut reviews: Vec<&CodeReview> =
+            self.reviews().filter(|review| review.ticket().is_none() && review.awaits_operator()).collect();
+        reviews.reverse();
+        reviews
     }
 }
 

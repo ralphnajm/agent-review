@@ -10,7 +10,7 @@ use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
 use ar_tasks::Task;
 
-use super::split_task_assignments::CombinedAssignment;
+use super::split_task_assignments::{CombinedAssignment, put_task, review_kind};
 
 pub const SCRIPT: Script = Script { name: "2026_12_08_tickets_have_people", run };
 
@@ -39,9 +39,10 @@ impl Action for UpgradePeople {
         for mut row in tx.read().filter::<CombinedAssignment>(BEFORE_PEOPLE, &[]).map_err(invalid)? {
             let id = row.id();
             ar_tasks::legacy::upgrade_people(&mut row.0);
+            let kind = review_kind(&row.0);
             let task: Task = serde_json::from_value(row.0)
                 .map_err(|err| Refused::Invalid(format!("Could not migrate {id}: {err}")))?;
-            tx.put(&task);
+            put_task(tx, &task, kind)?;
         }
         Ok(())
     }

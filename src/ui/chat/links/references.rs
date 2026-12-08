@@ -1,30 +1,30 @@
-//! Ticket and review references in chat share the task IDs stored by Agent Hub.
+//! Ticket and review references in chat: a ticket by its id (`t12`), a
+//! review by its id (`Review r3`) or the task id it had when reviews were
+//! tasks (`Review t71`), which still names it.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::Link;
-use ar_tasks::{Task, TaskId};
+use ar_tasks::{ReviewRef, TaskId, Tasks};
 
 const SCHEME: &str = "agent-hub:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reference {
     Ticket(TaskId),
-    Review(TaskId),
+    Review(ReviewRef),
 }
 
 impl Reference {
     pub(super) fn from_url(url: &str) -> Option<Self> {
         let (kind, id) = url.strip_prefix("agent-hub://")?.split_once('/')?;
-        if !id.strip_prefix('t')?.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        let id = id.parse().ok()?;
+        let digits =
+            |prefix: char| id.strip_prefix(prefix).is_some_and(|n| n.bytes().all(|byte| byte.is_ascii_digit()));
         match kind {
-            "ticket" => Some(Self::Ticket(id)),
-            "review" => Some(Self::Review(id)),
+            "ticket" if digits('t') => Some(Self::Ticket(id.parse().ok()?)),
+            "review" if digits('t') || digits('r') => Some(Self::Review(id.parse().ok()?)),
             _ => None,
         }
     }
@@ -40,17 +40,12 @@ impl Reference {
         }
     }
 
-    pub(super) fn id(self) -> TaskId {
+    /// Whether what it names is among `tasks`.
+    pub(super) fn exists(self, tasks: &Tasks) -> bool {
         match self {
-            Self::Ticket(id) | Self::Review(id) => id,
+            Self::Ticket(id) => tasks.get(id).is_some(),
+            Self::Review(name) => tasks.review_named(name).is_some(),
         }
-    }
-
-    pub(super) fn matches(self, task: &Task) -> bool {
-        // A review also goes by the ids of the follow-ups that became part of it.
-        let named =
-            task.id == self.id() || task.review_request().is_some_and(|request| request.aliases.contains(&self.id()));
-        named && task.is_review() == matches!(self, Self::Review(_))
     }
 }
 
@@ -61,7 +56,7 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?x)
         \b[\w+.-]+://[^\s<>]+
         | [\w.-]*(?:/[\w./-]+)+
-        | \b(?i:review)(?:[\t\x20]+|:)(?<review>t[0-9]+)\b
+        | \b(?i:review)(?:[\t\x20]+|:)(?<review>[tr][0-9]+)\b
         | \b(?<ticket>t[0-9]+)\b
     ",
     )
@@ -92,23 +87,30 @@ mod tests {
 
     #[test]
     fn distinguishes_review_and_ticket_references() {
-        let text = "é: t59, Review t12, review:t13 and review T14. t0x t59_file t12.rs src/t59 https://host/t59.";
+        let text = "é: t59, Review r3, Review t12, review:t13 and review T14. r4 t0x t59_file t12.rs src/t59 https://host/t59.";
         let links: Vec<_> = find(text).map(|link| (&text[link.range], Reference::from_url(&link.url))).collect();
         assert_eq!(
             links,
             [
                 ("t59", Some(Reference::Ticket(TaskId(59)))),
-                ("Review t12", Some(Reference::Review(TaskId(12)))),
-                ("review:t13", Some(Reference::Review(TaskId(13))))
+                ("Review r3", Some(Reference::Review(ReviewRef::Id(ar_tasks::ReviewId(3))))),
+                // The id a review had as a task still names it.
+                ("Review t12", Some(Reference::Review(ReviewRef::Task(TaskId(12))))),
+                ("review:t13", Some(Reference::Review(ReviewRef::Task(TaskId(13)))))
             ]
         );
     }
 
     #[test]
     fn accepts_only_exact_internal_targets() {
-        assert_eq!(Reference::from_url("agent-hub://review/t12"), Some(Reference::Review(TaskId(12))));
+        assert_eq!(
+            Reference::from_url("agent-hub://review/r12"),
+            Some(Reference::Review(ReviewRef::Id(ar_tasks::ReviewId(12))))
+        );
+        assert_eq!(Reference::from_url("agent-hub://review/t12"), Some(Reference::Review(ReviewRef::Task(TaskId(12)))));
         for url in [
             "agent-hub://review/t12?query",
+            "agent-hub://ticket/r12",
             "agent-hub://ticket/12",
             "agent-hub://review/t+12",
             "agent-hub://thread/t12",

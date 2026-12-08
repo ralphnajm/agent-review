@@ -1,11 +1,12 @@
 //! Review requests at work: an agent's `request_review` call opens the
-//! review of the ticket its thread works on (or of one made for it), or
-//! updates the one already open and records the branch comparison at that point.
+//! review of the ticket its thread works on (or of the thread's own work,
+//! when it works on none), or updates the one already open and records the
+//! branch comparison at that point.
 //! The thread waits for the answer, which goes to the agent as its next
 //! message. Approving work on a branch of its own has the agent squash-merge
 //! it and report the commit; work found on its base branch closes its
 //! review by itself. The review is read and answered on its own screen
-//! ([`screen`]), reached from its ticket.
+//! ([`screen`]), reached from its ticket or the chat that asked for it.
 
 mod screen;
 
@@ -27,9 +28,9 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::files::WorkspaceInfo;
 use ar_repo::git::{Commit, Repo};
 use ar_repo::pinned::{self, PinError};
-use ar_tasks::model::{ReviewItem, ReviewState, TaskKind};
+use ar_tasks::model::{ReviewItem, ReviewState};
 use ar_tasks::review_threads::Texts;
-use ar_tasks::{Actor, Assignee, NewTask, Op, Role, Task, TaskId, ThreadRef};
+use ar_tasks::{Actor, CodeReview, NewReview, Op, Party, ReviewId, ReviewOn, ReviewRef, Role, TaskId, ThreadRef};
 
 /// How often open reviews are checked for work that reached its base branch.
 const MERGE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
@@ -72,8 +73,8 @@ impl WorkspaceView {
     }
 
     /// Who said and did things on review `id`, in words.
-    fn review_names(&self, id: TaskId) -> Vec<(Actor, String)> {
-        let Some(request) = self.tasks.tasks().review(id).and_then(Task::review_request) else { return Vec::new() };
+    fn review_names(&self, id: ReviewId) -> Vec<(Actor, String)> {
+        let Some(request) = self.tasks.tasks().review(id).map(|review| &review.request) else { return Vec::new() };
         let said = request.threads.iter().flat_map(|thread| &thread.comments).map(|comment| &comment.by);
         let mut names: Vec<(Actor, String)> = Vec::new();
         for actor in request.timeline.iter().map(|event| &event.by).chain(said) {
@@ -89,27 +90,29 @@ impl WorkspaceView {
         let runner = runner.read(cx);
         let thread = ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() };
         let tasks = self.tasks.tasks();
-        tasks.all().any(|task| task.awaits_reviewer() && tasks.requester(task.id).as_ref() == Some(&thread))
+        tasks.reviews().any(|review| review.awaits_reviewer() && tasks.requester(review.id).as_ref() == Some(&thread))
     }
 
     /// The agent of `caller` asks for a review of the work committed on its
-    /// branch: its ticket's review is opened, or updated when it has one
-    /// open, pinned to the branch's head. What the tool answers.
+    /// branch: its ticket's review (or its thread's, when it works on no
+    /// ticket) is opened, or updated when it has one open, pinned to the
+    /// branch's head. What the tool answers.
     pub(crate) fn request_review(
         &mut self,
         role: &Role,
         caller: &ThreadRef,
-        mut new: NewTask,
+        mut new: NewReview,
         target: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let folder = self.thread_folder(caller, cx);
-        // A review from a thread that executes a task is on that task; the
-        // tasks make a ticket for one from a plain chat.
+        // A review from a thread that executes a task is on that task, else on the thread.
         let executed = self.tasks.tasks().executed_by(caller).map(|task| task.id);
-        if new.parent.is_none() && !matches!(role, Role::Agent { .. }) {
-            new.parent = executed;
-        }
+        new.thread.get_or_insert_with(|| caller.clone());
+        let on = match new.ticket.or(executed) {
+            Some(ticket) => ReviewOn::Ticket { ticket },
+            None => ReviewOn::Thread { thread: caller.clone() },
+        };
         // A review shows committed work, pinned; outside a repository it has only its items.
         let info = WorkspaceInfo::of(&folder);
         let pinned = match pinned::pin(&info, target) {
@@ -120,9 +123,8 @@ impl WorkspaceView {
         // The files with threads on their lines, as they are now, to tell which are outdated.
         let mut texts = Texts::new();
         if let (Some(pinned), Some(root)) = (&pinned, &info.root) {
-            let tasks = self.tasks.tasks();
-            let threads = new.parent.or(executed).map_or_default(|ticket| tasks.reviews_of(ticket));
-            let threads = threads.iter().filter_map(|review| review.review_request()).flat_map(|r| &r.threads);
+            let reviews = self.tasks.tasks().reviews().filter(|review| review.on == on);
+            let threads = reviews.flat_map(|review| &review.request.threads);
             for path in
                 threads.filter(|thread| thread.line.is_some() && !thread.old_side).filter_map(|t| t.path.as_ref())
             {
@@ -134,15 +136,13 @@ impl WorkspaceView {
             }
         }
         let head = pinned.as_ref().map(|pinned| pinned.head.clone());
-        if let TaskKind::Review(request) = &mut new.kind {
-            for item in &mut request.items {
-                if let ReviewItem::File { path, .. } = item {
-                    *path = relative(&folder, path);
-                    ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
-                }
+        for item in &mut new.request.items {
+            if let ReviewItem::File { path, .. } = item {
+                *path = relative(&folder, path);
+                ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
             }
-            request.snapshot = pinned.map(snapshot);
         }
+        new.request.snapshot = pinned.map(snapshot);
         let applied =
             self.apply_task(role, Op::RequestReview { review: new, texts }, cx).map_err(|err| err.to_string())?;
         let id = applied.review.ok_or("The review wasn't made")?;
@@ -152,30 +152,17 @@ impl WorkspaceView {
         {
             tracing::warn!("Couldn't keep the head of review {id}: {err:#}");
         }
-        let ticket = self.tasks.tasks().get(id).and_then(|review| review.parent);
-        let on = ticket.map_or_default(|ticket| format!(" on {ticket}"));
+        let review = self.tasks.tasks().review(id).ok_or("The review wasn't made")?;
+        let on = review.ticket().map_or_default(|ticket| format!(" on {ticket}"));
         let wait = "End your turn now: the answer comes as your next message.";
-        if applied.created.is_none() {
+        if !applied.review_opened {
             let at = head.map_or_default(|head| format!(" Snapshot recorded at {}.", &head[..head.len().min(7)]));
             return Ok(format!("Review {id}{on} is updated and waits for its reviewer again.{at} {wait}"));
         }
-        let attach = Op::Attach { id, thread: caller.clone(), executing: false };
-        if let Err(err) = self.apply_task(&Role::App, attach, cx) {
-            tracing::warn!("Couldn't attach thread {} to review {id}: {err}", caller.id);
-        }
-        // A ticket made for the review: the thread now works on it.
-        if let Some(ticket) = ticket.filter(|_| executed.is_none())
-            && self.tasks.tasks().get(ticket).is_some_and(|ticket| ticket.threads.executing.is_none())
-        {
-            let attach = Op::Attach { id: ticket, thread: caller.clone(), executing: true };
-            if let Err(err) = self.apply_task(&Role::App, attach, cx) {
-                tracing::warn!("Couldn't attach thread {} to ticket {ticket}: {err}", caller.id);
-            }
-        }
-        let reviewer = match self.tasks.tasks().get(id).map(|review| &review.assignee) {
-            Some(Assignee::Bot { id }) => format!("the bot {id}"),
-            Some(party @ Assignee::Person { id }) if !party.is_operator() => format!("person:{id}"),
-            _ => "the operator".to_owned(),
+        let reviewer = match &review.reviewer {
+            Party::Bot { id } => format!("the bot {id}"),
+            party @ Party::Person { id } if !party.is_operator() => format!("person:{id}"),
+            Party::Person { .. } => "the operator".to_owned(),
         };
         Ok(format!("Review {id} is open for {reviewer}{on}. {wait}"))
     }
@@ -188,12 +175,12 @@ impl WorkspaceView {
         &mut self,
         role: &Role,
         caller: &ThreadRef,
-        review: TaskId,
+        review: ReviewRef,
         commit: &str,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
-        let (task, request) = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
-        let (id, ticket) = (task.id, task.parent);
+        let review = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
+        let (id, ticket, request) = (review.id, review.ticket(), &review.request);
         let folder = self.thread_folder(caller, cx);
         let repo = Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
         let branches = request.branches();
@@ -258,14 +245,14 @@ impl WorkspaceView {
     fn close_merged_reviews(&mut self, cx: &mut Context<Self>) {
         let tasks = self.tasks.tasks();
         let waiting: Vec<_> = tasks
-            .all()
-            .filter_map(|task| {
-                let request = task.review_request().filter(|request| request.merged.is_none())?;
-                let open = task.review_state().is_some_and(|state| state.is_open());
+            .reviews()
+            .filter_map(|review| {
+                let request = Some(&review.request).filter(|request| request.merged.is_none())?;
+                let open = review.state().is_open();
                 let (branch, base_branch) = request.merges().filter(|_| open || request.awaits_merge())?;
                 let snapshot = request.snapshot.as_ref()?;
-                let root = task.project.clone()?;
-                Some((task.id, root, snapshot.base.clone(), branch.to_owned(), base_branch.to_owned()))
+                let root = review.project.clone()?;
+                Some((review.id, root, snapshot.base.clone(), branch.to_owned(), base_branch.to_owned()))
             })
             .collect();
         if waiting.is_empty() {
@@ -324,11 +311,11 @@ impl WorkspaceView {
 
     /// Opens review `id` on its own screen, in the main area, over what's
     /// shown; Back returns to it.
-    pub(crate) fn open_review(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_review(&mut self, name: impl Into<ReviewRef>, window: &mut Window, cx: &mut Context<Self>) {
         let tasks = self.tasks.tasks();
-        // By its own id, or that of a follow-up that's part of it now.
-        let Some(review) = tasks.review(id) else { return };
-        let (id, ticket) = (review.id, review.parent);
+        // By its id, or a task id it had when reviews were tasks.
+        let Some(review) = tasks.review_named(name.into()) else { return };
+        let (id, ticket) = (review.id, review.ticket());
         let thread = tasks.requester(id);
         let project = review.project.clone();
         let title = thread
@@ -378,14 +365,9 @@ impl WorkspaceView {
         }
     }
 
-    /// The open review that waits on task `id`, if any: its own, or its subtask's.
-    pub(crate) fn open_review_of(&self, id: TaskId) -> Option<TaskId> {
-        let tasks = self.tasks.tasks();
-        match tasks.get(id) {
-            Some(task) if task.is_review() => task.is_open().then_some(id),
-            None => tasks.review(id).filter(|review| review.is_open()).map(|review| review.id),
-            Some(_) => tasks.open_review_of(id).map(|review| review.id),
-        }
+    /// The open review of ticket `id`, if any.
+    pub(crate) fn open_review_of(&self, id: TaskId) -> Option<ReviewId> {
+        self.tasks.tasks().open_review_of(id).map(|review| review.id)
     }
 }
 
@@ -416,20 +398,15 @@ impl WorkspaceView {
             })
             .collect();
         let role = Role::Agent { thread: caller.clone() };
-        let review = || NewTask {
+        let review = || NewReview {
             title: title.to_owned(),
-            kind: TaskKind::Review(ReviewRequest {
-                summary: summary.to_owned(),
-                items: items.clone(),
-                ..ReviewRequest::default()
-            }),
-            assignee: Assignee::operator(),
-            ready: true,
-            ..NewTask::default()
+            request: ReviewRequest { summary: summary.to_owned(), items: items.clone(), ..ReviewRequest::default() },
+            ..NewReview::default()
         };
         if std::env::var("AR_TEST_FOLLOW_UP").is_ok_and(|value| value == "1") {
             let Ok(text) = self.request_review(&role, &caller, review(), None, cx) else { return };
-            let Some(first) = crate::reviews::review_id(&text) else { return };
+            let named = crate::reviews::review_id(&text).and_then(|name| self.tasks.tasks().review_named(name));
+            let Some(first) = named.map(|review| review.id) else { return };
             Self::push_test_review(&runner, &text, cx);
             if let Some(ReviewItem::File { path, .. }) = items.get(1) {
                 self.reviews.update(cx, |reviews, cx| {
@@ -493,13 +470,13 @@ impl WorkspaceView {
     }
 }
 
-/// Where review `task` stands, as a chip. Only a review waiting on the
+/// Where `review` stands, as a chip. Only a review waiting on the
 /// operator stands out; one whose author is at work on requested changes,
 /// and those that are over, are quiet.
-pub(crate) fn status_chip(task: &Task, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn status_chip(review: &CodeReview, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let state = task.review_state().unwrap_or(ReviewState::Closed);
-    let waits_on_you = state == ReviewState::WaitingOnReviewer && task.assignee.is_operator();
+    let state = review.state();
+    let waits_on_you = review.awaits_operator();
     let glyph = match state {
         ReviewState::WaitingOnReviewer => IconName::Eye,
         ReviewState::ChangesRequested => IconName::MessageSquare,
@@ -510,7 +487,7 @@ pub(crate) fn status_chip(task: &Task, cx: &App) -> impl IntoElement + use<> {
     let color: Hsla = if waits_on_you { theme.primary } else { theme.muted_foreground };
     let label: SharedString = state.label().into();
     h_flex()
-        .id(SharedString::from(format!("review-state-{}", task.id)))
+        .id(SharedString::from(format!("review-state-{}", review.id)))
         .role(gpui::Role::Status)
         .aria_label(label.clone())
         .flex_none()
@@ -528,11 +505,11 @@ pub(crate) fn status_chip(task: &Task, cx: &App) -> impl IntoElement + use<> {
 
 /// A review in a few words, beside where it stands: its open threads and
 /// when something last happened to it.
-pub(crate) fn facts(task: &Task, now: i64) -> String {
-    let Some(request) = task.review_request() else { return String::new() };
+pub(crate) fn facts(review: &CodeReview, now: i64) -> String {
+    let request = &review.request;
     let mut facts = Vec::new();
     // A finished review says how its work was merged rather than what stayed open in it.
-    let open = if task.is_open() { request.open_threads().count() } else { 0 };
+    let open = if review.is_open() { request.open_threads().count() } else { 0 };
     match open {
         0 => {}
         1 => facts.push("1 open thread".to_owned()),
@@ -541,7 +518,7 @@ pub(crate) fn facts(task: &Task, now: i64) -> String {
     if let Some(merge) = &request.merged {
         facts.push(format!("merged as {}", merge.short_id()));
     }
-    let updated = request.last_activity().unwrap_or(task.created);
+    let updated = request.last_activity().unwrap_or(review.created);
     facts.push(format!("updated {}", ar_store::threads::relative_time(now, updated)));
     facts.join(" · ")
 }

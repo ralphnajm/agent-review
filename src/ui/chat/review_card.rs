@@ -13,23 +13,26 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::review::status_chip;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_tasks::TaskId;
+use ar_tasks::ReviewRef;
 
 /// The corner radius of a card.
 const CARD_RADIUS: f32 = 10.;
 
-pub(super) fn render(id: TaskId, index: usize, cx: &App, view: &Entity<ChatView>) -> AnyElement {
+/// The card of review `name`: by its id, or (in conversations from before
+/// reviews had their own) the task id it had.
+pub(super) fn render(name: ReviewRef, index: usize, cx: &App, view: &Entity<ChatView>) -> AnyElement {
     let theme = cx.theme();
     let chat = view.read(cx);
     let reviews = chat.runner.read(cx).reviews.read(cx);
-    let Some(task) = reviews.get(id) else {
+    let Some(task) = reviews.named(name) else {
         return div().into_any_element();
     };
+    let id = task.id;
     let request = reviews.request(id);
     let (reviewed, total) = reviews.progress(id);
     let threads = request.map_or(0, |request| request.open_threads().count());
     // Only a review that waits on the operator stands out.
-    let waits_on_you = task.awaits_reviewer() && task.assignee.is_operator();
+    let waits_on_you = task.awaits_operator();
     let summary = request.map(|request| request.summary.lines().next().unwrap_or_default().to_owned());
     let mut facts = Vec::new();
     if total > 0 {

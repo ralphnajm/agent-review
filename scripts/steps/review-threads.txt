@@ -8,10 +8,13 @@ click 835 444
 type review the demo
 key Return
 item OK: review the demo
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets by name now."}' "Review t2 is open for the operator on t1"
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the greeting"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets by name now."}' "Review r1 is open for the operator on t1"
+entity task id=t1 status=in_review
 click 26 105
 click 1166 19
-entity task id=t2 kind.type=review parent=t1
+entity review id=r1 on.ticket=t1
 click 520 105
 textcount 1 Open review
 text Review requested
@@ -36,16 +39,18 @@ shot commented
 # Requesting changes keeps the review open: it waits on its author now, and
 # nothing on the ticket stands out.
 click 1200 62                 # Request changes
-entity task id=t2 status=to_do kind.waiting_on=author
+entity review id=r1 status=open request.waiting_on=author
+entity task id=t1 status=in_development
 text Changes requested
 shot changes-requested
 # The agent replies in the thread on line 7, changes line 3 and asks again:
 # the same review, updated, and the user's turn again.
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"t2","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review t2"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review r1"
 sh printf 'fn main() {\n    println!("demo, changed");\n    greet(&signed_in());\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs"
 sh scripts/commit-work.sh "$PROJECT" "Greet the signed-in user"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets the signed-in user now."}' "Review t2 on t1 is updated"
-sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets the signed-in user now."}' "Review r1 on t1 is updated"
+sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
+entity task id=t1 status=in_review
 text Review requested
 shot ticket-review
 click 700 218
@@ -56,7 +61,7 @@ wait 1000
 shot files-thread
 # The user resolves the thread the agent answered: it folds away.
 click 1227 594
-sql SELECT json_extract(body, '$.kind.threads[0].resolved') FROM entities WHERE kind = 'task' AND json_extract(body, '$.id') = 't2' => 1
+sql SELECT json_extract(body, '$.request.threads[0].resolved') FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 text Thread on src/main.rs:7 · Resolved
 # The outdated thread unfolds with the lines it was written on.
 click 760 163
@@ -73,9 +78,9 @@ shot overview
 # commit and reports it, and the ticket is done with its one review.
 click 1240 62                 # Approve on Overview
 within 30 entity task id=t1 status=done
-entity task id=t2 status=done kind.answer.verdict.type=approved
-sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1
-sql SELECT json_extract(body, '$.kind.merged.subject') FROM entities WHERE kind = 'task' AND json_extract(body, '$.id') = 't2' => Merge the work of work
+entity review id=r1 status=closed request.answer.verdict.type=approved
+sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
+sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
 sh test "$(git -C "$PROJECT" rev-list --count main)" = 2
 sh test -z "$(git -C "$PROJECT" rev-list --merges main)"
 text Approved

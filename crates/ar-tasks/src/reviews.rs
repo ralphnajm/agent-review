@@ -17,8 +17,9 @@ use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, Tx};
 use ar_store::reviewed::{Mark, Marks, ReviewedStore, project_key};
 
 use crate::data::invalid;
-use crate::model::{ReviewAnswer, TaskId};
+use crate::model::ReviewAnswer;
 use crate::permissions::Role;
+use crate::review::ReviewId;
 use crate::tasks::{Applied, Op, Tasks};
 
 /// What marks the reviews imported.
@@ -44,8 +45,23 @@ impl Entity for ReviewedMark {
 /// What the operator wrote on an open review and hasn't sent, as the app keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReviewDraft {
-    pub review: TaskId,
+    pub review: ReviewId,
     pub draft: Value,
+}
+
+/// A draft as the reviewed folder kept it, by the id its review had as a
+/// task; the migration that makes reviews entities files it under the review.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ImportedDraft {
+    review: String,
+    draft: Value,
+}
+
+impl Entity for ImportedDraft {
+    const KIND: &'static str = ReviewDraft::KIND;
+    fn id(&self) -> String {
+        self.review.clone()
+    }
 }
 
 impl Entity for ReviewDraft {
@@ -78,13 +94,13 @@ pub enum ReviewAction {
     /// Forgets every mark of `project`.
     ClearMarks { project: PathBuf },
     /// Keeps what was written on `review`; none forgets it.
-    Draft { review: TaskId, draft: Option<Value> },
+    Draft { review: ReviewId, draft: Option<Value> },
     /// Answers `review` (a task change, by the operator's rules) and forgets its draft.
-    Answer { review: TaskId, answer: ReviewAnswer, done: Mutex<Option<(Applied, Tasks)>> },
+    Answer { review: ReviewId, answer: ReviewAnswer, done: Mutex<Option<(Applied, Tasks)>> },
 }
 
 impl ReviewAction {
-    pub fn answer(review: TaskId, answer: ReviewAnswer) -> Self {
+    pub fn answer(review: ReviewId, answer: ReviewAnswer) -> Self {
         Self::Answer { review, answer, done: Mutex::new(None) }
     }
 
@@ -172,7 +188,7 @@ impl Action for Import {
             }
         }
         for (review, draft) in &self.drafts {
-            tx.put(&ReviewDraft { review: TaskId(*review), draft: draft.clone() });
+            tx.put(&ImportedDraft { review: crate::model::TaskId(*review).to_string(), draft: draft.clone() });
         }
         tx.put(&Imported { domain: DOMAIN.into(), at: tx.now() });
         Ok(())

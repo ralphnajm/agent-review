@@ -49,7 +49,7 @@ use ar_tasks::model::{
     Actor, CommentThread, LineComment, ReviewChange, ReviewEvent, ReviewFile, ReviewItem, ReviewRequest,
     ReviewSnapshot, Verdict,
 };
-use ar_tasks::{TaskId, ThreadRef};
+use ar_tasks::{ReviewId, TaskId, ThreadRef};
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
@@ -279,7 +279,7 @@ struct ScrollSelection {
 }
 
 pub struct ReviewScreen {
-    pub id: TaskId,
+    pub id: ReviewId,
     /// The ticket the review belongs to.
     pub ticket: Option<TaskId>,
     /// The thread that asked, and its title.
@@ -321,7 +321,7 @@ impl EventEmitter<ScreenEvent> for ReviewScreen {}
 impl ReviewScreen {
     /// Review `id`, of the work in `folder`, which `thread` (with its title) asked for.
     pub fn new(
-        id: TaskId,
+        id: ReviewId,
         ticket: Option<TaskId>,
         thread: Option<(ThreadRef, String)>,
         reviews: Entity<Reviews>,

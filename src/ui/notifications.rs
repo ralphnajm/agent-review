@@ -11,7 +11,7 @@ use gpui_component::ActiveTheme as _;
 use ar_agents::Prompt;
 use ar_agents::transcript::{Item, ToolStatus};
 use ar_store::threads::Participants;
-use ar_tasks::{Actor, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
+use ar_tasks::{Actor, ReviewId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
 use super::workspace::WorkspaceView;
@@ -33,6 +33,7 @@ fn unread_for_user(participants: Option<&Participants>, unread: bool) -> bool {
 enum Opens {
     Thread(ThreadRef),
     Task(TaskId),
+    Review(ReviewId),
 }
 
 /// The tasks waiting on the operator for a request of their own: assigned
@@ -40,6 +41,12 @@ enum Opens {
 /// those whose thread failed or stopped, which don't notify.
 pub(super) fn operator_requests(tasks: &Tasks) -> BTreeSet<TaskId> {
     tasks.waiting_on_operator(|_| false).iter().filter(|task| !task.idle).map(|task| task.id).collect()
+}
+
+/// The reviews on no ticket that wait on the operator: those on tickets
+/// wait through their ticket ([`operator_requests`]).
+pub(super) fn operator_reviews(tasks: &Tasks) -> BTreeSet<ReviewId> {
+    tasks.thread_reviews_waiting_on_operator().iter().map(|review| review.id).collect()
 }
 
 /// The tasks among `now` that weren't among `before`, and so newly wait on the
@@ -211,6 +218,16 @@ impl WorkspaceView {
         }
     }
 
+    /// Tells the operator about review `id` with `reason`, unless they're looking at it.
+    pub(super) fn notify_review(&mut self, id: ReviewId, reason: &'static str, cx: &mut Context<Self>) {
+        let shown = self.review_screen.as_ref().is_some_and(|screen| screen.read(cx).id == id);
+        if let Some(review) = self.tasks.tasks().review(id)
+            && !shown
+        {
+            self.desktop_notify(format!("Review {id}: {}", review.title), reason, Opens::Review(id), cx);
+        }
+    }
+
     fn thread_visible(&self, thread: &ThreadRef, cx: &App) -> bool {
         self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.project && runner.id() == thread.id)
     }
@@ -239,6 +256,14 @@ impl WorkspaceView {
     /// unless the user is looking at it. Once each: those waiting as the app
     /// starts are where it begins.
     pub(super) fn notify_task_requests(&mut self, cx: &mut Context<Self>) {
+        let reviews = operator_reviews(self.tasks.tasks());
+        if reviews != self.operator_reviews {
+            let new: Vec<ReviewId> = reviews.difference(&self.operator_reviews).copied().collect();
+            self.operator_reviews = reviews;
+            for id in new {
+                self.notify_review(id, "Review requested", cx);
+            }
+        }
         let now = operator_requests(self.tasks.tasks());
         if now == self.operator_requests {
             return;
@@ -280,8 +305,15 @@ impl WorkspaceView {
                         Opens::Thread(thread) => this.open_notification(thread, window, cx),
                         Opens::Task(id) => {
                             // A ticket with a review requested opens on the review.
-                            let id = this.open_review_of(id).unwrap_or(id);
-                            this.select_task(id, window, cx);
+                            match this.open_review_of(id) {
+                                Some(review) => this.show_review(review, window, cx),
+                                None => this.select_task(id, window, cx),
+                            }
+                            cx.activate(true);
+                            window.activate_window();
+                        }
+                        Opens::Review(id) => {
+                            this.show_review(id, window, cx);
                             cx.activate(true);
                             window.activate_window();
                         }

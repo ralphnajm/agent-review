@@ -1,23 +1,32 @@
 # A review shows committed work, even when the checkout has pending edits.
 # "Merge" on the tab row merges it without a review: the agent
 # squash-merges the branch into main as one commit and reports it, the review
-# closes as merged and the ticket is done.
+# closes as merged and the ticket is done. The ticket's page shows its review
+# in the Review row, never as a task of its own.
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
 click 835 444
 type review the demo
 key Return
 item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh printf '\nNot committed yet.\n' >> "$PROJECT/README.md"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review t2 is open for the operator on t1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review r1 is open for the operator on t1"
+entity task id=t1 status=in_review
 sh git -C "$PROJECT" diff -- README.md | grep -q '^+Not committed yet.'
 sh scripts/commit-work.sh "$PROJECT" "Say even more"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review t2 on t1 is updated"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review r1 on t1 is updated"
 click 26 105
 click 1166 19
-entity task id=t2 kind.type=review parent=t1
+entity review id=r1 on.ticket=t1
+text Search tasks
 click 520 105
 textcount 1 Open review
 text Merge
+notext Approve
+notext Cancel task
+# Details › Id is the only copy button.
+textcount 1 Copy ticket ID
 shot ticket
 click 700 218                 # Review row
 text Filter files
@@ -25,9 +34,9 @@ text Merge
 shot files
 click 1150 62                 # Merge, on the Files tab row
 within 30 entity task id=t1 status=done
-entity task id=t2 status=done
-sql SELECT json_extract(body, '$.kind.merged.subject') FROM entities WHERE kind = 'task' AND json_extract(body, '$.id') = 't2' => Merge the work of work
-sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.kind.type') = 'review' => 1
+entity review id=r1 status=closed
+sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
+sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 sh test "$(git -C "$PROJECT" rev-list --count main)" = 2
 sh test -z "$(git -C "$PROJECT" rev-list --merges main)"
 text Merged
