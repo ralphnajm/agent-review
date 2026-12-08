@@ -54,8 +54,6 @@ pub struct Task {
     #[serde(default)]
     pub project: Option<PathBuf>,
     #[serde(default)]
-    pub kind: TaskKind,
-    #[serde(default)]
     pub assignee: Assignee,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
@@ -130,12 +128,6 @@ impl Task {
         self.threads.executing.as_ref() == Some(thread) || self.threads.attached.contains(thread)
     }
 
-    /// Whether it's a review request rather than work: a review is reached
-    /// through the ticket it belongs to, not on its own.
-    pub fn is_review(&self) -> bool {
-        matches!(self.kind, TaskKind::Review(_))
-    }
-
     /// Whether an agent does the work: it has one, or one is picked for its kind as it starts.
     pub fn has_agent(&self) -> bool {
         self.agent.is_some() || self.work.is_some()
@@ -144,7 +136,7 @@ impl Task {
     /// Whether its finished work waits in review on its assignee: an agent
     /// does it on someone's behalf. Other work is done once it's completed.
     pub fn goes_to_assignee(&self) -> bool {
-        self.kind == TaskKind::Work && self.has_agent() && self.assignee != Assignee::Unassigned
+        self.has_agent() && self.assignee != Assignee::Unassigned
     }
 }
 
@@ -185,19 +177,6 @@ impl TaskFile {
     pub fn is_image(&self) -> bool {
         crate::files::shows_as_image(&self.media_type)
     }
-}
-
-// A task is kept on its own, by id, never in a row of kinds: boxing the
-// review would add an allocation and save nothing.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum TaskKind {
-    /// Something to do.
-    #[default]
-    Work,
-    /// A request to look at work and answer it.
-    Review(ReviewRequest),
 }
 
 /// The operator's id as a person: the one using the app.
@@ -454,7 +433,7 @@ pub struct TaskThreads {
     pub attached: Vec<ThreadRef>,
 }
 
-/// A ticket's review, as a pull request: what it asks to look at, the
+/// What a review ([`crate::review::CodeReview`]) asks to look at, the
 /// conversation on it (comment threads and what happened, in order) and who
 /// it waits on. It stays open through the author's updates until it's
 /// approved or cancelled.
@@ -467,10 +446,6 @@ pub struct ReviewRequest {
     /// Answers to pick from, when the request is a question.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
-    /// Whether approving it finishes the parent task (the review of a
-    /// finished task), rather than letting its work go on.
-    #[serde(default)]
-    pub completes_parent: bool,
     /// Who it waits on while it's open.
     #[serde(default, skip_serializing_if = "WaitingOn::is_reviewer")]
     pub waiting_on: WaitingOn,
@@ -488,20 +463,13 @@ pub struct ReviewRequest {
     /// The commit its work became on the base branch, once it was merged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<MergeCommit>,
-    /// The follow-up reviews of before reviews stayed open, made part of
-    /// this one: their ids still open it.
+    /// The task ids it had when reviews were tasks: its own and those of
+    /// the follow-ups made part of it. They still name it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<TaskId>,
     /// The answer that ended it: approved, or a choice.
     #[serde(default)]
     pub answer: Option<ReviewAnswer>,
-    /// The review this one followed up on, before reviews stayed open
-    /// through updates: only in records not merged yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous: Option<TaskId>,
-    /// The comments carried over from the reviews before it: as `previous`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub carried: Vec<LineComment>,
 }
 
 impl ReviewRequest {
@@ -614,35 +582,6 @@ impl ReviewState {
     /// Whether it still takes comments and an answer.
     pub fn is_open(&self) -> bool {
         matches!(self, Self::WaitingOnReviewer | Self::ChangesRequested)
-    }
-}
-
-impl Task {
-    /// The review it is, if it's one.
-    pub fn review_request(&self) -> Option<&ReviewRequest> {
-        match &self.kind {
-            TaskKind::Review(request) => Some(request),
-            TaskKind::Work => None,
-        }
-    }
-
-    /// Where it stands as a review; none for work.
-    pub fn review_state(&self) -> Option<ReviewState> {
-        let request = self.review_request()?;
-        Some(match (self.status, request.answer.as_ref().map(|answer| &answer.verdict)) {
-            (Status::Cancelled, _) => ReviewState::Cancelled,
-            (Status::Done, Some(Verdict::Approved)) => ReviewState::Approved,
-            (Status::Done, Some(Verdict::Merge)) => ReviewState::Merged,
-            (Status::Done, Some(Verdict::Chose(choice))) => ReviewState::Chose(choice.clone()),
-            (Status::Done, _) => ReviewState::Closed,
-            _ if request.waiting_on == WaitingOn::Author => ReviewState::ChangesRequested,
-            _ => ReviewState::WaitingOnReviewer,
-        })
-    }
-
-    /// Whether it's an open review that waits on its reviewer.
-    pub fn awaits_reviewer(&self) -> bool {
-        !self.deleted && self.review_state() == Some(ReviewState::WaitingOnReviewer)
     }
 }
 
@@ -957,7 +896,6 @@ mod tests {
         .unwrap();
         assert_eq!(task.status, Status::Backlog);
         assert_eq!(task.assignee, Assignee::Unassigned);
-        assert_eq!(task.kind, TaskKind::Work);
         assert_eq!(task.watchers, []);
     }
 

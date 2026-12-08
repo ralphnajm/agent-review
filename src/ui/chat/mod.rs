@@ -510,7 +510,7 @@ impl ChatView {
     }
 
     /// Opens review `id` on its own screen.
-    pub fn open_review(this: &Entity<Self>, id: ar_tasks::TaskId, window: &mut Window, cx: &mut App) {
+    pub fn open_review(this: &Entity<Self>, id: ar_tasks::ReviewId, window: &mut Window, cx: &mut App) {
         if let Some(workspace) = this.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
             workspace.update(cx, |workspace, cx| workspace.open_review(id, window, cx));
         }

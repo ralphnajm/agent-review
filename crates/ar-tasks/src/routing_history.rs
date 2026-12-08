@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::data::invalid;
 use crate::history::{Change, Field};
 use crate::model::Verdict;
-use crate::{AgentSpec, Applied, Op, Status, Task, TaskId, Tasks, ThreadRef};
+use crate::review::ReviewNews;
+use crate::{AgentSpec, Applied, CodeReview, Op, Status, Task, TaskId, Tasks, ThreadRef};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Route {
@@ -155,6 +156,12 @@ pub(crate) fn follow_task(
     op: &Op,
     thread_agent: Option<&AgentSpec>,
 ) -> Result<(), Refused> {
+    // A review's answer counts before the move of its ticket that follows from it.
+    for (id, _, news) in &applied.reviews {
+        if let Some(review) = tasks.review_records().find(|review| review.id == *id) {
+            follow_review(tx, review, applied, news)?;
+        }
+    }
     for (id, entry) in &applied.entries {
         let Some(task) = tasks.get_including_deleted(*id) else { continue };
         match &entry.change {
@@ -178,17 +185,14 @@ pub(crate) fn follow_task(
                     tx.put(&work);
                 }
             }
-            _ if task.is_review() => follow_review(tx, task, applied, &entry.change)?,
             Change::Status { from, to, cause } if *to == Status::InReview || !to.is_open() => {
                 if let Some(mut work) = open(tx, *id)? {
                     if *to == Status::InReview {
                         work.review_rounds += 1;
                     } else {
-                        let review_cancelled = applied.entries.iter().any(|(review, entry)| {
-                            matches!(&entry.change, Change::Status { to: Status::Cancelled, .. })
-                                && tasks
-                                    .get(*review)
-                                    .is_some_and(|review| review.is_review() && review.parent == Some(*id))
+                        let review_cancelled = applied.reviews.iter().any(|(review, _, news)| {
+                            *news == ReviewNews::Cancelled
+                                && tasks.review_records().any(|r| r.id == *review && r.ticket() == Some(*id))
                         });
                         if *to == Status::Cancelled
                             && (review_cancelled || (*from == Status::InReview && work.review.is_none()))
@@ -223,13 +227,14 @@ pub(crate) fn follow_task(
     Ok(())
 }
 
-fn follow_review(tx: &mut Tx<'_>, review: &Task, applied: &Applied, change: &Change) -> Result<(), Refused> {
-    let Some(ticket) = review.parent else { return Ok(()) };
-    let (round, result) = match change {
-        Change::Created | Change::ReviewUpdated => (true, None),
-        Change::Answered { verdict: Verdict::Approved | Verdict::Merge } => (false, Some(ReviewResult::Approved)),
-        Change::Answered { verdict: Verdict::ChangesRequested } => (false, Some(ReviewResult::ChangesRequested)),
-        Change::Answered { verdict: Verdict::Closed } | Change::Status { to: Status::Cancelled, .. } => {
+/// Follows what happened to `review` (`news`) on the routing record of its ticket.
+fn follow_review(tx: &mut Tx<'_>, review: &CodeReview, applied: &Applied, news: &ReviewNews) -> Result<(), Refused> {
+    let Some(ticket) = review.ticket() else { return Ok(()) };
+    let (round, result) = match news {
+        ReviewNews::Opened | ReviewNews::Updated => (true, None),
+        ReviewNews::Answered { verdict: Verdict::Approved | Verdict::Merge } => (false, Some(ReviewResult::Approved)),
+        ReviewNews::Answered { verdict: Verdict::ChangesRequested } => (false, Some(ReviewResult::ChangesRequested)),
+        ReviewNews::Answered { verdict: Verdict::Closed } | ReviewNews::Cancelled => {
             (false, Some(ReviewResult::Cancelled))
         }
         _ => return Ok(()),

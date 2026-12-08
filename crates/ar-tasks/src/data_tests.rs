@@ -15,10 +15,11 @@ use ar_store::threads::{ThreadMeta, ThreadState};
 use crate::data::{self, Counter, TaskAction};
 use crate::history::Change;
 use crate::model::{
-    Assignee, Party, ReviewAnswer, ReviewItem, ReviewRequest, Status, Task, TaskId, TaskKind, ThreadRef, Verdict,
+    Assignee, Party, ReviewAnswer, ReviewItem, ReviewRequest, Status, Task, TaskId, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
 use crate::query::{AssigneeFilter, Filter};
+use crate::review::{NewReview, ReviewId, ReviewRef};
 use crate::reviews::{self, ReviewAction};
 use crate::sync::{self, Effect};
 use crate::tasks::{Applied, NewTask, Op};
@@ -39,6 +40,20 @@ fn apply(hub: &Hub, role: &Role, op: Op) -> Result<(Applied, Tasks), Error> {
     let action = TaskAction::new(role.clone(), op);
     hub.apply(&data::actor(role), &action)?;
     Ok(action.take().expect("an applied action says what it did"))
+}
+
+/// Puts an entity as it is, as an earlier version kept it.
+struct Put<E>(E);
+
+impl<E: ar_data::Entity> ar_data::Action for Put<E> {
+    fn name(&self) -> &'static str {
+        "test.put"
+    }
+
+    fn apply(&self, tx: &mut ar_data::Tx<'_>) -> Result<(), ar_data::Refused> {
+        tx.put(&self.0);
+        Ok(())
+    }
 }
 
 fn create(hub: &Hub, role: &Role, new: NewTask) -> TaskId {
@@ -244,22 +259,24 @@ fn delete_forever_removes_reviews_and_preserves_conversations_and_other_tasks() 
     .unwrap();
     hub.apply(&DataActor::App, &ThreadAction::Create { project: worker.project.clone(), meta }).unwrap();
     apply(&hub, &Role::Operator, Op::Attach { id, thread: worker.clone(), executing: false }).unwrap();
-    let review = create(
-        &hub,
-        &Role::Operator,
-        NewTask {
-            parent: Some(id),
-            kind: TaskKind::Review(ReviewRequest { summary: "Review the work".into(), ..ReviewRequest::default() }),
-            ..work("Review")
-        },
-    );
+    let new = NewReview {
+        title: "Review".into(),
+        ticket: Some(id),
+        thread: Some(worker.clone()),
+        request: ReviewRequest { summary: "Review the work".into(), ..ReviewRequest::default() },
+        ..NewReview::default()
+    };
+    let op = Op::RequestReview { review: new, texts: std::collections::BTreeMap::new() };
+    let review = apply(&hub, &Role::App, op).unwrap().0.review.unwrap();
     let draft = ReviewAction::Draft { review, draft: Some(serde_json::json!({ "comments": ["draft"] })) };
     hub.apply(&DataActor::Operator, &draft).unwrap();
 
     assert!(trash::delete_forever(&hub, &files, id).is_err());
     apply(&hub, &Role::Operator, Op::Delete { id, with_subtasks: false }).unwrap();
     assert_eq!(load(&hub).get(child).unwrap().parent, None);
-    assert_eq!(load(&hub).get(review).unwrap().parent, Some(id));
+    // Deleted with its ticket, the review is kept to come back with it.
+    assert_eq!(load(&hub).review(review), None);
+    assert_eq!(load(&hub).review_records().map(super::review::CodeReview::ticket).collect::<Vec<_>>(), [Some(id)]);
     assert!(load(&hub).links_thread(&worker));
     let next = load(&hub).next_number();
     trash::delete_forever(&hub, &files, id).unwrap();
@@ -270,11 +287,11 @@ fn delete_forever_removes_reviews_and_preserves_conversations_and_other_tasks() 
     assert_eq!(tasks.next_number(), next);
     assert!(tasks.get(child).is_some());
     assert!(!tasks.links_thread(&worker));
-    for removed in [id, review] {
-        assert!(tasks.get_including_deleted(removed).is_none());
-        assert!(hub.read(|read| data::history(read, removed)).unwrap().is_empty());
-        assert!(apply(&hub, &Role::Operator, Op::Restore { id: removed, with_subtasks: true }).is_err());
-    }
+    assert!(tasks.get_including_deleted(id).is_none());
+    assert!(hub.read(|read| data::history(read, id)).unwrap().is_empty());
+    assert!(apply(&hub, &Role::Operator, Op::Restore { id, with_subtasks: true }).is_err());
+    // Its review goes with it, and what was drafted on it.
+    assert_eq!(tasks.review_records().count(), 0);
     assert!(hub.read(reviews::drafts).unwrap().is_empty());
     let kept = hub.read(|read| read.get::<ar_store::thread_data::StoredThread>(&worker.id)).unwrap().unwrap();
     assert_eq!(kept.meta.title, "Conversation");
@@ -413,11 +430,9 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
         items: vec![ReviewItem::File { path: "src/parse.rs".into(), line: None, diff: true, version: None }],
         ..ReviewRequest::default()
     };
-    let review = create(
-        &hub,
-        &agent,
-        NewTask { kind: TaskKind::Review(request), assignee: Assignee::operator(), ..work("Review the parser") },
-    );
+    let new = NewReview { title: "Review the parser".into(), request, ..NewReview::default() };
+    let op = Op::RequestReview { review: new, texts: std::collections::BTreeMap::new() };
+    let review = apply(&hub, &agent, op).unwrap().0.review.unwrap();
     let draft = serde_json::json!({ "comments": [], "resolved": [] });
     let keep = ReviewAction::Draft { review, draft: Some(draft.clone()) };
     hub.apply(&DataActor::Operator, &keep).unwrap();
@@ -430,10 +445,10 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     let action = ReviewAction::answer(review, answer.clone());
     hub.apply(&DataActor::Operator, &action).unwrap();
     let (applied, tasks) = action.take().unwrap();
-    assert_eq!(tasks.get(review).unwrap().status, Status::Done);
+    assert_eq!(tasks.review(review).unwrap().status, crate::ReviewStatus::Closed);
     assert!(hub.read(reviews::drafts).unwrap().is_empty());
     let delivered = sync::effects(&tasks, &applied).into_iter().any(|effect| {
-        matches!(effect, Effect::Deliver { thread, text, .. } if thread == asker && text == "Review t2: approved\n\nGood")
+        matches!(effect, Effect::ReviewDeliver { thread, text, .. } if thread == asker && text == "Review r1: approved\n\nGood")
     });
     assert!(delivered);
 }
@@ -552,9 +567,14 @@ fn a_v2_folder_brings_deleted_tasks_restore_data_and_the_latest_logs() {
     // The log written after the index wins; its cut-off last line is skipped.
     assert_eq!(tasks.get(TaskId(6)).unwrap().title, "Ship it today");
     assert_eq!(hub.read(|read| data::history(read, TaskId(6))).unwrap().len(), 2);
-    let review = tasks.get(TaskId(5)).unwrap();
-    let TaskKind::Review(request) = &review.kind else { panic!("t5 is a review") };
-    assert_eq!(request.answer.as_ref().unwrap().line_comments[0].text, "Why unwrap?");
+    // Its review task is kept as it was, for the migration that makes it a review.
+    assert_eq!(hub.read(crate::legacy_reviews::left).unwrap(), 1);
+    hub.apply(&DataActor::App, &crate::legacy_reviews::ReviewsAsEntities).unwrap();
+    let tasks = load(&hub);
+    let review = tasks.review_named(ReviewRef::Task(TaskId(5))).expect("t5 names its review");
+    // Its answer's comments are its threads now.
+    assert_eq!(review.request.threads[1].comments[0].text, "Why unwrap?");
+    assert_eq!(tasks.get_including_deleted(TaskId(5)), None);
     assert_eq!(tasks.deleted().iter().map(|task| task.id).collect::<Vec<_>>(), [TaskId(3), TaskId(4)]);
     assert_eq!(tasks.deleted_subtasks(TaskId(3)), [TaskId(4)]);
     assert_eq!(tasks.next_number(), 7);
@@ -640,8 +660,17 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
     assert!(marks.reviewed("src/parse.rs", "ce013625030ba8dba906f756967f9e9ca394464a").is_some());
     assert!(marks.reviewed("src/lib.rs", "8ab686eafeb1f44702738c8b0f24f2567c36da6d").is_none());
     assert_eq!(marks.history("src/lib.rs").count(), 2);
+    // Filed under its review's task id, for the migration that makes reviews records to re-file.
+    assert_eq!(hub.read(crate::legacy_reviews::left).unwrap(), 1);
+    let review = crate::legacy_reviews::ReviewRow(serde_json::json!({
+        "id": "t5", "title": "Review", "project": project(), "kind": {"type": "review", "summary": ""},
+        "status": "to_do", "created_by": {"type": "agent", "thread": {"project": project(), "id": "a"}},
+        "created": 1, "updated": 1
+    }));
+    hub.apply(&DataActor::App, &Put(review)).unwrap();
+    hub.apply(&DataActor::App, &crate::legacy_reviews::ReviewsAsEntities).unwrap();
     let drafts = hub.read(reviews::drafts).unwrap();
-    assert_eq!(drafts[0].review, TaskId(5));
+    assert_eq!(drafts[0].review, ReviewId(1));
     assert_eq!(drafts[0].draft["comments"][0]["text"], "And here?");
     assert_eq!(snapshot(&dir), before);
     let backup = backups(data.path());
@@ -691,15 +720,9 @@ mod routing_evidence {
         hub.read(|read| routing_history::for_task(read, id)).unwrap()
     }
 
-    fn ask(hub: &Hub, id: TaskId, worker: &ThreadRef) -> TaskId {
+    fn ask(hub: &Hub, id: TaskId, worker: &ThreadRef) -> ReviewId {
         let role = Role::Agent { thread: worker.clone() };
-        let review = NewTask {
-            title: "Check it".into(),
-            parent: Some(id),
-            kind: TaskKind::Review(ReviewRequest { completes_parent: true, ..ReviewRequest::default() }),
-            assignee: Assignee::operator(),
-            ..NewTask::default()
-        };
+        let review = NewReview { title: "Check it".into(), ticket: Some(id), ..NewReview::default() };
         apply(hub, &role, Op::RequestReview { review, texts: std::collections::BTreeMap::new() })
             .unwrap()
             .0
@@ -707,7 +730,7 @@ mod routing_evidence {
             .unwrap()
     }
 
-    fn answer(hub: &Hub, review: TaskId, verdict: Verdict) {
+    fn answer(hub: &Hub, review: ReviewId, verdict: Verdict) {
         let answer = ReviewAnswer { verdict, comment: None, line_comments: vec![] };
         hub.apply(&DataActor::Operator, &ReviewAction::answer(review, answer)).unwrap();
     }

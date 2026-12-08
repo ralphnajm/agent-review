@@ -6,7 +6,8 @@
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
-use ar_tasks::data::history;
+use ar_tasks::data::HistoryEntry;
+use ar_tasks::history::Entry;
 use ar_tasks::{Task, TaskId};
 
 pub const SCRIPT: Script = Script { name: "2026_12_04_split_task_assignments", run };
@@ -21,6 +22,19 @@ impl Entity for CombinedAssignment {
 
     fn id(&self) -> String {
         self.0["id"].as_str().unwrap_or_default().to_owned()
+    }
+}
+
+/// A history entry's row, as it is.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+struct RawEntry(serde_json::Value);
+
+impl Entity for RawEntry {
+    const KIND: &'static str = HistoryEntry::KIND;
+
+    fn id(&self) -> String {
+        format!("{}.{:08}", self.0["task"].as_str().unwrap_or_default(), self.0["n"].as_u64().unwrap_or_default())
     }
 }
 
@@ -47,13 +61,39 @@ impl Action for SplitAssignments {
         let invalid = |err: Error| Refused::Invalid(err.to_string());
         for row in tx.read().filter::<CombinedAssignment>(COMBINED, &[]).map_err(invalid)? {
             let id: TaskId = row.id().parse().map_err(Refused::Invalid)?;
-            let entries = history(&tx.read(), id).map_err(invalid)?;
+            // Entries naming reviews as they were then don't read before they're converted, and don't matter here.
+            let key = row.id();
+            let rows = tx.read().filter::<RawEntry>("json_extract(body, '$.task') = ?2", &[&key]).map_err(invalid)?;
+            let entries: Vec<Entry> = rows
+                .into_iter()
+                .filter_map(|entry| serde_json::from_value::<HistoryEntry>(entry.0).ok())
+                .map(|entry| entry.entry)
+                .collect();
+            let kind = review_kind(&row.0);
             let task = ar_tasks::legacy::split_assignment(row.0, &entries)
                 .map_err(|err| Refused::Invalid(format!("Could not migrate {id}: {err}")))?;
-            tx.put(&task);
+            put_task(tx, &task, kind)?;
         }
         Ok(())
     }
+}
+
+/// The kind of a review task's row: reviews were tasks then, and are
+/// converted to reviews later ([`super::reviews_as_their_own_entities`]).
+pub(super) fn review_kind(row: &serde_json::Value) -> Option<serde_json::Value> {
+    Some(row["kind"].clone()).filter(|kind| kind["type"] == "review")
+}
+
+/// Puts `task`, with the review `kind` its row had, if any.
+pub(super) fn put_task(tx: &mut Tx<'_>, task: &Task, kind: Option<serde_json::Value>) -> Result<(), Refused> {
+    let Some(kind) = kind else {
+        tx.put(task);
+        return Ok(());
+    };
+    let mut row = serde_json::to_value(task).map_err(|err| Refused::Invalid(err.to_string()))?;
+    row["kind"] = kind;
+    tx.put(&CombinedAssignment(row));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -61,7 +101,7 @@ mod tests {
     use serde_json::json;
 
     use ar_data::{Actor as DataActor, Hub};
-    use ar_tasks::data::{HistoryEntry, load, select};
+    use ar_tasks::data::{HistoryEntry, history, load, select};
     use ar_tasks::history::{Change, Entry};
     use ar_tasks::query::{AssigneeFilter, Filter};
     use ar_tasks::{Actor, Assignee, Party, Status};

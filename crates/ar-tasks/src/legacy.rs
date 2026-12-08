@@ -71,6 +71,8 @@ struct Line {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Folder {
     pub tasks: Vec<Task>,
+    /// The review tasks, as they were: the data migrations make them reviews.
+    pub reviews: Vec<Value>,
     pub next: u64,
     pub history: BTreeMap<TaskId, Vec<Entry>>,
 }
@@ -113,6 +115,9 @@ pub fn read(dir: &Path) -> io::Result<Folder> {
         }
     }
     let past_highest = tasks.keys().next_back().map_or(1, |id| id.0 + 1);
+    let (reviews, tasks): (BTreeMap<TaskId, Value>, BTreeMap<TaskId, Value>) =
+        tasks.into_iter().partition(|(_, body)| body["kind"]["type"] == "review");
+    let reviews = reviews.into_values().collect();
     let tasks = tasks
         .into_iter()
         .map(|(id, body)| {
@@ -120,7 +125,7 @@ pub fn read(dir: &Path) -> io::Result<Folder> {
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("Could not read {id}: {err}")))
         })
         .collect::<io::Result<_>>()?;
-    Ok(Folder { tasks, next: index.next.max(past_highest), history })
+    Ok(Folder { tasks, reviews, next: index.next.max(past_highest), history })
 }
 
 fn newer(path: &Path, found: u64, supported: u64) -> io::Error {
@@ -271,6 +276,9 @@ impl Action for Import {
                 if tx.read().get::<Task>(&task.id.to_string()).map_err(crate::data::invalid)?.is_none() {
                     tx.put(task);
                 }
+            }
+            for review in &folder.reviews {
+                tx.put(&crate::legacy_reviews::ReviewRow(review.clone()));
             }
             for (task, entries) in &folder.history {
                 for (n, entry) in (1..).zip(entries) {

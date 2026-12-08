@@ -18,12 +18,10 @@ use ar_data::data_migrations::{self, Script};
 mod bots_without_access;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
-#[path = "2026_12_07_review_chains_as_one_review.rs"]
-mod review_chains_as_one_review;
 #[path = "2026_12_08_reviews_as_branch_pairs.rs"]
 mod reviews_as_branch_pairs;
-#[path = "2026_12_04_reviews_on_tickets.rs"]
-mod reviews_on_tickets;
+#[path = "2026_12_08_reviews_as_their_own_entities.rs"]
+mod reviews_as_their_own_entities;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
 #[path = "2026_12_04_thread_participants.rs"]
@@ -35,10 +33,9 @@ mod tickets_have_people;
 pub const SCRIPTS: &[Script] = &[
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
-    reviews_on_tickets::SCRIPT,
-    review_chains_as_one_review::SCRIPT,
-    reviews_as_branch_pairs::SCRIPT,
     tickets_have_people::SCRIPT,
+    reviews_as_their_own_entities::SCRIPT,
+    reviews_as_branch_pairs::SCRIPT,
     bots_without_access::SCRIPT,
     queued_usage_limit_notices::SCRIPT,
 ];
@@ -74,5 +71,81 @@ mod tests {
             let date = name.get(..10).unwrap_or_default();
             assert!(jiff::civil::Date::strptime("%Y_%m_%d", date).is_ok(), "{name} starts with its date");
         }
+    }
+
+    /// Every script on a copy of a real database, saying what it held before
+    /// and after: `AR_MIGRATE_DB=~/.local/share/agent-hub/hub.db cargo test
+    /// --bin agent-hub dry_run -- --ignored --nocapture`. The database named
+    /// is only read: its files are copied to a temporary folder first. With
+    /// `AR_MIGRATE_REVIEWS=t71,t104`, those old ids must name reviews after.
+    #[test]
+    #[ignore = "needs a real database: AR_MIGRATE_DB=<hub.db>"]
+    #[expect(clippy::print_stdout, reason = "a dry run reports its counts, run by hand with --nocapture")]
+    fn dry_run_on_a_copy_of_a_real_database() {
+        use ar_tasks::legacy_reviews::{REVIEW_TASKS, ReviewRow, TASK_DRAFTS};
+        use ar_tasks::reviews::ReviewDraft;
+        use ar_tasks::{CodeReview, ReviewRef};
+
+        let Some(source) = std::env::var_os("AR_MIGRATE_DB").map(std::path::PathBuf::from) else { return };
+        let folder = tempfile::tempdir().unwrap();
+        let copy = folder.path().join("hub.db");
+        for suffix in ["", "-wal", "-shm"] {
+            let from = std::path::PathBuf::from(format!("{}{suffix}", source.display()));
+            if from.is_file() {
+                std::fs::copy(&from, format!("{}{suffix}", copy.display())).unwrap();
+            }
+        }
+        let hub = Hub::open(&copy).unwrap();
+        let counts = |hub: &Hub| {
+            hub.read(|read| {
+                Ok([
+                    ("task rows", read.count_where::<ReviewRow>("1 = 1", &[])?),
+                    ("review task rows", read.count_where::<ReviewRow>(REVIEW_TASKS, &[])?),
+                    ("reviews", read.count_where::<CodeReview>("1 = 1", &[])?),
+                    ("drafts", read.count_where::<ReviewDraft>("1 = 1", &[])?),
+                    ("drafts under task ids", read.count_where::<ReviewDraft>(TASK_DRAFTS, &[])?),
+                ])
+            })
+            .unwrap()
+        };
+        println!("Before: {:?}", counts(&hub));
+        for row in hub.read(|read| read.filter::<ReviewRow>(REVIEW_TASKS, &[])).unwrap() {
+            let row = &row.0;
+            let (status, deleted, parent) = (&row["status"], &row["deleted"], &row["parent"]);
+            println!("  review task {}: {status}, deleted {deleted}, on {parent}", row["id"]);
+        }
+        let report = data_migrations::run(&hub, SCRIPTS);
+        for (name, outcome) in &report.outcomes {
+            println!("{name}: {outcome:?}");
+            assert!(outcome.is_ok(), "{name} failed");
+        }
+        let after = counts(&hub);
+        println!("After: {after:?}");
+        assert_eq!((after[1].1, after[4].1), (0, 0), "nothing left to convert");
+        let tasks = hub.read(ar_tasks::data::load).unwrap();
+        for review in tasks.review_records() {
+            let aliases: Vec<String> = review.request.aliases.iter().map(ToString::to_string).collect();
+            println!(
+                "{} {:?} on {:?}: {:?}, {:?}, also {}, {} threads, {} events",
+                review.id,
+                review.title,
+                review.on,
+                review.status,
+                review.state(),
+                aliases.join(" "),
+                review.request.threads.len(),
+                review.request.timeline.len()
+            );
+        }
+        for name in std::env::var("AR_MIGRATE_REVIEWS").unwrap_or_default().split(',').filter(|n| !n.is_empty()) {
+            let named: ReviewRef = name.trim().parse().unwrap();
+            assert!(tasks.review_records().any(|review| review.is_named(named)), "{name} names a review");
+        }
+        // Once: a second start finds nothing to do.
+        let again = data_migrations::run(&hub, SCRIPTS);
+        let converted: Vec<_> =
+            again.outcomes.iter().map(|(name, outcome)| (*name, outcome.as_ref().ok().copied())).collect();
+        println!("Again: {converted:?}");
+        assert!(converted.iter().all(|(name, outcome)| *outcome == Some(0) || name.contains("branch_pairs")));
     }
 }

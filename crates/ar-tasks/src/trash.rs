@@ -8,9 +8,8 @@ use ar_data::{Action, Actor, Entity, Error, Hub, Refused, Tx};
 use serde::{Deserialize, Serialize};
 
 use crate::data::{self, HistoryEntry, invalid};
-use crate::history::{Change, Field};
 use crate::reviews::ReviewDraft;
-use crate::{FileStore, Task, TaskId, Tasks, routing_history};
+use crate::{CodeReview, FileStore, Task, TaskId, routing_history};
 
 pub use ar_store::bots::TRASH_DAYS;
 
@@ -66,24 +65,27 @@ impl Action for Purge {
             return Ok(());
         }
 
-        // The reviews belong to the purged tickets even when they were left
-        // open in the trash period. Include any follow-up reviews as well.
-        let mut parents: Vec<_> = remove.iter().copied().collect();
-        while let Some(parent) = parents.pop() {
-            for review in tasks.records().filter(|task| task.is_review() && task.parent == Some(parent)) {
-                if remove.insert(review.id) {
-                    parents.push(review.id);
-                }
-            }
-        }
         ar_data::ui_state::forget_tasks(tx, &remove.iter().map(|id| id.0).collect())?;
         for id in &remove {
-            let task = tasks.records_mut().remove(id).expect("a purged task was selected from the store");
-            let review = task.review_request();
-            let aliases = review.map_or_else(Vec::new, |request| request.aliases.clone());
-            let pinned = review.is_some_and(|request| request.snapshot.is_some() || !request.aliases.is_empty());
-            for id in std::iter::once(*id).chain(aliases) {
-                purge_record(tx, id, task.project.clone().filter(|_| pinned))?;
+            tasks.records_mut().remove(id).expect("a purged task was selected from the store");
+            purge_record(tx, *id)?;
+        }
+        // The reviews belong to the purged tickets even when they were left
+        // open in the trash period: they go with them, with the refs that
+        // keep what they showed (by their ids, and by the task ids they had).
+        let reviews: Vec<CodeReview> = tasks
+            .review_records()
+            .filter(|review| review.ticket().is_some_and(|ticket| remove.contains(&ticket)))
+            .cloned()
+            .collect();
+        for review in reviews {
+            tasks.review_records_mut().remove(&review.id);
+            tx.delete::<CodeReview>(&review.id.to_string());
+            tx.delete::<ReviewDraft>(&review.id.to_string());
+            if let Some(project) = review.project.clone() {
+                let refs = std::iter::once(review.id.to_string());
+                let refs = refs.chain(review.request.aliases.iter().map(ToString::to_string)).collect();
+                tx.put(&Cleanup { task: review.id.to_string(), review_project: Some(project), refs });
             }
         }
         for task in tasks.records_mut().values_mut() {
@@ -101,7 +103,7 @@ impl Action for Purge {
     }
 }
 
-fn purge_record(tx: &mut Tx<'_>, id: TaskId, review_project: Option<PathBuf>) -> Result<(), Refused> {
+fn purge_record(tx: &mut Tx<'_>, id: TaskId) -> Result<(), Refused> {
     let key = id.to_string();
     for entry in tx.read().filter::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&key]).map_err(invalid)? {
         tx.delete::<HistoryEntry>(&entry.id());
@@ -109,58 +111,43 @@ fn purge_record(tx: &mut Tx<'_>, id: TaskId, review_project: Option<PathBuf>) ->
     for work in routing_history::for_task(&tx.read(), id).map_err(invalid)? {
         tx.delete::<routing_history::Work>(&work.id());
     }
-    tx.delete::<ReviewDraft>(&key);
     tx.delete::<Task>(&key);
-    tx.put(&Cleanup { task: id, review_project });
+    tx.put(&Cleanup { task: key, review_project: None, refs: Vec::new() });
     Ok(())
 }
 
-/// Older task deletions detached a review along with ordinary subtasks.
-/// A review orphaned by the deletion still belongs to that ticket.
-pub(crate) fn keep_review_links(tx: &mut Tx<'_>, tasks: &mut Tasks) -> Result<(), Refused> {
-    let mut links = Vec::new();
-    for review in tasks.all().filter(|task| task.is_review() && task.parent.is_none()) {
-        let entries = data::history(&tx.read(), review.id).map_err(invalid)?;
-        let parent_edit =
-            entries.iter().rev().find(|entry| matches!(entry.change, Change::Set { field: Field::Parent, .. }));
-        let Some(entry) = parent_edit else { continue };
-        let Change::Set { from, to, .. } = &entry.change else { continue };
-        let Some(parent) = from.as_str().and_then(|id| id.parse().ok()).filter(|_| to.is_null()) else { continue };
-        if tasks.get_including_deleted(parent).is_some_and(|task| task.deleted)
-            && data::history(&tx.read(), parent).map_err(invalid)?.iter().any(|deletion| {
-                matches!(deletion.change, Change::Deleted) && deletion.at == entry.at && deletion.actor == entry.actor
-            })
-        {
-            links.push((review.id, parent));
-        }
-    }
-    for (id, parent) in links {
-        let review = tasks.records_mut().get_mut(&id).expect("the review was loaded");
-        review.parent = Some(parent);
-        tx.put(review);
-    }
-    Ok(())
-}
-
+/// What's left to clean up on disk after a purge: a task's files, or the
+/// refs that kept what a review showed.
 #[derive(Debug, Deserialize, Serialize)]
 struct Cleanup {
-    task: TaskId,
+    /// The task's id, or the review's.
+    task: String,
+    /// The review's project, whose refs go.
     review_project: Option<PathBuf>,
+    /// The names its refs are under; none for one from when reviews were
+    /// tasks, whose refs are under `task`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refs: Vec<String>,
 }
 
 impl Entity for Cleanup {
     const KIND: &'static str = "task_purge_cleanup";
 
     fn id(&self) -> String {
-        self.task.to_string()
+        self.task.clone()
     }
 }
 
 impl Cleanup {
     fn run(&self, files: &FileStore) -> anyhow::Result<()> {
-        files.purge(self.task)?;
+        if let Ok(task) = self.task.parse::<TaskId>() {
+            files.purge(task)?;
+        }
         if let Some(project) = &self.review_project {
-            ar_repo::pinned::forget(project, &self.id())?;
+            let named = if self.refs.is_empty() { std::slice::from_ref(&self.task) } else { self.refs.as_slice() };
+            for name in named {
+                ar_repo::pinned::forget(project, name)?;
+            }
         }
         Ok(())
     }

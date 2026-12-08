@@ -1,42 +1,20 @@
-# An agent asks for a review from a plain chat: the review gets a ticket,
-# which the thread works on. The ticket opens the review on its own screen.
+# An agent asks for a review from a plain chat, of work on no ticket: the
+# review is on the thread that asked, and no ticket is made for it. A link to
+# it opens it on its own screen over the chat.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && printf 'Notes\n' > "$PROJECT/tips.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 click 835 444
 type hello there
 key Return
 item OK: hello there
-sh python3 scripts/mcp-call.py "hello there" request_review '{"title": "Check the greeting", "summary": "Greets by name now.", "items": [{"type": "file", "path": "src/main.rs"}]}' "on t1"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"title": "Check the greeting", "summary": "Greets by name now.", "items": [{"type": "file", "path": "src/main.rs"}]}' "Review r1 is open for the operator. End your turn"
+entity review id=r1 on.type=thread status=open
+sql SELECT json_extract(r.body, '$.on.thread.id') = t.id FROM entities r, entities t WHERE r.kind = 'review' AND r.id = 'r1' AND t.kind = 'thread' AND json_extract(t.body, '$.title') = 'hello there' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'task' => 0
+type Look at Review r1
+key Return
+item OK: Look at Review r1
 shot asked
-click 26 105
-shot board
-click 1166 19
-# The review t2 is on a ticket made for it, t1, which the chat now works on.
-entity task id=t1 kind.type=work status=in_review assignee.type=person assignee.id=operator
-entity task id=t2 kind.type=review parent=t1
-sql SELECT count(*) FROM entities t, entities r WHERE t.kind = 'task' AND r.kind = 'task' AND json_extract(t.body, '$.id') = 't1' AND json_extract(r.body, '$.id') = 't2' AND json_extract(t.body, '$.threads.executing.id') = json_extract(r.body, '$.threads.attached[0].id') => 1
-click 520 105
-# The Review row in the ticket body opens its screen.
-textcount 1 Open review
-notext Cancel task
-notext Approve
-# Details › Id is the only copy button.
-textcount 1 Copy ticket ID
-shot ticket-review
-click 1160 626                # copy t1 in Details › Id
-clipboard t1
-text Copied
-click 700 218                 # Review row
-text Approve
-text Filter files
-move 437 19                   # the ticket ID still opens its hover card
-text Ticket t1 Check the greeting · In review
-move 1000 600
-notext Ticket t1 Check the greeting · In review
-notext Copy ticket ID
-key Escape
-notext Filter files
-text Open review
-click 700 218
+click 600 395                 # the reply's Review r1
 text Approve
 text Filter files
 text 0 / 2 viewed
@@ -82,10 +60,11 @@ sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 click 1222 101
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 shot viewed
-# Approving answers the agent and goes back to the ticket.
+# Approving answers the agent and goes back to the chat; still no ticket.
 key ctrl+Return
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: approved%' => 1
-entity task id=t2 kind.answer.verdict.type=approved
-text Leave a comment…
-notext Cancel task
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review r1: approved%' => 1
+entity review id=r1 request.answer.verdict.type=approved
+notext Filter files
+text Message Claude Code
+sql SELECT count(*) FROM entities WHERE kind = 'task' => 0
 shot approved

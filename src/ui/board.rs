@@ -35,7 +35,7 @@ use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::TASKS_BOARD;
 use ar_tasks::query::Filter;
-use ar_tasks::{Assignee, NewTask, Op, Priority, Role, Status, Task, TaskId, ThreadRef};
+use ar_tasks::{Assignee, CodeReview, NewTask, Op, Priority, ReviewRef, Role, Status, Task, TaskId, ThreadRef};
 use serde::{Deserialize, Serialize};
 
 /// The board's columns, in order; Cancelled shows only when asked for.
@@ -301,8 +301,6 @@ impl WorkspaceView {
             .into_iter()
             .filter_map(|id| tasks.get(id))
             .filter(|task| cancelled || task.status != Status::Cancelled)
-            // A review shows as its ticket's marker.
-            .filter(|task| !task.is_review())
             .filter(|task| filter::matches(set, &FIELDS, &facts.item(task), clock))
             .collect()
     }
@@ -421,18 +419,29 @@ impl WorkspaceView {
     /// Opens task `id`'s page; a review opens on its own screen, over its ticket's page.
     pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         self.close_review(window, cx);
-        // A review by its own id, or by that of a follow-up that's part of it now.
-        let review = self.tasks.tasks().named(id).filter(|task| task.is_review()).map(|task| (task.id, task.parent));
-        self.show_rail(Rail::Tasks, cx);
-        match review {
-            Some((id, ticket)) => {
-                if let Some(ticket) = ticket {
-                    self.open_task_detail(ticket, window, cx);
-                }
-                self.open_review(id, window, cx);
-            }
-            None => self.open_task_detail(id, window, cx),
+        // A review that was a task is named by the id it had.
+        let tasks = self.tasks.tasks();
+        if tasks.get_including_deleted(id).is_none()
+            && let Some(review) = tasks.review_named(ReviewRef::Task(id)).map(|review| review.id)
+        {
+            self.show_review(review, window, cx);
+            return;
         }
+        self.show_rail(Rail::Tasks, cx);
+        self.open_task_detail(id, window, cx);
+    }
+
+    /// Opens review `name` on its own screen, over its ticket's page (or, for
+    /// a review on no ticket, over what's shown).
+    pub(super) fn show_review(&mut self, name: impl Into<ReviewRef>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_review(window, cx);
+        let Some(review) = self.tasks.tasks().review_named(name.into()) else { return };
+        let (id, ticket) = (review.id, review.ticket());
+        if let Some(ticket) = ticket {
+            self.show_rail(Rail::Tasks, cx);
+            self.open_task_detail(ticket, window, cx);
+        }
+        self.open_review(id, window, cx);
     }
 
     /// Opens task `id`'s page in the main area.
@@ -884,7 +893,6 @@ impl WorkspaceView {
                     .gap_2()
                     .pl(indent)
                     .child(icon(glyph, IconSize::Sm).text_color(color).flex_none())
-                    .when(task.is_review(), |this| this.child(review_label(cx)))
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when(task.idle, |this| this.child(idle_mark(cx))),
             )
@@ -1399,11 +1407,10 @@ impl WorkspaceView {
 /// Marks a ticket with its open review `review`: an eye and where it
 /// stands, which open the review. Only one that waits on the operator stands
 /// out; one whose author is at work on requested changes is quiet.
-fn review_mark(review: &Task, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
+fn review_mark(review: &CodeReview, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let waits_on_you = review.awaits_reviewer() && review.assignee.is_operator();
-    let color = if waits_on_you { theme.primary } else { theme.muted_foreground };
-    let label = review.review_state().map_or_default(|state| state.label());
+    let color = if review.awaits_operator() { theme.primary } else { theme.muted_foreground };
+    let label = review.state().label();
     let review = review.id;
     h_flex()
         .id(SharedString::from(format!("review-mark-{review}")))
@@ -1421,17 +1428,6 @@ fn review_mark(review: &Task, cx: &mut Context<WorkspaceView>) -> impl IntoEleme
         }))
         .child(icon(IconName::Eye, IconSize::Sm))
         .child(SharedString::from(label))
-}
-
-/// Marks a review in the trash: an eye and the word.
-fn review_label(cx: &App) -> impl IntoElement + use<> {
-    h_flex()
-        .flex_none()
-        .gap_1()
-        .text(Text::Xs, cx)
-        .text_color(cx.theme().primary)
-        .child(icon(IconName::Eye, IconSize::Sm))
-        .child("Review")
 }
 
 /// Marks a task whose agent stopped without completing it.

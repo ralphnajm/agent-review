@@ -5,7 +5,8 @@
 //! it, others are attached for context. The per-thread plan (`set_plan`)
 //! stays the checklist inside a thread; tasks are the unit across threads.
 //!
-//! - [`model`]: what a task is.
+//! - [`model`]: what a task is, and what a review shows.
+//! - [`review`]: a code review, its own entity attached to a ticket or a thread.
 //! - [`tasks`]: every change as an [`Op`](tasks::Op), keeping the status rules.
 //! - [`permissions`]: who may do what.
 //! - [`query`]: finding tasks, the board, what waits on the operator.
@@ -16,6 +17,7 @@
 //! - [`review_threads`]: a review's comment threads through its updates.
 //! - [`reviews`]: reviewed marks and review drafts in the data layer.
 //! - [`legacy`]: the tasks folder from before the data layer, imported once.
+//! - [`legacy_reviews`]: reviews as they were kept when they were tasks.
 //! - [`sync`]: keeping tasks and their threads in step.
 //! - [`routing`]: the agent a task starts with, picked from its kind of work.
 //! - [`routing_history`]: each pick and how the work turned out.
@@ -26,11 +28,13 @@ pub mod files;
 pub mod history;
 pub mod learning;
 pub mod legacy;
+pub mod legacy_reviews;
 pub mod model;
 pub mod participants;
 pub mod people;
 pub mod permissions;
 pub mod query;
+pub mod review;
 pub mod review_threads;
 pub mod reviews;
 pub mod routing;
@@ -52,8 +56,8 @@ pub use ar_routing::WorkKind;
 pub use data::TaskAction;
 pub use files::FileStore;
 pub use model::{
-    Actor, AgentSpec, Assignee, ExternalRef, OPERATOR, Party, Priority, Status, Task, TaskFile, TaskId, TaskKind,
-    ThreadRef,
+    Actor, AgentSpec, Assignee, ExternalRef, OPERATOR, Party, Priority, Status, Task, TaskFile, TaskId, ThreadRef,
 };
 pub use permissions::Role;
+pub use review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus};
 pub use tasks::{AgentChange, Applied, Edit, NewTask, Op, Refused, Tasks};

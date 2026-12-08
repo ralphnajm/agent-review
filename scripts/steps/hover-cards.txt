@@ -1,13 +1,15 @@
 # Hover cards: a ticket, review, file and thread link in a chat, then the
 # ticket's relations on its page, each show their card after a short rest.
-# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" && printf 'fn extra() -> u32 {\n    let answer = 42; // not committed\n    answer\n}\n' > "$PROJECT/src/extra.rs" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000c-1-0 "Show the links" "" idle "I made t1 and asked for Review t2 of src/extra.rs."
+# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" && printf 'fn extra() -> u32 {\n    let answer = 42; // not committed\n    answer\n}\n' > "$PROJECT/src/extra.rs" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000c-1-0 "Show the links" "" idle "I made t1 and asked for Review r1 of src/extra.rs."
 # env: AR_TEST_THREAD=19e0000000c-1-0
 item I made t1
+sh python3 scripts/mcp-call.py "Show the links" task_create '{"title":"Check the greeting"}'
+sh python3 scripts/mcp-call.py "Show the links" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "Show the links" request_review '{"title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1},{"type":"file","path":"README.md"}]}' "on t1"
 sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t1","purpose":"Links should show what they point at.\n\nA card opens after a short rest on a link.","priority":"high"}'
 sh python3 scripts/mcp-call.py "Show the links" task_create "{\"title\": \"Write the card tests\", \"parent\": \"t1\", \"project\": \"$PROJECT\"}"
-sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t3","add_blocked_by":["t1"]}'
-sh python3 scripts/mcp-call.py "Show the links" task_comment '{"id":"t3","text":"Starts once Review t2 is approved."}'
+sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t2","add_blocked_by":["t1"]}'
+sh python3 scripts/mcp-call.py "Show the links" task_comment '{"id":"t2","text":"Starts once Review r1 is approved."}'
 wait 1500
 shot chat
 move 533 182                  # the ticket link
@@ -16,7 +18,7 @@ shot ticket
 move 1000 600
 notext Ticket t1 Check the greeting · In review
 move 688 182                  # the review link
-text Review t2 Check the greeting · Review requested
+text Review r1 Check the greeting · Review requested
 shot review
 move 790 182                  # the file link
 text File src/extra.rs · Added
@@ -41,18 +43,18 @@ shot thread
 # On the task page: the parent, then the ticket's subtask, review and thread.
 click 25 105                  # Tasks
 text Search tasks
-click 807 135                 # t3's card
+click 807 135                 # t2's card
 text Leave a comment…
 move 690 372                  # history: marked it blocked by t1
 text Ticket t1 Check the greeting · In review
 shot page-history
 key Escape
 notext Ticket t1 Check the greeting · In review
-move 535 452                  # the comment's Review t2
-text Review t2 Check the greeting · Review requested
+move 535 452                  # the comment's Review r1
+text Review r1 Check the greeting · Review requested
 shot page-comment
 key Escape
-notext Review t2 Check the greeting · Review requested
+notext Review r1 Check the greeting · Review requested
 move 1140 365                 # Relations: blocked by t1
 text Ticket t1 Check the greeting · In review
 shot page-relation
@@ -65,17 +67,17 @@ click 560 84
 textcount 1 Open review
 notext Ticket t1 Check the greeting · In review
 move 640 256                  # the review row
-text Review t2 Check the greeting · Review requested
+text Review r1 Check the greeting · Review requested
 shot page-review
 # Escape closes the card, and only it: the page stays.
 key Escape
-notext Review t2 Check the greeting · Review requested
+notext Review r1 Check the greeting · Review requested
 text Open review
 move 530 348                  # the subtask row
-text Ticket t3 Write the card tests · To do
+text Ticket t2 Write the card tests · To do
 shot page-subtask
 move 1000 700
-notext Ticket t3 Write the card tests · To do
+notext Ticket t2 Write the card tests · To do
 move 490 466                  # the thread row
 text Thread Show the links · In review
 shot page-thread

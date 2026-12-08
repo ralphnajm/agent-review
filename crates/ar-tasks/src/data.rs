@@ -1,8 +1,9 @@
 //! The tasks in the data layer (`hub.db`): each task an entity, each history
-//! entry an entity, and the number the next task gets. Every change runs as a
-//! [`TaskAction`]: it loads the tasks in its transaction, applies its [`Op`]
-//! with the same rules and permission checks as in memory, and writes the
-//! tasks it changed with their new history, all at once or not at all.
+//! entry an entity, each code review an entity, and the numbers the next task
+//! and review get. Every change runs as a [`TaskAction`]: it loads the tasks
+//! and reviews in its transaction, applies its [`Op`] with the same rules and
+//! permission checks as in memory, and writes the tasks and reviews it
+//! changed with the tasks' new history, all at once or not at all.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -15,6 +16,7 @@ use crate::history::Entry;
 use crate::model::{Status, Task, TaskId};
 use crate::permissions::Role;
 use crate::query::{AssigneeFilter, Filter};
+use crate::review::{CodeReview, ReviewId};
 use crate::tasks::{Applied, Op, Refused, Tasks};
 
 impl Entity for Task {
@@ -54,13 +56,41 @@ impl Entity for Counter {
     }
 }
 
-/// The kinds a view of the tasks follows: the people they're for too.
-pub const KINDS: &[&str] = &[Task::KIND, Counter::KIND, crate::people::Person::KIND];
+impl Entity for CodeReview {
+    const KIND: &'static str = "review";
+    fn id(&self) -> String {
+        self.id.to_string()
+    }
+}
 
-/// Every task (the deleted ones too, for restoring) and the next number.
+/// The number the next review gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewCounter {
+    pub next: u64,
+}
+
+impl Entity for ReviewCounter {
+    const KIND: &'static str = "review_counter";
+    fn id(&self) -> String {
+        "next".into()
+    }
+}
+
+/// The kinds a view of the tasks follows: their reviews and the people they're for too.
+pub const KINDS: &[&str] =
+    &[Task::KIND, Counter::KIND, CodeReview::KIND, ReviewCounter::KIND, crate::people::Person::KIND];
+
+/// Every task (the deleted ones too, for restoring) and every review, and
+/// the numbers the next of each get.
 pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
     let next = read.get::<Counter>("next")?.map_or(1, |counter| counter.next);
-    Ok(Tasks::new(read.all::<Task>()?, next))
+    let next_review = read.get::<ReviewCounter>("next")?.map_or(1, |counter| counter.next);
+    Ok(Tasks::new(read.all::<Task>()?, next).with_reviews(read.all::<CodeReview>()?, next_review))
+}
+
+/// Review `id`, if it's kept.
+pub fn review(read: &Reader<'_>, id: ReviewId) -> Result<Option<CodeReview>, Error> {
+    read.get::<CodeReview>(&id.to_string())
 }
 
 /// Everything that happened to `id`, oldest first.
@@ -192,6 +222,7 @@ impl Action for TaskAction {
             Op::Create(_) => "task.create",
             Op::RequestReview { .. } => "task.request_review",
             Op::PinReview { .. } => "task.pin_review",
+            Op::ReviewRequester { .. } => "task.review_requester",
             Op::ReviewMerged { .. } => "task.review_merged",
             Op::WorkMerged { .. } => "task.work_merged",
             Op::ReviewComment { .. } => "task.review_comment",
@@ -285,63 +316,21 @@ fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> R
     if tasks.next_number() != before.next_number() {
         tx.put(&Counter { next: tasks.next_number() });
     }
+    for review in tasks.review_records() {
+        if before.review_records().find(|old| old.id == review.id) != Some(review) {
+            tx.put(review);
+        }
+    }
+    if tasks.next_review_number() != before.next_review_number() {
+        tx.put(&ReviewCounter { next: tasks.next_review_number() });
+    }
     Ok(())
-}
-
-/// Gives the reviews kept from before reviews belonged to tickets theirs
-/// ([`Tasks::ticket_reviews`]); the app's data migrations run it.
-pub struct TicketReviews;
-
-impl Action for TicketReviews {
-    fn name(&self) -> &'static str {
-        "task.ticket_reviews"
-    }
-
-    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
-        if *tx.actor() != ar_data::Actor::App {
-            return Err(DataRefused::NotAllowed("Only Agent Hub moves reviews onto tickets".into()));
-        }
-        ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
-        let mut tasks = load(&tx.read()).map_err(invalid)?;
-        crate::trash::keep_review_links(tx, &mut tasks)?;
-        let before = tasks.clone();
-        let applied = tasks.ticket_reviews(tx.now());
-        write(tx, &before, &tasks, &applied)
-    }
-}
-
-/// Makes each chain of follow-up reviews kept from before a ticket had one
-/// review one review ([`crate::review_threads::merge_chains`]); the app's
-/// data migrations run it.
-pub struct MergeReviewChains;
-
-impl Action for MergeReviewChains {
-    fn name(&self) -> &'static str {
-        "task.merge_review_chains"
-    }
-
-    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), DataRefused> {
-        if *tx.actor() != ar_data::Actor::App {
-            return Err(DataRefused::NotAllowed("Only Agent Hub merges follow-up reviews".into()));
-        }
-        ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
-        let mut tasks = load(&tx.read()).map_err(invalid)?;
-        let before = tasks.clone();
-        let merged = crate::review_threads::merge_chains(&mut tasks);
-        write(tx, &before, &tasks, &Applied::default())?;
-        for (old, _) in &merged.removed {
-            tx.delete::<Task>(&old.to_string());
-            // What was written on a round that's over went with its answer.
-            tx.delete::<crate::reviews::ReviewDraft>(&old.to_string());
-        }
-        Ok(())
-    }
 }
 
 /// The tasks' refusal, as the data layer's.
 pub fn refused(refused: Refused) -> DataRefused {
     match refused {
-        Refused::NotFound(_) => DataRefused::NotFound(refused.to_string()),
+        Refused::NotFound(_) | Refused::NoReview(_) => DataRefused::NotFound(refused.to_string()),
         Refused::NotAllowed(why) => DataRefused::NotAllowed(why),
         Refused::Invalid(why) => DataRefused::Invalid(why),
     }

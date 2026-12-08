@@ -28,8 +28,8 @@ text Request changes · 1
 shot overall
 # Request changes on the tab row sends the message with the line comments.
 click 1204 62
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review t2: changes requested\n\nNearly there. (thread 1)\n\n- README.md:3 (thread 2): Say what the checks cover.%' => 1
-entity task id=t2 status=to_do kind.waiting_on=author
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review r1: changes requested\n\nNearly there. (thread 1)\n\n- README.md:3 (thread 2): Say what the checks cover.%' => 1
+entity review id=r1 status=open request.waiting_on=author
 # Answered: the draft is gone.
 sql select count(*) from entities where kind = 'review_draft' => 0
 shot answered

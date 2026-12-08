@@ -14,7 +14,7 @@
 use ar_routing::learn::Policy;
 use ar_routing::{Explicit, Offered, Route, Source};
 
-use crate::model::{AgentSpec, Task, TaskKind};
+use crate::model::{AgentSpec, Task};
 use crate::tasks::Op;
 
 /// What `task` starts with among the agents `offered`, and where that came
@@ -28,9 +28,6 @@ pub fn route(task: &Task, offered: &[Offered]) -> Option<Route> {
 /// due, the ticket hasn't started before and it may `explore` (not in a
 /// thread it was given).
 pub fn route_with(task: &Task, offered: &[Offered], policy: &Policy, explore: bool) -> Option<Route> {
-    if task.kind != TaskKind::Work {
-        return None;
-    }
     // An exploration holds at later starts, such as for rework, so its run is measured whole.
     if task.work.is_some()
         && task.routed == Some(Source::Exploration)

@@ -36,7 +36,9 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
 use ar_tasks::history::{Change, Entry};
-use ar_tasks::{Actor, Assignee, Edit, FileStore, NewTask, Op, Role, Status, Task, TaskId, TaskKind, ThreadRef};
+use ar_tasks::{
+    Actor, Assignee, CodeReview, Edit, FileStore, NewTask, Op, ReviewRef, Role, Status, Task, TaskId, ThreadRef,
+};
 
 /// The page's text column, at most this wide.
 const TEXT_WIDTH: f32 = 760.;
@@ -61,7 +63,7 @@ impl WorkspaceView {
         } else {
             (SharedString::from("Delete task?"), SharedString::from(task.title.clone()), "Delete")
         };
-        let has_subtasks = !forever && tasks.children(id).any(|task| !task.is_review());
+        let has_subtasks = !forever && tasks.children(id).next().is_some();
         let include_subtasks = Rc::new(Cell::new(false));
         let error = Rc::new(RefCell::new(None::<SharedString>));
         let view = cx.weak_entity();
@@ -394,7 +396,7 @@ impl WorkspaceView {
             "s" => Field::Status,
             "p" => Field::Priority,
             "a" => Field::Assignee,
-            "g" if self.tasks.tasks().get(id).is_some_and(|task| task.kind == TaskKind::Work) => Field::Agent,
+            "g" => Field::Agent,
             _ => return false,
         };
         show_pane(Pane::TaskProperties);
@@ -489,7 +491,7 @@ impl WorkspaceView {
             .min_h_7()
             .tooltip("Merge without review");
         if let Some(id) = self.open_review_of(task.id) {
-            self.tasks.tasks().get(id)?.review_request()?.merges()?;
+            self.tasks.tasks().review(id)?.request.merges()?;
             return Some(button.on_click(cx.listener(move |this, _, _, cx| {
                 use ar_tasks::model::{ReviewAnswer, Verdict};
                 let answer = ReviewAnswer { verdict: Verdict::Merge, comment: None, line_comments: Vec::new() };
@@ -506,7 +508,7 @@ impl WorkspaceView {
     }
 
     fn ticket_merge_request(&mut self, task: &Task, cx: &mut Context<Self>) -> Option<(ThreadRef, String)> {
-        if task.is_review() || task.status == Status::Cancelled || self.tasks.tasks().review_of(task.id).is_some() {
+        if task.status == Status::Cancelled || self.tasks.tasks().review_of(task.id).is_some() {
             return None;
         }
         let thread = task.threads.executing.as_ref()?;
@@ -601,7 +603,7 @@ impl WorkspaceView {
         };
 
         let parent = task.parent.and_then(|parent| self.tasks.tasks().get(parent).cloned());
-        let children: Vec<Task> = self.tasks.tasks().children(id).filter(|child| !child.is_review()).cloned().collect();
+        let children: Vec<Task> = self.tasks.tasks().children(id).cloned().collect();
         let (done, total) = self.tasks.tasks().progress(id);
         let subtasks: Vec<AnyElement> = children.iter().map(|child| self.task_row(child, "sub", cx)).collect();
         let subtask_box = self.board.subtask.as_ref().map(|input| {
@@ -779,9 +781,6 @@ impl WorkspaceView {
     /// before are folded under "Earlier reviews". Completed without a
     /// review, a word to look at its outcome and changes.
     fn review_section(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if task.is_review() {
-            return None;
-        }
         let theme = cx.theme().clone();
         let tasks = self.tasks.tasks();
         let section = v_flex().gap_1().text(Text::Sm, cx);
@@ -824,16 +823,16 @@ impl WorkspaceView {
     }
 
     /// A review as a row that opens it. Only one that waits on the operator stands out.
-    fn review_row(review: &Task, now: i64, cx: &mut Context<Self>) -> AnyElement {
+    fn review_row(review: &CodeReview, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = review.id;
-        let prominent = review.awaits_reviewer() && review.assignee.is_operator();
+        let prominent = review.awaits_operator();
         h_flex()
             .id(SharedString::from(format!("review-{id}")))
             .role(gpui::accesskit::Role::Link)
             .aria_label(if prominent { "Open review" } else { "Review" })
             .aria_description(SharedString::from(format!("{id} {}", review.title)))
-            .hover_card(Link::Review(id))
+            .hover_card(Link::Review(id.into()))
             .gap_2()
             .px_2()
             .rounded_md()
@@ -884,7 +883,7 @@ impl WorkspaceView {
         let other = task.id;
         h_flex()
             .id(SharedString::from(format!("{prefix}-{other}")))
-            .hover_card(if task.is_review() { Link::Review(other) } else { Link::Ticket(other) })
+            .hover_card(Link::Ticket(other))
             .gap_2()
             .px_2()
             .h_8()
@@ -1063,14 +1062,18 @@ impl WorkspaceView {
         }
     }
 
-    /// `text` with the ids of the tasks there are made links to them.
+    /// `text` with the ids of the tasks there are made links to them (and
+    /// those reviews had when they were tasks, to the reviews).
     fn linked_ids(&self, index: usize, text: String, cx: &App) -> gpui::InteractiveText {
         let tasks = self.tasks.tasks();
         let links = TASK_ID
             .find_iter(&text)
             .filter_map(|found| {
-                let task = tasks.get(found.as_str().parse().ok()?)?;
-                let target = if task.is_review() { Link::Review(task.id) } else { Link::Ticket(task.id) };
+                let id: TaskId = found.as_str().parse().ok()?;
+                let target = match tasks.get(id) {
+                    Some(_) => Link::Ticket(id),
+                    None => Link::Review(tasks.review_named(ReviewRef::Task(id))?.id.into()),
+                };
                 Some((found.range(), target))
             })
             .collect();
@@ -1103,7 +1106,7 @@ impl WorkspaceView {
     /// A quiet line under the agent of a task with a kind of work, saying
     /// what runs it: `Sol · medium (small fix)`, or that it's picked at start.
     fn routing_line(&self, task: &Task, cx: &App) -> Option<AnyElement> {
-        let kind = task.work.filter(|_| task.kind == TaskKind::Work)?;
+        let kind = task.work?;
         let picked = task.agent.as_ref().map(|spec| {
             let model = spec.model.as_deref().map(|id| {
                 let models = self.catalog_models(spec.kind, cx);
@@ -1189,7 +1192,7 @@ impl WorkspaceView {
             task.agent.is_none(),
             cx,
         );
-        let watching = (task.kind == TaskKind::Work).then(|| {
+        let watching = {
             let (mark, label) = if task.watchers.is_empty() {
                 let mark = icon(IconName::Eye, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
                 (mark, "No watchers".to_owned())
@@ -1198,7 +1201,7 @@ impl WorkspaceView {
                 (self.watcher_stack(task, cx), names.join(", "))
             };
             chip(self, Field::Watchers, mark, label, task.watchers.is_empty(), cx)
-        });
+        };
         let project = chip(
             self,
             Field::Project,
@@ -1258,14 +1261,10 @@ impl WorkspaceView {
                     .child(status)
                     .child(priority)
                     .child(assignee)
-                    .when(task.kind == TaskKind::Work, |this| this.child(agent))
+                    .child(agent)
                     .children(self.routing_line(task, cx))
                     .child(project)
-                    .children(
-                        watching.map(|watching| {
-                            v_flex().gap_0p5().child(property_subheading("Watching", cx)).child(watching)
-                        }),
-                    ),
+                    .child(v_flex().gap_0p5().child(property_subheading("Watching", cx)).child(watching)),
             )
             .child(
                 v_flex()
@@ -1492,13 +1491,6 @@ pub fn describe(change: &Change) -> String {
         Change::Linked { .. } => "attached a thread".into(),
         Change::Unlinked { .. } => "detached a thread".into(),
         Change::Started { .. } => "started it".into(),
-        Change::Answered { .. } => "answered the review".into(),
-        Change::ReviewUpdated => "updated the review".into(),
-        Change::ThreadComment { new: true, .. } => "started a thread".into(),
-        Change::ThreadComment { .. } => "replied in a thread".into(),
-        Change::ThreadResolved { resolved: true, .. } => "resolved a thread".into(),
-        Change::ThreadResolved { .. } => "reopened a thread".into(),
-        Change::ReviewMerged { commit } => format!("merged it as {}", commit.get(..7).unwrap_or(commit)),
         Change::FileAdded { name, .. } => format!("attached {name}"),
         Change::FileRemoved { name, .. } => format!("removed the attachment {name}"),
         Change::Continued { with, reason: Some(reason) } => format!("continued with {with}: {reason}"),
@@ -1529,7 +1521,5 @@ mod tests {
         };
         assert_eq!(describe(&blocked), "marked it blocked by t1");
         assert_eq!(describe(&Change::Created), "created the task");
-        assert_eq!(describe(&Change::ThreadComment { thread: 2, new: false }), "replied in a thread");
-        assert_eq!(describe(&Change::ReviewMerged { commit: "6072c50aa11".into() }), "merged it as 6072c50");
     }
 }

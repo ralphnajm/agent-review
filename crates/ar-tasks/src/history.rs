@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Actor, Party, Status, TaskId, ThreadRef, Verdict};
+use crate::model::{Actor, Party, Status, TaskId, ThreadRef};
+use crate::review::ReviewId;
 
 /// One change to a task: when, by whom, and what.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,27 +55,6 @@ pub enum Change {
     /// Work on it started in `thread`.
     Started {
         thread: ThreadRef,
-    },
-    /// A review was answered.
-    Answered {
-        verdict: Verdict,
-    },
-    /// A review was asked for again, after its author changed the work.
-    ReviewUpdated,
-    /// Something was said in thread `thread` of a review; `new` when that started it.
-    ThreadComment {
-        thread: u64,
-        #[serde(default)]
-        new: bool,
-    },
-    /// A review's thread was resolved, or opened again.
-    ThreadResolved {
-        thread: u64,
-        resolved: bool,
-    },
-    /// A review's work was merged into its base branch as `commit`.
-    ReviewMerged {
-        commit: String,
     },
     /// A file was added on its own, not in a comment (by its id, and its name).
     FileAdded {
@@ -130,12 +110,10 @@ pub enum Cause {
     SubtasksClosed,
     /// Its parent was cancelled.
     ParentCancelled { parent: TaskId },
-    /// A review of it was answered.
-    Reviewed { review: TaskId },
+    /// Its review was answered, or its work merged.
+    Reviewed { review: ReviewId },
     /// Work on it was completed.
     Completed,
     /// Its agent asked for this review of its work.
-    ReviewRequested { review: TaskId },
-    /// A follow-up review replaced it before it was answered.
-    FollowedUp { by: TaskId },
+    ReviewRequested { review: ReviewId },
 }
