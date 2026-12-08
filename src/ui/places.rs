@@ -125,7 +125,7 @@ impl WorkspaceView {
         }
         apply_board(&mut self.board, &state);
         if let Some(id) = state.task.map(TaskId)
-            && self.tasks.tasks().get(id).is_some()
+            && self.tasks.tasks().get_including_deleted(id).is_some()
         {
             self.open_task_detail(id, window, cx);
         }

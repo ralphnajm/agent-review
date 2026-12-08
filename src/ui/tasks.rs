@@ -75,10 +75,8 @@ impl WorkspaceView {
 
     /// The tasks changed, here or (heard through the live query) elsewhere: the views follow.
     pub(crate) fn tasks_followed(&mut self, cx: &mut Context<Self>) {
-        if self.board.selected.is_some_and(|id| self.tasks.tasks().get(id).is_none()) {
-            self.board.selected = None;
-            self.board.comment = None;
-            self.board.editing = None;
+        if self.board.selected.is_some() && self.task_page_open().is_none() {
+            self.clear_task_page();
         }
         self.follow_task_parties(cx);
         self.tasks_changed(cx);

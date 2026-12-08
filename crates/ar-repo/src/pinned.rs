@@ -108,6 +108,16 @@ pub fn keep(root: &Path, name: &str, commit: &str) -> Result<()> {
     Repo::discover(root)?.update_ref(name, commit)
 }
 
+/// Releases the head kept for a purged review.
+pub fn forget(root: &Path, id: &str) -> Result<()> {
+    let name = head_ref(id);
+    let output = Repo::discover(root)?.command().args(["update-ref", "-d", "--end-of-options", &name]).output()?;
+    if !output.status.success() {
+        bail!("Couldn't remove {name}: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
 /// What the commits from `base` to `head` changed in the repository at
 /// `root`, as a pull request shows it.
 pub fn changes(root: &Path, base: &str, head: &str) -> Result<BranchChanges> {

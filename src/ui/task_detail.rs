@@ -20,7 +20,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt
 use jiff::tz::TimeZone;
 
 use super::attachments;
-use super::board::{Editing, Rail, idle_mark, status_icon};
+use super::board::{Editing, Rail, Scope, idle_mark, status_icon};
 use super::copy_button::CopyFeedback;
 use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::places;
@@ -47,11 +47,21 @@ static TASK_ID: std::sync::LazyLock<regex::Regex> =
 
 impl WorkspaceView {
     /// Opens the operator's delete confirmation from any task surface.
-    pub(super) fn confirm_task_delete(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_task_delete(
+        &mut self,
+        id: TaskId,
+        forever: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tasks = self.tasks.tasks();
-        let Some(task) = tasks.get(id) else { return };
-        let title = SharedString::from(task.title.clone());
-        let has_subtasks = tasks.children(id).next().is_some();
+        let Some(task) = tasks.get_including_deleted(id).filter(|task| task.deleted == forever) else { return };
+        let (heading, title, action) = if forever {
+            (format!("Delete {id} for good?").into(), "This can't be undone.".into(), "Delete forever")
+        } else {
+            (SharedString::from("Delete task?"), SharedString::from(task.title.clone()), "Delete")
+        };
+        let has_subtasks = !forever && tasks.children(id).any(|task| !task.is_review());
         let include_subtasks = Rc::new(Cell::new(false));
         let error = Rc::new(RefCell::new(None::<SharedString>));
         let view = cx.weak_entity();
@@ -68,13 +78,24 @@ impl WorkspaceView {
             let view = view.clone();
             let theme = cx.theme();
             dialog
-                .title("Delete task?")
+                .title(heading.clone())
                 .centered()
                 .close_button(false)
                 .overlay_closable(false)
                 .on_ok(move |_, window, cx| {
                     let result = view.update(cx, |this, cx| {
-                        this.apply_task(&Role::Operator, Op::Delete { id, with_subtasks: confirmed_choice.get() }, cx)
+                        if forever {
+                            this.tasks.delete_forever(id)?;
+                            this.tasks_followed(cx);
+                            Ok(())
+                        } else {
+                            this.apply_task(
+                                &Role::Operator,
+                                Op::Delete { id, with_subtasks: confirmed_choice.get() },
+                                cx,
+                            )
+                            .map(|_| ())
+                        }
                     });
                     if let Ok(Err(err)) = result {
                         *error.borrow_mut() = Some(err.to_string().into());
@@ -87,15 +108,25 @@ impl WorkspaceView {
                     v_flex()
                         .gap_3()
                         .text(Text::Sm, cx)
-                        .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
                         .child(
                             div()
-                                .text_color(theme.muted_foreground)
-                                .child("You can restore it from Tasks › Recently deleted."),
+                                .id("delete-task-message")
+                                .role(gpui::Role::Label)
+                                .aria_value(title.clone())
+                                .text(Text::Base, cx)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title.clone()),
                         )
-                        .child(div().text_color(theme.muted_foreground).child(
-                            "Linked threads are kept and unlinked from deleted tasks. Running threads continue.",
-                        ))
+                        .when(!forever, |body| {
+                            body.child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child("You can restore it from Tasks › Recently deleted."),
+                            )
+                            .child(div().text_color(theme.muted_foreground).child(
+                                "Linked threads are kept and unlinked from deleted tasks. Running threads continue.",
+                            ))
+                        })
                         .when(has_subtasks, |this| {
                             this.child(
                                 v_flex()
@@ -117,7 +148,14 @@ impl WorkspaceView {
                             )
                         })
                         .when_some(shown_error, |this, message| {
-                            this.child(div().text_color(theme.danger).child(message))
+                            this.child(
+                                div()
+                                    .id("delete-task-error")
+                                    .role(gpui::Role::Alert)
+                                    .aria_label(message.clone())
+                                    .text_color(theme.danger)
+                                    .child(message),
+                            )
                         }),
                 )
                 .footer(
@@ -128,20 +166,21 @@ impl WorkspaceView {
                                 .track_focus(&cancel_focus)
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(Button::new("confirm-delete-task").label("Delete").danger().on_click(
-                            |_, window, cx| {
-                                window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
-                            },
-                        )),
+                        .child(Button::new("confirm-delete-task").label(action).danger().on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                        })),
                 )
         });
     }
 
     /// Whether a task's page fills the main area.
     pub(super) fn task_page_open(&self) -> Option<TaskId> {
-        self.board
-            .selected
-            .filter(|id| self.board.scope != super::board::Scope::Deleted && self.tasks.tasks().get(*id).is_some())
+        self.board.selected.filter(|id| {
+            self.tasks
+                .tasks()
+                .get_including_deleted(*id)
+                .is_some_and(|task| task.deleted == (self.board.scope == Scope::Deleted))
+        })
     }
 
     pub(super) fn clear_task_page(&mut self) {
@@ -347,14 +386,15 @@ impl WorkspaceView {
     pub(super) fn task_page_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.task_page_open() else { return false };
         let field = match key {
-            "s" => Field::Status,
-            "p" => Field::Priority,
-            "a" => Field::Assignee,
-            "g" if self.tasks.tasks().get(id).is_some_and(|task| task.kind == TaskKind::Work) => Field::Agent,
             "escape" if self.board.picker.is_none() => {
                 self.close_task_page(window, cx);
                 return true;
             }
+            _ if self.board.scope == Scope::Deleted => return false,
+            "s" => Field::Status,
+            "p" => Field::Priority,
+            "a" => Field::Assignee,
+            "g" if self.tasks.tasks().get(id).is_some_and(|task| task.kind == TaskKind::Work) => Field::Agent,
             _ => return false,
         };
         show_pane(Pane::TaskProperties);
@@ -364,7 +404,8 @@ impl WorkspaceView {
 
     /// The title bar on a task's page: its breadcrumb and the properties toggle.
     pub(super) fn render_task_page_header(&self, id: TaskId, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let task = self.tasks.tasks().get(id)?.clone();
+        let task = self.tasks.tasks().get_including_deleted(id)?;
+        let deleted = task.deleted;
         let theme = cx.theme().clone();
         let project = task.project.as_deref().map(path_name);
         Some(
@@ -385,7 +426,7 @@ impl WorkspaceView {
                         .child(
                             Button::new("task-crumb-tasks")
                                 .icon(icon(IconName::SquareKanban, IconSize::Sm))
-                                .label("Tasks")
+                                .label(if deleted { "Recently deleted" } else { "Tasks" })
                                 .link()
                                 .text_color(theme.muted_foreground)
                                 .small()
@@ -411,7 +452,30 @@ impl WorkspaceView {
                                 .child(SharedString::from(task.title.clone())),
                         ),
                 )
-                .child(pane_toggle(Pane::TaskProperties, Side::Right, "task properties"))
+                .when(deleted, |header| {
+                    header
+                        .child(
+                            Button::new("restore-deleted-task")
+                                .label("Restore")
+                                .icon(icon(IconName::ArchiveRestore, IconSize::Sm))
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, _, cx| this.restore_task(id, false, cx))),
+                        )
+                        .child(
+                            Button::new("delete-task-forever")
+                                .label("Delete forever")
+                                .icon(icon(IconName::Trash, IconSize::Sm))
+                                .small()
+                                .danger()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_task_delete(id, true, window, cx);
+                                })),
+                        )
+                })
+                .when(!deleted, |header| {
+                    header.child(pane_toggle(Pane::TaskProperties, Side::Right, "task properties"))
+                })
                 .into_any_element(),
         )
     }
@@ -492,7 +556,10 @@ impl WorkspaceView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let task = self.tasks.tasks().get(id)?.clone();
+        let task = self.tasks.tasks().get_including_deleted(id)?.clone();
+        if task.deleted {
+            return Some(self.render_deleted_task_page(&task, cx));
+        }
         let theme = cx.theme().clone();
         let editing = self.board.editing.as_ref().filter(|editing| editing.id == id);
         let title_input = editing.and_then(|editing| editing.title.clone());
@@ -680,6 +747,44 @@ impl WorkspaceView {
                 })
                 .into_any_element(),
         )
+    }
+
+    fn render_deleted_task_page(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("deleted-task-page")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(TEXT_WIDTH))
+                    .mx_auto()
+                    .px_10()
+                    .pt_8()
+                    .pb_12()
+                    .gap_6()
+                    .text(Text::Base, cx)
+                    .child(
+                        div()
+                            .text(Text::Xl, cx)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(task.title.clone())),
+                    )
+                    .when(!task.purpose.trim().is_empty(), |page| {
+                        page.child(attachments::task_text(
+                            "deleted-task-purpose",
+                            &task.purpose,
+                            &task_files::ticket_dir(task.id),
+                            &task.files,
+                            cx,
+                        ))
+                    })
+                    .children(self.render_attachments(task, cx))
+                    .child(self.render_activity(task, cx)),
+            )
+            .into_any_element()
     }
 
     /// The ticket's review, in one row: where it stands, its open threads
@@ -1216,7 +1321,9 @@ impl WorkspaceView {
                                 .foreground(theme.muted_foreground)
                                 .hover_foreground(theme.danger),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, window, cx))),
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, false, window, cx)),
+                        ),
                 ),
             )
     }

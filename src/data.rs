@@ -96,6 +96,9 @@ pub fn open() -> Result<(), Error> {
         Ok(rewritten) => tracing::info!(rewritten, "Made the follow-up reviews from before one review a ticket"),
         Err(err) => tracing::error!("Could not make the follow-up reviews from before one review a ticket: {err}"),
     }
+    if let Err(err) = ar_tasks::trash::purge_expired(&hub, &ar_tasks::FileStore::of_hub(&hub), crate::clock::now()) {
+        tracing::error!("Could not purge expired tasks: {err}");
+    }
     // After a crash the running threads are still marked as running.
     recover_running(&hub);
     prune(&hub);

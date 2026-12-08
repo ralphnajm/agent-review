@@ -105,6 +105,13 @@ impl TaskBook {
         &self.snapshot.tasks
     }
 
+    /// Removes a task from Recently deleted and refreshes the committed view.
+    pub fn delete_forever(&mut self, id: TaskId) -> Result<(), TaskError> {
+        ar_tasks::trash::delete_forever(&self.hub, &ar_tasks::FileStore::of_hub(&self.hub), id)?;
+        self.snapshot = self.hub.read(snapshot)?;
+        Ok(())
+    }
+
     /// Applies `op` for `role`: one task action, committed before it returns.
     pub fn apply(&mut self, role: &Role, op: Op) -> Result<Applied, TaskError> {
         self.apply_with_thread_agent(role, op, None)

@@ -363,8 +363,10 @@ dependencies = [
 name = "ar-tasks"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "ar-agents",
  "ar-data",
+ "ar-repo",
  "ar-routing",
  "ar-store",
  "jiff",

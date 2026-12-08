@@ -728,19 +728,20 @@ impl Run<'_> {
             task.deletion_batch = Some(batch);
             self.record(*id, Change::Deleted);
         }
-        // Hidden tasks keep their links, for their own restore.
+        // Hidden tasks keep their links for restore. Reviews still belong to
+        // their ticket, including while that ticket is in Recently deleted.
         let affected: Vec<_> = self
             .tasks
             .all()
             .filter(|task| {
-                task.parent.is_some_and(|parent| deleted.contains(&parent))
+                (!task.is_review() && task.parent.is_some_and(|parent| deleted.contains(&parent)))
                     || task.blocked_by.iter().any(|by| deleted.contains(by))
             })
             .map(|task| task.id)
             .collect();
         for affected in affected {
             let task = self.task_mut(affected);
-            if task.parent.is_some_and(|parent| deleted.contains(&parent)) {
+            if !task.is_review() && task.parent.is_some_and(|parent| deleted.contains(&parent)) {
                 let from = task.parent.take();
                 self.set(affected, Field::Parent, &from, &None::<TaskId>);
             }

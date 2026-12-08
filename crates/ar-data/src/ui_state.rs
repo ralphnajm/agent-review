@@ -537,6 +537,22 @@ pub fn read(reader: &Reader<'_>) -> Result<UiState, Error> {
     sections::read(reader)
 }
 
+/// Drops unsent comments and the open selection for tasks being purged.
+pub fn forget_tasks(tx: &mut crate::Tx<'_>, tasks: &BTreeSet<u64>) -> Result<(), crate::Refused> {
+    let mut state = read(&tx.read()).map_err(sections::refuse)?;
+    let drafts = &mut state.board_drafts;
+    let before = drafts.comments.len();
+    drafts.comments.retain(|task, _| !tasks.contains(task));
+    if drafts.comments.len() != before {
+        let value = serde_json::to_value(drafts).map_err(|err| crate::Refused::Invalid(err.to_string()))?;
+        sections::put::<UiState>(tx, "board_drafts".into(), value);
+    }
+    if state.task.is_some_and(|task| tasks.contains(&task)) {
+        sections::put::<UiState>(tx, "task".into(), serde_json::Value::Null);
+    }
+    Ok(())
+}
+
 pub fn import(hub: &Hub, file: &Path, data_dir: &Path) -> std::io::Result<()> {
     crate::legacy::import::<UiState>(hub, "ui_state.import", file, data_dir, |mut value| {
         let version = crate::legacy::version(&value, VERSION)?;
