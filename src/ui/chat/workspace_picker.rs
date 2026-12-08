@@ -181,6 +181,12 @@ pub(super) fn no_repo_picked() -> bool {
     places::store().read(|state| state.last_pick == Some(RepoPick::NoRepo))
 }
 
+/// Whether a repo's row, shown as "name · label", matches `query`. Only the
+/// shown text counts, so a word found only elsewhere in the path doesn't.
+fn row_matches(query: &str, repo: &Path, label: &str) -> bool {
+    matches_query(query, &[&path_name(repo), label])
+}
+
 impl WorkspacePicker {
     /// The repo of `section`, after No repo's, if it's a repo's.
     fn repo(&self, section: usize) -> Option<&Repo> {
@@ -207,16 +213,15 @@ impl WorkspacePicker {
         let info = &repo.folder.read(cx).info;
         let label = checkout_label(info, &repo.path);
         let offer_new = self.offers_worktrees && info.root.is_some();
-        let path = repo.path.to_string_lossy();
         let here = repo.path == self.project;
         let mut choices = Vec::new();
-        if matches_query(&self.query, &[&path, &label]) {
+        if row_matches(&self.query, &repo.path, &label) {
             let glyph = if info.root.is_some() { IconName::GitBranch } else { IconName::Folder };
             let mut choice = Choice::new(label, glyph, Action::Checkout { repo: section - 1, worktree: false });
             choice.current = here && !(offer_new && self.new_worktree);
             choices.push(choice);
         }
-        if offer_new && matches_query(&self.query, &[&path, "New worktree"]) {
+        if offer_new && row_matches(&self.query, &repo.path, "New worktree") {
             let mut choice = Choice::new(
                 "New worktree",
                 IconName::FolderPlus,
@@ -366,5 +371,21 @@ impl ListDelegate for WorkspacePicker {
         if let Some(choice) = self.choices(ix.section, cx).get(ix.row) {
             self.apply(choice.action, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_rows_match_their_shown_text_not_their_path() {
+        let repo = Path::new("/home/me/threads-have-no-in/chat-repo-picker");
+        assert!(row_matches("chat-repo", repo, "main"));
+        assert!(row_matches("picker main", repo, "main"));
+        assert!(row_matches("new worktree", repo, "New worktree"));
+        assert!(!row_matches("no repo", repo, "main"));
+        assert!(!row_matches("no repo", repo, "New worktree"));
+        assert!(!row_matches("threads", repo, "main"));
     }
 }
