@@ -1,0 +1,37 @@
+# A ticket's review is one quiet row under its title, above the description,
+# alike in every state: its review id, its title, and where it stands said
+# once (the icon's colour and a few muted words), waiting on you or merged.
+# setup: printf 'fn main() {\n    println!("demo, changed");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Change the greeting"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the greeting"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" task_update '{"id":"t1","purpose":"The greeting should name the demo."}'
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Names the demo now."}' "Review r1 is open for the operator on t1"
+entity task id=t1 status=in_review
+click 26 105
+click 1166 19
+entity review id=r1 on.ticket=t1
+click 520 105
+# Waiting on you: said in the muted words, with no chip or call to action.
+textcount 1 Open review
+textcount 1 Waiting on you
+notext Review requested
+shot waiting
+move 640 131                  # the review row
+text Review r1 Check the greeting · Review requested
+shot waiting-hover
+# The whole row opens the review; approving it merges the work.
+click 640 131
+text Filter files
+click 1240 62                 # Approve
+within 30 entity task id=t1 status=done
+entity review id=r1 status=closed request.answer.verdict.type=approved
+# Back on the ticket, the same row says it's merged, once.
+textcount 1 Open review
+textcount 1 Merged
+notext Waiting on you
+notext Approved
+shot merged

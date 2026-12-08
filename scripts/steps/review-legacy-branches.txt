@@ -17,7 +17,7 @@ click 26 105
 click 1166 19
 click 520 105
 text Open review
-click 700 218
+click 700 131
 text No commits yet. Reviews show committed changes only.
 notext Collapse README.md
 sh git -C "$PROJECT" diff --quiet -- README.md && exit 1 || test "$?" -eq 1

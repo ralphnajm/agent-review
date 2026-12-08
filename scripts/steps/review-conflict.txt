@@ -16,7 +16,7 @@ click 1166 19
 entity review id=r1 on.ticket=t1
 click 520 105
 text Open review
-click 700 218
+click 700 131
 text Filter files
 click 1240 62                 # Approve
 entity review id=r1 request.answer.verdict.type=approved
@@ -34,6 +34,6 @@ sql SELECT count(*) FROM entities WHERE kind = 'review' AND id = 'r1' AND json_e
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'task' => 1
 entity task id=t1 status=in_review
-text Review requested
+text Waiting on you
 sh test "$(git -C "$PROJECT" rev-list --count main)" = 1
 shot asked-again

@@ -66,23 +66,23 @@ shot page-parent
 click 560 84
 textcount 1 Open review
 notext Ticket t1 Check the greeting · In review
-move 640 256                  # the review row
+move 640 131                  # the review row
 text Review r1 Check the greeting · Review requested
 shot page-review
 # Escape closes the card, and only it: the page stays.
 key Escape
 notext Review r1 Check the greeting · Review requested
 text Open review
-move 530 348                  # the subtask row
+move 530 294                  # the subtask row
 text Ticket t2 Write the card tests · To do
 shot page-subtask
 move 1000 700
 notext Ticket t2 Write the card tests · To do
-move 490 466                  # the thread row
+move 490 411                  # the thread row
 text Thread Show the links · In review
 shot page-thread
 # The review screen’s tab row links its thread and ticket.
-click 640 256                 # Review row
+click 640 131                 # Review row
 text Filter files
 move 1052 62                   # its thread
 text Thread Show the links · In review

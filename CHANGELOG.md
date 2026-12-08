@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- A ticket's review is one quiet row under its title, above the description: a pull-request icon colored by where the review stands, its r-id, its title and a few muted words, such as "Waiting on you · updated 4m" or "Merged · updated 2h". The whole row opens the review. Earlier reviews fold under it in the same rows.
 - Tool steps in the Working and Worked rows now appear without a surrounding box.
 - Agents can reopen tickets, move them between projects, and file new tickets in any project. New tickets still default to the agent’s project. Agents can ask a bot or person for a code review and the operator is the default. Any bot can comment on, request changes on, or approve any code review.
 - Bots and agents see every ticket and code review in every repo, as everyone in a Linear workspace sees all its issues: a bot can read, comment on and update a ticket in any repo and list every repo's reviews. Bots and agents can find, read and message the conversations of every repo and every bot's own conversation, which they can name as `bot:<id>` or by the bot's name, so an agent working for a bot can write to it. Bots aren't tied to repos anymore: the bot form and a bot's settings no longer have a Works in picker, and a bot keeps the repos it looks after in its own memory, as you tell it. Bots you made before load as they were, without their repo list.
