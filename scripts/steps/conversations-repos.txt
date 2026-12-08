@@ -27,8 +27,9 @@ text demo · New worktree
 text site · site-main
 text site · New worktree
 text Add repo…
-text Repo settings
-text Remove repo
+text No repo
+notext Repo settings
+notext Remove repo
 shot workspace-menu
 type no-such-checkout
 text No matching workspaces

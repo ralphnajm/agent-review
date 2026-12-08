@@ -1,0 +1,69 @@
+# The message box's repo menu picks where a new chat works, and only that:
+# No repo at the top, each repo's checkout and New worktree, and Add repo…,
+# with no repo settings or removal. A chat with no repo works in a folder of
+# its own, outside any repository; a new chat starts with the last pick,
+# and with none picked yet, the chip asks for one.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: added="$(dirname "$PROJECT")/added" && mkdir -p "$added" && printf '# Added\n' > "$added/README.md" && git -C "$added" init -q -b added-main && git -C "$added" -c user.name=Demo -c user.email=demo@example.com add -A && git -C "$added" -c user.name=Demo -c user.email=demo@example.com commit -qm "Start"
+# env: AR_TEST_ADD_REPO=$PROJECT/../added
+text Choose workspace: demo · main
+# Nothing picked yet: a new chat has no repo, and its chip asks for one.
+key ctrl+n
+text Choose workspace: Choose repo
+shot empty
+click 563 484
+text Search repos and branches
+text No repo
+text demo · main
+text demo · New worktree
+text Add repo…
+notext Repo settings
+notext Remove repo
+shot picker
+# No repo, picked: the chip says so, and the next new chat starts with it.
+type no repo
+notext demo · main
+key Down Return
+text Choose workspace: No repo
+notext Search repos and branches
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'last_pick' => no_repo
+# It works end to end, in a folder of its own outside any repository.
+click 835 444
+type loose chat
+key Return
+item OK: loose chat
+text Show files: No repo
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'loose chat' AND json_extract(body, '$.workspace') LIKE '%/agent-hub/no-repo/%' => 1
+sh test -d "$XDG/data/agent-hub/no-repo" && ! GIT_CEILING_DIRECTORIES="$XDG" git -C "$XDG/data/agent-hub/no-repo" rev-parse 2>/dev/null
+shot no-repo-chat
+key ctrl+n
+text Choose workspace: No repo
+shot default-no-repo
+# Add repo… adds the folder picked and moves the new chat to it, picked for the next one too.
+click 563 484
+text Add repo…
+type add repo
+key Down Return
+text Choose workspace: added · added-main
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/added"%' => 1
+shot added
+click 835 444
+type added chat
+key Return
+item OK: added chat
+key ctrl+n
+text Choose workspace: added · added-main
+shot default-after-pick
+# A restart keeps the chat with no repo: listed, and it goes on.
+restart
+click 150 212
+text Show files: No repo
+click 835 795
+type loose again
+key Return
+item OK: loose again
+shot listed
+# Its files panel shows its own folder, with nothing git-related.
+click 562 835
+wait 800
+shot files

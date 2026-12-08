@@ -169,25 +169,46 @@ impl ThreadState {
     }
 }
 
-/// The projects and their threads, and which project is open.
+/// The projects and their threads, and which project is open: one of them,
+/// or the operator's chats with no repo ([`crate::settings::no_repo_dir`]).
 #[derive(Debug, Default)]
 pub struct Workspace {
     projects: Vec<PathBuf>,
     active: Option<PathBuf>,
+    /// Where the chats with no repo are kept, like a project's but not one.
+    no_repo: PathBuf,
     /// Each project's threads by its key ([`crate::thread_data::project_key`]),
     /// most recently changed first, as the data layer has them.
     threads: HashMap<String, Vec<ThreadMeta>>,
 }
 
 impl Workspace {
-    /// The `projects`, with `last` open if it's one of them, or else the first.
+    /// The `projects`, with `last` open if it's one of them (or no repo's
+    /// chats), or else the first.
     pub fn new(projects: Vec<PathBuf>, last: Option<PathBuf>) -> Self {
-        let active = last.filter(|last| projects.contains(last)).or_else(|| projects.first().cloned());
-        Self { projects, active, threads: HashMap::new() }
+        let no_repo = crate::settings::no_repo_dir();
+        let active =
+            last.filter(|last| projects.contains(last) || *last == no_repo).or_else(|| projects.first().cloned());
+        Self { projects, active, no_repo, threads: HashMap::new() }
     }
 
     pub fn projects(&self) -> &[PathBuf] {
         &self.projects
+    }
+
+    /// Where the operator's chats with no repo are kept.
+    pub fn no_repo(&self) -> &Path {
+        &self.no_repo
+    }
+
+    /// Whether `project` holds the operator's chats: a project, or no repo's.
+    pub fn has_chats(&self, project: &Path) -> bool {
+        project == self.no_repo || self.projects.iter().any(|p| p == project)
+    }
+
+    /// Every place the operator's chats are kept: the projects, then no repo's.
+    pub fn chat_projects(&self) -> impl Iterator<Item = &Path> {
+        self.projects.iter().map(PathBuf::as_path).chain(std::iter::once(self.no_repo.as_path()))
     }
 
     pub fn active(&self) -> Option<&Path> {
@@ -214,9 +235,9 @@ impl Workspace {
         }
     }
 
-    /// Opens `project`, if it's one of the projects.
+    /// Opens `project`, if it's one of the projects or no repo's.
     pub fn select(&mut self, project: &Path) {
-        if self.projects.iter().any(|p| p == project) {
+        if self.has_chats(project) {
             self.active = Some(project.to_path_buf());
         }
     }
@@ -537,6 +558,28 @@ mod tests {
         workspace.remove_project(&c);
         workspace.remove_project(&b);
         assert_eq!(workspace.active(), None);
+    }
+
+    #[test]
+    fn chats_with_no_repo_have_a_place_of_their_own() {
+        let (a, no_repo) = (PathBuf::from("/a"), crate::settings::no_repo_dir());
+        let mut workspace = Workspace::new(vec![a.clone()], Some(no_repo.clone()));
+        // Open last, no repo's chats open again; they aren't a project.
+        assert_eq!(workspace.active(), Some(no_repo.as_path()));
+        assert_eq!(workspace.projects(), std::slice::from_ref(&a));
+        assert!(workspace.has_chats(&no_repo) && workspace.has_chats(&a));
+        assert!(!workspace.has_chats(Path::new("/elsewhere")));
+        assert_eq!(workspace.chat_projects().collect::<Vec<_>>(), [a.as_path(), no_repo.as_path()]);
+        workspace.select(&a);
+        workspace.select(&no_repo);
+        assert_eq!(workspace.active(), Some(no_repo.as_path()));
+        // A chat with no repo is stored like any other, under no repo's key.
+        let stored = crate::thread_data::StoredThread { project_key: project_key(&no_repo), meta: meta("loose", 1) };
+        workspace.set_all(vec![stored]);
+        assert_eq!(workspace.threads(&no_repo).len(), 1);
+        assert_eq!(workspace.threads(&a), []);
+        assert!(crate::settings::is_no_repo(&no_repo) && !crate::settings::is_no_repo(&a));
+        assert_eq!(crate::settings::no_repo_folder("loose"), no_repo.join("loose"));
     }
 
     #[test]

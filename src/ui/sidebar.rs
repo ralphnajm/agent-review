@@ -242,7 +242,7 @@ impl WorkspaceView {
             )
     }
 
-    /// Conversations' New button: a chat, in the repo of the last one, or a bot.
+    /// Conversations' New button: a chat, where the last one was picked to work, or a bot.
     fn render_new_menu(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
         Button::new("new-conversation")

@@ -101,7 +101,7 @@ impl WorkspaceView {
                     }
                     if self.bot_of_thread(id).is_some() || self.bot_starting(project, id).is_some() {
                         bots += 1;
-                    } else if self.workspace.projects().contains(project) {
+                    } else if self.workspace.has_chats(project) {
                         chats += 1;
                     }
                 }
@@ -346,7 +346,7 @@ impl WorkspaceView {
         } else if let Some(bot) = self.bot_of_thread(&thread.id) {
             let id = bot.id.clone();
             self.open_bot(&id, window, cx);
-        } else if self.workspace.projects().contains(&thread.project) {
+        } else if self.workspace.has_chats(&thread.project) {
             self.open_thread(&thread.project, &thread.id, window, cx);
         } else if let Some(bot) = self.bot_starting(&thread.project, &thread.id) {
             let id = bot.id.clone();

@@ -7,23 +7,22 @@
 # The stand-in agent says which servers it was started with (`whichservers`),
 # and whether it loaded its account's connectors and its own files' servers.
 text Message Claude Code
-click 563 484                 # the repo chip in the message box
-text Repo settings
+click 25 845                  # Settings
+text Search settings
+click 115 184                 # Projects: the repo's setup, with the MCP servers first
+text Remove repo
 mark
-click 590 420
-changed 472 70 200 30         # the settings, with the MCP servers first
-mark
-click 1170 85                 # Add
-changed 472 110 700 40
+click 1141 258                # Add
+changed 500 280 670 120
 type docs
 key Tab
 type npx -y docs-mcp
-click 530 207                 # Variable
+click 557 383                 # Variable
 type TOKEN
 key Tab
 type s3cret-value
 shot form
-click 1165 249                # Add
+click 1137 425                # Add
 entity mcp_server name=docs scope.kind=repo transport.type=stdio transport.command=npx transport.env.0=TOKEN enabled=true
 # The value is in the private file, and nowhere in the app's data.
 file data/agent-hub/mcp-secrets.json s3cret-value
@@ -35,11 +34,8 @@ within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].name') ||
 sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 0
 shot added
 # A new session in the repo is started with it.
-mark
-click 350 60                  # New chat, from the + menu: back to the thread
-text New bot
-click 296 93
-changed 472 70 200 30
+click 25 66                   # back to the chat, in the repo
+text Choose workspace: demo · main
 click 835 444
 type whichservers
 key Return
@@ -53,26 +49,21 @@ nolog s3cret-value
 sh test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.claude" && test ! -e "$PROJECT/.mcp.json" && test ! -e "$PROJECT/.claude"
 sh test -z "$(git -C "$PROJECT" status --porcelain)"
 # Turned off in the repo's settings, a new thread's session hasn't it.
-mark
-click 350 60                  # a new thread
+click 350 60                  # a new thread, in the repo of the last
 text New bot
 click 296 93
-changed 600 300 400 100
-click 563 484                 # the repo chip
-text Repo settings
+text Choose workspace: demo · main
+click 25 845                  # Settings
+text Search settings
+click 115 184
+text Remove repo
 mark
-click 590 420
-changed 472 70 200 30
-mark
-click 1168 128                # its switch
+click 1140 302                # its switch
 entity mcp_server name=docs enabled=false
-changed 1080 118 60 20        # Off
+changed 1050 292 60 20        # Off
 shot off
-mark
-click 350 60                  # New chat, from the + menu: back to the thread
-text New bot
-click 296 93
-changed 472 70 200 30
+click 25 66                   # back to the new thread
+text Choose workspace: demo · main
 click 835 444
 type whichservers again
 key Return

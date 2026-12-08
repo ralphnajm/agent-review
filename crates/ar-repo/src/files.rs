@@ -212,7 +212,14 @@ pub const MAX_INDEX: usize = 100_000;
 /// them; elsewhere, everything but `.git`. Folders first, then by path, at most
 /// [`MAX_INDEX`] entries.
 pub fn index(folder: &Path) -> Result<Vec<Entry>> {
-    let files = match Repo::discover(folder) {
+    index_of(folder, true)
+}
+
+/// Every file and folder in `folder`, as [`index`] lists them, but as a
+/// plain folder even inside a repository, when `git` is false.
+pub fn index_of(folder: &Path, git: bool) -> Result<Vec<Entry>> {
+    let repo = if git { Repo::discover(folder) } else { Err(anyhow::anyhow!("not read as a repository")) };
+    let files = match repo {
         Ok(repo) => {
             // Paths from git are relative to the repository's top level.
             let prefix =
@@ -496,6 +503,17 @@ mod tests {
         assert_eq!(entries[4].name, "chat.rs");
         // A folder inside the repository is indexed relative to itself.
         assert_eq!(paths(&index(&root.join("src")).unwrap()), [("ui", true), ("new.rs", false), ("ui/chat.rs", false)]);
+    }
+
+    #[test]
+    fn a_plain_folder_inside_a_repository_is_walked() {
+        let (_dir, root) = repo();
+        std::fs::create_dir_all(root.join("target/chat")).unwrap();
+        std::fs::write(root.join(".gitignore"), "target\n").unwrap();
+        std::fs::write(root.join("target/chat/notes.md"), "").unwrap();
+        // Git ignores it; as a plain folder, everything in it is listed.
+        assert_eq!(paths(&index(&root.join("target/chat")).unwrap()), []);
+        assert_eq!(paths(&index_of(&root.join("target/chat"), false).unwrap()), [("notes.md", false)]);
     }
 
     #[test]

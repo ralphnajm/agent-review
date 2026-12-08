@@ -378,6 +378,11 @@ impl ThreadRunner {
             && meta.as_ref().is_some_and(|meta| !matches!(meta.state, ThreadState::Done | ThreadState::Failed));
         let mut delivery = Delivery::restore(pending);
         delivery.set_pause_renderer(render_pause_notices);
+        // A chat with no repo has its sessions in a folder of its own.
+        let session_folder = meta
+            .as_ref()
+            .and_then(|meta| meta.session_folder.clone())
+            .or_else(|| ar_store::settings::is_no_repo(&cwd).then(|| ar_store::settings::no_repo_folder(&thread.id)));
         let mut this = Self {
             id: thread.id,
             created: meta.as_ref().map_or_else(now, |meta| meta.created),
@@ -398,7 +403,7 @@ impl ThreadRunner {
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
             awaiting_review: false,
             in_worktree: false,
-            session_folder: meta.as_ref().and_then(|meta| meta.session_folder.clone()),
+            session_folder,
             unsaved_from: None,
             session: None,
             transcript,
@@ -1690,6 +1695,13 @@ impl ThreadRunner {
         };
         // A session that carried the thread on from another agent's runs where the thread
         // works, such as the worktree the first agent made; any other in the project's folder.
+        // A chat with no repo starts in its own folder, made the first time.
+        if ar_store::settings::is_no_repo(&self.cwd)
+            && let Some(folder) = &self.session_folder
+            && let Err(err) = std::fs::create_dir_all(folder)
+        {
+            tracing::error!("Could not make the chat's folder {}: {err}", folder.display());
+        }
         let launch_in = self.session_folder.clone().filter(|folder| folder.is_dir());
         match adapter.launch(&agent, launch_in.as_deref().unwrap_or(&self.cwd), &options) {
             Ok(session) => {
@@ -3495,6 +3507,31 @@ mod continue_tests {
         bench.wait("where Claude runs", |runner| answered(runner, &format!("I am in {folder}.")));
         // Kept with the thread, so a later session resumes there too.
         assert_eq!(bench.meta().session_folder, Some(bench.folder.clone()));
+    }
+
+    #[test]
+    fn a_chat_with_no_repo_has_its_sessions_in_a_folder_of_its_own() {
+        let cx = TestAppContext::single();
+        let dir = tempfile::tempdir().unwrap();
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let (no_repo, id) = (ar_store::settings::no_repo_dir(), ar_store::threads::new_thread_id(now_millis()));
+        let own = ar_store::settings::no_repo_folder(&id);
+        let runner = cx.update(|cx| {
+            let app = SharedContext {
+                agents: Vec::new(),
+                catalog: cx.new(|_| Catalog::default()),
+                app_socket: None,
+                store: ThreadStore::new(dir.path().join("threads")),
+                policies: PolicyStore::new(hub),
+                reviews: cx.new(Reviews::new),
+            };
+            let folder = cx.new(|cx| Folder::new(&own, cx));
+            cx.new(|cx| ThreadRunner::new(app, no_repo.clone(), ThreadInit::new(id), folder, ToolPolicy::default(), cx))
+        });
+        // Kept under no repo's chats, it works and starts its sessions in its own folder.
+        let (cwd, session_folder) =
+            runner.read_with(&cx, |runner, _| (runner.cwd().to_path_buf(), runner.session_folder.clone()));
+        assert_eq!((cwd, session_folder), (no_repo, Some(own)));
     }
 
     #[test]

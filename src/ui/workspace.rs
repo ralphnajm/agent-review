@@ -58,7 +58,7 @@ use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
 use ar_store::thread_data::{self, StoredThread, ThreadAction, TranscriptAction};
 use ar_store::threads::{Draft, ThreadState, ThreadStore, Workspace, new_thread_id};
-use ar_store::ui_state::SidebarState;
+use ar_store::ui_state::{RepoPick, SidebarState};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
 
@@ -248,7 +248,7 @@ impl WorkspaceView {
         if let Some(project) = project {
             workspace.add_project(project);
         } else if let Some((project, _)) = places::store().read(|state| state.chat.clone())
-            && workspace.projects().contains(&project)
+            && workspace.has_chats(&project)
         {
             // The chat open last, in whichever repo.
             workspace.select(&project);
@@ -535,21 +535,35 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Opens a new chat in the repo of the last one, unless the open one
-    /// hasn't started yet; with no repo, asks for one.
+    /// Opens a new chat where the operator last picked for one (a repo's
+    /// checkout or new worktree, or no repo), unless the open one hasn't
+    /// started yet. With no pick, or one of a repo since removed, it has no
+    /// repo until one is picked.
     pub(super) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project =
-            self.workspace.active().map(Path::to_path_buf).or_else(|| self.workspace.projects().first().cloned());
-        if let Some(project) = project {
-            self.new_thread(&project, window, cx);
-        } else {
-            self.leave_bots(cx);
-            self.show_rail(Rail::Conversations, cx);
-            Self::add_project(window, cx);
+        let (project, worktree) = match places::store().read(|state| state.last_pick.clone()) {
+            Some(RepoPick::Repo { path, worktree }) if self.workspace.projects().contains(&path) => (path, worktree),
+            _ => (self.workspace.no_repo().to_path_buf(), false),
+        };
+        self.new_thread(&project, window, cx);
+        if let Some(runner) = self.unsent_chat(&project, cx).map(|chat| chat.read(cx).runner().clone()) {
+            runner.update(cx, |runner, cx| {
+                runner.in_worktree = worktree;
+                cx.notify();
+            });
         }
         if let Some(chat) = self.active_chat().cloned() {
             chat.update(cx, |chat, cx| chat.focus_input(window, cx));
         }
+    }
+
+    /// Remembers where the operator picked for a chat to work, for the next new chat.
+    pub(super) fn note_pick(project: &Path, worktree: bool) {
+        let pick = if settings::is_no_repo(project) {
+            RepoPick::NoRepo
+        } else {
+            RepoPick::Repo { path: project.to_path_buf(), worktree }
+        };
+        places::store().update(|state| state.last_pick = Some(pick));
     }
 
     /// Opens a new thread in `project` in Conversations, unless the open one hasn't started yet.
@@ -832,8 +846,10 @@ impl WorkspaceView {
             let bot = self.bots.iter().find(|bot| bot.thread == init.id);
             init.bot = bot.map(|bot| BotLink { store: self.bot_store.clone(), id: bot.id.clone() });
         }
+        // A chat with no repo works in a folder of its own, made as its first session starts.
+        let own_folder = settings::is_no_repo(project).then(|| settings::no_repo_folder(&init.id));
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
-        let folder = self.folder(workspace.as_deref().unwrap_or(project), cx);
+        let folder = self.folder(workspace.as_deref().or(own_folder.as_deref()).unwrap_or(project), cx);
         // A thread on an agent the user turned off stays on it, readable; it takes no messages.
         let mut agents = self.agents.clone();
         if let Some(kind) = init.meta.as_ref().map(|meta| meta.agent)
@@ -901,7 +917,7 @@ impl WorkspaceView {
 
     /// Resumes the threads that have messages waiting for their agents from before the app stopped.
     fn resume_waiting(&mut self, cx: &mut Context<Self>) {
-        for project in self.workspace.projects().to_vec() {
+        for project in self.workspace.chat_projects().map(Path::to_path_buf).collect::<Vec<_>>() {
             let hub = data::database();
             let waiting: Vec<String> = self
                 .workspace
@@ -929,7 +945,7 @@ impl WorkspaceView {
     /// the other agents can still take work.
     fn resume_interrupted(&self, cx: &mut Context<Self>) {
         let homes = self.bots.iter().map(|bot| self.bot_store.home(&bot.id));
-        let projects = self.workspace.projects().iter().cloned().chain(homes);
+        let projects = self.workspace.chat_projects().map(Path::to_path_buf).chain(homes);
         let mut pending = VecDeque::new();
         for project in projects {
             pending.extend(
@@ -979,7 +995,7 @@ impl WorkspaceView {
             let bot = self.bots.iter().find(|bot| bot.thread == thread.id).cloned();
             let runner = if let Some(bot) = bot {
                 Some(self.bot_runner(&bot, cx))
-            } else if self.workspace.projects().contains(&thread.project) {
+            } else if self.workspace.has_chats(&thread.project) {
                 self.load_runner(&thread.project, &thread.id, cx)
             } else {
                 None
@@ -1054,6 +1070,14 @@ impl WorkspaceView {
     }
 
     fn pick_project(move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A test hook, as headless there's no folder chooser to answer: the folder `AR_TEST_ADD_REPO` is picked.
+        #[cfg(debug_assertions)]
+        if let Some(path) = std::env::var_os("AR_TEST_ADD_REPO") {
+            cx.defer_in(window, move |this, window, cx| {
+                this.project_picked(PathBuf::from(path), move_new_chat, window, cx);
+            });
+            return;
+        }
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1063,22 +1087,28 @@ impl WorkspaceView {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let path = path.canonicalize().unwrap_or(path);
-            let _ = this.update_in(cx, |this, window, cx| {
-                let from = this.workspace.active().map(Path::to_path_buf);
-                this.workspace.add_project(path.clone());
-                if let Some(from) = from.filter(|_| move_new_chat) {
-                    // Back to where the chat is before it moves.
-                    this.workspace.select(&from);
-                    this.move_new_chat(&path, window, cx);
-                } else {
-                    this.leave_bots(cx);
-                    this.show_rail(Rail::Conversations, cx);
-                    this.show_project(&path, window, cx);
-                }
-            });
+            let _ = this.update_in(cx, |this, window, cx| this.project_picked(path, move_new_chat, window, cx));
         })
         .detach();
+    }
+
+    /// Adds the folder `path` picked as a repo, and opens it; or moves the
+    /// new chat to it, which picks it for the next one too.
+    fn project_picked(&mut self, path: PathBuf, move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let path = path.canonicalize().unwrap_or(path);
+        let from = self.workspace.active().map(Path::to_path_buf);
+        self.workspace.add_project(path.clone());
+        if let Some(from) = from.filter(|_| move_new_chat) {
+            // Back to where the chat is before it moves.
+            self.workspace.select(&from);
+            self.move_new_chat(&path, window, cx);
+            let worktree = self.unsent_chat(&path, cx).is_some_and(|chat| chat.read(cx).runner().read(cx).in_worktree);
+            Self::note_pick(&path, worktree);
+        } else {
+            self.leave_bots(cx);
+            self.show_rail(Rail::Conversations, cx);
+            self.show_project(&path, window, cx);
+        }
     }
 
     /// Takes `project` off the list, ending its threads' sessions; its threads stay saved.
@@ -1152,7 +1182,7 @@ impl WorkspaceView {
         if self.app_settings.is_none() {
             let (detected, catalog) = (self.detected.clone(), self.catalog.clone());
             let page = cx.new(|cx| SettingsPage::new(detected, catalog, window, cx));
-            self.app_settings_events = Some(cx.subscribe(&page, Self::settings_page_event));
+            self.app_settings_events = Some(cx.subscribe_in(&page, window, Self::settings_page_event));
             cx.observe(&page, |_, _, cx| cx.notify()).detach();
             self.app_settings = Some(page);
         }
@@ -1171,10 +1201,18 @@ impl WorkspaceView {
         crate::ui::avatar::ask_operator(project, false, cx);
     }
 
-    /// Does what the settings page asks: restores a bot, or forgets a project's reviewed marks.
-    fn settings_page_event(&mut self, _: Entity<SettingsPage>, event: &PageEvent, cx: &mut Context<Self>) {
+    /// Does what the settings page asks: restores a bot, removes a repo, or
+    /// forgets a project's reviewed marks.
+    fn settings_page_event(
+        &mut self,
+        _: &Entity<SettingsPage>,
+        event: &PageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             PageEvent::RestoreBot(id) => self.restore_deleted_bot(id, cx),
+            PageEvent::RemoveProject(project) => self.remove_project(project, window, cx),
             PageEvent::ClearReviewed(project) => {
                 // At once, so the settings page shows none left as it draws again.
                 let clear = ar_tasks::reviews::ReviewAction::ClearMarks { project: project.clone() };

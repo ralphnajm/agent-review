@@ -4,7 +4,7 @@
 //! messages and notices go to their thread as messages from another thread.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::Context;
 
@@ -103,7 +103,7 @@ impl WorkspaceView {
     /// The threads the agent of `caller` may reach, a bot's or not: those of
     /// every project and every bot's own thread. Not its own.
     fn reachable(&self, caller: &ThreadRef) -> Vec<(PathBuf, &ThreadMeta)> {
-        let mut projects = self.workspace.projects().to_vec();
+        let mut projects: Vec<PathBuf> = self.workspace.chat_projects().map(Path::to_path_buf).collect();
         projects.extend(self.bots.iter().map(|bot| self.bot_store.home(&bot.id)));
         projects.push(caller.project.clone());
         let mut threads = Vec::new();
@@ -382,9 +382,8 @@ impl WorkspaceView {
     /// Finds the source of a message saved before its card stored the project.
     pub(super) fn message_thread(&self, id: &str) -> Option<ThreadRef> {
         self.workspace
-            .projects()
-            .iter()
-            .cloned()
+            .chat_projects()
+            .map(Path::to_path_buf)
             .chain(self.bots.iter().chain(&self.deleted_bots).map(|bot| self.bot_store.home(&bot.id)))
             .find(|project| self.workspace.thread(project, id).is_some())
             .map(|project| ThreadRef { project, id: id.to_owned() })

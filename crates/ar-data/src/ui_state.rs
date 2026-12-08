@@ -184,6 +184,9 @@ pub struct UiState {
     /// The operator's chat open in Conversations, by its project and id;
     /// none for a new one not sent yet.
     pub chat: Option<(PathBuf, String)>,
+    /// Where the operator last picked for a chat to work, which a new chat
+    /// starts with; none before the first pick.
+    pub last_pick: Option<RepoPick>,
     /// The task whose detail is open.
     pub task: Option<u64>,
     /// The bot shown in Conversations, in the chat's place.
@@ -234,6 +237,7 @@ impl Default for UiState {
             version: VERSION,
             projects: BTreeMap::new(),
             chat: None,
+            last_pick: None,
             task: None,
             bot: None,
             bot_settings_open: false,
@@ -252,6 +256,20 @@ impl Default for UiState {
             review_layout: ReviewLayout::default(),
         }
     }
+}
+
+/// Where a chat of the operator's works, as picked in its message box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoPick {
+    /// In a folder of its own, outside any repository.
+    NoRepo,
+    /// In the repo at `path`: its checkout, or a new worktree of it.
+    Repo {
+        path: PathBuf,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        worktree: bool,
+    },
 }
 
 /// The old task list in the sidebar, used by migrations.
@@ -786,6 +804,23 @@ mod tests {
         assert_eq!((again.task, again.board.list), (Some(42), true));
         assert!(again.filters[TASKS_BOARD].clause("status").is_some_and(|clause| clause.negate));
         assert_eq!(again.scroll[&chat_view("t1")], Anchor { item: 12, offset: 30. });
+    }
+
+    #[test]
+    fn the_last_pick_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        let store = open(&path);
+        assert_eq!(store.get().last_pick, None);
+        let repo = RepoPick::Repo { path: "/work/demo".into(), worktree: true };
+        store.update(|state| state.last_pick = Some(repo.clone()));
+        store.flush().unwrap();
+        assert_eq!(open(&path).get().last_pick, Some(repo));
+        store.update(|state| state.last_pick = Some(RepoPick::NoRepo));
+        store.flush().unwrap();
+        assert_eq!(open(&path).get().last_pick, Some(RepoPick::NoRepo));
+        let json = serde_json::to_value(RepoPick::Repo { path: "/a".into(), worktree: false }).unwrap();
+        assert_eq!(json, serde_json::json!({"repo": {"path": "/a"}}));
     }
 
     #[test]

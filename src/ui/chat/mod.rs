@@ -577,6 +577,11 @@ impl ChatView {
         // The files it names are in its text; its images go along with it.
         let (text, images) = attached::message(&self.input.read(cx).content());
         let text = text.trim().to_owned();
+        // The operator's next new chat starts where this one does.
+        let thread = self.thread(cx);
+        if thread.meta(cx).is_none() && thread.bot.is_none() {
+            crate::ui::workspace::WorkspaceView::note_pick(&self.cwd, thread.in_worktree);
+        }
         // While a turn runs, the message goes at the earliest point the agent can take it in.
         let busy = self.transcript(cx).busy && self.thread(cx).has_session();
         if busy {
