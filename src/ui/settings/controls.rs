@@ -262,6 +262,7 @@ impl SettingsPage {
                     })
                     .into_any_element()
             }
+            Kind::Secret { .. } => self.render_secret(def, cx),
             Kind::Info => div()
                 .max_w(px(360.))
                 .truncate()
@@ -298,6 +299,60 @@ impl SettingsPage {
                     .id(id("agent-switch-wrap"))
                     .when_some(tip, |this, tip| this.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)))
                     .child(switch)
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// A secret's control: a field and Save until it's kept, then Clear. Its
+    /// value never shows again once saved.
+    fn render_secret(&self, def: &'static Def, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = |part: &str| SharedString::from(format!("{part}-{}", def.id));
+        let saved = match def.id.as_str() {
+            "voice.openai_key" => {
+                crate::voice::read_soon(cx);
+                crate::voice::has_key()
+            }
+            _ => None,
+        };
+        match saved {
+            // The keyring hasn't answered yet.
+            None => div().text_color(theme.muted_foreground).child("…").into_any_element(),
+            Some(true) => h_flex()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_color(theme.muted_foreground)
+                        .child(icon(IconName::Check, IconSize::Sm).text_color(theme.success))
+                        .child("Saved"),
+                )
+                .child(
+                    Button::new(id("clear"))
+                        .label("Clear")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(move |_, _, _, cx| Self::clear_secret(def, cx))),
+                )
+                .into_any_element(),
+            Some(false) => {
+                let field = match self.fields.get(def.id.as_str()) {
+                    Some(Field::Line(input)) => Some(input.clone()),
+                    _ => None,
+                };
+                let empty = field.as_ref().is_none_or(|input| input.read(cx).value().trim().is_empty());
+                h_flex()
+                    .gap_1()
+                    .child(div().w(px(FIELD)).children(field.map(|input| Input::new(&input))))
+                    .child(
+                        Button::new(id("save"))
+                            .label("Save")
+                            .small()
+                            .outline()
+                            .disabled(empty)
+                            .on_click(cx.listener(move |this, _, window, cx| this.save_secret(def, window, cx))),
+                    )
                     .into_any_element()
             }
         }
@@ -477,6 +532,11 @@ impl SettingsPage {
                 .map(|text| text.lines().next().unwrap_or_default().to_owned()),
             Kind::List => value.as_array().map(|items| format!("{}", items.len())),
             Kind::Info => self.info(&def.id, cx),
+            Kind::Secret { .. } => match crate::voice::has_key() {
+                Some(true) => Some("Saved".to_owned()),
+                Some(false) => Some("Not set".to_owned()),
+                None => None,
+            },
             Kind::Action { .. } => None,
             Kind::AgentSwitch(kind) => {
                 Some(if store().read(|settings| settings.agent_enabled(*kind)) { "On" } else { "Off" }.to_owned())

@@ -261,9 +261,11 @@ fn check(def: &Def, value: Value) -> Result<Value, SetError> {
         _ => invalid("expected text or nothing"),
     };
     match &def.kind {
-        Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Shortcut { rebindable: false } => {
-            Err(SetError::NotStored(def.id.clone()))
-        }
+        Kind::Action { .. }
+        | Kind::Info
+        | Kind::AgentSwitch(_)
+        | Kind::Secret { .. }
+        | Kind::Shortcut { rebindable: false } => Err(SetError::NotStored(def.id.clone())),
         Kind::Toggle if value.is_boolean() => Ok(value),
         Kind::Toggle => invalid("expected on or off"),
         Kind::Choice(options) if options.iter().any(|option| option.value == value) => Ok(value),

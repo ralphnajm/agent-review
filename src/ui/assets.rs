@@ -66,6 +66,7 @@ gpui_kit_assets::icon_assets!(
         MessageSquarePlus,
         MessageSquareText,
         MessagesSquare,
+        MicOff,
         Minimize2,
         Minus,
         Network,

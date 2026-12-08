@@ -79,9 +79,9 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Escape in the message box stops the agent's turn, once no picker is open.
+    /// Escape in the message box stops a recording, or else the agent's turn once no picker is open.
     pub(super) fn escape_stops(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_find(window, cx) || (self.mention.is_none() && self.stop_turn(cx)) {
+        if self.voice_cancel(cx) || self.close_find(window, cx) || (self.mention.is_none() && self.stop_turn(cx)) {
             cx.stop_propagation();
         }
     }

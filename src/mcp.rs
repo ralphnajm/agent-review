@@ -9,20 +9,23 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Entity, Global, Task};
+use gpui::{App, AppContext as _, Entity, Global};
 
 use ar_agents::{AgentKind, StartOptions};
 use ar_data::{Actor, Hub};
 use ar_store::mcp::{self as store, McpAction, McpServer, Own, Secrets};
 use ar_store::settings;
 
-use crate::{agents, clock, data};
+use crate::{agents, clock, data, keyring};
 
 /// Set to `file` to keep the values in the file even where there's a keyring
 /// (a headless run, where a keyring would ask to be unlocked).
-const KEEP_IN: &str = "AGENT_HUB_SECRETS";
+pub const KEEP_IN: &str = "AGENT_HUB_SECRETS";
 /// How long starting up waits for the keyring before going on without it.
 const KEYRING_WAIT: Duration = Duration::from_secs(3);
+/// The keyring's entry holding every server's values.
+const KEYRING: keyring::Item =
+    keyring::Item { label: "Agent Hub: MCP servers", kind: "mcp-secrets", url: "agent-hub://mcp-servers" };
 
 /// Where the values are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -152,7 +155,7 @@ pub fn init(cx: &mut App) {
         after_load(&hub, cx);
         return;
     }
-    let read = keyring::read(cx);
+    let read = keyring::read(KEYRING, cx);
     // Sessions resumed as the app starts need the values: wait a moment for
     // them, and no longer than that for a keyring that asks to be unlocked.
     match cx.foreground_executor().block_with_timeout(KEYRING_WAIT, read) {
@@ -380,7 +383,7 @@ fn persist(cx: &mut App) {
         Kept::Unread => {}
         Kept::File => write_file(&secrets, &file),
         Kept::Keyring => {
-            let write = keyring::write(&secrets.to_bytes(), cx);
+            let write = keyring::write(KEYRING, &secrets.to_bytes(), cx);
             cx.spawn(async move |cx| match write.await {
                 // What a run without a keyring left in the file is in the keyring now.
                 Ok(()) => {
@@ -403,68 +406,6 @@ fn persist(cx: &mut App) {
 fn write_file(secrets: &Secrets, file: &Path) {
     if let Err(err) = secrets.write_file(file) {
         tracing::error!("Could not save the MCP servers' values in {}: {err}", file.display());
-    }
-}
-
-/// The system's keyring: one item holding every value.
-mod keyring {
-    use super::{App, Task};
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    mod system {
-        use gpui::AppContext as _;
-
-        use super::{App, Task};
-
-        const LABEL: &str = "Agent Hub: MCP servers";
-        const ATTRIBUTES: [(&str, &str); 2] = [("application", "agent-hub"), ("kind", "mcp-secrets")];
-
-        pub fn read(cx: &App) -> Task<anyhow::Result<Option<Vec<u8>>>> {
-            cx.background_spawn(async {
-                let keyring = oo7::Keyring::new().await?;
-                keyring.unlock().await?;
-                let Some(item) = keyring.search_items(&ATTRIBUTES).await?.into_iter().next() else { return Ok(None) };
-                item.unlock().await?;
-                Ok(Some(item.secret().await?.to_vec()))
-            })
-        }
-
-        pub fn write(bytes: &[u8], cx: &App) -> Task<anyhow::Result<()>> {
-            let bytes = bytes.to_vec();
-            cx.background_spawn(async move {
-                let keyring = oo7::Keyring::new().await?;
-                keyring.unlock().await?;
-                keyring.create_item(LABEL, &ATTRIBUTES, bytes, true).await?;
-                Ok(())
-            })
-        }
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    mod system {
-        use gpui::AppContext as _;
-
-        use super::{App, Task};
-
-        const URL: &str = "agent-hub://mcp-servers";
-
-        pub fn read(cx: &App) -> Task<anyhow::Result<Option<Vec<u8>>>> {
-            let read = cx.read_credentials(URL);
-            cx.background_spawn(async move { Ok(read.await?.map(|(_, bytes)| bytes)) })
-        }
-
-        pub fn write(bytes: &[u8], cx: &App) -> Task<anyhow::Result<()>> {
-            cx.write_credentials(URL, "mcp-servers", bytes)
-        }
-    }
-
-    /// The values as they were written, if any were.
-    pub fn read(cx: &App) -> Task<anyhow::Result<Option<Vec<u8>>>> {
-        system::read(cx)
-    }
-
-    pub fn write(bytes: &[u8], cx: &App) -> Task<anyhow::Result<()>> {
-        system::write(bytes, cx)
     }
 }
 

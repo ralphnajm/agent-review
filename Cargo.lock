@@ -126,6 +126,7 @@ dependencies = [
  "ar-syntax",
  "ar-tasks",
  "ar-tools",
+ "ar-voice",
  "async-channel",
  "ctrlc",
  "gpui-base",
@@ -391,6 +392,17 @@ dependencies = [
  "interprocess",
  "jiff",
  "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "ar-voice"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ar-agents",
  "serde_json",
  "tempfile",
  "tracing",

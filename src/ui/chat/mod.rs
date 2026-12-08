@@ -22,6 +22,7 @@ mod subagent;
 mod tool;
 mod tool_diff;
 mod updates;
+mod voice;
 mod worked;
 mod workspace_picker;
 
@@ -29,6 +30,7 @@ pub use items::activity_orb;
 use items::{render_activity, render_carry_on, render_item};
 pub(crate) use links::{link_references, open_internal, task_text_links};
 pub(super) use picker::effort_label;
+pub(crate) use voice::Source as VoiceSource;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -121,6 +123,8 @@ pub struct ChatView {
     /// The workspace, which draws the chip of the thread's task.
     workspace: Option<gpui::WeakEntity<crate::ui::workspace::WorkspaceView>>,
     workspace_picker: Option<Entity<workspace_picker::PickerList>>,
+    /// Voice input: recording, transcribing, or what went wrong.
+    voice: voice::VoiceInput,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -287,6 +291,7 @@ impl ChatView {
             draft_save: None,
             workspace: None,
             workspace_picker: None,
+            voice: voice::VoiceInput::default(),
             _subscriptions: subscriptions,
         }
     }

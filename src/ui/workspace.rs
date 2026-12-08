@@ -29,6 +29,7 @@ use crate::ui::board::{Board, Rail};
 use crate::ui::bot_settings::{AutomationForm, BotSettings};
 use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
+use crate::ui::chat::VoiceSource;
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::Folder;
 use crate::ui::hover_card::HoverCards;
@@ -41,7 +42,7 @@ use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
     FocusComposer, NewThread, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
     OpenThread5, OpenThread6, OpenThread7, OpenThread8, OpenThread9, PreviousThread, ShowShortcuts, StopTurn,
-    ToggleSidebar,
+    ToggleSidebar, VoiceInput,
 };
 use crate::ui::{places, sidebar};
 use crate::usage::UsageBook;
@@ -1139,6 +1140,21 @@ impl WorkspaceView {
         self.show_rail(Rail::Settings, cx);
     }
 
+    /// The keys of the voice input shortcut let go, for the chat on screen.
+    fn voice_keys_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.visible_chat().cloned() {
+            chat.update(cx, |chat, cx| chat.voice_release(VoiceSource::Key, window, cx));
+        }
+    }
+
+    /// Opens the settings at the setting `id`, pointing at it.
+    pub(super) fn open_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_app_settings(window, cx);
+        if let Some(page) = self.app_settings.clone() {
+            page.update(cx, |page, cx| page.show_setting(id, window, cx));
+        }
+    }
+
     fn ensure_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.app_settings.is_none() {
             let (detected, catalog) = (self.detected.clone(), self.catalog.clone());
@@ -1369,12 +1385,29 @@ impl Render for WorkspaceView {
                     cx.propagate();
                 } else if let Some(chat) = this.visible_chat().cloned() {
                     chat.update(cx, |chat, cx| {
-                        if !chat.close_find(window, cx) {
+                        if !chat.voice_cancel(cx) && !chat.close_find(window, cx) {
                             chat.stop_turn(cx);
                         }
                     });
                 }
             }))
+            // Voice input goes to the chat on screen: its keys held record, letting go transcribes.
+            .on_action(cx.listener(|this, _: &VoiceInput, window, cx| {
+                if this.review_screen.is_none()
+                    && let Some(chat) = this.visible_chat().cloned()
+                {
+                    chat.update(cx, |chat, cx| {
+                        chat.focus_input(window, cx);
+                        chat.voice_press(VoiceSource::Key, window, cx);
+                    });
+                }
+            }))
+            // Letting go of the keys: GPUI doesn't report a shortcut's own keys coming up,
+            // so its modifiers changing count, and any other key coming up.
+            .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, window, cx| this.voice_keys_up(window, cx)))
+            .on_modifiers_changed(
+                cx.listener(|this, _: &gpui::ModifiersChangedEvent, window, cx| this.voice_keys_up(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &NextThread, window, cx| this.step_thread(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousThread, window, cx| this.step_thread(-1, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread1, window, cx| this.open_nth_thread(0, window, cx)))

@@ -1,0 +1,2 @@
+# Names docs may write as they are, besides Clippy's own list ("..").
+doc-valid-idents = ["OpenAI", "PipeWire", "PulseAudio", "SoX", ".."]
