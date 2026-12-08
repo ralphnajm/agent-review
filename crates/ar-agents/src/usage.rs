@@ -81,6 +81,64 @@ impl Credits {
     }
 }
 
+/// Banked resets for the signed-in account. A provider can report a count
+/// without listing every reset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitResets {
+    pub available_count: u64,
+    pub resets: Vec<LimitReset>,
+    /// Opaque account identity used to bind a redemption to the account that offered it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// The provider offers to choose a reset when it only reports a count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apply_next: bool,
+}
+
+impl LimitResets {
+    pub fn remaining(&self, now: i64) -> u64 {
+        let expired = self.resets.iter().filter(|reset| !reset.available_at(now)).map(|reset| reset.count).sum();
+        self.available_count.saturating_sub(expired)
+    }
+
+    pub fn available(&self, now: i64) -> impl Iterator<Item = &LimitReset> {
+        self.resets.iter().filter(move |reset| reset.available_at(now))
+    }
+
+    pub fn can_apply(&self, id: Option<&str>, now: i64) -> bool {
+        match id {
+            Some(id) => self.available(now).any(|reset| reset.can_apply && reset.id.as_deref() == Some(id)),
+            None => self.apply_next && self.account_id.is_some() && self.remaining(now) > 0,
+        }
+    }
+}
+
+/// One reset, or a grant of several resets with the same window and expiry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitReset {
+    pub id: Option<String>,
+    pub windows: Vec<String>,
+    /// Unix seconds, when supplied.
+    pub expires_at: Option<i64>,
+    pub count: u64,
+    /// This reset's type is supported by the adapter's redemption method.
+    pub can_apply: bool,
+}
+
+impl LimitReset {
+    pub fn available_at(&self, now: i64) -> bool {
+        self.expires_at.is_none_or(|expires| expires > now)
+    }
+}
+
+/// One confirmed redemption. Retries reuse its key and account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetRequest {
+    pub account_id: Option<String>,
+    pub credit_id: Option<String>,
+    pub idempotency_key: String,
+}
+
 /// An agent's usage, as the app keeps it: the signed-in account's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageStatus {
@@ -94,6 +152,8 @@ pub struct UsageStatus {
     pub limited: Option<Limited>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits: Option<Credits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets: Option<LimitResets>,
     /// When the agent last said, in Unix seconds.
     pub read_at: i64,
 }
@@ -101,7 +161,7 @@ pub struct UsageStatus {
 impl UsageStatus {
     /// Nothing known yet about `agent`'s usage.
     pub fn new(agent: AgentKind) -> Self {
-        Self { agent, plan: None, windows: Vec::new(), limited: None, credits: None, read_at: 0 }
+        Self { agent, plan: None, windows: Vec::new(), limited: None, credits: None, limit_resets: None, read_at: 0 }
     }
 
     /// The status of `agent` that `update` says, read at `now`, on its own.
@@ -131,6 +191,9 @@ impl UsageStatus {
         }
         if update.credits.is_some() {
             self.credits = update.credits;
+        }
+        if update.complete || update.limit_resets.is_some() {
+            self.limit_resets = update.limit_resets;
         }
         match update.limited {
             Some(true) => {
@@ -193,6 +256,7 @@ pub struct UsageUpdate {
     /// What it said about the limit.
     pub reason: Option<String>,
     pub credits: Option<Credits>,
+    pub limit_resets: Option<LimitResets>,
 }
 
 // Events compare whole; the percentages are never NaN.
@@ -225,15 +289,32 @@ pub fn read_usage(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<Option<UsageUpdate>> {
+    usage_session(agent, protocol, cwd, timeout, |event| match event {
+        Event::Usage(update) => Some(update),
+        _ => None,
+    })
+}
+
+/// Runs a short usage session until its caller's response arrives.
+pub fn usage_session<T>(
+    agent: &DetectedAgent,
+    protocol: Box<dyn Protocol>,
+    cwd: &Path,
+    timeout: Duration,
+    response: impl Fn(Event) -> Option<T>,
+) -> Result<Option<T>> {
     let session = Session::start(agent, protocol, cwd, &StartOptions::default())?;
     let events = session.events();
     let deadline = Instant::now() + timeout;
     loop {
         match events.try_recv() {
-            Ok(Event::Usage(update)) => return Ok(Some(update)),
             Ok(Event::Exited { error: Some(error) }) => bail!("{error}"),
             Ok(Event::Exited { error: None }) | Err(async_channel::TryRecvError::Closed) => return Ok(None),
-            Ok(_) => {}
+            Ok(event) => {
+                if let Some(answer) = response(event) {
+                    return Ok(Some(answer));
+                }
+            }
             Err(async_channel::TryRecvError::Empty) => {
                 if Instant::now() > deadline {
                     bail!("{} didn't say its usage in time", agent.kind.name());

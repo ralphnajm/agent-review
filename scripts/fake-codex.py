@@ -10,8 +10,8 @@ It never reaches a model.
 
 In a session it answers `initialize`, `model/list` (the recorded models),
 `thread/start` and `thread/resume` (in the folder asked for; a resumed thread
-keeps its own), `skills/list`, `mcpServerStatus/list`, `account/rateLimits/read`
-and `turn/interrupt`. Each `turn/start` plays a turn picked by a word in its
+keeps its own), `skills/list`, `mcpServerStatus/list`, `account/rateLimits/read`,
+`account/rateLimitResetCredit/consume` and `turn/interrupt`. Each `turn/start` plays a turn picked by a word in its
 message:
 
     whichservers    the reply "Servers: <names>; off: <names>." with the MCP servers of
@@ -29,6 +29,12 @@ message:
 Agent Hub's handoff of a thread another agent started (a thread continued
 with Codex) gets the reply "Carrying on after <that agent>. Already done, not
 redone: <what that agent said last>", whatever words it holds.
+
+Limit resets: with `$XDG_STATE_HOME/fake-codex-resets.json` (a list of
+{"id", "title", "expiresAt"}), `account/rateLimits/read` lists them as the
+account's reset credits, and consuming one takes it off the list and lifts the
+limit (`nothingToReset` without a limit, `noCredit` for one not listed,
+`alreadyRedeemed` for an idempotency key seen before).
 """
 
 import json
@@ -95,6 +101,8 @@ class Server:
         # Until when the plan's limit holds, and where each thread works, across sessions.
         self.limit_file = Path(state) / "fake-codex-limit" if state else None
         self.threads_file = Path(state) / "fake-codex-threads.json" if state else None
+        self.resets_file = Path(state) / "fake-codex-resets.json" if state else None
+        self.redeemed_file = Path(state) / "fake-codex-redeemed.json" if state else None
         self.buffer = b""
         self.thread = None
         self.model = DEFAULT_MODEL
@@ -145,6 +153,36 @@ class Server:
             "planType": "team",
         }
 
+    def resets(self):
+        """The reset credits the account has, if it has any."""
+        if self.resets_file and self.resets_file.exists():
+            return json.loads(self.resets_file.read_text())
+        return None
+
+    def reset_summary(self):
+        resets = self.resets()
+        if resets is None:
+            return None
+        credits = [{"id": reset["id"], "resetType": "codexRateLimits", "status": "available",
+                    "grantedAt": int(time.time()) - 86400, "expiresAt": reset.get("expiresAt"),
+                    "title": reset.get("title"), "description": None} for reset in resets]
+        return {"availableCount": len(credits), "credits": credits}
+
+    def consume(self, params):
+        redeemed = json.loads(self.redeemed_file.read_text()) if self.redeemed_file.exists() else []
+        if params.get("idempotencyKey") in redeemed:
+            return "alreadyRedeemed"
+        resets = self.resets() or []
+        wanted = params.get("creditId") or (resets[0]["id"] if resets else None)
+        if not any(reset["id"] == wanted for reset in resets):
+            return "noCredit"
+        if self.limited_until() is None:
+            return "nothingToReset"
+        self.resets_file.write_text(json.dumps([reset for reset in resets if reset["id"] != wanted]))
+        self.redeemed_file.write_text(json.dumps([*redeemed, params.get("idempotencyKey")]))
+        self.limit_file.unlink()
+        return "reset"
+
     def folders(self):
         if self.threads_file and self.threads_file.exists():
             return json.loads(self.threads_file.read_text())
@@ -181,7 +219,10 @@ class Server:
         elif method == "account/rateLimits/read":
             limits = self.rate_limits()
             result = {"ordinaryUsageAllowed": self.limited_until() is None, "rateLimits": limits,
-                      "rateLimitsByLimitId": {"codex": limits}}
+                      "rateLimitsByLimitId": {"codex": limits}, "accountId": "fake-account",
+                      "rateLimitResetCredits": self.reset_summary()}
+        elif method == "account/rateLimitResetCredit/consume":
+            result = {"outcome": self.consume(params)}
         else:
             result = {}
         self.emit({"id": request["id"], "result": result})

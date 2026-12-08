@@ -15,6 +15,8 @@ replays them through the adapter.
 | `mcp.jsonl` | A call to a session's own MCP server (`echo_mcp.py`, from the Claude fixtures) |
 | `limit.jsonl` | A turn the plan's limit refused (`codexErrorInfo: usageLimitExceeded`), after an `account/rateLimits/updated` of another limit; cut from a `reply` recording made while the account was limited |
 | `rate-limits.jsonl` | The answers the usage probe reads: `initialize`, then `account/rateLimits/read` (`scrub.py … --usage`, from the same recording) |
+| `rate-limit-resets.jsonl` | `initialize`, then `account/rateLimits/read` of an account with two banked limit resets (`rateLimitResetCredits`), the account and credit ids replaced |
+| `reset-consume.jsonl` | `rate-limit-resets.jsonl`, then the answer to `account/rateLimitResetCredit/consume`. Not recorded, since that spends a reset: the answer is written from 0.172.0's `generate-json-schema --experimental` |
 | `capabilities.jsonl` | A thread's skills and MCP servers (`skills/list`, `mcpServerStatus/list`), recorded from the app; only the project's and Codex's own skills and Agent Hub's server are kept |
 
 To record, from a scratch git repository (Codex signed in; it only reads `~/.codex`):

@@ -13,7 +13,7 @@ pub const TOOL: &str = "usage_status";
 pub fn definition() -> Value {
     json!({
         "name": TOOL,
-        "description": "How much of their plans' usage limits the agents Agent Hub runs have used, and when the limits reset, as Agent Hub last read them from each agent (it reads them every few minutes and after every turn). For each agent: used_percent, the share of its tightest current window used (0-100; 100 while limited); limited, true while the agent refuses work, with limited_until (ISO 8601, null when unknown); windows, each with its label (such as 5-hour or Weekly), used_percent, resets_at and resets_in_minutes; credits, paid usage past the plan's limits, when the agent reports it; read_at, when this was read. Read-only. Use it to know whether you or another agent has room before starting long work or delegating, and to pick an agent with headroom for a task, such as assigning a task away from an agent that's limited.",
+        "description": "How much of their plans' usage limits the agents Agent Hub runs have used, and when the limits reset, as Agent Hub last read them from each agent (it reads them every few minutes and after every turn). For each agent: used_percent, the share of its tightest current window used (0-100; 100 while limited); limited, true while the agent refuses work, with limited_until (ISO 8601, null when unknown); windows, each with its label (such as 5-hour or Weekly), used_percent, resets_at and resets_in_minutes; credits, paid usage past the plan's limits, when the agent reports it; limit_resets, the available count and any listed banked resets with their windows and expiry, when the agent reports them; read_at, when this was read. Read-only. Use it to know whether you or another agent has room before starting long work or delegating, and to pick an agent with headroom for a task, such as assigning a task away from an agent that's limited.",
         "inputSchema": { "type": "object", "properties": {} },
         "annotations": { "readOnlyHint": true },
     })
@@ -41,6 +41,15 @@ pub fn report(statuses: &[UsageStatus], now: i64) -> String {
                     })
                 })
                 .collect();
+            let limit_resets = status.limit_resets.as_ref().map(|summary| {
+                let resets: Vec<_> = summary.available(now).map(|reset| json!({
+                    "id": reset.id,
+                    "windows": reset.windows,
+                    "expires_at": reset.expires_at.and_then(iso),
+                    "count": reset.count,
+                })).collect();
+                json!({ "available_count": summary.remaining(now), "resets": resets })
+            });
             json!({
                 "agent": status.agent.name(),
                 "plan": status.plan,
@@ -50,6 +59,7 @@ pub fn report(statuses: &[UsageStatus], now: i64) -> String {
                 "limit_reason": status.limited.as_ref().filter(|_| status.is_limited(now)).and_then(|limited| limited.reason.clone()),
                 "windows": windows,
                 "credits": status.credits,
+                "limit_resets": limit_resets,
                 "read_at": iso(status.read_at),
             })
         })

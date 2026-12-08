@@ -127,6 +127,39 @@ pub struct RateLimitsRead {
     /// Each limit, such as `codex`, by its id.
     #[serde(default)]
     pub rate_limits_by_limit_id: std::collections::BTreeMap<String, RateLimits>,
+    pub rate_limit_reset_credits: Option<ResetCredits>,
+    pub account_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetCredits {
+    pub available_count: u64,
+    pub credits: Option<Vec<ResetCredit>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetCredit {
+    pub id: String,
+    pub reset_type: String,
+    pub status: String,
+    pub expires_at: Option<i64>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResetOutcome {
+    Reset,
+    AlreadyRedeemed,
+    NothingToReset,
+    NoCredit,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetResponse {
+    pub outcome: ResetOutcome,
 }
 
 /// `account/rateLimits/updated`.

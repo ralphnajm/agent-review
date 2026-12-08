@@ -164,6 +164,7 @@ fn preview(
             section.child(div().text_color(theme.muted_foreground).child(empty))
         })
         .children(windows.iter().map(|window| limit_window(window, now, cx)))
+        .children(super::usage_resets::section(kind, status, now, cx))
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "the bar's fraction is between zero and one")]

@@ -155,6 +155,11 @@ pub trait Adapter: Send + Sync {
         Ok(None)
     }
 
+    /// Redeems one confirmed reset through the signed-in CLI. Call off the UI thread.
+    fn apply_limit_reset(&self, agent: &DetectedAgent, _request: &usage::ResetRequest) -> Result<()> {
+        anyhow::bail!("{} doesn't support applying limit resets here", agent.kind.name())
+    }
+
     /// Starts a session with `agent` in `cwd`.
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> Result<Session> {
         Session::start(agent, self.protocol(), cwd, options)
@@ -445,6 +450,8 @@ pub enum Event {
     /// What the agent said about its plan's usage limits: the windows it
     /// reported, and whether it refuses work until one resets.
     Usage(usage::UsageUpdate),
+    /// The outcome of a short session asked to redeem one reset.
+    LimitResetApplied(Result<(), String>),
     /// The agent wrote a message the conversation can later be rewound to,
     /// dropping what came after it; `id` names it ([`StartOptions::resume_at`]).
     Checkpoint {

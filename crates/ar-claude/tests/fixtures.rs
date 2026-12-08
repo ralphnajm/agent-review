@@ -341,3 +341,37 @@ fn a_turn_a_members_spend_limit_refused_is_limited_until_its_window_resets() {
     }
     assert_eq!(status.limited_until(1_796_635_000), Some(1_796_649_000));
 }
+
+/// A reset as the test compares it: its id, windows, expiry and count.
+type Listed<'a> = (Option<&'a str>, Vec<&'a str>, Option<i64>, u64);
+
+#[test]
+fn get_usage_lists_the_limit_resets_left() {
+    let mut probe = ar_claude::usage::UsageProbe;
+    let events: Vec<Event> = lines("usage-resets").iter().flat_map(|line| probe.decode(line).events).collect();
+    let [update] = usage_updates(&events).try_into().unwrap();
+    let resets = update.limit_resets.expect("the resets");
+    // The grant with none left isn't listed.
+    assert_eq!(resets.available_count, 3);
+    let listed: Vec<Listed<'_>> = resets
+        .resets
+        .iter()
+        .map(|reset| {
+            (reset.id.as_deref(), reset.windows.iter().map(String::as_str).collect(), reset.expires_at, reset.count)
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            // 2026-12-03T12:00:00Z
+            (Some("grant_0001"), vec!["5-hour"], Some(1_796_299_200), 2),
+            // 2026-12-20T00:00:00Z
+            (Some("grant_0002"), vec!["5-hour", "Weekly"], Some(1_797_724_800), 1),
+        ]
+    );
+    // Claude Code redeems them only in its own settings.
+    assert!(resets.resets.iter().all(|reset| !reset.can_apply));
+    assert!(!resets.can_apply(None, 1_796_000_000));
+    // The rest of the answer still reads.
+    assert_eq!(update.windows.len(), 3);
+}

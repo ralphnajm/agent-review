@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use ar_agents::usage::{UsageStatus, UsageUpdate};
+use ar_agents::usage::{ResetRequest, UsageStatus, UsageUpdate};
 use ar_agents::{Adapter as _, Capabilities, Event, McpStatus, PermissionRequest, Protocol as _, Source, ToolKind};
 use ar_codex::{Codex, CodexAdapter};
 use serde_json::Value;
@@ -204,7 +204,7 @@ fn usage_updates(events: &[Event]) -> Vec<UsageUpdate> {
 
 #[test]
 fn the_probe_reads_the_accounts_windows() {
-    let mut probe = ar_codex::usage::UsageProbe;
+    let mut probe = ar_codex::usage::UsageProbe::default();
     let mut replies = probe.handshake();
     let mut events = Vec::new();
     for line in lines("rate-limits") {
@@ -246,4 +246,107 @@ fn a_turn_the_limit_refused_pauses_with_codexs_words() {
     assert!(
         matches!(events.last(), Some(Event::TurnFinished { error: Some(error) }) if error.contains("out of credits"))
     );
+}
+
+const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
+const FIRST_CREDIT: &str = "RateLimitResetCredit_00000000000000000000000000000001";
+
+/// A reset as the test compares it: its id, windows, expiry and whether it applies.
+type Listed<'a> = (Option<&'a str>, &'a [String], Option<i64>, bool);
+
+#[test]
+fn the_probe_reads_the_accounts_limit_resets() {
+    let mut probe = ar_codex::usage::UsageProbe::default();
+    let events: Vec<Event> = lines("rate-limit-resets").iter().flat_map(|line| probe.decode(line).events).collect();
+    let [update] = usage_updates(&events).try_into().unwrap();
+    let resets = update.limit_resets.expect("the resets");
+    assert_eq!(resets.available_count, 2);
+    assert_eq!(resets.account_id.as_deref(), Some(ACCOUNT));
+    // Each one is listed, so the user picks one rather than the next.
+    assert!(!resets.apply_next);
+    let listed: Vec<Listed<'_>> = resets
+        .resets
+        .iter()
+        .map(|reset| (reset.id.as_deref(), reset.windows.as_slice(), reset.expires_at, reset.can_apply))
+        .collect();
+    let full = ["Full reset (Weekly + 5 hr)".to_owned()];
+    assert_eq!(
+        listed,
+        [
+            (Some(FIRST_CREDIT), &full[..], Some(1_797_115_021), true),
+            (Some("RateLimitResetCredit_00000000000000000000000000000002"), &full[..], Some(1_798_265_755), true),
+        ]
+    );
+    // One expired: one left, and only the other can be applied.
+    assert_eq!(resets.remaining(1_797_115_021), 1);
+    assert!(!resets.can_apply(Some(FIRST_CREDIT), 1_797_115_021));
+    assert!(resets.can_apply(Some(FIRST_CREDIT), 1_797_115_020));
+}
+
+fn redeem(lines: &[String], account: &str) -> (Vec<String>, Vec<Event>) {
+    let request = ResetRequest {
+        account_id: Some(account.into()),
+        credit_id: Some(FIRST_CREDIT.into()),
+        idempotency_key: "attempt-1".into(),
+    };
+    let mut probe = ar_codex::usage::UsageProbe::redeem(request);
+    let mut replies = probe.handshake();
+    let mut events = Vec::new();
+    for line in lines {
+        let decoded = probe.decode(line);
+        replies.extend(decoded.replies);
+        events.extend(decoded.events);
+    }
+    (replies, events)
+}
+
+fn applied(events: &[Event]) -> Vec<Result<(), String>> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::LimitResetApplied(result) => Some(result.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn applying_a_reset_checks_the_account_then_consumes_that_credit() {
+    let (replies, events) = redeem(&lines("reset-consume"), ACCOUNT);
+    let initialize: Value = serde_json::from_str(&replies[0]).unwrap();
+    // The consume method is behind the app server's experimental API.
+    assert_eq!(initialize["params"]["capabilities"]["experimentalApi"], true);
+    let methods: Vec<String> = replies.iter().filter_map(|line| method(line)).collect();
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "account/rateLimits/read", "account/rateLimitResetCredit/consume"]
+    );
+    let consume: Value = serde_json::from_str(replies.last().unwrap()).unwrap();
+    assert_eq!(consume["params"]["creditId"], FIRST_CREDIT);
+    assert_eq!(consume["params"]["idempotencyKey"], "attempt-1");
+    // The reader doesn't take the read for usage: only the outcome comes out.
+    assert_eq!(usage_updates(&events).len(), 0);
+    assert_eq!(applied(&events), [Ok(())]);
+}
+
+#[test]
+fn applying_a_reset_says_why_codex_refused_it() {
+    let mut recorded = lines("reset-consume");
+    let consume = recorded.pop().unwrap();
+    for (outcome, said) in [
+        ("nothingToReset", Err("No Codex usage window is eligible for a reset.".to_owned())),
+        ("noCredit", Err("This limit reset is no longer available.".to_owned())),
+        ("alreadyRedeemed", Ok(())),
+    ] {
+        let mut lines = recorded.clone();
+        lines.push(consume.replace(r#""reset""#, &format!("\"{outcome}\"")));
+        assert_eq!(applied(&redeem(&lines, ACCOUNT).1), [said]);
+    }
+}
+
+#[test]
+fn applying_a_reset_on_another_account_spends_nothing() {
+    let (replies, events) = redeem(&lines("reset-consume")[..2], "someone-else");
+    assert!(!replies.iter().filter_map(|line| method(line)).any(|method| method.contains("consume")));
+    assert_eq!(applied(&events), [Err("Couldn't verify the Codex account. Refresh usage and try again.".to_owned())]);
 }

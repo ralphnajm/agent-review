@@ -46,6 +46,7 @@ mod tasks;
 mod theme;
 mod thread_links;
 mod title_bar;
+mod usage_resets;
 pub(crate) mod workspace;
 
 use std::path::PathBuf;
