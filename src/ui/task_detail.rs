@@ -827,7 +827,7 @@ impl WorkspaceView {
     fn review_row(review: &Task, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = review.id;
-        let prominent = review.awaits_reviewer() && review.assignee == Assignee::Operator;
+        let prominent = review.awaits_reviewer() && review.assignee.is_operator();
         h_flex()
             .id(SharedString::from(format!("review-{id}")))
             .role(gpui::accesskit::Role::Link)
@@ -1089,9 +1089,13 @@ impl WorkspaceView {
         {
             return match assignee {
                 Assignee::Unassigned => "removed the assignee".into(),
-                Assignee::Operator => "assigned it to you".into(),
-                Assignee::Bot { id } => format!("assigned it to {}", self.bot_name(&id)),
+                Assignee::Person { .. } if assignee.is_operator() => "assigned it to you".into(),
+                assignee => format!("assigned it to {}", self.assignee_name(&assignee)),
             };
+        }
+        if let Change::Watching { watch, party: Some(party) } = change {
+            let name = if party.is_operator() { "you".to_owned() } else { self.party_name(party) };
+            return if *watch { format!("added {name} as a watcher") } else { format!("removed {name} as a watcher") };
         }
         describe(change)
     }
@@ -1124,6 +1128,22 @@ impl WorkspaceView {
                 .child(text)
                 .into_any_element(),
         )
+    }
+
+    /// Who watches `task`, as a row of overlapping faces (the first four).
+    fn watcher_stack(&self, task: &Task, cx: &App) -> AnyElement {
+        let ring = cx.theme().background;
+        h_flex()
+            .flex_none()
+            .children(task.watchers.iter().take(4).enumerate().map(|(at, party)| {
+                div()
+                    .when(at > 0, |face| face.ml(px(-3.)))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ring)
+                    .child(self.party_face(party, IconSize::Md, cx))
+            }))
+            .into_any_element()
     }
 
     /// The column of the task's properties.
@@ -1169,6 +1189,16 @@ impl WorkspaceView {
             task.agent.is_none(),
             cx,
         );
+        let watching = (task.kind == TaskKind::Work).then(|| {
+            let (mark, label) = if task.watchers.is_empty() {
+                let mark = icon(IconName::Eye, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
+                (mark, "No watchers".to_owned())
+            } else {
+                let names: Vec<String> = task.watchers.iter().map(|party| self.party_name(party)).collect();
+                (self.watcher_stack(task, cx), names.join(", "))
+            };
+            chip(self, Field::Watchers, mark, label, task.watchers.is_empty(), cx)
+        });
         let project = chip(
             self,
             Field::Project,
@@ -1230,7 +1260,12 @@ impl WorkspaceView {
                     .child(assignee)
                     .when(task.kind == TaskKind::Work, |this| this.child(agent))
                     .children(self.routing_line(task, cx))
-                    .child(project),
+                    .child(project)
+                    .children(
+                        watching.map(|watching| {
+                            v_flex().gap_0p5().child(property_subheading("Watching", cx)).child(watching)
+                        }),
+                    ),
             )
             .child(
                 v_flex()
@@ -1312,7 +1347,9 @@ impl WorkspaceView {
             };
             this.task_op(Op::Create(new), cx).and_then(|applied| applied.created)
         };
-        let Some(schema) = make(self, "Agree on the export schema", "", Assignee::Operator, None, None) else { return };
+        let Some(schema) = make(self, "Agree on the export schema", "", Assignee::operator(), None, None) else {
+            return;
+        };
         let Some(id) = make(
             self,
             "Export the board as CSV",
@@ -1320,7 +1357,7 @@ impl WorkspaceView {
              the tasks shown, with their status, assignee and project, as CSV.\n\n- One row per task, \
              subtasks after their parent\n- Dates in ISO 8601\n\nDone when the file opens in a spreadsheet \
              with the same tasks as the board.",
-            Assignee::Operator,
+            Assignee::operator(),
             Some(ar_tasks::AgentSpec { kind: agent, model: None, effort: Some("high".into()) }),
             None,
         ) else {
@@ -1330,11 +1367,11 @@ impl WorkspaceView {
             self,
             "Write the CSV writer",
             "",
-            Assignee::Operator,
+            Assignee::operator(),
             Some(ar_tasks::AgentSpec { kind: agent, model: None, effort: None }),
             Some(id),
         );
-        make(self, "Add Export to the board's menu", "", Assignee::Operator, None, Some(id));
+        make(self, "Add Export to the board's menu", "", Assignee::operator(), None, Some(id));
         let docs = make(self, "Document the export", "", Assignee::Unassigned, None, None);
         self.task_op(Op::Block { id, by: schema }, cx);
         if let Some(docs) = docs {
@@ -1348,7 +1385,7 @@ impl WorkspaceView {
             self.open_new_task(None, window, cx);
             if let Some(form) = &mut self.board.new_task {
                 form.title.update(cx, |input, cx| input.set_value("Import tasks from a CSV file", window, cx));
-                form.props.assignee = Assignee::Operator;
+                form.props.assignee = Assignee::operator();
             }
             return;
         }
@@ -1431,6 +1468,12 @@ pub fn describe(change: &Change) -> String {
             (Field::WorkKind, _) => "removed the kind".into(),
             (Field::Assignee, Value::Object(map)) => match map.get("type").and_then(Value::as_str) {
                 Some("operator") => "assigned it to you".into(),
+                Some("person") if map.get("id").and_then(Value::as_str) == Some(ar_tasks::OPERATOR) => {
+                    "assigned it to you".into()
+                }
+                Some("person") => {
+                    format!("assigned it to {}", map.get("id").and_then(Value::as_str).unwrap_or("someone"))
+                }
                 Some("agent") => {
                     format!("assigned it to {}", map.get("kind").and_then(Value::as_str).unwrap_or("an agent"))
                 }
@@ -1441,8 +1484,10 @@ pub fn describe(change: &Change) -> String {
         },
         Change::Status { to, .. } => format!("moved it to {}", to.label()),
         Change::Comment { .. } => "commented".into(),
-        Change::Watching { watch: true } => "started watching it".into(),
-        Change::Watching { watch: false } => "stopped watching it".into(),
+        Change::Watching { watch: true, party: None } => "started watching it".into(),
+        Change::Watching { watch: false, party: None } => "stopped watching it".into(),
+        Change::Watching { watch: true, party: Some(_) } => "added a watcher".into(),
+        Change::Watching { watch: false, party: Some(_) } => "removed a watcher".into(),
         Change::Linked { executing: true, .. } => "gave it a thread".into(),
         Change::Linked { .. } => "attached a thread".into(),
         Change::Unlinked { .. } => "detached a thread".into(),

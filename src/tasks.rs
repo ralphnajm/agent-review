@@ -12,19 +12,22 @@ use ar_data::{Error, Hub, Reader};
 use ar_tasks::data::{self as stored, TaskAction};
 use ar_tasks::history::Entry;
 use ar_tasks::model::ReviewAnswer;
+use ar_tasks::people::{self, Person};
 use ar_tasks::reviews::ReviewAction;
 use ar_tasks::{Applied, Op, Role, TaskId, Tasks};
 
-/// Every task as last committed, with the change log's position it was read at.
+/// Every task as last committed, and the people they can be for, with the
+/// change log's position it was read at.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub seq: i64,
     pub tasks: Tasks,
+    pub people: Vec<Person>,
 }
 
-/// Reads [`Snapshot`]: the tasks, and the last commit that changed them.
+/// Reads [`Snapshot`]: the tasks and people, and the last commit that changed them.
 pub fn snapshot(read: &Reader<'_>) -> Result<Snapshot, Error> {
-    Ok(Snapshot { seq: read.revision(stored::KINDS)?, tasks: stored::load(read)? })
+    Ok(Snapshot { seq: read.revision(stored::KINDS)?, tasks: stored::load(read)?, people: people::all(read)? })
 }
 
 /// Why a change to the tasks wasn't made.
@@ -105,6 +108,11 @@ impl TaskBook {
         &self.snapshot.tasks
     }
 
+    /// The people tasks can be for and watched by: the operator first.
+    pub fn people(&self) -> &[Person] {
+        &self.snapshot.people
+    }
+
     /// Removes a task from Recently deleted and refreshes the committed view.
     pub fn delete_forever(&mut self, id: TaskId) -> Result<(), TaskError> {
         ar_tasks::trash::delete_forever(&self.hub, &ar_tasks::FileStore::of_hub(&self.hub), id)?;
@@ -137,7 +145,8 @@ impl TaskBook {
 
     fn done(&mut self, seq: i64, done: Option<(Applied, Tasks)>) -> Result<Applied, TaskError> {
         let (applied, tasks) = done.ok_or_else(|| TaskError::Data("the change wasn't made".into()))?;
-        self.snapshot = Snapshot { seq, tasks };
+        let people = std::mem::take(&mut self.snapshot.people);
+        self.snapshot = Snapshot { seq, tasks, people };
         Ok(applied)
     }
 

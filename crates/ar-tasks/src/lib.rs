@@ -10,6 +10,7 @@
 //! - [`permissions`]: who may do what.
 //! - [`query`]: finding tasks, the board, what waits on the operator.
 //! - [`history`]: what happened to a task.
+//! - [`people`]: the people tasks are for and watched by.
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
 //! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
 //! - [`review_threads`]: a review's comment threads through its updates.
@@ -27,6 +28,7 @@ pub mod learning;
 pub mod legacy;
 pub mod model;
 pub mod participants;
+pub mod people;
 pub mod permissions;
 pub mod query;
 pub mod review_threads;
@@ -49,6 +51,9 @@ mod tests;
 pub use ar_routing::WorkKind;
 pub use data::TaskAction;
 pub use files::FileStore;
-pub use model::{Actor, AgentSpec, Assignee, Priority, Review, Status, Task, TaskFile, TaskId, TaskKind, ThreadRef};
+pub use model::{
+    Actor, AgentSpec, Assignee, ExternalRef, OPERATOR, Party, Priority, Status, Task, TaskFile, TaskId, TaskKind,
+    ThreadRef,
+};
 pub use permissions::Role;
 pub use tasks::{AgentChange, Applied, Edit, NewTask, Op, Refused, Tasks};

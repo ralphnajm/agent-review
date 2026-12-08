@@ -1,0 +1,40 @@
+# The ticket page's sidebar shows who watches a ticket, as faces and names
+# under Watching, and its picker adds and removes people and bots. The
+# operator watches the work they make.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 105
+text Search tasks
+click 1103 19                 # + in the title bar
+text Task title
+type Check the watchers
+key ctrl+Return
+entity task "title=Check the watchers"
+sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"person","id":"operator"}]
+notext Task title
+mark
+click 392 19                  # back to the board
+changed 694 106 155 45
+click 780 135                 # its card opens its page
+text Leave a comment…
+mark
+click 1078 259                # the watchers, under Watching
+changed 1015 280 110 25
+mark
+click 1076 423                # Watcher, among the bots
+sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"person","id":"operator"},{"type":"bot","id":"watcher"}]
+changed 1035 250 250 20       # its face joins the stack
+shot picker
+key Escape
+shot watching
+# The bot watching hears the operator's comment.
+click 695 388                 # the comment box, under "added Watcher as a watcher"
+type Please double-check the access list
+key ctrl+Return
+within 15 item OK: Comment on t1 from the operator: Please double-check the access list
+# Taking yourself off leaves the bot.
+click 1078 259
+changed 1015 280 110 25
+click 1061 360                # You
+sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"bot","id":"watcher"}]
+key Escape
+shot bot-only

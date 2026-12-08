@@ -1,6 +1,6 @@
 //! A task's properties as chips, each opening a searchable picker, as in
 //! Linear: status, priority, assignee, agent with model and effort, project,
-//! and blockers. The same chips set the
+//! blockers and watchers. The same chips set the
 //! properties of a task on its page and of a new task in its dialog.
 
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
-use ar_tasks::{AgentChange, AgentSpec, Assignee, Edit, Op, Priority, Status, Task, TaskId};
+use ar_tasks::{AgentChange, AgentSpec, Assignee, Edit, Op, Party, Priority, Status, Task, TaskId};
 
 /// A property a chip shows and its picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,8 @@ pub enum Field {
     Project,
     BlockedBy,
     Blocking,
+    /// The people and bots who watch a task (on its page only).
+    Watchers,
 }
 
 impl Field {
@@ -48,6 +50,7 @@ impl Field {
             Self::Project => "Move to project…",
             Self::BlockedBy => "Blocked by…",
             Self::Blocking => "Blocking…",
+            Self::Watchers => "Change watchers…",
         }
     }
 
@@ -64,7 +67,7 @@ impl Field {
 
     /// Whether choosing leaves the picker open, for fields with several values.
     fn stays_open(self) -> bool {
-        matches!(self, Self::BlockedBy | Self::Blocking)
+        matches!(self, Self::BlockedBy | Self::Blocking | Self::Watchers)
     }
 }
 
@@ -129,6 +132,8 @@ enum Pick {
     Project(Option<PathBuf>),
     BlockedBy(TaskId),
     Blocking(TaskId),
+    /// Starts or stops `party` watching.
+    Watcher(Party),
 }
 
 /// What an entry shows before its label.
@@ -192,7 +197,7 @@ impl Props {
     pub fn from_draft(mut value: serde_json::Value) -> serde_json::Result<Self> {
         if value["assignee"]["type"] == "agent" {
             value["agent"] = value["assignee"].take();
-            value["assignee"] = serde_json::json!({"type": "operator"});
+            value["assignee"] = serde_json::to_value(Assignee::operator())?;
         }
         serde_json::from_value(value)
     }
@@ -219,10 +224,20 @@ impl WorkspaceView {
     }
 
     pub(super) fn assignee_name(&self, assignee: &Assignee) -> String {
-        match assignee {
-            Assignee::Unassigned => "No assignee".into(),
-            Assignee::Operator => "You".into(),
-            Assignee::Bot { id } => self.bot_name(id),
+        assignee.party().map_or_else(|| "No assignee".into(), |party| self.party_name(&party))
+    }
+
+    /// A person's or bot's name: "You" for the operator.
+    pub(super) fn party_name(&self, party: &Party) -> String {
+        match party {
+            Party::Person { .. } if party.is_operator() => "You".into(),
+            Party::Person { id } => self
+                .tasks
+                .people()
+                .iter()
+                .find(|person| person.id == *id)
+                .map_or_else(|| id.clone(), |person| person.name.clone()),
+            Party::Bot { id } => self.bot_name(id),
         }
     }
 
@@ -257,15 +272,39 @@ impl WorkspaceView {
             .map_or_else(|| id.to_owned(), |option| option.name)
     }
 
-    /// The mark of `assignee`: your avatar or a bot.
+    /// The mark of `assignee`: your avatar, another person's or a bot.
     pub(super) fn assignee_avatar(&self, assignee: &Assignee, size: IconSize, cx: &App) -> AnyElement {
+        match assignee.party() {
+            None => icon(IconName::CircleDashed, size).text_color(cx.theme().muted_foreground).into_any_element(),
+            Some(party) => self.party_mark(&party, size, cx),
+        }
+    }
+
+    /// The mark of a person or bot: your avatar, another person's, or a bot.
+    pub(super) fn party_mark(&self, party: &Party, size: IconSize, cx: &App) -> AnyElement {
+        match party {
+            Party::Person { .. } if party.is_operator() => self.operator_face(size, cx),
+            Party::Person { .. } => crate::ui::avatar::avatar(None, size, cx),
+            Party::Bot { .. } => icon(IconName::Bot, size).text_color(cx.theme().muted_foreground).into_any_element(),
+        }
+    }
+
+    /// A person or bot as a round face at `size`, to stack: a bot's icon on a disc.
+    pub(super) fn party_face(&self, party: &Party, size: IconSize, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        match assignee {
-            Assignee::Unassigned => {
-                icon(IconName::CircleDashed, size).text_color(theme.muted_foreground).into_any_element()
-            }
-            Assignee::Operator => self.operator_face(size, cx),
-            Assignee::Bot { .. } => icon(IconName::Bot, size).text_color(theme.muted_foreground).into_any_element(),
+        match party {
+            Party::Bot { .. } => div()
+                .size(size.px())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.sidebar_accent)
+                .text_color(theme.sidebar_accent_foreground)
+                .child(icon(IconName::Bot, IconSize::Sm))
+                .into_any_element(),
+            Party::Person { .. } => self.party_mark(party, size, cx),
         }
     }
 
@@ -378,6 +417,10 @@ impl WorkspaceView {
             }))
             .collect(),
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
+            Field::Watchers => match picker.target {
+                Target::Task(id) => self.watcher_choices(id, cx),
+                Target::Draft => Vec::new(),
+            },
         };
         let mut shown: Vec<Choice> = choices
             .into_iter()
@@ -395,7 +438,7 @@ impl WorkspaceView {
         shown
     }
 
-    /// No assignee, you and the bots.
+    /// No assignee, you, the other people and the bots.
     fn assignee_choices(&self, current: &Assignee, cx: &App) -> Vec<Choice> {
         let theme = cx.theme();
         let mut choices = vec![
@@ -406,23 +449,57 @@ impl WorkspaceView {
                 Pick::Assignee(Assignee::Unassigned),
             )
             .count(self.open_count(&Assignee::Unassigned)),
-            Choice::new("You", Mark::Operator, *current == Assignee::Operator, Pick::Assignee(Assignee::Operator))
-                .count(self.open_count(&Assignee::Operator)),
         ];
-        for bot in &self.bots {
-            let assignee = Assignee::Bot { id: bot.id.clone() };
-            choices.push(
-                Choice::new(
-                    bot.name.clone(),
-                    Mark::Icon(IconName::Bot, theme.muted_foreground),
-                    *current == assignee,
-                    Pick::Assignee(assignee.clone()),
-                )
-                .group("Bots")
-                .count(self.open_count(&assignee)),
-            );
+        for party in self.people_and_bots() {
+            let assignee = Assignee::from(party.clone());
+            let choice = Choice::new(
+                self.party_name(&party),
+                Self::party_choice_mark(&party, cx),
+                *current == assignee,
+                Pick::Assignee(assignee.clone()),
+            )
+            .count(self.open_count(&assignee));
+            choices.push(match party {
+                Party::Bot { .. } => choice.group("Bots"),
+                Party::Person { .. } => choice,
+            });
         }
         choices
+    }
+
+    /// The people, you first, then the bots.
+    fn people_and_bots(&self) -> Vec<Party> {
+        let people = self.tasks.people().iter().map(ar_tasks::people::Person::party);
+        let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
+        people.chain(bots).collect()
+    }
+
+    fn party_choice_mark(party: &Party, cx: &App) -> Mark {
+        match party {
+            Party::Person { .. } if party.is_operator() => Mark::Operator,
+            Party::Person { .. } => Mark::Icon(IconName::CircleUser, cx.theme().muted_foreground),
+            Party::Bot { .. } => Mark::Icon(IconName::Bot, cx.theme().muted_foreground),
+        }
+    }
+
+    /// The people and bots, each checked when it watches task `id`.
+    fn watcher_choices(&self, id: TaskId, cx: &App) -> Vec<Choice> {
+        let Some(task) = self.tasks.tasks().get(id) else { return Vec::new() };
+        self.people_and_bots()
+            .into_iter()
+            .map(|party| {
+                let choice = Choice::new(
+                    self.party_name(&party),
+                    Self::party_choice_mark(&party, cx),
+                    task.watchers.contains(&party),
+                    Pick::Watcher(party.clone()),
+                );
+                match party {
+                    Party::Bot { .. } => choice.group("Bots"),
+                    Party::Person { .. } => choice.group("People"),
+                }
+            })
+            .collect()
     }
 
     fn agent_kinds(&self, current: Option<&AgentSpec>, cx: &App) -> Vec<Choice> {
@@ -608,6 +685,10 @@ impl WorkspaceView {
                     Pick::Assignee(assignee) if assignee != props.assignee => {
                         Some(Op::Assign { id, assignee: Some(assignee), agent: AgentChange::Keep })
                     }
+                    Pick::Watcher(party) => {
+                        let watching = self.tasks.tasks().get(id).is_some_and(|task| task.watchers.contains(&party));
+                        Some(Op::SetWatcher { id, party, watch: !watching })
+                    }
                     _ => agent_change.filter(|agent| *agent != props.agent).map(|agent| Op::Assign {
                         id,
                         assignee: None,
@@ -640,7 +721,7 @@ impl WorkspaceView {
                         _ => {
                             if let Some(agent) = agent_change {
                                 if agent.is_some() && form.props.assignee == Assignee::Unassigned {
-                                    form.props.assignee = Assignee::Operator;
+                                    form.props.assignee = Assignee::operator();
                                 }
                                 form.props.agent = agent;
                             }
@@ -856,7 +937,7 @@ mod tests {
         let props = Props {
             status: Status::InDevelopment,
             priority: Priority::High,
-            assignee: Assignee::Operator,
+            assignee: Assignee::operator(),
             agent: Some(AgentSpec { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) }),
             project: Some("/work/demo".into()),
             blocked_by: vec![TaskId(3)],
@@ -874,7 +955,7 @@ mod tests {
             "status": "in_development",
         }))
         .unwrap();
-        assert_eq!(props.assignee, Assignee::Operator);
+        assert_eq!(props.assignee, Assignee::operator());
         assert_eq!(props.agent.unwrap().model.as_deref(), Some("opus"));
         assert_eq!(props.status, Status::InDevelopment);
     }

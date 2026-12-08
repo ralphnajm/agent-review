@@ -461,7 +461,7 @@ mod tests {
         // The agent hands its work in for the operator's review; a bot gives them a task.
         let agent = Role::Agent { thread: worker() };
         tasks.apply(&agent, Op::SetStatus { id: work, status: Status::InReview, comment: None }, 3).unwrap();
-        let theirs = create(&mut tasks, &bot, "For you", Assignee::Operator);
+        let theirs = create(&mut tasks, &bot, "For you", Assignee::operator());
         let now = operator_requests(&tasks);
         assert_eq!(new_requests(&before, &now, |_| false), [work, theirs]);
         assert_eq!(task_reason(tasks.get(work).unwrap()), "Waiting for your review");
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(new_requests(&now, &operator_requests(&tasks), |_| false), []);
 
         // What the operator did themselves isn't news to them.
-        let mine = create(&mut tasks, &Role::Operator, "Mine", Assignee::Operator);
+        let mine = create(&mut tasks, &Role::Operator, "Mine", Assignee::operator());
         assert_eq!(new_requests(&now, &operator_requests(&tasks), |id| id == mine), []);
 
         // Blocked asking them, by hand on a task of their own.

@@ -67,7 +67,7 @@ impl WorkspaceView {
             self.board.new_task = Some(self.new_task_form(draft.as_ref(), window, cx));
         }
         let project = self.default_project();
-        let assignee = self.board_only("assignee").filter(|who| who == "me").map(|_| Assignee::Operator);
+        let assignee = self.board_only("assignee").filter(|who| who == "me").map(|_| Assignee::operator());
         if let Some(form) = &mut self.board.new_task {
             let fresh = !form.open && form.title.read(cx).value().trim().is_empty();
             if fresh {

@@ -23,5 +23,8 @@ entity thread "title=Task t1: Keep the notes" agent=claude state=idle
 sql SELECT json_extract(body, '$.picks[1].source') FROM entities WHERE kind = 'routing_work' => override
 sql SELECT json_extract(body, '$.picks[1].usage.cost_usd_nanos') > 0 FROM entities WHERE kind = 'routing_work' => 1
 sh python3 scripts/mcp-call.py "Task t1: Keep the notes" task_complete '{"id":"t1","outcome":"The notes are ready."}'
+# Its work waits in review on the bot, its assignee, which finishes it.
+entity task id=t1 status=in_review
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id":"t1","status":"done"}'
 entity task id=t1 status=done
 sql SELECT json_extract(body, '$.outcome.succeeded') AND json_extract(body, '$.outcome.needed_rework') AND json_extract(body, '$.agent_swapped') AND json_extract(body, '$.outcome.wall_seconds') >= 0 FROM entities WHERE kind = 'routing_work' => 1

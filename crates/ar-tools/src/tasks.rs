@@ -19,7 +19,7 @@ use ar_tasks::history::{Change as Changed, Entry};
 use ar_tasks::model::{LineComment, ReviewAnswer, ReviewChange, ReviewItem, ReviewRequest, ReviewState, Verdict};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
-    Actor, AgentChange, AgentSpec, Applied, Assignee, Edit, FileStore, NewTask, Op, Priority, Review, Role, Status,
+    Actor, AgentChange, AgentSpec, Applied, Assignee, Edit, FileStore, NewTask, Op, Party, Priority, Role, Status,
     Task, TaskId, TaskKind, Tasks, ThreadRef, WorkKind,
 };
 
@@ -495,7 +495,8 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 priority: args.text("priority").map_or(Ok(Priority::Normal), priority)?,
                 parent: args.task("parent")?,
                 blocked_by: args.tasks("blocked_by")?,
-                review: args.text("review").map(review).transpose()?,
+                // Deprecated: who the finished work went to now watches it.
+                watchers: args.text("review").map(review).transpose()?.into_iter().flatten().collect(),
                 ready: args.flag("ready").unwrap_or(true),
                 watch: args.watch()?.unwrap_or(false),
                 ..NewTask::default()
@@ -584,7 +585,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 new: NewTask {
                     title: args.text("title").context("title is missing")?.to_owned(),
                     kind: TaskKind::Review(request),
-                    assignee: Assignee::Operator,
+                    assignee: Assignee::operator(),
                     ready: true,
                     ..NewTask::default()
                 },
@@ -773,11 +774,15 @@ pub(crate) fn agent_kind(name: &str) -> Result<AgentKind> {
         .with_context(|| format!("{name} isn't an agent: use claude or codex"))
 }
 
+/// An assignee as tools write it: operator, unassigned, bot:<name> or person:<id>.
 fn party(text: &str) -> Option<Assignee> {
+    let named = |prefix: &str| text.strip_prefix(prefix).filter(|id| !id.is_empty()).map(str::to_owned);
     match text {
-        "operator" => Some(Assignee::Operator),
+        "operator" => Some(Assignee::operator()),
         "unassigned" => Some(Assignee::Unassigned),
-        _ => text.strip_prefix("bot:").filter(|id| !id.is_empty()).map(|id| Assignee::Bot { id: id.into() }),
+        _ => {
+            named("bot:").map(|id| Assignee::Bot { id }).or_else(|| named("person:").map(|id| Assignee::Person { id }))
+        }
     }
 }
 
@@ -821,21 +826,23 @@ fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
 
 fn assignee_filter(text: &str) -> Result<AssigneeFilter> {
     Ok(match party(text) {
-        Some(Assignee::Operator) => AssigneeFilter::Operator,
+        Some(assignee) if assignee.is_operator() => AssigneeFilter::Operator,
         Some(Assignee::Unassigned) => AssigneeFilter::Unassigned,
         Some(Assignee::Bot { id }) => AssigneeFilter::Bot(id),
+        Some(Assignee::Person { id }) => bail!("Only the operator's tasks can be listed by person, not {id}'s"),
         None => AssigneeFilter::Agent(agent_spec(text)?.kind),
     })
 }
 
-fn review(text: &str) -> Result<Review> {
-    Ok(match text {
-        "none" => Review::None,
-        "operator" => Review::Operator,
-        _ => {
-            Review::Bot { id: text.strip_prefix("bot:").context("review is none, operator or bot:<name>")?.to_owned() }
-        }
-    })
+/// The deprecated `review` of `task_create`: who then watches the task (none for nobody).
+fn review(text: &str) -> Result<Option<Party>> {
+    if text == "none" {
+        return Ok(None);
+    }
+    party(text)
+        .and_then(|assignee| assignee.party())
+        .map(Some)
+        .context("review is none, operator or bot:<name>; it adds a watcher")
 }
 
 /// A task in a line: id, status, priority when not normal, title, assignee.
@@ -881,7 +888,7 @@ fn review_lines(tasks: &Tasks, role: &Role, filter: &ReviewFilter) -> String {
             filter.ticket.is_none_or(|ticket| task.parent == Some(ticket))
                 && filter.project.as_ref().is_none_or(|project| task.project.as_ref() == Some(project))
                 && filter.status.is_none_or(|wanted| ReviewStatus::of(task) == Some(wanted))
-                && (!filter.pending_for_operator || (task.awaits_reviewer() && task.assignee == Assignee::Operator))
+                && (!filter.pending_for_operator || (task.awaits_reviewer() && task.assignee.is_operator()))
         })
         .collect();
     reviews.sort_by_key(|(task, _)| std::cmp::Reverse((task.created, task.id)));
@@ -1000,10 +1007,10 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
     let project = task.project.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
     let _ = write!(text, "\nProject: {project}\nCreated by: {}", actor_name(&task.created_by));
     if !task.watchers.is_empty() {
-        let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(actor_name).collect::<Vec<_>>().join(", "));
+        let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(party_name).collect::<Vec<_>>().join(", "));
     }
-    if task.review != Review::None {
-        let _ = write!(text, "\nFinished work goes to: {}", review_name(&task.review));
+    if task.goes_to_assignee() {
+        let _ = write!(text, "\nFinished work goes to: {} (the assignee)", assignee_name(&task.assignee));
     }
     if let Some(kind) = task.work {
         let picked = match task.routed {
@@ -1074,8 +1081,10 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::Restored => "restored it".to_owned(),
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
         Changed::Comment { text } => format!("commented: {}", ar_tasks::files::absolute(text, dir)),
-        Changed::Watching { watch: true } => "started watching it".to_owned(),
-        Changed::Watching { watch: false } => "stopped watching it".to_owned(),
+        Changed::Watching { watch: true, party: None } => "started watching it".to_owned(),
+        Changed::Watching { watch: false, party: None } => "stopped watching it".to_owned(),
+        Changed::Watching { watch: true, party: Some(party) } => format!("added {} as a watcher", party_name(party)),
+        Changed::Watching { watch: false, party: Some(party) } => format!("removed {} as a watcher", party_name(party)),
         Changed::FileAdded { name, .. } => format!("added the file {name}"),
         Changed::FileRemoved { name, .. } => format!("removed the file {name}"),
         Changed::Started { thread } => format!("started it in thread {}", thread.id),
@@ -1107,18 +1116,14 @@ fn priority_name(priority: Priority) -> &'static str {
 }
 
 fn assignee_name(assignee: &Assignee) -> String {
-    match assignee {
-        Assignee::Unassigned => "unassigned".into(),
-        Assignee::Operator => "the operator".into(),
-        Assignee::Bot { id } => format!("bot:{id}"),
-    }
+    assignee.party().map_or_else(|| "unassigned".into(), |party| party_name(&party))
 }
 
-fn review_name(review: &Review) -> String {
-    match review {
-        Review::None => "nobody".into(),
-        Review::Operator => "the operator".into(),
-        Review::Bot { id } => format!("bot:{id}"),
+fn party_name(party: &Party) -> String {
+    match party {
+        Party::Person { .. } if party.is_operator() => "the operator".into(),
+        Party::Person { id } => format!("person:{id}"),
+        Party::Bot { id } => format!("bot:{id}"),
     }
 }
 
@@ -1135,7 +1140,7 @@ fn actor_name(actor: &Actor) -> String {
 pub fn definitions(role: ToolRole) -> Vec<Value> {
     let id = |what: &str| json!({ "type": "string", "description": what });
     let own = "The task's id, such as t42; your own task (the one this conversation works on) when left out.";
-    let assignee = "Who owns the task: operator (the person using Agent Hub), bot:<name> or unassigned.";
+    let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<name> or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
         "description": "Agent working for the assignee: claude or codex. Set to null to remove it. Leave it out when you give a kind: Agent Hub picks it."
@@ -1189,9 +1194,9 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "parent": id("The task it's part of."),
                     "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks that must be done first, such as [\"t3\"]." },
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
-                    "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and operator comments." },
+                    "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and comments (a task thread hears the operator's)." },
                     "project": id("The project's folder; your own project by default."),
-                    "review": id("Who the finished work goes to: operator, none or bot:<name>. Completed, it waits in review on them until they move it on; with none it's done at once. By default the assignee if an agent does the work."),
+                    "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
                 },
                 "required": ["title"],
             },
@@ -1217,13 +1222,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "parent": id("The task it's part of."),
                     "add_blocked_by": { "type": "array", "items": { "type": "string" } },
                     "remove_blocked_by": { "type": "array", "items": { "type": "string" } },
-                    "watch": { "type": "boolean", "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe or false to unsubscribe. Notices you receive as the assigned bot, the bot the finished work goes to or the coordinating thread follow your role." },
+                    "watch": { "type": "boolean", "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe or false to unsubscribe. Notices you receive as the assigned bot or the coordinating thread follow your role." },
                 },
             },
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan.",
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, and the people and bots watching it hear everyone's, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment.") },
@@ -1245,7 +1250,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then done, or in review when the finished work goes to someone (task_get says who), who moves it on. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. If the operator asked you to squash-merge a ticket without a review, give its id and the squash commit instead of an outcome. Agent Hub verifies the merge and finishes the ticket. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. It's then in review, waiting on its assignee (task_get says who), who moves it on; with no assignee, it's done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. If the operator asked you to squash-merge a ticket without a review, give its id and the squash commit instead of an outcome. Agent Hub verifies the merge and finishes the ticket. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1650,7 +1655,7 @@ mod tests {
             title: "Search".into(),
             project: Some(caller.project.clone()),
             agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
-            review: Some(Review::Bot { id: "reviewer".into() }),
+            assignee: Assignee::Bot { id: "reviewer".into() },
             ready: true,
             ..NewTask::default()
         };
@@ -1794,7 +1799,7 @@ mod tests {
         .unwrap();
         let Call::Review { new, target } = call else { panic!("a review") };
         assert_eq!(target, None);
-        assert_eq!(new.assignee, Assignee::Operator);
+        assert_eq!(new.assignee, Assignee::operator());
         let TaskKind::Review(request) = new.kind else { panic!("a review") };
         assert_eq!(
             request.items,
@@ -1867,8 +1872,8 @@ mod tests {
         assert!(answer.contains("in_development"), "{answer}");
         let task = base.tasks().get(id).unwrap();
         assert_eq!(task.threads.executing.as_ref(), Some(&caller));
-        assert_eq!(task.assignee, Assignee::Operator);
-        assert_eq!(task.review, Review::Operator);
+        assert_eq!(task.assignee, Assignee::operator());
+        assert!(task.goes_to_assignee());
         assert_eq!(task.agent, Some(AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }));
 
         let answer = call(&mut base, "task_complete", json!({"outcome": "Finished here"})).unwrap();
@@ -1925,7 +1930,7 @@ mod tests {
         let id = create(&mut base, "small_fix");
         let task = base.tasks().get(id).unwrap();
         assert_eq!((task.agent.as_ref(), task.assignee.clone()), (None, Assignee::Bot { id: "hubie".into() }));
-        assert_eq!(task.review, Review::Bot { id: "hubie".into() });
+        assert!(task.goes_to_assignee());
         let task = start(&mut base, id, &offered);
         let sol =
             AgentSpec { kind: AgentKind::Codex, model: Some(ar_routing::SOL.into()), effort: Some("medium".into()) };
@@ -1975,6 +1980,28 @@ mod tests {
         let refused = call(&mut base, "task_update", json!({"id": id, "status": "in_development"})).unwrap_err();
         assert!(refused.contains("Assign"), "{refused}");
         assert_eq!(ar_tasks::routing::route_op(base.tasks().get(id).unwrap(), &offered), None);
+    }
+
+    /// `review`, deprecated, still reads: the party becomes a watcher.
+    #[test]
+    fn the_old_review_param_adds_a_watcher() {
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let mut base = HubTasks::new(hub).unwrap();
+        let home = ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() };
+        let bot = Role::Bot { id: "hubie".into(), projects: vec![PathBuf::from("/p")] };
+        let mut create = |args: Value| {
+            let made = carry_out(&mut base, &bot, &home, parse("task_create", &args).unwrap()).unwrap().unwrap();
+            let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
+            (base.tasks().get(id).unwrap().watchers.clone(), id)
+        };
+        let (watchers, id) = create(json!({"title": "Fix", "project": "/p", "review": "bot:planner"}));
+        assert_eq!(watchers, [Party::Bot { id: "planner".into() }]);
+        let (watchers, _) = create(json!({"title": "Plain", "project": "/p", "review": "none"}));
+        assert_eq!(watchers, []);
+        let (watchers, _) = create(json!({"title": "Mine", "project": "/p", "review": "operator", "watch": true}));
+        assert_eq!(watchers, [Party::Bot { id: "hubie".into() }, Party::operator()]);
+        let text = carry_out(&mut base, &bot, &home, parse("task_get", &json!({"id": id})).unwrap()).unwrap().unwrap();
+        assert!(text.contains("Watched by: bot:planner"), "{text}");
     }
 
     #[test]

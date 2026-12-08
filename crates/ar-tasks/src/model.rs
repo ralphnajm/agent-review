@@ -72,10 +72,17 @@ pub struct Task {
     pub status: Status,
     #[serde(default)]
     pub priority: Priority,
+    /// Who made it: a person, a bot, an agent's thread or the app
+    /// ([`Actor::party`] gives the party behind it).
     pub created_by: Actor,
-    /// Agents and bots who asked to hear about this task.
-    #[serde(default)]
-    pub watchers: Vec<Actor>,
+    /// The people and bots who hear about it: its status changes and the
+    /// comments others make. Shown on its page as Watching.
+    #[serde(default, deserialize_with = "parties")]
+    pub watchers: Vec<Party>,
+    /// Task threads coordinating work that asked to hear about it, as
+    /// watchers do: an internal subscription, not shown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watching_threads: Vec<ThreadRef>,
     /// The task this one is part of; subtasks are found through it.
     #[serde(default)]
     pub parent: Option<TaskId>,
@@ -84,12 +91,9 @@ pub struct Task {
     pub blocked_by: Vec<TaskId>,
     #[serde(default)]
     pub threads: TaskThreads,
-    /// Who the finished work goes to.
-    #[serde(default)]
-    pub review: Review,
-    /// Whether who it goes to follows the assignee when the agent or party changes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) review_follows_assignee: bool,
+    /// The ticket it mirrors in another tracker, such as Linear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalRef>,
     /// The files kept with it, in the order they were added: those its
     /// description and comments embed, and others (see [`crate::files`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -136,6 +140,22 @@ impl Task {
     pub fn has_agent(&self) -> bool {
         self.agent.is_some() || self.work.is_some()
     }
+
+    /// Whether its finished work waits in review on its assignee: an agent
+    /// does it on someone's behalf. Other work is done once it's completed.
+    pub fn goes_to_assignee(&self) -> bool {
+        self.kind == TaskKind::Work && self.has_agent() && self.assignee != Assignee::Unassigned
+    }
+}
+
+/// Where a task comes from in another tracker: its source (such as
+/// `linear`), its id there and its page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalRef {
+    pub source: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// A file kept with a task: a copy in the app's data, in the task's own
@@ -180,17 +200,104 @@ pub enum TaskKind {
     Review(ReviewRequest),
 }
 
-/// Who a task is for.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The operator's id as a person: the one using the app.
+pub const OPERATOR: &str = "operator";
+
+/// Someone a task is for or watched by, or who made it: a person or a bot.
+/// People are [`crate::people::Person`]s; the operator is the first.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", from = "PartyRecord")]
+pub enum Party {
+    Person { id: String },
+    Bot { id: String },
+}
+
+impl Party {
+    /// The person using the app.
+    pub fn operator() -> Self {
+        Self::Person { id: OPERATOR.to_owned() }
+    }
+
+    pub fn is_operator(&self) -> bool {
+        matches!(self, Self::Person { id } if id == OPERATOR)
+    }
+
+    /// Who acts as it here: the operator, or the bot. People from elsewhere don't act in the app.
+    pub fn actor(&self) -> Option<Actor> {
+        match self {
+            Self::Person { .. } if self.is_operator() => Some(Actor::Operator),
+            Self::Person { .. } => None,
+            Self::Bot { id } => Some(Actor::Bot { id: id.clone() }),
+        }
+    }
+
+    /// Whether `actor` acts as it.
+    pub fn is(&self, actor: &Actor) -> bool {
+        self.actor().as_ref() == Some(actor)
+    }
+}
+
+/// A party as it's written, and as it was: the operator had a type of their own.
+#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+enum PartyRecord {
+    Person { id: String },
+    Bot { id: String },
+    Operator,
+}
+
+impl From<PartyRecord> for Party {
+    fn from(record: PartyRecord) -> Self {
+        match record {
+            PartyRecord::Person { id } => Self::Person { id },
+            PartyRecord::Bot { id } => Self::Bot { id },
+            PartyRecord::Operator => Self::operator(),
+        }
+    }
+}
+
+/// The people and bots of a list of watchers. One written before watchers
+/// were parties held the threads watching too: those are left out here (the
+/// migration moves them to [`Task::watching_threads`]).
+fn parties<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Party>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(values.into_iter().filter_map(|value| serde_json::from_value(value).ok()).collect())
+}
+
+/// Who a task is for: one party, or nobody. Its agent works on their behalf,
+/// and its finished work waits in review on them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", from = "AssigneeRecord")]
 pub enum Assignee {
     #[default]
     Unassigned,
-    /// The person using the app.
-    Operator,
+    Person {
+        id: String,
+    },
     Bot {
         id: String,
     },
+}
+
+/// An assignee as it's written, and as it was: the operator had a type of their own.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AssigneeRecord {
+    Unassigned,
+    Person { id: String },
+    Bot { id: String },
+    Operator,
+}
+
+impl From<AssigneeRecord> for Assignee {
+    fn from(record: AssigneeRecord) -> Self {
+        match record {
+            AssigneeRecord::Unassigned => Self::Unassigned,
+            AssigneeRecord::Person { id } => Self::Person { id },
+            AssigneeRecord::Bot { id } => Self::Bot { id },
+            AssigneeRecord::Operator => Self::operator(),
+        }
+    }
 }
 
 /// The agent working on behalf of the assignee, with its optional overrides.
@@ -204,18 +311,47 @@ pub struct AgentSpec {
 }
 
 impl Assignee {
+    /// The person using the app.
+    pub fn operator() -> Self {
+        Self::Person { id: OPERATOR.to_owned() }
+    }
+
+    pub fn is_operator(&self) -> bool {
+        matches!(self, Self::Person { id } if id == OPERATOR)
+    }
+
+    /// The party `actor` acts as: a bot itself, anyone else the operator.
     pub fn from_actor(actor: &Actor) -> Self {
         match actor {
             Actor::Bot { id } => Self::Bot { id: id.clone() },
-            _ => Self::Operator,
+            _ => Self::operator(),
         }
     }
 
+    /// Who acts as it here, as [`Party::actor`].
     pub fn actor(&self) -> Option<Actor> {
+        self.party().and_then(|party| party.actor())
+    }
+
+    pub fn party(&self) -> Option<Party> {
         match self {
-            Self::Operator => Some(Actor::Operator),
-            Self::Bot { id } => Some(Actor::Bot { id: id.clone() }),
             Self::Unassigned => None,
+            Self::Person { id } => Some(Party::Person { id: id.clone() }),
+            Self::Bot { id } => Some(Party::Bot { id: id.clone() }),
+        }
+    }
+
+    /// Whether `actor` acts as it.
+    pub fn is(&self, actor: &Actor) -> bool {
+        self.party().is_some_and(|party| party.is(actor))
+    }
+}
+
+impl From<Party> for Assignee {
+    fn from(party: Party) -> Self {
+        match party {
+            Party::Person { id } => Self::Person { id },
+            Party::Bot { id } => Self::Bot { id },
         }
     }
 }
@@ -236,6 +372,17 @@ pub enum Actor {
     App,
 }
 
+impl Actor {
+    /// The party it is: the operator, or a bot. An agent and the app act for others.
+    pub fn party(&self) -> Option<Party> {
+        match self {
+            Self::Operator => Some(Party::operator()),
+            Self::Bot { id } => Some(Party::Bot { id: id.clone() }),
+            Self::Agent { .. } | Self::App => None,
+        }
+    }
+}
+
 /// Where a task stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -249,7 +396,7 @@ pub enum Status {
     /// Written `in_progress` before it was renamed.
     #[serde(alias = "in_progress")]
     InDevelopment,
-    /// The result waits for its reviewer.
+    /// The finished work waits on its assignee.
     InReview,
     /// Waits on what its reason says.
     Blocked,
@@ -305,32 +452,6 @@ pub struct TaskThreads {
     /// Threads shown with the task for context.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attached: Vec<ThreadRef>,
-}
-
-/// Who a task's finished work goes to: completed, it waits in review on
-/// them (the operator, or a bot) until they move it on, or answer in its
-/// comments. Routing, not an approval: there's no approving a ticket.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Review {
-    /// Done as soon as it's completed.
-    #[default]
-    None,
-    Operator,
-    Bot {
-        id: String,
-    },
-}
-
-impl Review {
-    /// Whether the work goes to `actor`.
-    pub fn is(&self, actor: &Actor) -> bool {
-        match (self, actor) {
-            (Self::Operator, Actor::Operator) => true,
-            (Self::Bot { id }, Actor::Bot { id: bot }) => id == bot,
-            _ => false,
-        }
-    }
 }
 
 /// A ticket's review, as a pull request: what it asks to look at, the
@@ -837,7 +958,26 @@ mod tests {
         assert_eq!(task.status, Status::Backlog);
         assert_eq!(task.assignee, Assignee::Unassigned);
         assert_eq!(task.kind, TaskKind::Work);
-        assert_eq!(task.review, Review::None);
+        assert_eq!(task.watchers, []);
+    }
+
+    #[test]
+    fn the_operator_reads_as_a_person() {
+        let task: Task = serde_json::from_str(
+            r#"{"id":"t1","title":"Fix it","created_by":{"type":"operator"},"created":1,"updated":2,
+                "assignee":{"type":"operator"},"review":{"type":"bot","id":"hubie"},
+                "watchers":[{"type":"bot","id":"hubie"},{"type":"agent","thread":{"project":"/p","id":"a"}},{"type":"operator"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(task.assignee, Assignee::operator());
+        assert_eq!(task.watchers, [Party::Bot { id: "hubie".into() }, Party::operator()]);
+        assert_eq!(
+            serde_json::to_value(&task.assignee).unwrap(),
+            serde_json::json!({"type": "person", "id": "operator"})
+        );
+        assert_eq!(Party::operator().actor(), Some(Actor::Operator));
+        assert_eq!(Party::Person { id: "ada".into() }.actor(), None);
+        assert_eq!(Actor::Bot { id: "hubie".into() }.party(), Some(Party::Bot { id: "hubie".into() }));
     }
 
     #[test]

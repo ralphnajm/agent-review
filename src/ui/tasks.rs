@@ -15,7 +15,7 @@ use crate::runner::{ThreadInit, ThreadRunner};
 use crate::tasks::TaskError;
 use ar_agents::delivery::{MessageCard, Origin};
 use ar_store::threads::new_thread_id;
-use ar_tasks::sync::{self, Effect, ThreadEvent};
+use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
 use ar_tasks::{Actor, Applied, FileStore, Op, Role, Status, TaskId, ThreadRef, participants::task_party};
 use ar_tools::tasks::{self as task_tools, Call};
 
@@ -124,6 +124,10 @@ impl WorkspaceView {
         if matches!(event, ThreadEvent::TurnEnded { .. }) {
             self.worker_finished(thread, cx);
         }
+        // The operator marked it done: they needn't hear it.
+        if matches!(event, ThreadEvent::MarkedDone) {
+            effects.retain(|effect| !matches!(effect, Effect::NotifyOperator { .. }));
+        }
         self.tasks_changed(cx);
         self.run_effects(effects, cx);
         cx.notify();
@@ -210,7 +214,14 @@ impl WorkspaceView {
                         self.notify_stalled(&thread, cx);
                     }
                 }
-                Effect::Finished(id) => self.notify_task(id, "The agent completed it", cx),
+                // A task the operator watches moved, or someone commented on it: a
+                // notification, unless it waits on them now and so had its own.
+                Effect::NotifyOperator { task, notice: Notice::Status(status) } => {
+                    if !self.operator_requests.contains(&task) {
+                        self.notify_task(task, status.label(), cx);
+                    }
+                }
+                Effect::NotifyOperator { task, notice: Notice::Comment } => self.notify_task(task, "New comment", cx),
                 // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
                     if let Err(err) = self.start_task(&Role::App, id, &StartTask::default(), cx) {

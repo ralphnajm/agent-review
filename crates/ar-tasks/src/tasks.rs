@@ -1,8 +1,8 @@
 //! All the tasks, and every change to them as an [`Op`] that keeps the
 //! status rules: moving an agent's task into development starts its agent,
 //! closing a parent's last subtask finishes it, cancelling a parent cancels
-//! its subtasks, completing asks for review when there's a reviewer, and
-//! answering a review moves the work it reviewed, and a review always
+//! its subtasks, completing an agent's work puts it in review, waiting on
+//! its assignee, and answering a review moves the work it reviewed, and a review always
 //! belongs to a ticket (one is made for it when the work has none). A ticket
 //! has one open review at a time, as a pull request: asking again updates
 //! it, requesting changes keeps it open, and approving or cancelling ends
@@ -24,7 +24,7 @@ use ar_store::threads::{ThreadMeta, ThreadState};
 
 use crate::history::{Cause, Change, Entry, Field};
 use crate::model::{
-    Actor, AgentSpec, Assignee, CommentThread, MergeCommit, Priority, Review, ReviewAnswer, ReviewChange, ReviewEvent,
+    Actor, AgentSpec, Assignee, CommentThread, MergeCommit, Party, Priority, ReviewAnswer, ReviewChange, ReviewEvent,
     ReviewRequest, ReviewSnapshot, Status, Task, TaskFile, TaskId, TaskKind, TaskThreads, ThreadComment, ThreadRef,
     Verdict, WaitingOn,
 };
@@ -46,8 +46,9 @@ pub struct NewTask {
     pub priority: Priority,
     pub parent: Option<TaskId>,
     pub blocked_by: Vec<TaskId>,
-    /// Who the finished work goes to; by default the party whose agent does the work.
-    pub review: Option<Review>,
+    /// Who watches it besides those who do by default (the operator, for
+    /// work they make or are assigned).
+    pub watchers: Vec<Party>,
     /// To do rather than backlog.
     pub ready: bool,
     /// Subscribe the creating bot or thread to task notices.
@@ -64,7 +65,6 @@ pub struct Edit {
     pub purpose: Option<String>,
     pub project: Option<Option<PathBuf>>,
     pub priority: Option<Priority>,
-    pub review: Option<Review>,
     pub outcome: Option<Option<String>>,
     pub work: Option<Option<WorkKind>>,
 }
@@ -152,6 +152,12 @@ pub enum Op {
     /// Start or stop the acting bot or thread's subscription.
     SetWatch {
         id: TaskId,
+        watch: bool,
+    },
+    /// Adds `party` to the task's watchers, or (`watch` false) takes them off.
+    SetWatcher {
+        id: TaskId,
+        party: Party,
         watch: bool,
     },
     /// Keeps `files` with the task, already copied to its folder
@@ -264,6 +270,7 @@ impl Op {
             | Self::Start { id, .. }
             | Self::Comment { id, .. }
             | Self::SetWatch { id, .. }
+            | Self::SetWatcher { id, .. }
             | Self::AddFiles { id, .. }
             | Self::RemoveFile { id, .. }
             | Self::Complete { id, .. }
@@ -508,7 +515,7 @@ impl Tasks {
             .filter(|task| task.is_open() && task.assignee == assignee)
             .map(|task| Op::Assign {
                 id: task.id,
-                assignee: Some(if task.has_agent() { Assignee::Operator } else { Assignee::Unassigned }),
+                assignee: Some(if task.has_agent() { Assignee::operator() } else { Assignee::Unassigned }),
                 agent: AgentChange::Keep,
             })
             .collect()
@@ -530,7 +537,7 @@ impl Tasks {
             let new = NewTask {
                 title: review.title.clone(),
                 project: review.project.clone(),
-                assignee: Assignee::Operator,
+                assignee: Assignee::operator(),
                 priority: review.priority,
                 ready: true,
                 ..NewTask::default()
@@ -587,17 +594,6 @@ impl Tasks {
         let mut run = Run { tasks: self, actor: role.actor(), now, applied: Applied::default() };
         run.op(op, thread_meta)?;
         Ok(run.applied)
-    }
-}
-
-/// Who a task of `assignee`'s finished work goes to by default: the party
-/// whose agent does the work, when an agent does it (`by_agent`). Plain
-/// work goes to nobody: it's done once completed.
-fn default_review(assignee: &Assignee, by_agent: bool) -> Review {
-    match (assignee, by_agent) {
-        (Assignee::Operator, true) => Review::Operator,
-        (Assignee::Bot { id }, true) => Review::Bot { id: id.clone() },
-        _ => Review::None,
     }
 }
 
@@ -673,6 +669,11 @@ impl Run<'_> {
                 Ok(())
             }
             Op::SetWatch { id, watch } => self.set_watch(id, watch),
+            Op::SetWatcher { id, party, watch } => {
+                self.task(id)?;
+                self.set_watcher(id, party, watch);
+                Ok(())
+            }
             Op::AddFiles { id, files, comment } => self.add_files(id, files, comment),
             Op::RemoveFile { id, file } => {
                 let task = self.task_mut_checked(id)?;
@@ -799,8 +800,12 @@ impl Run<'_> {
         Assignee::from_actor(&self.actor)
     }
 
+    /// Who an agent works for: `party`, unless it's nobody, or (for a bot
+    /// giving the agent) another bot: then the caller's party.
     fn party_for_agent(&self, party: Assignee) -> Assignee {
-        if party == Assignee::Unassigned || (matches!(self.actor, Actor::Bot { .. }) && party != Assignee::Operator) {
+        if party == Assignee::Unassigned
+            || (matches!(self.actor, Actor::Bot { .. }) && !matches!(party, Assignee::Person { .. }))
+        {
             self.caller_party()
         } else {
             party
@@ -817,8 +822,8 @@ impl Run<'_> {
             AgentChange::Set(agent) => agent,
         };
         if setting_agent {
-            if matches!(self.actor, Actor::Bot { .. }) && task.assignee == Assignee::Operator {
-                party = Assignee::Operator;
+            if matches!(self.actor, Actor::Bot { .. }) && matches!(task.assignee, Assignee::Person { .. }) {
+                party = task.assignee.clone();
             }
             party = self.party_for_agent(party);
         } else if party == Assignee::Unassigned {
@@ -839,13 +844,18 @@ impl Run<'_> {
         let task = self.task_mut(id);
         let from_party = std::mem::replace(&mut task.assignee, party.clone());
         let from_agent = std::mem::replace(&mut task.agent, agent.cloned());
-        let by_agent = agent.is_some() || task.work.is_some();
-        let review = task.review_follows_assignee.then(|| default_review(party, by_agent));
-        let from_review = review.as_ref().map(|review| std::mem::replace(&mut task.review, review.clone()));
+        // The operator watches the work they're given.
+        if party.is_operator() && from_party != *party && task.kind == TaskKind::Work {
+            Self::add_watcher(task, Party::operator());
+        }
         self.set_if_changed(id, Field::Assignee, &from_party, party);
         self.set_if_changed(id, Field::Agent, &from_agent.as_ref(), &agent);
-        if let (Some(from), Some(to)) = (from_review, review) {
-            self.set_if_changed(id, Field::Review, &from, &to);
+    }
+
+    /// Adds `party` to `task`'s watchers, unless they're there.
+    fn add_watcher(task: &mut Task, party: Party) {
+        if !task.watchers.contains(&party) {
+            task.watchers.push(party);
         }
     }
 
@@ -889,7 +899,7 @@ impl Run<'_> {
 
     fn create(&mut self, mut new: NewTask) -> Result<(), Refused> {
         let title = non_empty(&new.title, "A task needs a title")?;
-        let watchers = if new.watch { vec![self.watcher()?] } else { Vec::new() };
+        let watching = if new.watch { Some(self.watcher()?) } else { None };
         if let Some(parent) = new.parent {
             self.task(parent)?;
         }
@@ -901,9 +911,10 @@ impl Run<'_> {
         if matches!(new.kind, TaskKind::Review(_)) && new.parent.is_none() {
             new.parent = Some(self.ticket_for(&new));
         }
-        // A ticket a bot reviews has its review answered by that bot.
+        // The review of a bot's ticket is answered by that bot.
         if matches!(new.kind, TaskKind::Review(_))
-            && let Some(Review::Bot { id }) = new.parent.and_then(|parent| self.tasks.get(parent)).map(|t| &t.review)
+            && let Some(Assignee::Bot { id }) =
+                new.parent.and_then(|parent| self.tasks.get(parent)).map(|t| &t.assignee)
         {
             new.assignee = Assignee::Bot { id: id.clone() };
         }
@@ -927,9 +938,7 @@ impl Run<'_> {
             new.assignee = self.party_for_agent(new.assignee);
         }
         self.tasks.next += 1;
-        let review_follows_assignee = new.review.is_none();
-        let review =
-            new.review.unwrap_or_else(|| default_review(&new.assignee, new.agent.is_some() || new.work.is_some()));
+        let watchers = self.new_watchers(&new, watching.as_ref());
         let mut blocked_by = new.blocked_by;
         blocked_by.dedup();
         let task = Task {
@@ -946,11 +955,14 @@ impl Run<'_> {
             priority: new.priority,
             created_by: self.actor.clone(),
             watchers,
+            watching_threads: match watching {
+                Some(Watcher::Thread(thread)) => vec![thread],
+                _ => Vec::new(),
+            },
             parent: new.parent,
             blocked_by,
             threads: TaskThreads::default(),
-            review,
-            review_follows_assignee,
+            external: None,
             files: self.files_added(Vec::new(), new.files),
             outcome: None,
             blocked_reason: None,
@@ -964,7 +976,7 @@ impl Run<'_> {
         self.applied.created = Some(id);
         self.record(id, Change::Created);
         if new.watch {
-            self.record(id, Change::Watching { watch: true });
+            self.record(id, Change::Watching { watch: true, party: None });
         }
         if !matches!(self.tasks.tasks[&id].kind, TaskKind::Review(_)) {
             return Ok(());
@@ -1181,19 +1193,20 @@ impl Run<'_> {
             purpose: String::new(),
             project: new.project.clone(),
             kind: TaskKind::Work,
-            assignee: Assignee::Operator,
+            assignee: Assignee::operator(),
             agent: None,
             work: None,
             routed: None,
             status: Status::ToDo,
             priority: new.priority,
             created_by: self.actor.clone(),
-            watchers: Vec::new(),
+            // The operator's, as work they're given.
+            watchers: vec![Party::operator()],
+            watching_threads: Vec::new(),
             parent: None,
             blocked_by: Vec::new(),
             threads: TaskThreads::default(),
-            review: Review::None,
-            review_follows_assignee: false,
+            external: None,
             files: Vec::new(),
             outcome: None,
             blocked_reason: None,
@@ -1214,26 +1227,69 @@ impl Run<'_> {
         id
     }
 
-    fn watcher(&self) -> Result<Actor, Refused> {
+    /// Who `watch` subscribes: the acting bot, among the watchers, or the
+    /// acting task thread, among the threads watching.
+    fn watcher(&self) -> Result<Watcher, Refused> {
         match &self.actor {
-            Actor::Bot { .. } | Actor::Agent { .. } => Ok(self.actor.clone()),
+            Actor::Bot { id } => Ok(Watcher::Party(Party::Bot { id: id.clone() })),
+            Actor::Agent { thread } => Ok(Watcher::Thread(thread.clone())),
             _ => Err(Refused::NotAllowed("Only a bot or thread can watch a task".into())),
         }
     }
 
+    /// A new work task's watchers: those it names, the operator when they
+    /// make it or are given it, and the bot that asked to watch it.
+    fn new_watchers(&self, new: &NewTask, watching: Option<&Watcher>) -> Vec<Party> {
+        let mut watchers: Vec<Party> = Vec::new();
+        let mut add = |party: Party| {
+            if !watchers.contains(&party) {
+                watchers.push(party);
+            }
+        };
+        if new.kind == TaskKind::Work && (self.actor == Actor::Operator || new.assignee.is_operator()) {
+            add(Party::operator());
+        }
+        if let Some(Watcher::Party(party)) = watching {
+            add(party.clone());
+        }
+        new.watchers.iter().cloned().for_each(add);
+        watchers
+    }
+
     fn set_watch(&mut self, id: TaskId, watch: bool) -> Result<(), Refused> {
         let watcher = self.watcher()?;
-        let watchers = &mut self.task_mut_checked(id)?.watchers;
-        if watch == watchers.contains(&watcher) {
+        let task = self.task_mut_checked(id)?;
+        let watching = match &watcher {
+            Watcher::Party(party) => task.watchers.contains(party),
+            Watcher::Thread(thread) => task.watching_threads.contains(thread),
+        };
+        if watch == watching {
             return Ok(());
         }
-        if watch {
-            watchers.push(watcher);
-        } else {
-            watchers.retain(|actor| *actor != watcher);
+        match (watcher, watch) {
+            (Watcher::Party(party), true) => task.watchers.push(party),
+            (Watcher::Party(party), false) => task.watchers.retain(|watcher| *watcher != party),
+            (Watcher::Thread(thread), true) => task.watching_threads.push(thread),
+            (Watcher::Thread(thread), false) => task.watching_threads.retain(|watcher| *watcher != thread),
         }
-        self.record(id, Change::Watching { watch });
+        self.record(id, Change::Watching { watch, party: None });
         Ok(())
+    }
+
+    /// Adds `party` to `id`'s watchers, or takes them off; recorded as
+    /// [`Self::set_watch`] is when it's the actor themselves.
+    fn set_watcher(&mut self, id: TaskId, party: Party, watch: bool) {
+        let task = self.task_mut(id);
+        if watch == task.watchers.contains(&party) {
+            return;
+        }
+        if watch {
+            task.watchers.push(party.clone());
+        } else {
+            task.watchers.retain(|watcher| *watcher != party);
+        }
+        let party = (!party.is(&self.actor)).then_some(party);
+        self.record(id, Change::Watching { watch, party });
     }
 
     fn edit(&mut self, id: TaskId, edit: Edit) -> Result<(), Refused> {
@@ -1255,12 +1311,6 @@ impl Run<'_> {
             let from = std::mem::replace(&mut self.task_mut(id).priority, priority);
             self.set_if_changed(id, Field::Priority, &from, &priority);
         }
-        if let Some(review) = edit.review {
-            let task = self.task_mut(id);
-            task.review_follows_assignee = false;
-            let from = std::mem::replace(&mut task.review, review.clone());
-            self.set_if_changed(id, Field::Review, &from, &review);
-        }
         if let Some(outcome) = edit.outcome {
             let outcome = outcome.map(|o| o.trim().to_owned()).filter(|o| !o.is_empty());
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
@@ -1272,20 +1322,13 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Sets the kind of work `id` is; the reviewer follows when an agent
-    /// comes to do it that way.
+    /// Sets the kind of work `id` is.
     fn set_work(&mut self, id: TaskId, work: Option<WorkKind>) -> Result<(), Refused> {
         if work.is_some() && self.task(id)?.kind != TaskKind::Work {
             return Err(Refused::Invalid(format!("{id} is a review")));
         }
-        let task = self.task_mut(id);
-        let from = std::mem::replace(&mut task.work, work);
-        let review = task.review_follows_assignee.then(|| default_review(&task.assignee, task.has_agent()));
-        let from_review = review.as_ref().map(|review| std::mem::replace(&mut task.review, review.clone()));
+        let from = std::mem::replace(&mut self.task_mut(id).work, work);
         self.set_if_changed(id, Field::WorkKind, &from, &work);
-        if let (Some(from), Some(to)) = (from_review, review) {
-            self.set_if_changed(id, Field::Review, &from, &to);
-        }
         Ok(())
     }
 
@@ -1417,7 +1460,7 @@ impl Run<'_> {
         }
         let meta = thread_meta(&thread)?.ok_or_else(|| Refused::Invalid("This conversation isn't saved".into()))?;
         let party = match &task.assignee {
-            Assignee::Unassigned => Assignee::Operator,
+            Assignee::Unassigned => Assignee::operator(),
             party => party.clone(),
         };
         let already_working =
@@ -1445,7 +1488,8 @@ impl Run<'_> {
         if matches!(task.kind, TaskKind::Review(_)) {
             return Err(Refused::Invalid(format!("{id} is a review; answer it instead")));
         }
-        let reviewed_elsewhere = task.review != Review::None && !task.review.is(&self.actor) && !self.is_operator();
+        // An agent's work waits on whoever it was done for, unless they finish it themselves.
+        let reviewed_elsewhere = task.goes_to_assignee() && !task.assignee.is(&self.actor) && !self.is_operator();
         let outcome = Some(outcome.trim().to_owned()).filter(|o| !o.is_empty());
         if outcome.is_some() {
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
@@ -1621,7 +1665,7 @@ impl Run<'_> {
         if children.iter().any(|s| s.is_open()) || !children.contains(&Status::Done) {
             return;
         }
-        let to = if task.review == Review::None { Status::Done } else { Status::InReview };
+        let to = if task.goes_to_assignee() { Status::InReview } else { Status::Done };
         if task.status != to {
             self.move_to(parent, to, Some(Cause::SubtasksClosed));
         }
@@ -1687,4 +1731,11 @@ fn non_empty(text: &str, error: &str) -> Result<String, Refused> {
 
 fn list(ids: &[TaskId]) -> String {
     ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// Who a bot's or thread's own subscription is: a bot watches as a party, a
+/// task thread among the threads watching.
+enum Watcher {
+    Party(Party),
+    Thread(ThreadRef),
 }

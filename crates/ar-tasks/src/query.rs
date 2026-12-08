@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use ar_agents::AgentKind;
 
-use crate::model::{Actor, Assignee, Review, Status, Task, TaskId, ThreadRef};
+use crate::model::{Actor, Assignee, Status, Task, TaskId, ThreadRef};
 use crate::permissions::Role;
 use crate::tasks::Tasks;
 
@@ -40,7 +40,8 @@ pub enum AssigneeFilter {
 impl AssigneeFilter {
     fn matches(&self, task: &Task) -> bool {
         match (self, &task.assignee) {
-            (Self::Unassigned, Assignee::Unassigned) | (Self::Operator, Assignee::Operator) => true,
+            (Self::Unassigned, Assignee::Unassigned) => true,
+            (Self::Operator, assignee) => assignee.is_operator(),
             (Self::Bot(want), Assignee::Bot { id }) => want == id,
             (Self::Agent(want), _) => task.agent.as_ref().is_some_and(|agent| agent.kind == *want),
             _ => false,
@@ -98,42 +99,34 @@ impl Tasks {
     }
 
     /// What waits on the operator: their own open tasks (but for those an
-    /// agent is at work on), work they review, and the tickets with a review
-    /// requested of them (the reviews themselves are reached through their
-    /// ticket), tasks blocked by hand that no bot looks after, and tasks
-    /// whose thread needs them (`thread_needs_user`: failed, interrupted).
-    /// A bot's work never does: neither one assigned to a bot nor one a bot
-    /// reviews, whoever made it. What its agent asks goes to the bot.
+    /// agent is at work on), their finished work in review, and the tickets
+    /// with a review requested of them (the reviews themselves are reached
+    /// through their ticket), tasks blocked by hand that no bot looks after,
+    /// and tasks whose thread needs them (`thread_needs_user`: failed,
+    /// interrupted). Work assigned to someone else never does: a bot's,
+    /// whoever made it (what its agent asks goes to the bot), or another
+    /// person's. Watching a task doesn't make it wait on them.
     pub fn waiting_on_operator(&self, thread_needs_user: impl Fn(&ThreadRef) -> bool) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .all()
             .filter(|task| task.is_open() && !task.is_review())
             .filter(|task| {
-                let bots = matches!(task.assignee, Assignee::Bot { .. }) || matches!(task.review, Review::Bot { .. });
+                // Theirs, or nobody's: unassigned work comes back to them too.
+                let mine = task.assignee.is_operator() || task.assignee == Assignee::Unassigned;
                 let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
-                let theirs = task.assignee == Assignee::Operator
+                let theirs = task.assignee.is_operator()
                     && task.status != Status::Backlog
                     && !at_work
-                    && !(task.status == Status::InReview && bots)
                     && (!task.has_agent() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
                 // A review that waits on its author (changes requested) waits on nobody here.
-                let review_requested = !bots
-                    && self
-                        .children(task.id)
-                        .any(|child| child.awaits_reviewer() && child.assignee == Assignee::Operator);
-                // Work nobody else reviews comes back to the operator too,
-                // unless it waits for a review its agent asked for: that
-                // review is what's waiting.
+                let review_requested =
+                    mine && self.children(task.id).any(|child| child.awaits_reviewer() && child.assignee.is_operator());
+                // Their finished work in review comes back to them, unless it
+                // waits for a review its agent asked for: that review is what's waiting.
                 let to_review = review_requested
-                    || task.status == Status::InReview
-                        && (task.review == Review::Operator
-                            || (task.review == Review::None && !matches!(task.assignee, Assignee::Bot { .. })))
-                        && self.open_review_of(task.id).is_none();
-                let stuck = task.status == Status::Blocked
-                    && task.blocked_reason.is_some()
-                    && !matches!(task.assignee, Assignee::Bot { .. });
-                let thread = !matches!(task.assignee, Assignee::Bot { .. })
-                    && task.threads.executing.as_ref().is_some_and(&thread_needs_user);
+                    || (task.status == Status::InReview && mine && self.open_review_of(task.id).is_none());
+                let stuck = task.status == Status::Blocked && task.blocked_reason.is_some() && mine;
+                let thread = mine && task.threads.executing.as_ref().is_some_and(&thread_needs_user);
                 theirs || to_review || stuck || thread
             })
             .collect();

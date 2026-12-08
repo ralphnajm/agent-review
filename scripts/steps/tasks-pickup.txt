@@ -9,7 +9,7 @@ within 15 item OK: Investigate the layout
 entity thread "title=Investigate the layout" state=idle
 sh python3 scripts/mcp-call.py "Investigate the layout" task_create '{"title": "Fix the layout"}'
 sh python3 scripts/mcp-call.py "Investigate the layout" task_attach '{"id": "t1", "executing": true}' in_development
-entity task "title=Fix the layout" assignee.type=operator agent.kind=claude agent.model=haiku status=in_development
+entity task "title=Fix the layout" assignee.type=person assignee.id=operator agent.kind=claude agent.model=haiku status=in_development
 sql SELECT json_extract(body, '$.threads.executing.id') = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Investigate the layout') FROM entities WHERE kind = 'task' AND id = 't1' => 1
 sh python3 scripts/mcp-call.py "Investigate the layout" task_complete '{"outcome": "Fixed the layout in this conversation."}' in_review
 entity task "title=Fix the layout" status=in_review "outcome=Fixed the layout in this conversation."

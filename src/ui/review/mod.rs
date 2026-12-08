@@ -428,7 +428,7 @@ impl WorkspaceView {
                 items: items.clone(),
                 ..ReviewRequest::default()
             }),
-            assignee: Assignee::Operator,
+            assignee: Assignee::operator(),
             ready: true,
             ..NewTask::default()
         };
@@ -504,7 +504,7 @@ impl WorkspaceView {
 pub(crate) fn status_chip(task: &Task, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let state = task.review_state().unwrap_or(ReviewState::Closed);
-    let waits_on_you = state == ReviewState::WaitingOnReviewer && task.assignee == Assignee::Operator;
+    let waits_on_you = state == ReviewState::WaitingOnReviewer && task.assignee.is_operator();
     let glyph = match state {
         ReviewState::WaitingOnReviewer => IconName::Eye,
         ReviewState::ChangesRequested => IconName::MessageSquare,

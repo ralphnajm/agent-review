@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Actor, Status, TaskId, ThreadRef, Verdict};
+use crate::model::{Actor, Party, Status, TaskId, ThreadRef, Verdict};
 
 /// One change to a task: when, by whom, and what.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,8 +38,11 @@ pub enum Change {
     Comment {
         text: String,
     },
+    /// Someone started or stopped watching it: `party`, or (when none) whoever did it.
     Watching {
         watch: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        party: Option<Party>,
     },
     Linked {
         thread: ThreadRef,
@@ -103,6 +106,7 @@ pub enum Field {
     Priority,
     Parent,
     BlockedBy,
+    /// Who the finished work went to, before it went to the assignee: only in older history.
     Review,
     /// Whether it started by itself once its blockers were done, which tasks
     /// no longer do: only in older history.
