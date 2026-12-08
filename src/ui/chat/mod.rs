@@ -22,6 +22,7 @@ mod subagent;
 mod tool;
 mod tool_diff;
 mod updates;
+mod workspace_picker;
 
 pub use items::activity_orb;
 use items::{render_activity, render_carry_on, render_item};
@@ -112,6 +113,7 @@ pub struct ChatView {
     draft_save: Option<Task<()>>,
     /// The workspace, which draws the chip of the thread's task.
     workspace: Option<gpui::WeakEntity<crate::ui::workspace::WorkspaceView>>,
+    workspace_picker: Option<Entity<workspace_picker::PickerList>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -271,6 +273,7 @@ impl ChatView {
             find: None,
             draft_save: None,
             workspace: None,
+            workspace_picker: None,
             _subscriptions: subscriptions,
         }
     }

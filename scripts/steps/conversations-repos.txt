@@ -3,7 +3,7 @@
 # as the first repo's chat; a bot opens from the same list, and a chat again
 # from there.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-# setup: site="$(dirname "$PROJECT")/site" && mkdir -p "$site" && printf '# Site\n' > "$site/README.md" && git -C "$site" init -q -b main && git -C "$site" -c user.name=Demo -c user.email=demo@example.com add -A && git -C "$site" -c user.name=Demo -c user.email=demo@example.com commit -qm "Start the site" && sed -i "s|\"projects\": \[\"$PROJECT\"\]|\"projects\": [\"$PROJECT\", \"$site\"]|" "$XDG/config/agent-hub/settings.json"
+# setup: site="$(dirname "$PROJECT")/site" && mkdir -p "$site" && printf '# Site\n' > "$site/README.md" && git -C "$site" init -q -b site-main && git -C "$site" -c user.name=Demo -c user.email=demo@example.com add -A && git -C "$site" -c user.name=Demo -c user.email=demo@example.com commit -qm "Start the site" && sed -i "s|\"projects\": \[\"$PROJECT\"\]|\"projects\": [\"$PROJECT\", \"$site\"]|" "$XDG/config/agent-hub/settings.json"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 text Search conversations
 click 835 444
@@ -15,22 +15,50 @@ click 350 60
 text New bot
 shot new-menu
 click 296 92
-text Choose repo: demo
-# What's written goes along to the repo picked in the message box.
+text Choose workspace: demo · main
+shot workspace-chip
+# What's written goes along to the repo and checkout picked in the message box.
 click 835 444
 type site chat
-click 563 484
+click 575 484
+text Search repos and branches
+text demo · main
+text demo · New worktree
+text site · site-main
+text site · New worktree
 text Add repo…
-shot repo-menu
-click 558 356
-text Choose repo: site
-notext Choose repo: demo
+text Repo settings
+text Remove repo
+shot workspace-menu
+type no-such-checkout
+text No matching workspaces
+key Escape
+notext Search repos and branches
+text Choose workspace: demo · main
+click 575 484
+text Search repos and branches
+# Search by repo and select its worktree with the keyboard.
+type SITE
+notext demo · New worktree
+text site · New worktree
+key Down Down Return
+text Choose workspace: site · New worktree
+# Search by branch and choose the existing checkout instead.
+click 575 484
+text Search repos and branches
+type site-main
+notext site · New worktree
+text site · site-main
+key Down Return
+text Choose workspace: site · site-main
+notext Choose workspace: demo · main
+notext Search repos and branches
 click 835 444
 key Return
 item OK: site chat
 sql SELECT count(DISTINCT json_extract(body, '$.project_key')) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') IN ('demo chat', 'site chat') => 2
 # Sent, the chip shows the repo with the branch.
-text Show files: site · main
+text Show files: site · site-main
 shot flat-list
 # The site chat leads the list, the demo chat below it: open that one.
 click 150 251
@@ -45,5 +73,5 @@ shot bot
 # And a chat again, from the list.
 click 150 200
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'bot' AND json_extract(body, '$.value') IS NULL => 1
-text Show files: site · main
+text Show files: site · site-main
 shot back-to-chat
