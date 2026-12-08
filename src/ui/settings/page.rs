@@ -113,6 +113,7 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let voice_key = crate::voice::changes(cx);
         let mut subscriptions = vec![
             cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
@@ -127,6 +128,7 @@ impl SettingsPage {
                 _ => {}
             }),
             cx.observe(&catalog, |_, _, cx| cx.notify()),
+            cx.observe(&voice_key, |_, _, cx| cx.notify()),
         ];
         if let Some(changes) = changes(cx) {
             subscriptions.push(cx.subscribe_in(&changes, window, |this, _, change: &Change, window, cx| {
@@ -136,6 +138,20 @@ impl SettingsPage {
         }
         let mut fields = HashMap::new();
         for def in schema::defs() {
+            if let Kind::Secret { placeholder } = def.kind {
+                // Kept by the app only once saved: typing it changes nothing yet.
+                let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder));
+                subscriptions.push(cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::PressEnter { .. } => this.save_secret(def, window, cx),
+                        // Save is there once something's typed.
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    }
+                }));
+                fields.insert(def.id.as_str(), Field::Line(input));
+                continue;
+            }
             let (multiline, placeholder) = match def.kind {
                 Kind::List => (true, "One a line"),
                 Kind::Path { placeholder } => (false, placeholder),
@@ -250,6 +266,51 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// Keeps what's typed in the field of the secret `def` in the keyring, and empties the field.
+    pub(super) fn save_secret(&mut self, def: &'static Def, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.fields.get(def.id.as_str()) else { return };
+        let typed = field.value(cx);
+        if typed.trim().is_empty() {
+            return;
+        }
+        let save = match def.id.as_str() {
+            "voice.openai_key" => crate::voice::save(&typed, cx),
+            _ => return,
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = save.await;
+            this.update_in(cx, |this, window, cx| {
+                match saved {
+                    Ok(()) => {
+                        this.error = None;
+                        if let Some(field) = this.fields.get(def.id.as_str()) {
+                            field.set_value("", window, cx);
+                        }
+                    }
+                    Err(err) => this.error = Some(format!("{err:#}")),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Forgets the secret `def`.
+    pub(super) fn clear_secret(def: &'static Def, cx: &mut Context<Self>) {
+        let clear = match def.id.as_str() {
+            "voice.openai_key" => crate::voice::clear(cx),
+            _ => return,
+        };
+        cx.spawn(async move |this, cx| {
+            let cleared = clear.await;
+            this.update(cx, |this, cx| {
+                this.error = cleared.err().map(|err| format!("Could not clear it: {err:#}"));
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
     /// Puts `def` back to its default.
     pub(super) fn reset(&mut self, def: &Def, window: &mut Window, cx: &mut Context<Self>) {
         self.error = store().reset(&def.id).err().map(|err| err.to_string());
@@ -273,6 +334,13 @@ impl SettingsPage {
         };
         if !same {
             field.set_value(&text, window, cx);
+        }
+    }
+
+    /// Opens the tab of the setting `id` and points at it.
+    pub fn show_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(def) = schema::def(id) {
+            self.jump(def, window, cx);
         }
     }
 

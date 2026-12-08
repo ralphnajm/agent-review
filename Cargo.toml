@@ -26,6 +26,7 @@ ar-store = { path = "crates/ar-store" }
 ar-syntax = { path = "crates/ar-syntax" }
 ar-tasks = { path = "crates/ar-tasks" }
 ar-tools = { path = "crates/ar-tools" }
+ar-voice = { path = "crates/ar-voice" }
 async-channel.workspace = true
 ctrlc = { version = "3.5.3", features = ["termination"] }
 gpui = { version = "=0.3.15", package = "gpui-pre" }
@@ -38,6 +39,7 @@ notify-rust = "4.19.0"
 regex = "1.12.4"
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }

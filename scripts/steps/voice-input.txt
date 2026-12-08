@@ -1,0 +1,29 @@
+# Voice input: a click on the microphone records, the next transcribes, and the text lands at
+# the cursor. The test hook records a tone and transcribes it to its text, slowly.
+# setup: mkdir -p "$XDG/data/agent-hub" && printf 'sk-test' > "$XDG/data/agent-hub/openai-api-key"
+# env: AR_TEST_VOICE=Fix the failing parser test.
+text Voice input
+click 835 444
+type Please:
+shot idle
+click 1138 484
+text Recording
+shot recording
+click 1138 484
+text Transcribing
+shot transcribing
+within 10 text Voice input
+shot inserted
+# Sent, it's the message as typed and dictated, on one line.
+key Return
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: Please: Fix the failing parser test.%' => 1
+# The key is the app's own, outside the settings file.
+sh ! grep -rq sk-test "$XDG/config"
+# The shortcut works like the button: a quick press starts recording, the next one transcribes.
+key ctrl+shift+space
+text Recording
+key ctrl+shift+space
+text Transcribing
+within 10 text Voice input
+key Return
+within 10 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: Fix the failing parser test.%' => 1

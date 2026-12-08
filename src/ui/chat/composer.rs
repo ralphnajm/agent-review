@@ -350,6 +350,7 @@ impl ChatView {
                     .gap_1()
                     .children(self.render_model_picker(cx))
                     .children(self.render_context(cx))
+                    .child(self.render_mic(cx))
                     .child(
                         // While the agent works, the send button stops it; with a message
                         // written, Stop steps aside and Send queues the message.
@@ -412,6 +413,7 @@ impl ChatView {
                 )
             })
             .children(questionnaire)
+            .when(!answering, |composer| composer.children(self.render_voice_problem(cx)))
             .when(!answering, |composer| {
                 composer.child(
                     v_flex()

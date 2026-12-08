@@ -6,6 +6,7 @@ mod clock;
 mod config;
 mod connectors;
 mod data;
+mod keyring;
 mod logging;
 mod mcp;
 mod migrations;
@@ -19,6 +20,7 @@ mod ui;
 #[allow(dead_code)]
 mod update;
 mod usage;
+mod voice;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

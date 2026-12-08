@@ -86,6 +86,8 @@ actions!(
         OpenThread9,
         /// Stops the turn the agent is working on.
         StopTurn,
+        /// Records the message while the keys are held; a quick press starts and stops.
+        VoiceInput,
         DismissFind,
         /// Skips the agent's questions, from their questionnaire.
         SkipQuestions,
@@ -106,6 +108,7 @@ fn shortcut_action(id: &str) -> Option<Box<dyn Action>> {
         "next_thread" => Box::new(NextThread),
         "previous_thread" => Box::new(PreviousThread),
         "stop_turn" => Box::new(StopTurn),
+        "voice_input" => Box::new(VoiceInput),
         "show_shortcuts" => Box::new(ShowShortcuts),
         "open_settings" => Box::new(OpenSettings),
         "toggle_sidebar" => Box::new(ToggleSidebar),

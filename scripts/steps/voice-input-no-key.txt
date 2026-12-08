@@ -1,0 +1,22 @@
+# Voice input without an OpenAI key: the agent can't transcribe, so a line says to add one,
+# and Open Settings goes to the key's row, which saves it to its own file (headless runs have no keyring).
+# env: AR_TEST_VOICE=Never heard.
+click 1138 484
+text Recording
+click 1138 484
+within 10 text Claude Code can't transcribe; add an OpenAI API key in Settings.
+shot hint
+noitem Never heard.
+click 1100 412
+text Search settings
+shot settings
+click 930 525
+type sk-test-123
+key Return
+text Clear
+shot saved
+file data/agent-hub/openai-api-key sk-test-123
+sh ! grep -rq sk-test "$XDG/config"
+click 1099 528
+text Save
+nofile data/agent-hub/openai-api-key

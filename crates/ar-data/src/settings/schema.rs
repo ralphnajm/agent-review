@@ -110,6 +110,9 @@ pub enum Kind {
     Action { button: &'static str },
     /// A value the app works out, such as a version.
     Info,
+    /// A secret, such as an API key: kept in the system's keyring by the
+    /// app, never in the settings file, and never shown once saved.
+    Secret { placeholder: &'static str },
     /// Whether the agent is on: in the enabled agents' list, which the app
     /// changes as a whole, so it's no field of its own.
     AgentSwitch(AgentKind),
@@ -155,7 +158,8 @@ impl Def {
 
     /// Whether the settings file keeps it, rather than the app working it out.
     pub fn stored(&self) -> bool {
-        !matches!(self.kind, Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_)) && !self.fixed_shortcut()
+        !matches!(self.kind, Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Secret { .. })
+            && !self.fixed_shortcut()
     }
 
     fn fixed_shortcut(&self) -> bool {
@@ -194,6 +198,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("previous_thread", "Previous thread", "ctrl-shift-tab".into()),
         ("fixed.open_thread", "First to ninth thread", secondary("1")),
         ("stop_turn", "Stop the agent", "escape".into()),
+        ("voice_input", "Voice input: hold to talk, or press to start and stop", secondary("shift-space")),
         ("toggle_sidebar", "Toggle sidebar", secondary("b")),
         ("show_shortcuts", "Shortcuts", secondary("/")),
         ("open_settings", "Settings", secondary(",")),
@@ -374,6 +379,11 @@ fn build() -> Vec<Def> {
             .describe("Auto: the agent judges what's safe. Full access: no checks, fewer tokens")
             .group("All agents"),
     );
+    defs.push(
+        Def::new("voice.openai_key", Agents, "OpenAI API key (voice input)", Kind::Secret { placeholder: "sk-…" })
+            .describe("Kept in the system keyring")
+            .group("All agents"),
+    );
     for kind in AgentKind::ALL {
         let name = kind.name();
         let key =
@@ -508,6 +518,15 @@ mod tests {
             assert_eq!(switch.kind, Kind::AgentSwitch(kind));
             assert!(!switch.stored(), "the enabled agents are one list, not a field each");
         }
+    }
+
+    #[test]
+    fn the_voice_key_is_never_in_the_settings_file() {
+        let key = def("voice.openai_key").unwrap();
+        assert!(matches!(key.kind, Kind::Secret { .. }));
+        assert!(!key.stored(), "secrets live in the keyring");
+        assert_eq!(key.default, Value::Null);
+        assert_eq!(search("openai").into_iter().map(|def| def.id.as_str()).collect::<Vec<_>>(), ["voice.openai_key"]);
     }
 
     #[test]

@@ -46,6 +46,11 @@ Claude Code history. The first message in a thread starts its session.
   paths, threads or subagents, and **/** for agent commands and skills. Send messages
   during a turn, which the agent takes in at its next step, resume held messages after a
   stop or failure, or edit and resend your last message.
+- **Voice input.** Hold the microphone in the message box, or Ctrl+Shift+Space, and talk;
+  letting go puts the text at the cursor. It records with the system's recorder (PipeWire,
+  PulseAudio or ALSA on Linux, SoX elsewhere) and transcribes with OpenAI, so it needs an
+  OpenAI API key in Settings › Agents, kept in the system keyring. Neither Claude Code nor
+  Codex lets other apps use its speech-to-text yet.
 - **Threads and worktrees.** Switch threads while the agent keeps working. Reopen saved
   conversations across restarts. Start a thread in its own Git worktree and inspect
   changed files, diffs and file contents in the thread's file viewer.
