@@ -35,6 +35,9 @@ Limit resets: with `$XDG_STATE_HOME/fake-codex-resets.json` (a list of
 account's reset credits, and consuming one takes it off the list and lifts the
 limit (`nothingToReset` without a limit, `noCredit` for one not listed,
 `alreadyRedeemed` for an idempotency key seen before).
+
+Usage: with `$XDG_STATE_HOME/fake-codex-used` (a number), both windows read as
+that share used, unless a limit holds.
 """
 
 import json
@@ -103,6 +106,7 @@ class Server:
         self.threads_file = Path(state) / "fake-codex-threads.json" if state else None
         self.resets_file = Path(state) / "fake-codex-resets.json" if state else None
         self.redeemed_file = Path(state) / "fake-codex-redeemed.json" if state else None
+        self.used_file = Path(state) / "fake-codex-used" if state else None
         self.buffer = b""
         self.thread = None
         self.model = DEFAULT_MODEL
@@ -144,11 +148,12 @@ class Server:
     def rate_limits(self):
         reset = self.limited_until()
         now = int(time.time())
+        used = float(self.used_file.read_text()) if self.used_file and self.used_file.exists() else None
         return {
             "limitId": "codex", "limitName": None,
-            "primary": {"usedPercent": 100 if reset else 12, "windowDurationMins": 300,
+            "primary": {"usedPercent": 100 if reset else used if used is not None else 12, "windowDurationMins": 300,
                         "resetsAt": reset or now + 3 * 3600},
-            "secondary": {"usedPercent": 26, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400},
+            "secondary": {"usedPercent": used if used is not None else 26, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400},
             "credits": {"hasCredits": False, "unlimited": False, "balance": None},
             "planType": "team",
         }

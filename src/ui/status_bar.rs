@@ -110,10 +110,12 @@ fn summary(kind: AgentKind, status: Option<&UsageStatus>, cx: &App) -> impl Into
         Some(Level::Normal) => cx.theme().foreground,
         None => cx.theme().muted_foreground,
     };
+    // The number sits against its logo, in a box as wide as "100%" so the
+    // chip keeps its width as the values change; the slack falls between pairs.
     h_flex().gap_1().child(agent_icon(kind).size(IconSize::Sm.px())).child(
         div()
             .w(rems(2.75))
-            .text_right()
+            .text_left()
             .text_color(color)
             .font_weight(FontWeight::MEDIUM)
             .child(used.map_or_else(|| "–".to_owned(), |used| format!("{used:.0}%"))),

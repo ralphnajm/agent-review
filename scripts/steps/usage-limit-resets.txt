@@ -1,7 +1,8 @@
-# Codex's banked limit resets in the usage popover: a line with how many are
-# left and when the next expires, highlighted within 48 hours, which opens to
-# list each with its expiry and an Apply button. Apply confirms first, then
-# spends that reset: the limit lifts and one reset is left. Codex is
+# Codex's banked limit resets in the usage popover: a card in Codex's section,
+# "2 limit resets available", with a primary Apply for the reset that expires
+# soonest and that reset's windows and expiry under it, warned within 48 hours.
+# "See more resets" lists the other with its own Apply. Apply confirms first,
+# then spends that reset: the limit lifts and one reset is left. Codex is
 # scripts/fake-codex.py, whose account has the two resets the setup writes and
 # a 5-hour window used up for an hour.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
@@ -9,22 +10,28 @@
 text Message Claude Code
 within 20 sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'usage' AND id = 'codex' => 2
 click 1255 884
-text Limit resets
-shot popover
-click 1030 853
+text 2 limit resets available
 scroll 1120 700 10
-text Full reset (Weekly + 5 hr)
+shot collapsed
+click 1197 836
+text See more resets
+scroll 1120 700 10
 shot expanded
-click 1247 795
+click 1012 781
 text Reset Codex's limits now?
 shot confirm
 click 808 494
 notext Reset Codex's limits now?
 within 30 sql SELECT json_type(body, '$.reset_attempt.result.Ok') = 'null' FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
 sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
-# The popover closed with the dialog; opened again, it shows the outcome and one reset left.
+# Apply spent the reset that expires soonest.
+sql SELECT json_extract(body, '$.status.limit_resets.resets[0].id') FROM entities WHERE kind = 'usage' AND id = 'codex' => credit-later
+# The popover closed with the dialog; opened again, the card offers the one
+# reset left, with nothing more to see, and says the last one applied.
 click 1255 884
 notext Limited until
+text Limit reset available
+notext See more resets
 scroll 1120 700 10
 text Limit reset applied
 shot applied

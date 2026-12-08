@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- Banked limit resets show as a card in the agent's section of the usage popover and Settings › Usage: "Limit reset available" (or "2 limit resets available"), an **Apply** button that spends the reset expiring soonest after you confirm, and that reset's windows and expiry under it in your local time, such as "Full reset (Weekly + 5 hr) · expires Dec 12, 23:37 · in 4 days". **See more resets** lists the others, each with its own Apply. For Claude Code, the card's button is **Apply in Claude settings**, which opens claude.ai's usage settings.
 - The ticket's properties sidebar lines up as Linear's does: Properties, Watching, Relations and Details are sections alike, every row is one height with its icon in one slot, so every label starts at one left edge. Watching lists each watcher in a row, Relations leads each related ticket with a blocked-by or blocking icon, its "Blocked by…" and "Blocking…" rows after them, and Details reads as muted lines such as "Created by You" and "Updated 4m ago".
 - A ticket's review is one quiet row under its title, above the description: a pull-request icon colored by where the review stands, its r-id, its title and a few muted words, such as "Waiting on you · updated 4m" or "Merged · updated 2h". The whole row opens the review. Earlier reviews fold under it in the same rows.
 - Tool steps in the Working and Worked rows now appear without a surrounding box.
@@ -237,6 +238,7 @@ same on Linux, macOS and Windows.
 
 ### Fixed
 - The task board's columns run down to the status bar, each scrolling on its own until its last card is fully in view, instead of stopping short and cutting cards off. When the columns don't fit across, the board scrolls sideways again, and its scrollbar follows.
+- The status bar's usage button shows each agent's number right beside its logo, with the agents spaced apart, so it's clear which number belongs to which agent. It keeps its width as the numbers change.
 - Bots and watchers get one usage-limit notice for threads waiting on the same agent and reset time. Threads that have already resumed are left out.
 - Unread dots and counts only include conversations you take part in. A bot’s worker thread starts counting when you send it a message.
 - Long filenames in reviews shorten before reaching tags or counts.

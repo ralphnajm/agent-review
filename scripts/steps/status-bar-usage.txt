@@ -1,0 +1,9 @@
+# The status bar's usage chip: each agent's logo sits against its number, and
+# the pairs stand apart, whatever the values (Claude Code used up at 100%,
+# Codex at 5%). Codex is scripts/fake-codex.py, at the share the setup writes.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: python3 -c "import os, time; state = os.environ['XDG'] + '/state'; open(state + '/fake-codex-used', 'w').write('5'); open(state + '/fake-claude-limit', 'w').write(str(int(time.time()) + 3600))"
+text Message Claude Code
+within 20 sql SELECT json_extract(body, '$.status.windows[0].used_percent') FROM entities WHERE kind = 'usage' AND id = 'codex' => 5.0
+within 20 sql SELECT json_extract(body, '$.status.windows[0].used_percent') FROM entities WHERE kind = 'usage' AND id = 'claude' => 100.0
+shot chip

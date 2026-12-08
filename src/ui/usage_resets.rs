@@ -1,4 +1,5 @@
-//! Banked resets in the usage popover and Settings.
+//! Banked resets in the usage popover and Settings: a card per agent that has
+//! some, offering the one that expires soonest.
 
 use std::cell::Cell;
 
@@ -7,10 +8,10 @@ use ar_agents::usage::{LimitReset, LimitResets, ResetRequest, UsageStatus};
 use ar_data::Actor;
 use ar_data::usage::UsageAction;
 use gpui::{
-    AnyElement, App, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -21,110 +22,21 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::usage::UsageBook;
 
 const TWO_DAYS: i64 = 48 * 3600;
+/// How close an expiry is before it also says how long is left.
+const A_WEEK: i64 = 7 * 86_400;
+const CLAUDE_USAGE_SETTINGS: &str = "https://claude.ai/settings/usage";
 
+/// The card offering `agent`'s banked resets, the one that expires soonest
+/// first, and how the last Apply went.
 pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, cx: &App) -> Option<AnyElement> {
     let book = UsageBook::global(cx)?;
     let state = book.read(cx);
     let summary = status.and_then(|status| status.limit_resets.as_ref());
     let attempt = state.reset_attempt(agent).filter(|attempt| attempt.result.is_none() || now - attempt.at < 180);
     let count = summary.map_or(0, |summary| summary.remaining(now));
-    if count == 0 && attempt.is_none() {
-        return None;
-    }
-    let expanded = state.resets_expanded(agent);
     let theme = cx.theme();
-    let mut resets: Vec<_> = summary.into_iter().flat_map(|summary| summary.available(now)).collect();
-    resets.sort_by_key(|reset| reset.expires_at.unwrap_or(i64::MAX));
-    let next = resets.first().and_then(|reset| reset.expires_at);
-    let expiry_color = |expiry: Option<i64>| {
-        if expiry.is_some_and(|at| at.saturating_sub(now) <= TWO_DAYS) { theme.warning } else { theme.muted_foreground }
-    };
-    let next_text = next
-        .map_or_else(|| format!("{count} left"), |at| format!("{count} left · next expires {}", date(at, "%b %-d")));
-    let color = expiry_color(next);
-    let pending = attempt.is_some_and(|attempt| attempt.result.is_none());
     let read_failed = state.error(agent).is_some();
-    let apply_disabled = pending || read_failed;
-    let toggle = Button::new(("limit-resets", agent as usize))
-        .ghost()
-        .with_size(px(28.))
-        .w_full()
-        .px_1()
-        .accessibility_label("Limit resets")
-        .aria_expanded(expanded)
-        .child(
-            h_flex()
-                .w_full()
-                .gap_1()
-                .text(Text::Sm, cx)
-                .child(icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
-                .child("Limit resets")
-                .child(div().flex_1())
-                .child(div().text(Text::Xs, cx).text_color(color).child(next_text)),
-        )
-        .on_click(move |_, _, cx| book.update(cx, |book, cx| book.toggle_resets(agent, cx)));
-    let mut section = v_flex().gap_1().child(toggle);
-    if expanded && let Some(summary) = summary {
-        let apply = |index, details: Option<&LimitReset>| {
-            let confirmation = ResetConfirmation::new(agent, summary, details, now)?;
-            Some(
-                Button::new(("apply-limit-reset", index))
-                    .small()
-                    .ghost()
-                    .label("Apply")
-                    .disabled(apply_disabled)
-                    .on_click(move |_, window, cx| show_confirmation(confirmation.clone(), window, cx)),
-            )
-        };
-        let details_count = resets.iter().map(|reset| reset.count).sum::<u64>();
-        for (index, reset) in resets.into_iter().enumerate() {
-            let name = window_name(reset);
-            let name = if reset.count > 1 { format!("{name} ×{}", reset.count) } else { name };
-            let expiry = reset
-                .expires_at
-                .map_or_else(|| "No expiry".into(), |at| format!("Expires {}", date(at, "%b %-d, %H:%M")));
-            section = section.child(
-                h_flex()
-                    .id(("limit-reset", index))
-                    .role(Role::Group)
-                    .aria_label(name.clone())
-                    .aria_description(expiry.clone())
-                    .pl_5()
-                    .pr_1()
-                    .min_h(px(28.))
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .child(div().child(name))
-                            .child(div().text(Text::Xs, cx).text_color(expiry_color(reset.expires_at)).child(expiry)),
-                    )
-                    .children(apply(index, Some(reset))),
-            );
-        }
-        if details_count < count {
-            section = section.child(
-                h_flex()
-                    .pl_5()
-                    .pr_1()
-                    .gap_2()
-                    .child(
-                        div().flex_1().text_color(theme.muted_foreground).child("Some reset details are unavailable"),
-                    )
-                    .children(apply(usize::MAX, None)),
-            );
-        }
-        if agent == AgentKind::Claude && count > 0 {
-            section = section.child(
-                Button::new("claude-reset-settings")
-                    .small()
-                    .ghost()
-                    .label("Open Claude usage settings")
-                    .on_click(|_, _, cx| cx.open_url("https://claude.ai/settings/usage")),
-            );
-        }
-    }
-    if let Some(attempt) = attempt {
+    let outcome = attempt.map(|attempt| {
         let (message, color) = match &attempt.result {
             None => ("Applying limit reset…".to_owned(), theme.muted_foreground),
             Some(Ok(())) if read_failed => {
@@ -133,21 +45,145 @@ pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, 
             Some(Ok(())) => ("Limit reset applied".to_owned(), theme.success),
             Some(Err(message)) => (message.clone(), theme.danger),
         };
-        section = section.child(
-            div()
-                .id("limit-reset-outcome")
-                .role(Role::Status)
-                .aria_label(message.clone())
-                .px_1()
-                .text(Text::Sm, cx)
-                .text_color(color)
-                .child(message),
-        );
-    } else if count > 0 && read_failed {
-        section = section
-            .child(div().px_1().text(Text::Sm, cx).text_color(theme.warning).child("Couldn't refresh limit resets."));
+        div()
+            .id("limit-reset-outcome")
+            .role(Role::Status)
+            .aria_label(message.clone())
+            .text(Text::Sm, cx)
+            .text_color(color)
+            .child(message)
+    });
+    let Some(summary) = summary.filter(|_| count > 0) else {
+        return outcome.map(IntoElement::into_any_element);
+    };
+    let expanded = state.resets_expanded(agent);
+    let pending = attempt.is_some_and(|attempt| attempt.result.is_none());
+    let apply_disabled = pending || read_failed;
+    let mut resets: Vec<_> = summary.available(now).collect();
+    resets.sort_by_key(|reset| reset.expires_at.unwrap_or(i64::MAX));
+    let soonest = resets.first().copied();
+    let unlisted = count.saturating_sub(resets.iter().map(|reset| reset.count).sum());
+    let others = resets.get(1..).unwrap_or_default();
+    let has_more = soonest.is_some() && (!others.is_empty() || unlisted > 0);
+    let expiry_color = |expiry: Option<i64>| {
+        if expiry.is_some_and(|at| at.saturating_sub(now) <= TWO_DAYS) { theme.warning } else { theme.muted_foreground }
+    };
+    // Claude can't apply a reset from here: its card links to its settings instead.
+    let in_app = agent != AgentKind::Claude;
+    let apply = |id: (&'static str, usize), reset: Option<&LimitReset>| {
+        let confirmation = ResetConfirmation::new(agent, summary, reset, now).filter(|_| in_app)?;
+        Some(
+            Button::new(id)
+                .small()
+                .label("Apply")
+                .loading(pending)
+                .disabled(apply_disabled)
+                .on_click(move |_, window, cx| show_confirmation(confirmation.clone(), window, cx)),
+        )
+    };
+    let title = if count == 1 { "Limit reset available".to_owned() } else { format!("{count} limit resets available") };
+    let primary_action = if in_app {
+        apply(("apply-limit-reset", 0), soonest).map(ButtonVariants::primary)
+    } else {
+        Some(
+            Button::new("claude-reset-settings")
+                .small()
+                .primary()
+                .icon(icon(IconName::ExternalLink, IconSize::Sm))
+                .label("Apply in Claude settings")
+                .on_click(|_, _, cx| cx.open_url(CLAUDE_USAGE_SETTINGS)),
+        )
+    };
+    let see_more = has_more.then(|| {
+        Button::new(("see-more-resets", agent as usize))
+            .small()
+            .ghost()
+            .label("See more resets")
+            .icon(icon(if expanded { IconName::ChevronUp } else { IconName::ChevronDown }, IconSize::Sm))
+            .aria_expanded(expanded)
+            .on_click(move |_, _, cx| book.update(cx, |book, cx| book.toggle_resets(agent, cx)))
+    });
+    let next = soonest.map_or_else(|| "Usage limits".to_owned(), |reset| describe(reset, now));
+    let mut card = v_flex()
+        .id(("limit-reset-card", agent as usize))
+        .role(Role::Group)
+        .aria_label(title.clone())
+        .gap_2()
+        .p_3()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.primary.opacity(0.4))
+        .bg(theme.primary.opacity(0.1))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(icon(IconName::TimerReset, IconSize::Md).text_color(theme.primary))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+        )
+        .child(
+            div().text(Text::Xs, cx).text_color(expiry_color(soonest.and_then(|reset| reset.expires_at))).child(next),
+        )
+        .when(primary_action.is_some() || see_more.is_some(), |card| {
+            card.child(h_flex().gap_2().children(primary_action).child(div().flex_1()).children(see_more))
+        });
+    if expanded && has_more {
+        let mut list = v_flex().border_t_1().border_color(theme.border);
+        for (index, reset) in others.iter().enumerate() {
+            let row = reset_row(("limit-reset", index), describe(reset, now), expiry_color(reset.expires_at), cx);
+            list = list.child(row.children(apply(("apply-limit-reset", index + 1), Some(reset))));
+        }
+        if unlisted > 0 {
+            let noun = if unlisted == 1 { "reset" } else { "resets" };
+            let text = format!("{unlisted} more {noun} without details");
+            let row = reset_row(("limit-reset", usize::MAX), text, theme.muted_foreground, cx);
+            list = list.child(row.children(apply(("apply-limit-reset", usize::MAX), None)));
+        }
+        card = card.child(list);
     }
-    Some(section.into_any_element())
+    if let Some(outcome) = outcome {
+        card = card.child(outcome);
+    } else if read_failed {
+        card = card.child(div().text(Text::Sm, cx).text_color(theme.warning).child("Couldn't refresh limit resets."));
+    }
+    Some(card.into_any_element())
+}
+
+/// One of the other resets in the expanded card: what it clears and when it expires.
+fn reset_row(id: (&'static str, usize), text: String, color: Hsla, cx: &App) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(text.clone())
+        .min_h(px(36.))
+        .pt_2()
+        .gap_2()
+        .child(div().flex_1().min_w_0().text(Text::Xs, cx).text_color(color).child(text))
+}
+
+/// What a reset clears and when it expires, such as `Full reset (Weekly + 5
+/// hr) · expires Dec 12, 23:37 · in 4 days`.
+fn describe(reset: &LimitReset, now: i64) -> String {
+    let name = window_name(reset);
+    let name = if reset.count > 1 { format!("{name} ×{}", reset.count) } else { name };
+    let Some(at) = reset.expires_at else {
+        return format!("{name} · no expiry");
+    };
+    let expiry = format!("{name} · expires {}", date(at, "%b %-d, %H:%M"));
+    relative(at - now).map_or_else(|| expiry.clone(), |hint| format!("{expiry} · {hint}"))
+}
+
+/// How long until an expiry within a week, such as `in 4 days`.
+fn relative(seconds: i64) -> Option<String> {
+    let plural = |count: i64, unit: &str| format!("in {count} {unit}{}", if count == 1 { "" } else { "s" });
+    if !(1..A_WEEK).contains(&seconds) {
+        None
+    } else if seconds < 3600 {
+        Some(plural((seconds / 60).max(1), "minute"))
+    } else if seconds < TWO_DAYS {
+        Some(plural(seconds / 3600, "hour"))
+    } else {
+        Some(plural(seconds / 86_400, "day"))
+    }
 }
 
 fn date(at: i64, format: &str) -> String {
@@ -258,6 +294,36 @@ fn show_confirmation(confirmation: ResetConfirmation, window: &mut Window, cx: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_close_expiry_says_how_long_is_left() {
+        assert_eq!(relative(-5), None);
+        assert_eq!(relative(30), Some("in 1 minute".into()));
+        assert_eq!(relative(45 * 60), Some("in 45 minutes".into()));
+        assert_eq!(relative(3600), Some("in 1 hour".into()));
+        assert_eq!(relative(30 * 3600), Some("in 30 hours".into()));
+        assert_eq!(relative(4 * 86_400 + 600), Some("in 4 days".into()));
+        assert_eq!(relative(A_WEEK), None);
+    }
+
+    #[test]
+    fn a_reset_reads_as_its_windows_and_expiry() {
+        let reset = |expires_at, count| LimitReset {
+            id: None,
+            windows: vec!["Full reset (Weekly + 5 hr)".into()],
+            count,
+            expires_at,
+            can_apply: true,
+        };
+        assert_eq!(describe(&reset(None, 1), 0), "Full reset (Weekly + 5 hr) · no expiry");
+        assert_eq!(describe(&reset(None, 2), 0), "Full reset (Weekly + 5 hr) ×2 · no expiry");
+        let now = 1_800_000_000;
+        let soon = describe(&reset(Some(now + 4 * 86_400 + 60), 1), now);
+        assert!(soon.starts_with("Full reset (Weekly + 5 hr) · expires "), "{soon}");
+        assert!(soon.ends_with(" · in 4 days"), "{soon}");
+        let later = describe(&reset(Some(now + 20 * 86_400), 1), now);
+        assert!(!later.contains(" in "), "{later}");
+    }
 
     #[test]
     fn confirmation_matches_one_available_credit_and_what_it_will_spend() {

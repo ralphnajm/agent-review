@@ -96,6 +96,7 @@ gpui_kit_assets::icon_assets!(
         SquareSlash,
         Terminal,
         TextQuote,
+        TimerReset,
         Trash,
         UserPen,
         UserPlus,
