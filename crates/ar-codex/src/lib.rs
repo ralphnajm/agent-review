@@ -156,11 +156,27 @@ impl Adapter for CodexAdapter {
     fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<ar_agents::usage::UsageUpdate>> {
         let update = ar_agents::usage::read_usage(
             agent,
-            Box::new(usage::UsageProbe),
+            Box::new(usage::UsageProbe::default()),
             &std::env::temp_dir(),
             std::time::Duration::from_secs(30),
         )?;
-        Ok(update.filter(|update| !update.windows.is_empty() || update.limited.is_some()))
+        Ok(update
+            .filter(|update| !update.windows.is_empty() || update.limited.is_some() || update.limit_resets.is_some()))
+    }
+
+    fn apply_limit_reset(&self, agent: &DetectedAgent, request: &ar_agents::usage::ResetRequest) -> anyhow::Result<()> {
+        ar_agents::usage::usage_session(
+            agent,
+            Box::new(usage::UsageProbe::redeem(request.clone())),
+            &std::env::temp_dir(),
+            std::time::Duration::from_secs(30),
+            |event| match event {
+                Event::LimitResetApplied(result) => Some(result),
+                _ => None,
+            },
+        )?
+        .ok_or_else(|| anyhow::anyhow!("Codex closed before confirming the reset."))?
+        .map_err(anyhow::Error::msg)
     }
 
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<Session> {

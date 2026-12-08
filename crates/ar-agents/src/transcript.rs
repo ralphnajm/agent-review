@@ -549,6 +549,7 @@ impl Transcript {
             Event::WorkspaceChanged { .. }
             | Event::WorkUsage(_)
             | Event::Usage(_)
+            | Event::LimitResetApplied(_)
             | Event::PermissionMode(_)
             | Event::Steered { .. }
             | Event::BackgroundWork { .. } => None,

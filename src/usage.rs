@@ -3,6 +3,7 @@
 //! threads paused by a limit), and kept up to date by each turn's updates and
 //! by the agents' connectors on the sync engine ([`crate::connectors`]).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use gpui::{App, AppContext as _, Context, Entity, Global};
@@ -12,7 +13,7 @@ use crate::connectors::AgentConnector;
 use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
 use ar_agents::{AgentKind, DetectedAgent};
-use ar_data::usage::{self as stored, AgentUsage, UsageAction};
+use ar_data::usage::{self as stored, AgentUsage, ResetAttempt, UsageAction};
 use ar_data::{Actor, Hub};
 use ar_store::settings;
 use ar_store::usage::UsageStore;
@@ -28,6 +29,7 @@ pub struct UsageBook {
     frozen: bool,
     /// Whether the sync engine was started with the agents' connectors.
     engine_started: bool,
+    expanded_resets: BTreeSet<AgentKind>,
 }
 
 struct GlobalBook(Entity<UsageBook>);
@@ -66,6 +68,7 @@ impl UsageBook {
                 _usage: usage.clone(),
                 frozen: false,
                 engine_started: false,
+                expanded_resets: BTreeSet::new(),
             }
         });
         cx.set_global(GlobalBook(book.clone()));
@@ -99,6 +102,21 @@ impl UsageBook {
     /// Why reading `agent`'s usage failed last, if it did.
     pub fn error(&self, agent: AgentKind) -> Option<&str> {
         self.usage(agent).and_then(|usage| usage.error.as_deref())
+    }
+
+    pub fn reset_attempt(&self, agent: AgentKind) -> Option<&ResetAttempt> {
+        self.usage(agent).and_then(|usage| usage.reset_attempt.as_ref())
+    }
+
+    pub fn resets_expanded(&self, agent: AgentKind) -> bool {
+        self.expanded_resets.contains(&agent)
+    }
+
+    pub fn toggle_resets(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
+        if !self.expanded_resets.remove(&agent) {
+            self.expanded_resets.insert(agent);
+        }
+        cx.notify();
     }
 
     /// Takes in what `agent` said about its usage, such as during a turn.
@@ -137,6 +155,7 @@ impl UsageBook {
             status: UsageStatus::new(agent),
             error: None,
             unsupported: false,
+            reset_attempt: None,
         });
         usage.status.apply(update, now());
         self.usage.retain(|known| known.status.agent != agent);

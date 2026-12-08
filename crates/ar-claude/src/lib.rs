@@ -112,7 +112,8 @@ impl Adapter for ClaudeAdapter {
             &std::env::temp_dir(),
             std::time::Duration::from_secs(30),
         )?;
-        Ok(update.filter(|update| !update.windows.is_empty() || update.limited.is_some()))
+        Ok(update
+            .filter(|update| !update.windows.is_empty() || update.limited.is_some() || update.limit_resets.is_some()))
     }
 
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<ar_agents::Session> {

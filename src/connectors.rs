@@ -9,14 +9,14 @@ use std::cell::Cell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ar_agents::usage::UsageStatus;
+use ar_agents::usage::{ResetRequest, UsageStatus};
 use ar_agents::{
     Adapter, Capabilities, DetectedAgent, Event, McpStatus, ModelOption, Readiness, SlashCommand, StartOptions,
     Subagent,
 };
 use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
-use ar_data::usage::{AgentUsage, UsageAction, UsageRefresh, key as usage_key};
+use ar_data::usage::{APPLY_RESET, AgentUsage, UsageAction, UsageRefresh, key as usage_key};
 use ar_data::{Action, Effect, Entity as _};
 use ar_store::git_data::{self, GitAction, GitRequest};
 use ar_store::mcp::{self as mcp_data, McpAction, McpServer, McpSignIn};
@@ -92,6 +92,27 @@ impl AgentConnector {
                 UsageAction::ReadFailed { agent, error: format!("{err:#}") }
             }
         }
+    }
+
+    fn apply_reset(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        let request: ResetRequest = serde_json::from_value(effect.payload.clone())
+            .map_err(|err| SyncError::Failed(format!("Unreadable reset request: {err}")))?;
+        let pending = ctx.read(|read| read.get::<AgentUsage>(&self.name))?.and_then(|usage| usage.reset_attempt);
+        if !pending
+            .is_some_and(|attempt| attempt.idempotency_key == request.idempotency_key && attempt.result.is_none())
+        {
+            return Ok(Outcome::Done);
+        }
+        let result = self.adapter.apply_limit_reset(&self.agent, &request).map_err(|err| format!("{err:#}"));
+        // The same connector serializes reads and redemption. The refreshed
+        // usage also wakes threads waiting for the limit to go away.
+        ctx.apply(&self.read_usage())?;
+        ctx.apply(&UsageAction::ResetFinished {
+            agent: self.agent.kind,
+            idempotency_key: request.idempotency_key,
+            result: result.clone(),
+        })?;
+        Ok(result.map_or_else(|message| Outcome::Rejected { message }, |()| Outcome::Done))
     }
 
     /// Answers `requests`, asked by `started`.
@@ -266,6 +287,9 @@ impl Connector for AgentConnector {
     /// agent, which is given the server as a session there would be; how it
     /// went is recorded (the settings then ask again how the servers are doing).
     fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        if effect.kind == APPLY_RESET {
+            return self.apply_reset(effect, ctx);
+        }
         if effect.kind != mcp_data::SIGN_IN {
             return Ok(Outcome::Rejected { message: format!("{} doesn't do {}", self.agent.kind.name(), effect.kind) });
         }

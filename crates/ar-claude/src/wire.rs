@@ -95,6 +95,26 @@ pub struct RateLimits {
     #[serde(default)]
     pub model_scoped: Vec<ModelWindow>,
     pub extra_usage: Option<ExtraUsage>,
+    /// Banked resets when the CLI's OAuth usage response includes them.
+    pub cedar_ember: Option<ResetStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetStatus {
+    pub eligible: bool,
+    pub grants: Option<Vec<ResetGrant>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetGrant {
+    pub id: Option<String>,
+    pub label: Option<String>,
+    pub resets_left: u64,
+    pub ends_at: Option<String>,
+    #[serde(default)]
+    pub clears: Vec<String>,
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Debug, Deserialize)]

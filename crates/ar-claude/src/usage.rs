@@ -6,7 +6,7 @@ use std::ffi::OsString;
 
 use serde_json::json;
 
-use ar_agents::usage::{Credits, UsageUpdate, UsageWindow};
+use ar_agents::usage::{Credits, LimitReset, LimitResets, UsageUpdate, UsageWindow};
 use ar_agents::{Attachment, Decoded, Event, PermissionRequest, Protocol, StartOptions};
 
 use crate::wire::{self, Message};
@@ -181,6 +181,31 @@ pub(crate) fn from_get_usage(usage: wire::Usage) -> Option<UsageUpdate> {
             ..Credits::default()
         }
     });
+    let limit_resets = limits.cedar_ember.map(|status| {
+        let resets: Vec<_> = status
+            .grants
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|grant| status.eligible && !grant.paused && grant.resets_left > 0)
+            .map(|grant| LimitReset {
+                id: grant.id,
+                windows: if grant.clears.is_empty() {
+                    grant.label.into_iter().collect()
+                } else {
+                    grant.clears.iter().map(|id| label(id)).collect()
+                },
+                expires_at: seconds(grant.ends_at.as_deref()),
+                count: grant.resets_left,
+                can_apply: false,
+            })
+            .collect();
+        LimitResets {
+            available_count: resets.iter().map(|reset| reset.count).sum(),
+            resets,
+            account_id: None,
+            apply_next: false,
+        }
+    });
     // A window used up stops work, unless credits pay for more. Whether they
     // do, the answer can't say for sure: a Team member's own spend limit
     // isn't in it. Then it doesn't say, and what the last turn said stands.
@@ -198,6 +223,7 @@ pub(crate) fn from_get_usage(usage: wire::Usage) -> Option<UsageUpdate> {
         complete: true,
         limited,
         credits,
+        limit_resets,
         ..UsageUpdate::default()
     })
 }

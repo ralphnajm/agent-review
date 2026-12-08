@@ -149,14 +149,15 @@ fn render_agent(
         status.filter(|status| status.read_at > 0).map(|status| format!("Read {} ago", span(now - status.read_at))),
         error.map(|error| format!("Couldn't read: {error}")),
     ];
-    card.child(
-        h_flex()
-            .gap_3()
-            .text(Text::Xs, cx)
-            .text_color(theme.muted_foreground)
-            .children(footer.into_iter().flatten().map(|text| div().child(text))),
-    )
-    .into_any_element()
+    card.children(crate::ui::usage_resets::section(kind, status, now, cx))
+        .child(
+            h_flex()
+                .gap_3()
+                .text(Text::Xs, cx)
+                .text_color(theme.muted_foreground)
+                .children(footer.into_iter().flatten().map(|text| div().child(text))),
+        )
+        .into_any_element()
 }
 
 /// A share used, 0 to 100, as a bar's fraction.
