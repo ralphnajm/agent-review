@@ -63,13 +63,7 @@ fn snapshot(head: &str, files: &[(&str, &str)]) -> ReviewSnapshot {
 fn request(summary: &str, snapshot: Option<ReviewSnapshot>) -> NewTask {
     let request =
         ReviewRequest { summary: summary.into(), completes_parent: true, snapshot, ..ReviewRequest::default() };
-    NewTask {
-        title: "Login fix".into(),
-        kind: TaskKind::Review(request),
-        assignee: Assignee::operator(),
-        ready: true,
-        ..NewTask::default()
-    }
+    NewTask { title: "Login fix".into(), kind: TaskKind::Review(request), ready: true, ..NewTask::default() }
 }
 
 fn ask(tasks: &mut Tasks, summary: &str, snapshot: Option<ReviewSnapshot>, texts: &[(&str, &str)], at: i64) -> TaskId {
@@ -367,24 +361,25 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
 }
 
 #[test]
-fn a_bot_reviews_the_tickets_it_reviews_as_the_operator_does() {
+fn a_bot_can_answer_a_review_requested_from_another_bot() {
     let mut tasks = Tasks::default();
-    let bot = Role::Bot { id: "reviewer".into() };
+    let reviewer = Assignee::Bot { id: "reviewer".into() };
     let other = Role::Bot { id: "planner".into() };
-    let work = ticket_for(&mut tasks, Assignee::Bot { id: "reviewer".into() });
-    let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
-    // The review is the bot's to answer, not the operator's to find waiting.
-    assert_eq!(tasks.get(id).unwrap().assignee, Assignee::Bot { id: "reviewer".into() });
+    let work = ticket_for(&mut tasks, Assignee::Bot { id: "owner".into() });
+    let new = NewTask { assignee: reviewer.clone(), ..request("Fixed", Some(snapshot("h1", &[("a.rs", "a1")]))) };
+    let asked = Op::RequestReview { review: new, texts: Texts::new() };
+    let id = tasks.apply(&worker(), asked, 3).unwrap().review.unwrap();
+    assert_eq!(tasks.get(id).unwrap().assignee, reviewer);
     assert_eq!(tasks.waiting_on_operator(|_| false), Vec::<&Task>::new());
+
     let changes = answer(Verdict::ChangesRequested, None, vec![on_line("a.rs", 1, "x", "Name it")]);
-    assert!(tasks.apply(&other, Op::Answer { id, answer: changes.clone() }, 4).is_err());
-    tasks.apply(&bot, Op::Answer { id, answer: changes }, 4).unwrap();
+    tasks.apply(&other, Op::Answer { id, answer: changes }, 4).unwrap();
     tasks.apply(&worker(), say(id, Some(1), Some("Named"), None), 5).unwrap();
-    tasks.apply(&bot, say(id, Some(1), None, Some(true)), 6).unwrap();
+    tasks.apply(&other, say(id, Some(1), None, Some(true)), 6).unwrap();
     assert!(review(&tasks, id).thread(1).unwrap().resolved);
     ask(&mut tasks, "Named it", Some(snapshot("h2", &[("a.rs", "a2")])), &[], 7);
-    tasks.apply(&bot, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 8).unwrap();
-    // Its approval asks for the merge as the operator's does.
+    assert_eq!(tasks.get(id).unwrap().assignee, reviewer);
+    tasks.apply(&other, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 8).unwrap();
     assert!(review(&tasks, id).awaits_merge());
     assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
 }

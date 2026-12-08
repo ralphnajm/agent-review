@@ -102,9 +102,8 @@ impl Tasks {
     /// with a review requested of them (the reviews themselves are reached
     /// through their ticket), tasks blocked by hand that no bot looks after,
     /// and tasks whose thread needs them (`thread_needs_user`: failed,
-    /// interrupted). Work assigned to someone else never does: a bot's,
-    /// whoever made it (what its agent asks goes to the bot), or another
-    /// person's. Watching a task doesn't make it wait on them.
+    /// interrupted). A code review follows its reviewer even when the ticket
+    /// belongs to someone else. Watching a task doesn't make it wait on them.
     pub fn waiting_on_operator(&self, thread_needs_user: impl Fn(&ThreadRef) -> bool) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .all()
@@ -114,12 +113,12 @@ impl Tasks {
                 let mine = task.assignee.is_operator() || task.assignee == Assignee::Unassigned;
                 let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
                 let theirs = task.assignee.is_operator()
-                    && task.status != Status::Backlog
+                    && !matches!(task.status, Status::Backlog | Status::InReview)
                     && !at_work
                     && (!task.has_agent() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
                 // A review that waits on its author (changes requested) waits on nobody here.
                 let review_requested =
-                    mine && self.children(task.id).any(|child| child.awaits_reviewer() && child.assignee.is_operator());
+                    self.children(task.id).any(|child| child.awaits_reviewer() && child.assignee.is_operator());
                 // Their finished work in review comes back to them, unless it
                 // waits for a review its agent asked for: that review is what's waiting.
                 let to_review = review_requested

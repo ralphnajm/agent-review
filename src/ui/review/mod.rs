@@ -174,6 +174,7 @@ impl WorkspaceView {
         }
         let reviewer = match self.tasks.tasks().get(id).map(|review| &review.assignee) {
             Some(Assignee::Bot { id }) => format!("the bot {id}"),
+            Some(party @ Assignee::Person { id }) if !party.is_operator() => format!("person:{id}"),
             _ => "the operator".to_owned(),
         };
         Ok(format!("Review {id} is open for {reviewer}{on}. {wait}"))

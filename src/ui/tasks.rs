@@ -498,7 +498,7 @@ impl WorkspaceView {
     ) -> Result<String, String> {
         let runner = self.runners.get(thread).ok_or("This conversation isn't running in Agent Hub")?;
         let caller = ThreadRef { project: runner.read(cx).cwd().to_path_buf(), id: thread.to_owned() };
-        // A bot's thread acts as the bot, within its projects; any other as its agent.
+        // A bot's thread acts as the bot, and any other acts as its agent.
         let role = self.caller_role(&caller);
         // Other threads, reached directly.
         if tool.starts_with("thread_") {

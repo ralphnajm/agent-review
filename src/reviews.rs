@@ -1,4 +1,4 @@
-//! The reviews agents ask the operator for, as the app keeps them at hand:
+//! Code reviews and their local state:
 //! the review tasks (kept in step with the tasks by the workspace), the
 //! versions of their files and which of those the operator marked reviewed,
 //! and the comments being written on each before they're sent. The marks
