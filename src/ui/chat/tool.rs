@@ -34,6 +34,38 @@ use ar_tools::mcp::{self, Described};
 /// Output lines shown before "Show all".
 const OUTPUT_LINES: usize = 20;
 
+/// Where a call shows in the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// With the rest of the turn's work, folded into its row.
+    Work,
+    /// Nowhere: shown elsewhere already, such as the plan.
+    Hidden,
+    /// On its own, outside the turn's work: what waits for the user, the
+    /// questions the agent asked, and the review it asked for.
+    Own,
+}
+
+/// Where the call `tool` shows.
+pub(super) fn place(tool: &Tool) -> Place {
+    if matches!(tool.status, ToolStatus::Asking(_)) || asked(tool).is_some() {
+        return Place::Own;
+    }
+    // Only the app's own tools have a look of their own.
+    if tool.server.as_deref() != Some(mcp::SERVER_NAME) {
+        return Place::Work;
+    }
+    match mcp::describe(tool.label(), &tool.input) {
+        Some(Described::Hidden) => Place::Hidden,
+        Some(Described::Review)
+            if tool.status == ToolStatus::Done && tool.output.as_deref().and_then(review_id).is_some() =>
+        {
+            Place::Own
+        }
+        _ => Place::Work,
+    }
+}
+
 pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> AnyElement {
     if let Some((questions, answers)) = asked(tool) {
         return render_asked(tool, questions, answers, index, cx, view);

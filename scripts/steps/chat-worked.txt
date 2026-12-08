@@ -1,0 +1,35 @@
+# A turn's tool calls (and thoughts) fold into one "Worked" row above the
+# agent's reply. While the turn runs the row says it's working, with the
+# latest step under it; once the reply comes it closes to one line, which
+# opens to the steps in order on a click. Opened, it stays open after a restart.
+# The fake Claude's busy turn runs a 20 s tool call, then a 4 s one, then says "Done.".
+click 835 444
+type keep busy please
+key Return
+item sleep 20
+# Live: "Working… · 1 tool", the running call under it.
+shot live
+within 40 item Done.
+move 835 700
+# Done: "Worked for 24s · 2 tools", and the reply below it.
+shot collapsed
+mark
+click 570 183
+move 835 700
+# Open, both calls show between the row and the reply, pushing the reply down.
+changed 472 200 728 120
+shot expanded
+click 570 183
+move 835 700
+# Closed again, it looks as before.
+restored 472 160 728 200
+click 570 183
+move 835 700
+changed 472 200 728 120
+# The app keeps which turns are open, by thread.
+sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND body LIKE '%worked_open%' => 1
+restart
+item Done.
+move 835 700
+# Still open after a restart.
+shot reopened

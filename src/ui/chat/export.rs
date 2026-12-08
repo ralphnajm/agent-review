@@ -33,7 +33,7 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
                     let _ = writeln!(out, "\nAttached: {}", attachments.join(", "));
                 }
             }
-            Item::Agent { text } => {
+            Item::Agent { text, .. } => {
                 out.push_str("\n## The agent\n\n");
                 out.push_str(text.trim());
                 out.push('\n');
@@ -112,7 +112,7 @@ mod tests {
             // Where a bot's session gave way to a fresh one doesn't show, nor in the export.
             Item::FreshSession { bot: "Keeper".into(), handoff: Some("Carry on.".into()), at: None, continued: None },
             Item::Notice { text: "New session, from memory".into() },
-            Item::Agent { text: "Done.".into() },
+            Item::Agent { text: "Done.".into(), at: None },
             Item::Notice { text: "Stopped".into() },
             // Where it went on with another agent shows, without what that agent was told.
             Item::FreshSession {

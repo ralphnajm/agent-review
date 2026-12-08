@@ -4,17 +4,21 @@ type run it with permission
 key Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' => 1
 click 511 218
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%{"type":"agent","text":"DONE"}%' => 1
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%{"type":"agent","text":"DONE"%' => 1
 move 835 600
+# The turn's work folds into its Worked row; open it to get to the card.
 shot collapsed
+click 570 183
+move 835 700
+shot worked
 mark
-click 835 189
+click 835 221
 move 835 700
 # The details show below the card's header, pushing the reply down.
-changed 472 215 728 200
+changed 472 250 728 200
 shot expanded
-click 835 189
+click 835 221
 move 835 600
 # Closed again, the card and what follows look as before.
-restored 472 160 728 300
+restored 472 200 728 300
 shot closed

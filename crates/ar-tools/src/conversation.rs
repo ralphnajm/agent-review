@@ -63,7 +63,7 @@ fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, own: bool) -> Vec<Entr
                 };
                 message(&mut entries, who, text, turn_at, session);
             }
-            Item::Agent { text } if !text.trim().is_empty() => {
+            Item::Agent { text, .. } if !text.trim().is_empty() => {
                 message(&mut entries, if own { "you" } else { "agent" }, text, turn_at, session);
             }
             Item::Error { text, .. } => message(&mut entries, "error", text, turn_at, session),
@@ -298,7 +298,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Item {
-        Item::Agent { text: text.into() }
+        Item::Agent { text: text.into(), at: None }
     }
 
     fn latest(last: usize) -> Read {

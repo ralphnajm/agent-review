@@ -196,6 +196,11 @@ lines show plain.
   rows (number key, radio or checkbox, label, muted description; selected rows in the accent at
   15%), with the user's own answer as the last row. Back, Skip, and Next (Send on the last) below.
   The conversation keeps a read-only record of each question and its answer.
+- **Worked row**: a turn's thoughts and tool calls, with what the agent said between them, fold into one
+  muted 14px row above its reply: a list icon, "Worked for 1m 12s · 8 tools", and a chevron; the whole row
+  opens and closes it. Open, the steps hang in order off a hairline under the icon, 12px apart. While the
+  turn runs it reads "Working… · 3 tools" with only the latest step under it. What waits on the user, the
+  questions asked and review cards stay outside it.
 - **Selectable card** (Raised): mark, name, one line of muted metadata, and its checkbox; the
   accent border when selected.
 - **Chip** (Raised, radius 6): icon or thumbnail, a name, and an × that appears on hover.

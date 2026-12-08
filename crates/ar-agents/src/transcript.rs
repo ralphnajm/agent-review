@@ -48,6 +48,10 @@ pub enum Item {
     },
     Agent {
         text: String,
+        /// When its first text came, in Unix seconds: when the work before
+        /// it ended. `None` in threads saved before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
     },
     Tool(Box<Tool>),
     /// Something that happened to the conversation, such as the user stopping a turn.
@@ -482,12 +486,12 @@ impl Transcript {
             }
             Event::TextDelta(text) => {
                 if !std::mem::take(&mut self.text_started)
-                    && let Some(Item::Agent { text: current }) = self.items.last_mut()
+                    && let Some(Item::Agent { text: current, .. }) = self.items.last_mut()
                 {
                     current.push_str(&text);
                     Some(self.items.len() - 1)
                 } else {
-                    Some(self.push(Item::Agent { text }))
+                    Some(self.push(Item::Agent { text, at: now() }))
                 }
             }
             Event::ToolCall(call) => Some(self.push(Item::Tool(Box::new(Tool::started(call))))),
@@ -635,7 +639,7 @@ impl Transcript {
     /// The agent's last reply among the items at hand.
     pub fn last_reply(&self) -> Option<&str> {
         self.items.iter().rev().find_map(|item| match item {
-            Item::Agent { text } if !text.trim().is_empty() => Some(text.as_str()),
+            Item::Agent { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
             _ => None,
         })
     }
@@ -864,7 +868,7 @@ mod tests {
         assert_eq!(chat.apply(Event::TextStarted), Some(1));
         chat.apply(Event::TextDelta("Hello".into()));
         assert!(matches!(&chat.items[1], Item::Thinking { text, seconds: Some(_) } if text == "Let me see"));
-        assert!(matches!(&chat.items[2], Item::Agent { text } if text == "Hello"));
+        assert!(matches!(&chat.items[2], Item::Agent { text, .. } if text == "Hello"));
         chat.apply(Event::Compacted(crate::Compaction { manual: true, tokens_before: Some(9), tokens_after: Some(2) }));
         assert!(matches!(
             chat.items[3],
@@ -990,7 +994,7 @@ mod tests {
 
     #[test]
     fn a_window_of_the_newest_items_grows_earlier_ones_in_front() {
-        let agent = |text: &str| Item::Agent { text: text.into() };
+        let agent = |text: &str| Item::Agent { text: text.into(), at: None };
         let mut transcript = Transcript::restore_from(3, vec![agent("d"), agent("e")]);
         assert_eq!((transcript.len(), transcript.offset), (5, 3));
         transcript.prepend(vec![agent("b"), agent("c")]);
@@ -1018,7 +1022,7 @@ mod tests {
         assert_eq!(chat.rewind(0), Some(Rewind::Start));
         assert!(chat.items.is_empty() && chat.session_id.is_none() && chat.checkpoint.is_none());
         // Not to a message that isn't the user's.
-        let mut chat = Transcript::restore(vec![Item::Agent { text: "hi".into() }]);
+        let mut chat = Transcript::restore(vec![Item::Agent { text: "hi".into(), at: None }]);
         assert_eq!(chat.rewind(0), None);
     }
 
@@ -1089,6 +1093,12 @@ mod tests {
         // The message keeps when it was sent.
         let Some(Item::User { at: Some(at), .. }) = chat.items.first() else { panic!("a message with its time") };
         assert!(*at > 1_700_000_000, "{at}");
+        // And the agent's messages when they came, which ends the work before them.
+        let replied = |index: usize| match &chat.items[index] {
+            Item::Agent { at: Some(replied), .. } => *replied,
+            item => panic!("a message with its time, not {item:?}"),
+        };
+        assert!(replied(1) >= *at && replied(2) >= replied(1));
         assert_eq!(
             chat.items,
             [
@@ -1101,8 +1111,8 @@ mod tests {
                     cards: Vec::new(),
                     at: Some(*at),
                 },
-                Item::Agent { text: "Hello".into() },
-                Item::Agent { text: "Again".into() }
+                Item::Agent { text: "Hello".into(), at: Some(replied(1)) },
+                Item::Agent { text: "Again".into(), at: Some(replied(2)) }
             ]
         );
     }

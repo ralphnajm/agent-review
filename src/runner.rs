@@ -2741,7 +2741,7 @@ mod handoff_tests {
             self.read(|runner| {
                 let line = |item: &Item| match item {
                     Item::User { text, origin, .. } => format!("{origin:?}: {text}"),
-                    Item::Agent { text } => format!("Agent: {text}"),
+                    Item::Agent { text, .. } => format!("Agent: {text}"),
                     Item::FreshSession { continued: Some(continued), .. } => continued.label(),
                     Item::FreshSession { bot, handoff, .. } => format!("Fresh session of {bot}: {handoff:?}"),
                     Item::Notice { text } => format!("Notice: {text}"),
@@ -2768,7 +2768,7 @@ mod handoff_tests {
 
     /// Whether the agent replied to a message holding `text`, and is done.
     fn answered(runner: &ThreadRunner, text: &str) -> bool {
-        let replied = |item: &Item| matches!(item, Item::Agent { text: reply } if reply.contains(text));
+        let replied = |item: &Item| matches!(item, Item::Agent { text: reply, .. } if reply.contains(text));
         !runner.transcript.busy && runner.transcript.items.iter().any(replied)
     }
 
@@ -3155,7 +3155,7 @@ mod continue_tests {
             self.read(|runner| {
                 let line = |item: &Item| match item {
                     Item::User { text, origin, .. } => format!("{origin:?}: {text}"),
-                    Item::Agent { text } => format!("Agent: {text}"),
+                    Item::Agent { text, .. } => format!("Agent: {text}"),
                     Item::FreshSession { continued: Some(continued), .. } => continued.label(),
                     Item::Error { text, .. } => format!("Error: {text}"),
                     _ => "Other".to_owned(),
@@ -3182,7 +3182,7 @@ mod continue_tests {
 
     /// Whether the agent replied with `text`, and is done.
     fn answered(runner: &ThreadRunner, text: &str) -> bool {
-        let replied = |item: &Item| matches!(item, Item::Agent { text: reply } if reply.contains(text));
+        let replied = |item: &Item| matches!(item, Item::Agent { text: reply, .. } if reply.contains(text));
         !runner.transcript.busy && runner.transcript.items.iter().any(replied)
     }
 

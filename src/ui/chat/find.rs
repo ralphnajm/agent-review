@@ -136,7 +136,7 @@ impl ChatView {
             .skip(first)
             .map(|(index, item)| {
                 let markdown = match item {
-                    Item::Agent { text } => {
+                    Item::Agent { text, .. } => {
                         Some(links::link_markdown(text, folder.path(), |path| folder.has_file(path)))
                     }
                     _ => None,
@@ -272,7 +272,12 @@ impl ChatView {
     }
 
     fn remeasure_find_item(&self, index: usize, cx: &mut Context<Self>) {
-        let group = fold::run_at(&self.transcript(cx).items, index).unwrap_or(index..index + 1);
+        let transcript = self.transcript(cx);
+        let mut group = fold::run_at(&transcript.items, index).unwrap_or(index..index + 1);
+        // A match in a turn's closed work opens it.
+        if let Some(worked) = super::worked::worked_at(&transcript.items, index, transcript.busy) {
+            group = group.start.min(worked.range.start)..group.end.max(worked.range.end);
+        }
         self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(group, cx));
     }
 

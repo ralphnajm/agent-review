@@ -194,7 +194,7 @@ pub(super) fn app_prompt_label(prompt: AppPrompt, at: Option<i64>, now: i64) -> 
 }
 
 /// `seconds` the short way: 8s, 1m 20s.
-fn duration(seconds: u64) -> String {
+pub(super) fn duration(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds}s"),
         _ if seconds.is_multiple_of(60) => format!("{}m", seconds / 60),

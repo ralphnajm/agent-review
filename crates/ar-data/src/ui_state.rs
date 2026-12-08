@@ -195,6 +195,9 @@ pub struct UiState {
     pub window: Option<Position>,
     /// Where views were scrolled to, by view: see [`chat_view`], [`file_view`] and [`BOARD_VIEW`].
     pub scroll: BTreeMap<String, Anchor>,
+    /// The turns whose work the user opened, by thread: the place in its
+    /// conversation of each one's first item.
+    pub worked_open: BTreeMap<String, BTreeSet<usize>>,
     /// The navigation rail's sidebar.
     pub sidebar: SidebarState,
     /// Threads with unseen activity, by project (including bot homes).
@@ -223,6 +226,7 @@ impl Default for UiState {
             board: BoardState::default(),
             window: None,
             scroll: BTreeMap::new(),
+            worked_open: BTreeMap::new(),
             sidebar: SidebarState::default(),
             unread_threads: BTreeMap::new(),
             settings_tab: Tab::default(),
@@ -757,8 +761,12 @@ mod tests {
             );
         });
         store.scrolled(chat_view("t1"), Anchor { item: 12, offset: 30. });
+        store.update(|state| {
+            state.worked_open.insert("t1".into(), BTreeSet::from([3, 40]));
+        });
         store.flush().unwrap();
         let again = open(&path).get();
+        assert_eq!(again.worked_open["t1"], BTreeSet::from([3, 40]));
         assert_eq!(again.projects[project].thread.as_deref(), Some("t1"));
         assert_eq!((again.task, again.board.list), (Some(42), true));
         assert!(again.filters[TASKS_BOARD].clause("status").is_some_and(|clause| clause.negate));

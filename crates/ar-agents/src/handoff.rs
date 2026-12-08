@@ -271,7 +271,7 @@ fn entries<'a>(items: &'a [Item], previous: &'a str) -> Vec<Entry<'a>> {
                     entries.push(Entry::Told { who, text: first });
                 }
             }
-            Item::Agent { text } if !text.trim().is_empty() => entries.push(Entry::Said { who: speaker, text }),
+            Item::Agent { text, .. } if !text.trim().is_empty() => entries.push(Entry::Said { who: speaker, text }),
             Item::Agent { .. } => {}
             Item::Tool(tool) => entries.push(Entry::Tool(tool)),
             Item::Notice { text } => entries.push(Entry::Said { who: "Note", text }),
@@ -345,7 +345,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Item {
-        Item::Agent { text: text.into() }
+        Item::Agent { text: text.into(), at: None }
     }
 
     fn tool(name: &str, summary: &str, output: &str, status: ToolStatus) -> Item {

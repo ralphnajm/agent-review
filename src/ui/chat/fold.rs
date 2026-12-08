@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn folds_runs_of_finished_reads_and_searches() {
         let items = vec![
-            Item::Agent { text: "Looking".into() },
+            Item::Agent { text: "Looking".into(), at: None },
             tool(ToolKind::Read, ToolStatus::Done),
             tool(ToolKind::Search, ToolStatus::Done),
             tool(ToolKind::Read, ToolStatus::Done),
