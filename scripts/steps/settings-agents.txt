@@ -1,0 +1,12 @@
+# A legacy settings file still enables Claude Code and keeps its command override.
+# The Agents page and imported settings leave out the retired session defaults.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agent_defaults']['claude'].update(model='opus', effort='high', instructions='Legacy extra instructions'); json.dump(settings, open(path, 'w'))"
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+text Full access
+notext Default model
+notext Default effort
+notext Extra instructions
+sql SELECT json_extract(body, '$.value.claude.path') LIKE '%/fake-claude.py' FROM entities WHERE kind = 'settings' AND id = 'agent_defaults' => 1
+sql SELECT count(*) FROM entities, json_each(body, '$.value.claude') WHERE kind = 'settings' AND entities.id = 'agent_defaults' AND json_each.key IN ('model', 'effort', 'instructions') => 0
+shot agents

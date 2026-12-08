@@ -283,9 +283,7 @@ impl WorkspaceView {
                 }),
             );
             let efforts = picked.as_ref().map_or_default(|model| model.efforts.clone());
-            let default_effort = crate::data::settings()
-                .read(|settings| settings.agent_defaults(chosen.agent).effort)
-                .or_else(|| catalog.read(cx).effort.get(&chosen.agent).cloned());
+            let default_effort = catalog.read(cx).effort.get(&chosen.agent).cloned();
             let effort = chosen.effort.clone().or(default_effort).filter(|effort| efforts.contains(effort));
             let effort_pills = (!efforts.is_empty()).then(|| {
                 h_flex().gap_1().children(efforts.iter().enumerate().map(|(index, level)| {

@@ -34,7 +34,6 @@ use ar_repo::worktree::{Landed, Removal};
 use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover};
 use ar_store::git_data::{self, GitAction, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
-use ar_store::settings::AgentDefaults;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
 use ar_store::threads::{
     Draft, Participant, Participants, Pause, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name,
@@ -527,12 +526,6 @@ impl ThreadRunner {
         self.transcript.current_model().map(|model| model.id.clone()).or_else(|| self.transcript.model.clone())
     }
 
-    /// What the settings say new threads with the thread's agent start with.
-    fn defaults(&self) -> AgentDefaults {
-        let Some(kind) = self.agent_kind() else { return AgentDefaults::default() };
-        crate::data::settings().read(|settings| settings.agent_defaults(kind))
-    }
-
     pub fn is_done(&self) -> bool {
         self.finished_at.is_some()
     }
@@ -843,8 +836,8 @@ impl ThreadRunner {
             return self.transcript.current_model().cloned();
         }
         let models = self.models(cx);
-        if let Some(choice) = self.model_choice.clone().or_else(|| self.defaults().model) {
-            return models.into_iter().find(|option| option.id == choice);
+        if let Some(choice) = &self.model_choice {
+            return models.into_iter().find(|option| &option.id == choice);
         }
         let default = self.agent_kind().and_then(|kind| self.catalog.read(cx).model.get(&kind).cloned())?;
         models.into_iter().find(|option| option.model.as_deref() == Some(default.as_str()) || option.id == default)
@@ -856,19 +849,16 @@ impl ThreadRunner {
         }
         self.effort_choice
             .clone()
-            .or_else(|| self.defaults().effort)
             .or_else(|| self.agent_kind().and_then(|kind| self.catalog.read(cx).effort.get(&kind).cloned()))
     }
 
     pub(crate) fn routing_agent(&self, cx: &App) -> Option<ar_tasks::AgentSpec> {
         let kind = self.agent_kind()?;
-        let defaults = self.defaults();
         let model = self
             .current_model(cx)
             .map(|model| model.id)
             .or_else(|| self.reported_model())
-            .or_else(|| self.model_choice.clone())
-            .or(defaults.model);
+            .or_else(|| self.model_choice.clone());
         Some(ar_tasks::AgentSpec { kind, model, effort: self.current_effort(cx) })
     }
 
@@ -1590,11 +1580,10 @@ impl ThreadRunner {
         let scratch = self.store.scratch_dir(&self.cwd, &self.id);
         let _ = std::fs::create_dir_all(&scratch);
         self.fresh_session = self.transcript.session_id.is_none();
-        let defaults = self.defaults();
         let mut options = StartOptions {
             resume: self.transcript.session_id.clone(),
-            model: self.model_choice.clone().or(defaults.model),
-            effort: self.effort_choice.clone().or(defaults.effort),
+            model: self.model_choice.clone(),
+            effort: self.effort_choice.clone(),
             permission_mode: Some(permission_mode()),
             mcp_servers: tools.into_iter().collect(),
             allowed_tools: mcp::tool_names(role)
@@ -1602,10 +1591,7 @@ impl ThreadRunner {
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
                 .collect(),
             system_prompt: Some({
-                let mut context = mcp::session_prompt(&self.folder.read(cx).info, &scratch);
-                if !defaults.instructions.trim().is_empty() {
-                    context = format!("{context}\n\n{}", defaults.instructions.trim());
-                }
+                let context = mcp::session_prompt(&self.folder.read(cx).info, &scratch);
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
             // A bot keeps its memory in its home, without asking each time.
@@ -2004,8 +1990,7 @@ impl ThreadRunner {
                 }
             };
         }
-        let defaults = crate::data::settings().read(|settings| settings.agent_defaults(kind));
-        Ok(defaults.model.or_else(|| catalog.model.get(&kind).cloned()).and_then(|default| named(&default)))
+        Ok(catalog.model.get(&kind).and_then(|default| named(default)))
     }
 
     /// Carries the thread on with another agent or model, in place: the

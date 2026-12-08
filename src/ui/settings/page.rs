@@ -136,14 +136,10 @@ impl SettingsPage {
         }
         let mut fields = HashMap::new();
         for def in schema::defs() {
-            let multiline = match def.kind {
-                Kind::Text { multiline, .. } => multiline,
-                Kind::Path { .. } | Kind::List => matches!(def.kind, Kind::List),
+            let (multiline, placeholder) = match def.kind {
+                Kind::List => (true, "One a line"),
+                Kind::Path { placeholder } => (false, placeholder),
                 _ => continue,
-            };
-            let placeholder = match def.kind {
-                Kind::Text { placeholder, .. } | Kind::Path { placeholder } => placeholder,
-                _ => "One a line",
             };
             let text = field_text(def);
             let field = if multiline {

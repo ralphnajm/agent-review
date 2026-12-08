@@ -171,6 +171,27 @@ fn older_tasks_keep_only_bot_creators_as_watchers() {
 }
 
 #[test]
+fn older_agent_settings_keep_the_commands_and_drop_the_session_defaults() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate::migrate_with(&mut conn, None, &migrate::STEPS[..6]).unwrap();
+    let body = serde_json::json!({
+        "key": "agent_defaults",
+        "value": {
+            "claude": {"path": "/custom-claude", "model": "opus", "effort": "high", "instructions": "old"},
+            "codex": {"path": null, "model": "gpt-5", "effort": "low", "instructions": "old"}
+        }
+    });
+    conn.execute("INSERT INTO entities VALUES ('settings', 'agent_defaults', ?1, 0)", [body.to_string()]).unwrap();
+
+    migrate::migrate(&mut conn, None).unwrap();
+    let stored: String = conn
+        .query_row("SELECT body FROM entities WHERE kind = 'settings' AND id = 'agent_defaults'", [], |row| row.get(0))
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(stored["value"], serde_json::json!({"claude": {"path": "/custom-claude"}, "codex": {"path": null}}));
+}
+
+#[test]
 fn a_newer_file_isnt_opened() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hub.db");
