@@ -5,13 +5,14 @@
 //! brings them back.
 //!
 //! A task's description and comments embed its files with Markdown links
-//! from the task's folder, each on a line of its own:
+//! from the task's folder, usually each on a line of its own:
 //! `![shot.png](<files/<file>/shot.png>)` for an image, `[notes.pdf](<…>)`
 //! for anything else ([`embed`]). What's added while a text is written waits
 //! in a draft's folder (`tasks/drafts/<draft>/files/…`) until the text is
 //! saved, then moves to the task's ([`FileStore::adopt`]): the links read the
 //! same in both. Agents read files by path, so the text they get links them
-//! by their paths ([`absolute`]).
+//! by their paths ([`absolute`]), and link files of their own by path, which
+//! are copied in as they post the text ([`FileStore::upload`]).
 
 use std::io;
 use std::ops::Range;
@@ -257,6 +258,18 @@ impl Embed {
 /// The task's files `text` embeds, in order: Markdown images and links to
 /// `files/<id>/<name>`, written `<files/…>` or plain.
 pub fn embeds(text: &str) -> Vec<Embed> {
+    links(text).into_iter().filter(|link| split_link(&link.link).is_some()).collect()
+}
+
+/// [`embeds`] outside code blocks and inline code, which show as written.
+pub fn shown_embeds(text: &str) -> Vec<Embed> {
+    let code = code_ranges(text);
+    embeds(text).into_iter().filter(|embed| !in_code(&code, embed.range.start)).collect()
+}
+
+/// The Markdown images and links in `text`, in order, whatever they point
+/// at (`link` is their target, without a title).
+fn links(text: &str) -> Vec<Embed> {
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(offset) = text[at..].find('[') {
@@ -270,13 +283,20 @@ pub fn embeds(text: &str) -> Vec<Embed> {
         let target = open + 1 + close + 2;
         let after = &text[target..];
         let (link, length) = if let Some(inner) = after.strip_prefix('<') {
-            let Some(end) = inner.find(">)") else { continue };
-            (&inner[..end], end + 3)
+            let Some(end) = inner.find('>') else { continue };
+            // A title may follow: `<a.png> "Before"`.
+            let Some(close) = inner[end..].find(')') else { continue };
+            let title = &inner[end + 1..end + close];
+            let titled = title.starts_with(char::is_whitespace) && title.trim_start().starts_with(['"', '\'']);
+            if !(title.is_empty() || titled) {
+                continue;
+            }
+            (&inner[..end], end + close + 2)
         } else {
             let Some(end) = after.find(')') else { continue };
-            (&after[..end], end + 1)
+            (without_title(&after[..end]), end + 1)
         };
-        if link.contains('\n') || split_link(link).is_none() {
+        if link.contains('\n') || link.is_empty() {
             continue;
         }
         let image = text[..open].ends_with('!');
@@ -290,6 +310,198 @@ pub fn embeds(text: &str) -> Vec<Embed> {
         at = end;
     }
     found
+}
+
+/// A plain link target without its title: `a.png "Before"` is `a.png`.
+fn without_title(target: &str) -> &str {
+    let target = target.trim();
+    match target.split_once(char::is_whitespace) {
+        Some((path, title)) if title.trim_start().starts_with(['"', '\'']) => path,
+        _ => target,
+    }
+}
+
+/// Where `text` has code, which shows as written: its fenced code blocks
+/// (` ``` ` or `~~~`) and inline code spans.
+pub fn code_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut fence: Option<(usize, &str)> = None;
+    let mut prose = 0;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let marker = ["```", "~~~"].into_iter().find(|marker| trimmed.starts_with(marker));
+        match (fence, marker) {
+            (None, Some(marker)) => {
+                inline_code(text, prose..start, &mut ranges);
+                fence = Some((start, marker));
+            }
+            (Some((from, open)), Some(marker)) if marker == open => {
+                ranges.push(from..start + line.len());
+                fence = None;
+                prose = start + line.len();
+            }
+            _ => {}
+        }
+        start += line.len();
+    }
+    match fence {
+        Some((from, _)) => ranges.push(from..text.len()),
+        None => inline_code(text, prose..text.len(), &mut ranges),
+    }
+    ranges.sort_by_key(|range| range.start);
+    ranges
+}
+
+/// The inline code spans of `text` in `within`: from a run of backticks to
+/// the next run as long.
+fn inline_code(text: &str, within: Range<usize>, ranges: &mut Vec<Range<usize>>) {
+    let part = &text[within.clone()];
+    let run_at = |at: usize| part[at..].bytes().take_while(|&byte| byte == b'`').count();
+    let mut at = 0;
+    while let Some(offset) = part[at..].find('`') {
+        let open = at + offset;
+        let length = run_at(open);
+        let mut search = open + length;
+        let mut close = None;
+        while let Some(offset) = part[search..].find('`') {
+            let candidate = search + offset;
+            let run = run_at(candidate);
+            if run == length {
+                close = Some(candidate + run);
+                break;
+            }
+            search = candidate + run;
+        }
+        match close {
+            Some(end) => {
+                ranges.push(within.start + open..within.start + end);
+                at = end;
+            }
+            // Backticks with no match are plain text.
+            None => at = open + length,
+        }
+    }
+}
+
+fn in_code(code: &[Range<usize>], at: usize) -> bool {
+    code.iter().any(|range| range.contains(&at))
+}
+
+/// A text an agent wrote, with the local files it links kept in a draft of
+/// their own until the text is saved ([`FileStore::upload`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    /// The text, linking the files it embeds as a task's text does.
+    pub text: String,
+    /// The files it embeds that weren't the task's yet.
+    pub files: Vec<TaskFile>,
+    draft: String,
+}
+
+impl Upload {
+    /// Moves its files to task `id`, once the text is saved there.
+    pub fn keep(&self, store: &FileStore, id: TaskId) -> io::Result<()> {
+        store.adopt(&self.draft, id, &self.files)
+    }
+
+    /// Drops its files, when the text isn't saved.
+    pub fn discard(&self, store: &FileStore) {
+        if let Err(err) = store.discard(&self.draft) {
+            tracing::warn!("Could not drop the files of an unsaved text: {err}");
+        }
+    }
+}
+
+impl FileStore {
+    /// `text` as an agent wrote it, for task `task` (`None` for one being
+    /// made), with the local files its Markdown images and links point at
+    /// (absolute paths, or relative to `from`) copied to be kept with the
+    /// task, and linked as its files are; added by `by` at `now`. URLs,
+    /// ticket references, the task's own files and code stay as they are.
+    /// A link to a file that isn't there is an error, which copies nothing.
+    pub fn upload(&self, text: &str, from: &Path, task: Option<TaskId>, by: &Actor, now: i64) -> io::Result<Upload> {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let draft = format!("agent-{:x}-{:x}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+        let mut upload = Upload { text: text.to_owned(), files: Vec::new(), draft };
+        match self.copy_linked(&mut upload, from, task, by, now) {
+            Ok(()) => Ok(upload),
+            Err(err) => {
+                upload.discard(self);
+                Err(err)
+            }
+        }
+    }
+
+    fn copy_linked(
+        &self,
+        upload: &mut Upload,
+        from: &Path,
+        task: Option<TaskId>,
+        by: &Actor,
+        now: i64,
+    ) -> io::Result<()> {
+        let code = code_ranges(&upload.text);
+        let found: Vec<Embed> = links(&upload.text)
+            .into_iter()
+            .filter(|link| !in_code(&code, link.range.start) && is_local(&link.link))
+            .collect();
+        // Each file once, however often it's linked.
+        let mut copied: Vec<(PathBuf, String)> = Vec::new();
+        let mut replaced = Vec::new();
+        for link in found {
+            let path = from.join(&link.link);
+            let target = if let Some(own) = task.and_then(|id| self.own_link(id, &path)) {
+                own
+            } else if let Some((_, target)) = copied.iter().find(|(source, _)| *source == path) {
+                target.clone()
+            } else {
+                if !path.is_file() {
+                    let what = if path.exists() { "isn't a file" } else { "doesn't exist" };
+                    let message = format!("{} ({}) {what}", link.link, path.display());
+                    return Err(io::Error::new(io::ErrorKind::NotFound, message));
+                }
+                let staged = self.stage_copy(&upload.draft, &path)?;
+                let size = std::fs::metadata(&staged.path)?.len();
+                upload.files.push(file_record(&staged.id, &staged.name, size, by, now));
+                let target = self::link(&staged.id, &staged.name);
+                copied.push((path, target.clone()));
+                target
+            };
+            let name = target.rsplit('/').next().unwrap_or_default();
+            let shown = if link.name.trim().is_empty() { name } else { link.name.as_str() };
+            let image = link.image && shows_as_image(media_type(name));
+            replaced.push((link.range, embed(shown, &target, image)));
+        }
+        for (range, embed) in replaced.into_iter().rev() {
+            upload.text.replace_range(range, &embed);
+        }
+        Ok(())
+    }
+
+    /// The link from task `id`'s folder to `path`, when it's one of its
+    /// files, as agents read their tasks' texts ([`absolute`]).
+    fn own_link(&self, id: TaskId, path: &Path) -> Option<String> {
+        let rest = path.strip_prefix(self.task_dir(id)).ok()?;
+        let rest: Vec<_> = rest.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+        let link = rest.join("/");
+        split_link(&link).is_some().then_some(link)
+    }
+}
+
+/// Whether a link's target `target` is a path on this machine, rather than
+/// a URL (`https:`, `mailto:`, a ticket's `agent-hub:`), an anchor, a ticket
+/// (`t12`) or a task's file (`files/<id>/<name>`).
+fn is_local(target: &str) -> bool {
+    let scheme = target.split_once(':').is_some_and(|(scheme, _)| {
+        // `C:\` is a drive.
+        scheme.len() > 1
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    let ticket =
+        target.strip_prefix(['t', 'T']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    !(scheme || ticket || target.starts_with(['#', '?']) || split_link(target).is_some())
 }
 
 /// `text` with the task's files it embeds linked by their paths from `dir`,
@@ -469,6 +681,92 @@ mod tests {
         assert_eq!(without(text, "1f"), "Top\nMiddle [b.pdf](<files/2e/b.pdf>) end");
         assert_eq!(without(text, "2e"), "Top\n![a.png](<files/1f/a.png>)\nMiddle  end\n![a.png](<files/1f/a.png>)");
         assert_eq!(without("![a.png](<files/1f/a.png>)", "1f"), "");
+    }
+
+    /// A folder with `before.png`, `after.png` and `notes.pdf` for agents to link.
+    fn agent_folder() -> (tempfile::TempDir, FileStore, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(work.join("shots")).unwrap();
+        std::fs::write(work.join("shots/before.png"), b"before").unwrap();
+        std::fs::write(work.join("shots/after.png"), b"after").unwrap();
+        std::fs::write(work.join("notes.pdf"), b"%PDF").unwrap();
+        let store = FileStore::new(dir.path().join("tasks"));
+        (dir, store, work)
+    }
+
+    #[test]
+    fn an_agents_text_keeps_the_local_files_it_links() {
+        let (_dir, store, work) = agent_folder();
+        let notes = work.join("notes.pdf");
+        let text = format!(
+            "Before:\n\n![](shots/before.png)\n\nAfter: ![The fix](<shots/after.png> \"title\") and again ![](shots/after.png)\n\
+             Read [the notes]({}).",
+            notes.display()
+        );
+        let by = Actor::Bot { id: "hubie".into() };
+        let upload = store.upload(&text, &work, Some(TaskId(3)), &by, 5).unwrap();
+        // Three files, each once, in the order the text has them.
+        let names: Vec<_> = upload.files.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["before.png", "after.png", "notes.pdf"]);
+        assert_eq!((&upload.files[0].added_by, upload.files[0].added, upload.files[2].size), (&by, 5, 4));
+        let found = embeds(&upload.text);
+        assert_eq!(found.len(), 4, "{}", upload.text);
+        assert_eq!((found[0].name.as_str(), found[0].image), ("before.png", true));
+        assert_eq!((found[1].name.as_str(), found[1].image), ("The fix", true));
+        assert_eq!(found[1].link, found[2].link);
+        assert_eq!((found[3].name.as_str(), found[3].image), ("the notes", false));
+        assert!(upload.text.starts_with("Before:\n\n![before.png](<files/"), "{}", upload.text);
+        assert!(upload.text.ends_with(">)."), "{}", upload.text);
+
+        upload.keep(&store, TaskId(3)).unwrap();
+        assert_eq!(std::fs::read(store.path(TaskId(3), &upload.files[1])).unwrap(), b"after");
+        assert_eq!(resolve(&store.task_dir(TaskId(3)), &found[0].link), store.path(TaskId(3), &upload.files[0]));
+
+        // Its own files, as agents read them, stay its files rather than being copied again.
+        let read = absolute(&upload.text, &store.task_dir(TaskId(3)));
+        let again = store.upload(&read, &work, Some(TaskId(3)), &by, 6).unwrap();
+        assert_eq!((again.text.as_str(), again.files.len()), (upload.text.as_str(), 0));
+        // Another task gets copies.
+        assert_eq!(store.upload(&read, &work, Some(TaskId(4)), &by, 6).unwrap().files.len(), 3);
+    }
+
+    #[test]
+    fn urls_references_and_code_stay_as_written() {
+        let (_dir, store, work) = agent_folder();
+        let text = "See [the site](https://example.com/a.png), ![badge](http://x/b.svg), [t12](t12), \
+                    [review](agent-hub://review/t3), [mail](mailto:a@b.c), [top](#top), \
+                    ![kept](<files/1f/a.png>).\n\
+                    `![inline](shots/before.png)` and ``[two](`missing.png`)``\n\
+                    ```md\n![fenced](missing.png)\n```\n\
+                    ~~~\n[tilde](gone.txt)\n~~~\n";
+        let upload = store.upload(text, &work, Some(TaskId(1)), &Actor::Operator, 0).unwrap();
+        assert_eq!(upload.text, text);
+        assert_eq!(upload.files, []);
+        assert!(
+            !store.root().join(DRAFTS).exists() || std::fs::read_dir(store.root().join(DRAFTS)).unwrap().count() == 0
+        );
+    }
+
+    #[test]
+    fn a_missing_file_copies_nothing() {
+        let (_dir, store, work) = agent_folder();
+        let text = "![a](shots/before.png)\n![b](shots/nope.png)\n[c](shots)";
+        let err = store.upload(text, &work, None, &Actor::Operator, 0).unwrap_err();
+        assert!(err.to_string().contains("shots/nope.png"), "{err}");
+        // What was copied before it is dropped again.
+        let drafts = store.root().join(DRAFTS);
+        assert!(!drafts.exists() || std::fs::read_dir(&drafts).unwrap().count() == 0);
+        let folder = store.upload("[c](shots)", &work, None, &Actor::Operator, 0).unwrap_err();
+        assert!(folder.to_string().contains("isn't a file"), "{folder}");
+    }
+
+    #[test]
+    fn finds_code_in_a_text() {
+        let text = "a `b` c ``d ` e`` f\n```\ng `h\n```\ni ` j";
+        let code: Vec<_> = code_ranges(text).into_iter().map(|range| &text[range]).collect();
+        assert_eq!(code, ["`b`", "``d ` e``", "```\ng `h\n```\n"]);
+        assert_eq!(code_ranges("x\n~~~\nopen"), vec![2..10]);
     }
 
     #[test]

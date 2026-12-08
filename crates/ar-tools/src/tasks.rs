@@ -364,7 +364,12 @@ fn answer(
                 }
                 return Err(err);
             }
-            Ok(format!("Added {} to {id}, kept at {}", file.name, store.path(id, &file).display()))
+            let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
+            Ok(format!(
+                "Added {} to {id}, kept at {}. Embed it in a text of {id} with {embed}",
+                file.name,
+                store.path(id, &file).display()
+            ))
         }
         Call::List { mut filter, mine } => {
             if mine {
@@ -372,9 +377,18 @@ fn answer(
             }
             Ok(lines(&base.tasks().list(&filter)))
         }
-        Call::Create(new) => {
-            let applied = base.apply(role, Op::Create(new))?;
-            let task = applied.created.and_then(|id| base.tasks().get(id)).ok_or("The task wasn't made")?;
+        Call::Create(mut new) => {
+            let store = base.files();
+            let upload = upload(&store, &new.purpose, caller, None, role)?;
+            new.purpose.clone_from(&upload.text);
+            new.files.clone_from(&upload.files);
+            let created = base.apply(role, Op::Create(new)).map(|applied| applied.created);
+            let Some(id) = created.as_ref().ok().copied().flatten() else {
+                upload.discard(&store);
+                return Err(created.err().unwrap_or_else(|| "The task wasn't made".into()));
+            };
+            keep(&store, &upload, id);
+            let task = base.tasks().get(id).ok_or("The task wasn't made")?;
             Ok(format!("Made {}", line(task)))
         }
         Call::Delete { id, with_subtasks } => {
@@ -390,9 +404,35 @@ fn answer(
             let id = resolve(id)?;
             let project = base.tasks().get(id).and_then(|task| task.project.clone());
             let project = project.unwrap_or_else(|| caller.project.clone());
-            for change in changes {
-                let op = change.op(id, &project, Some(caller)).map_err(|err| format!("{err:#}"))?;
-                base.apply(role, op)?;
+            // The files its texts link are copied first, so a missing one changes nothing.
+            let store = base.files();
+            let mut uploads = Vec::new();
+            for change in &changes {
+                let (Change::Edit(Edit { purpose: Some(text), .. })
+                | Change::Comment(text)
+                | Change::Status { comment: Some(text), .. }) = change
+                else {
+                    uploads.push(None);
+                    continue;
+                };
+                match upload(&store, text, caller, Some(id), role) {
+                    Ok(upload) => uploads.push(Some(upload)),
+                    Err(err) => {
+                        uploads.iter().flatten().for_each(|upload| upload.discard(&store));
+                        return Err(err);
+                    }
+                }
+            }
+            let mut pending: std::collections::VecDeque<_> = changes.into_iter().zip(uploads).collect();
+            while let Some((change, upload)) = pending.pop_front() {
+                if let Err(err) = apply_change(base, role, caller, &project, id, change, upload.as_ref()) {
+                    let left = pending.iter().filter_map(|(_, upload)| upload.as_ref());
+                    upload.iter().chain(left).for_each(|upload| upload.discard(&store));
+                    return Err(err);
+                }
+                if let Some(upload) = upload {
+                    keep(&store, &upload, id);
+                }
             }
             let task = base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
             Ok(line(task))
@@ -427,6 +467,62 @@ fn answer(
             Ok(ar_tasks::sync::answer_message(id, request))
         }
     }
+}
+
+/// `text`, written by `role` from `caller`'s folder for task `id` (`None`
+/// for one being made), with the local files it links copied to be kept
+/// with the task ([`FileStore::upload`]).
+fn upload(
+    store: &FileStore,
+    text: &str,
+    caller: &ThreadRef,
+    id: Option<TaskId>,
+    role: &Role,
+) -> std::result::Result<ar_tasks::files::Upload, String> {
+    store.upload(text, &caller.project, id, &role.actor(), 0).map_err(|err| format!("{err}; nothing was changed"))
+}
+
+/// Keeps the files of `upload`, whose text task `id` now has.
+fn keep(store: &FileStore, upload: &ar_tasks::files::Upload, id: TaskId) {
+    if let Err(err) = upload.keep(store, id) {
+        tracing::warn!("Could not keep the files of a text of {id}: {err}");
+    }
+}
+
+/// Applies `change` to task `id`, with its text as `upload` made it, and
+/// the files that keeps.
+fn apply_change(
+    base: &mut impl TaskBase,
+    role: &Role,
+    caller: &ThreadRef,
+    project: &Path,
+    id: TaskId,
+    change: Change,
+    upload: Option<&ar_tasks::files::Upload>,
+) -> std::result::Result<(), String> {
+    let files = upload.map_or_else(Vec::new, |upload| upload.files.clone());
+    let op = match (change, upload) {
+        (Change::Edit(mut edit), Some(upload)) => {
+            edit.purpose = Some(upload.text.clone());
+            base.apply(role, Op::Edit { id, edit })?;
+            if files.is_empty() {
+                return Ok(());
+            }
+            Op::AddFiles { id, files, comment: None }
+        }
+        // The comment says why the status changed; the files it shows are kept after.
+        (Change::Status { status, .. }, Some(upload)) => {
+            base.apply(role, Op::SetStatus { id, status, comment: Some(upload.text.clone()) })?;
+            if files.is_empty() {
+                return Ok(());
+            }
+            Op::AddFiles { id, files, comment: None }
+        }
+        (Change::Comment(_), Some(upload)) if files.is_empty() => Op::Comment { id, text: upload.text.clone() },
+        (Change::Comment(_), Some(upload)) => Op::AddFiles { id, files, comment: Some(upload.text.clone()) },
+        (change, _) => change.op(id, project, Some(caller)).map_err(|err| format!("{err:#}"))?,
+    };
+    base.apply(role, op).map(drop)
 }
 
 /// The review `id` names (its own id, or that of a follow-up made part of
@@ -1143,6 +1239,11 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let kinds = WorkKind::ALL.map(WorkKind::name);
     let kind = json!({ "type": "string", "enum": kinds, "description": kind_description() });
     let statuses = Status::ALL.map(status_name);
+    let embeds = |text: &str| {
+        format!(
+            "To show a screenshot or file in {text}, link it with Markdown where it belongs, as ![after](shots/after.png) or [log](/tmp/run.log), by an absolute path or one relative to the folder you work in: Agent Hub keeps a copy with the task."
+        )
+    };
     let mut tools = vec![
         json!({
             "name": "task_get",
@@ -1172,7 +1273,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "description": match role {
                 ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
                 ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and its kind, from which Agent Hub picks the agent, model and effort when it starts. Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
-            },
+            }.to_owned() + " " + &embeds("its purpose"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1199,7 +1300,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent or a kind to in_development starts that agent (for a kind, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Give a reason when blocking a task. Anyone may set any status on any task, done included, such as finishing a task in review once its work is verified. Finish your own work with task_complete.",
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent or a kind to in_development starts that agent (for a kind, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Give a reason when blocking a task. Anyone may set any status on any task, done included, such as finishing a task in review once its work is verified. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1224,7 +1325,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, and the people and bots watching it hear everyone's, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan.",
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, and the people and bots watching it hear everyone's, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. ".to_owned() + &embeds("the text"),
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment.") },
@@ -1233,7 +1334,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_add_file",
-            "description": "Attaches a file to a task: Agent Hub keeps a copy with the task, which the operator sees on its page (an image shows as one) and task_get lists by its path. With a comment, it's posted as a comment showing the file; without, the file is only listed. Use it to show the operator a screenshot, a report or a log, or to hand another task's agent a file it needs. To link a thread instead, use task_attach.",
+            "description": "Attaches a file to a task: Agent Hub keeps a copy with the task, which the operator sees on its page (an image shows as one) and task_get lists by its path. With a comment, it's posted as a comment showing the file; without, the file is only listed. Use it to show the operator a screenshot, a report or a log, or to hand another task's agent a file it needs. To link a thread instead, use task_attach. Its answer gives the Markdown that embeds the file, to place it in a later text of the task.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2137,7 +2238,11 @@ mod tests {
         let answer = call(&mut base, "task_add_file", json!({"path": "shots/after.png", "comment": "Fixed:"})).unwrap();
         let task = base.tasks().get(id).unwrap().clone();
         let kept = base.files().path(id, &task.files[0]);
-        assert_eq!(answer, format!("Added after.png to {id}, kept at {}", kept.display()));
+        let embed = format!("![after.png](<{}>)", task.files[0].link());
+        assert_eq!(
+            answer,
+            format!("Added after.png to {id}, kept at {}. Embed it in a text of {id} with {embed}", kept.display())
+        );
         assert_eq!(std::fs::read(&kept).unwrap(), b"png");
         assert_eq!(task.files[0].added_by, agent.actor());
         let comment = base.history(id).into_iter().find_map(|entry| match entry.change {
@@ -2165,5 +2270,99 @@ mod tests {
         assert!(call(&mut base, "task_add_file", json!({"path": "nope.png"})).is_err());
         assert!(parse("task_add_file", &json!({})).is_err());
         assert_eq!(base.tasks().get(id).unwrap().files.len(), 2);
+    }
+
+    /// Texts an agent writes with Markdown links to local files: `task_create`,
+    /// `task_update` and `task_comment` keep the files and link them where they are.
+    #[test]
+    fn an_agent_embeds_local_files_in_its_texts() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join("shots")).unwrap();
+        std::fs::write(project.join("shots/before.png"), b"before").unwrap();
+        std::fs::write(project.join("shots/after.png"), b"after").unwrap();
+        let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
+        let mut base = HubTasks::new(hub).unwrap();
+        let caller = ThreadRef { project: project.clone(), id: "worker".into() };
+        let agent = Role::Agent { thread: caller.clone() };
+        let comments = |base: &HubTasks, id| -> Vec<String> {
+            base.history(id)
+                .into_iter()
+                .filter_map(|entry| match entry.change {
+                    Changed::Comment { text } => Some(text),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // A purpose through task_create.
+        let purpose = "The header overlaps:\n\n![](shots/before.png)\n\nSee `![x](shots/after.png)`.";
+        let made =
+            call(&mut base, &agent, &caller, "task_create", json!({"title": "Header", "purpose": purpose})).unwrap();
+        let id = base.tasks().list(&Filter::default())[0].id;
+        assert!(made.starts_with("Made"), "{made}");
+        let task = base.tasks().get(id).unwrap().clone();
+        assert_eq!(task.files.len(), 1);
+        let shot = &task.files[0];
+        assert_eq!((shot.name.as_str(), &shot.added_by), ("before.png", &agent.actor()));
+        assert_eq!(
+            task.purpose,
+            format!("The header overlaps:\n\n![before.png](<{}>)\n\nSee `![x](shots/after.png)`.", shot.link())
+        );
+        assert_eq!(std::fs::read(base.files().path(id, shot)).unwrap(), b"before");
+
+        // A comment with two images between paragraphs, each where it was written.
+        let text = "Before:\n\n![before](shots/before.png)\n\nAfter:\n\n![after](<shots/after.png>)\n\nDone, see https://example.com.";
+        call(&mut base, &agent, &caller, "task_comment", json!({"id": id.to_string(), "text": text})).unwrap();
+        let task = base.tasks().get(id).unwrap().clone();
+        assert_eq!(task.files.len(), 3);
+        let comment = comments(&base, id).pop().unwrap();
+        let expected = format!(
+            "Before:\n\n![before](<{}>)\n\nAfter:\n\n![after](<{}>)\n\nDone, see https://example.com.",
+            task.files[1].link(),
+            task.files[2].link()
+        );
+        assert_eq!(comment, expected);
+
+        // A new purpose through task_update, linking its own file as task_get gives it.
+        let own = base.files().path(id, &task.files[0]);
+        let purpose = format!("Now: ![after](shots/after.png) and before: ![b]({})", own.display());
+        call(&mut base, &agent, &caller, "task_update", json!({"id": id.to_string(), "purpose": purpose})).unwrap();
+        let task = base.tasks().get(id).unwrap().clone();
+        assert_eq!(task.files.len(), 4);
+        assert_eq!(
+            task.purpose,
+            format!("Now: ![after](<{}>) and before: ![b](<{}>)", task.files[3].link(), task.files[0].link())
+        );
+
+        // A missing file posts nothing, the purpose and comment of the same call included.
+        let missing =
+            json!({"id": id.to_string(), "purpose": "![a](shots/after.png)", "comment": "![gone](shots/gone.png)"});
+        let err = call(&mut base, &agent, &caller, "task_update", missing).unwrap_err();
+        assert!(err.contains("shots/gone.png") && err.contains("nothing was changed"), "{err}");
+        let err = call(&mut base, &agent, &caller, "task_create", json!({"title": "No", "purpose": "![](nope.png)"}))
+            .unwrap_err();
+        assert!(err.contains("nope.png"), "{err}");
+        assert_eq!(base.tasks().get(id).unwrap(), &task);
+        assert_eq!(comments(&base, id).len(), 1);
+        assert_eq!(base.tasks().list(&Filter::default()).len(), 1);
+        let drafts = base.files().root().join("drafts");
+        assert!(!drafts.exists() || std::fs::read_dir(&drafts).unwrap().count() == 0);
+
+        // A comment with a status change, and other changes, is rewritten as one on its own is.
+        let update = json!({"id": id.to_string(), "status": "to_do", "title": "Header, again", "comment": "Back: ![](shots/before.png)"});
+        call(&mut base, &agent, &caller, "task_update", update).unwrap();
+        let task = base.tasks().get(id).unwrap().clone();
+        assert_eq!((task.status, task.title.as_str(), task.files.len()), (Status::ToDo, "Header, again", 5));
+        assert_eq!(std::fs::read(base.files().path(id, &task.files[4])).unwrap(), b"before");
+        let comment = comments(&base, id).pop().unwrap();
+        assert_eq!(comment, format!("Back: ![before.png](<{}>)", task.files[4].link()));
+        // Blocking, where the comment is the reason.
+        let block = json!({"id": id.to_string(), "status": "blocked", "comment": "Needs [the log](shots/after.png)"});
+        call(&mut base, &agent, &caller, "task_update", block).unwrap();
+        let task = base.tasks().get(id).unwrap().clone();
+        assert_eq!(task.files.len(), 6);
+        assert_eq!(task.blocked_reason, Some(format!("Needs [the log](<{}>)", task.files[5].link())));
+        assert!(!drafts.exists() || std::fs::read_dir(&drafts).unwrap().count() == 0);
     }
 }

@@ -1,0 +1,25 @@
+# An agent embeds local files in its texts with plain Markdown: the image linked
+# in task_create's purpose and the two placed between a comment's paragraphs are
+# copied to the ticket and show where they're written; a link to a missing file
+# posts nothing.
+# setup: mkdir -p "$PROJECT/shots" && magick -size 480x200 gradient:'#2f5fd0-#8a4fe0' -gravity center -fill white -pointsize 36 -annotate 0 'Header overlaps' "$PROJECT/shots/bug.png" && magick -size 360x160 gradient:'#d04f2f-#e0a04f' -gravity center -fill white -pointsize 32 -annotate 0 'Before' "$PROJECT/shots/before.png" && magick -size 360x160 gradient:'#2fa05f-#4fd0a0' -gravity center -fill white -pointsize 32 -annotate 0 'After' "$PROJECT/shots/after.png"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000b-1-0 "Fix the header" "" idle
+# env: AR_TEST_THREAD=19e0000000b-1-0
+item OK: Fix the header
+sh python3 scripts/mcp-call.py "Fix the header" task_create '{"title":"Fix the header","purpose":"The header overlaps the page:\n\n![](shots/bug.png)\n\nMove it up."}' "Made t1"
+sh python3 scripts/mcp-call.py "Fix the header" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "Fix the header" task_comment '{"text":"Fixed. Before:\n\n![before](shots/before.png)\n\nAnd after, with the header in place: ![after](<shots/after.png>)\n\nSee `shots/` for more."}' t1
+entity task id=t1 files.2.name=after.png files.1.name=before.png files.0.name=bug.png
+file data/agent-hub/tasks/t1/files/*/after.png PNG
+# A missing file fails the call and changes nothing.
+sh python3 scripts/mcp-call.py "Fix the header" task_comment '{"text":"Also ![gone](shots/gone.png)"}' 2>&1 | grep -q "shots/gone.png (.*) doesn't exist; nothing was changed"
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.text') LIKE 'Also%' => 0
+noentity task id=t1 files.3.name=gone.png
+click 26 105
+text Search tasks
+shot board
+click 1060 125                # its card opens its page
+text Leave a comment…
+shot description
+scroll 700 500 10             # down to the comment
+shot comment
