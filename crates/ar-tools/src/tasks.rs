@@ -153,7 +153,7 @@ pub enum Call {
     },
     ReviewList(ReviewFilter),
     ReviewGet(ReviewRef),
-    /// Say something in a review's thread (or start one), resolve it or open it again.
+    /// Say something in a review's thread (or start one), or resolve it. A reply opens a resolved thread again.
     ReviewComment {
         review: ReviewRef,
         thread: Option<u64>,
@@ -459,14 +459,21 @@ fn answer(
         Call::ReviewComment { review, thread, text, resolve, path, line } => {
             let id = review_named(base.tasks(), review)?.id;
             let said = text.as_deref().is_some_and(|text| !text.trim().is_empty());
+            // A reply to a resolved thread opens it again: say so.
+            let resolved = |tasks: &Tasks| {
+                let request = &tasks.review(id)?.request;
+                thread.and_then(|thread| request.thread(thread)).map(|thread| thread.resolved)
+            };
+            let before = resolved(base.tasks());
             base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, line })?;
+            let changed = before.is_some() && resolved(base.tasks()) != before;
             let request = &base.tasks().review(id).ok_or("The review is gone")?.request;
             // A new thread is the last one.
             let thread = thread.or_else(|| request.threads.last().map(|thread| thread.id)).unwrap_or_default();
             let state = request.thread(thread).map_or("open", thread_state);
-            Ok(match (said, resolve) {
-                (true, Some(_)) => format!("Said in thread {thread} of review {id}, now {state}"),
-                (true, None) => format!("Said in thread {thread} of review {id}"),
+            Ok(match (said, resolve.is_some() || changed) {
+                (true, true) => format!("Said in thread {thread} of review {id}, now {state}"),
+                (true, false) => format!("Said in thread {thread} of review {id}"),
                 (false, _) => format!("Thread {thread} of review {id} is {state}"),
             })
         }
@@ -1522,14 +1529,14 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_comment",
-        "description": "Replies in a comment thread of a review, resolves it or opens it again; without a thread, starts a new one on the review as a whole, or on a file and line. Any bot or conversation agent can use it. Use it to answer a reviewer's comment (say what you changed, or why you didn't), and resolve a thread once what it asked is done. What you say reaches the other side; it doesn't change who the review waits on: after changing the work, commit and call request_review again.",
+        "description": "Replies in a comment thread of a review, or resolves it; without a thread, starts a new one on the review as a whole, or on a file and line. Any bot or conversation agent can use it. Use it to answer a reviewer's comment (say what you changed, or why you didn't), and resolve a thread once what it asked is done. A reply to a resolved thread opens it again. What you say reaches the other side; it doesn't change who the review waits on: after changing the work, commit and call request_review again.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "review": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too)."),
                 "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review's answer and review_get give it. Leave out to start a thread." },
                 "text": id("What to say (markdown)."),
-                "resolve": { "type": "boolean", "description": "true resolves the thread, false opens it again." },
+                "resolve": { "type": "boolean", "description": "true resolves the thread (with a reply, after saying it). A reply alone opens a resolved thread again." },
                 "path": id("For a new thread on a file: its path."),
                 "line": { "type": "integer", "minimum": 1, "description": "For a new thread on a file: the line." },
             },
@@ -1818,11 +1825,14 @@ mod tests {
         assert_eq!(thread.comments[1].by, Actor::Agent { thread: caller.clone() });
         assert_eq!(request.open_threads().map(|thread| thread.id).collect::<Vec<_>>(), [1]);
 
-        // It opens it again, starts a thread of its own on a line, and reads them back.
+        // Opening it again takes a reply, not a flag.
         let reopen = json!({"review": review, "thread": 2, "resolve": false});
+        assert!(call(&mut base, &agent, &caller, "review_comment", reopen).is_err());
+        // Replying opens it again; it starts a thread of its own on a line, and reads them back.
+        let reply = json!({"review": review, "thread": 2, "text": "Covered the logout path too"});
         assert_eq!(
-            call(&mut base, &agent, &caller, "review_comment", reopen).unwrap(),
-            format!("Thread 2 of review {review} is open")
+            call(&mut base, &agent, &caller, "review_comment", reply).unwrap(),
+            format!("Said in thread 2 of review {review}, now open")
         );
         let new = json!({"review": review, "text": "Should this move?", "path": "login.rs", "line": 9});
         assert_eq!(
@@ -1831,7 +1841,7 @@ mod tests {
         );
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
         for expected in [
-            "- Thread 2 · login.rs:2-4 [open]\n    the operator: Cover the redirect\n    the agent of thread session: Covered in login_test.rs",
+            "- Thread 2 · login.rs:2-4 [open]\n    the operator: Cover the redirect\n    the agent of thread session: Covered in login_test.rs\n    the agent of thread session: Covered the logout path too",
             "- Thread 3 · login.rs:9 [open]\n    the agent of thread session: Should this move?",
             "- the agent of thread session resolved thread 2",
             "- the agent of thread session reopened thread 2",

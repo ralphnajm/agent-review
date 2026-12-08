@@ -1,6 +1,7 @@
 # One review per ticket, like a pull request: the user comments and requests
 # changes, the agent replies in a thread and pushes an update to the same
-# review, the user resolves the thread, the comment on lines that changed
+# review, the user resolves the thread and opens it again by replying in it
+# (a resolved thread offers only Reply), the comment on lines that changed
 # shows as outdated, and approving ends it: the agent squash-merges the
 # branch and the ticket is done.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Greet by name"
@@ -64,6 +65,23 @@ shot files-thread
 click 1227 594
 sql SELECT json_extract(body, '$.request.threads[0].resolved') FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 text Thread on src/main.rs:7 · Resolved
+# Unfolded, a resolved thread offers only Reply: replying is what opens it again.
+click 1060 442
+text Claude Code: Kept hello: it matches the README.
+notext Reopen
+notext Resolve
+shot resolved-reply-only
+# The user replies in it, and it is open again.
+click 1234 600
+type Then say so in a comment above it.
+# Its reply box has no Resolve either.
+notext Resolve
+click 1233 666                # Reply
+sql SELECT coalesce(json_extract(body, '$.request.threads[0].resolved'), 0) FROM entities WHERE kind = 'review' AND id = 'r1' => 0
+text You: Then say so in a comment above it.
+text Thread on src/main.rs:7
+text Resolve
+shot reopened
 # The outdated thread unfolds with the lines it was written on.
 click 760 163
 text You: Greet the user by their name.
@@ -74,6 +92,7 @@ text Claude Code asked for a review
 text You requested changes
 text Claude Code updated the review · 1 file changed
 text You resolved the thread on src/main.rs:7
+text You reopened the thread on src/main.rs:7
 shot overview
 # Approving ends it: the agent squash-merges the branch into main as one
 # commit and reports it, and the ticket is done with its one review.

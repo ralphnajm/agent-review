@@ -237,7 +237,8 @@ pub enum Op {
     },
     /// Says `text` in thread `thread` of review `id`, or starts a thread
     /// with it (on the review as a whole, or on `path` and its `line`) when
-    /// none is named; `resolve` resolves the thread or opens it again.
+    /// none is named; `resolve: true` resolves the thread. A reply to a
+    /// resolved thread opens it again, whoever sends it.
     ReviewComment {
         id: ReviewId,
         thread: Option<u64>,
@@ -1247,6 +1248,8 @@ impl Run<'_> {
             self.tell(id, ReviewNews::Said { thread: number, new: true });
             return Ok(());
         };
+        // Only a reply opens a thread again: resolving is the one thing done without one.
+        let resolve = resolve.filter(|resolve| *resolve);
         if text.is_none() && resolve.is_none() {
             return Err(Refused::Invalid("Say something in the thread, or resolve it".into()));
         }
@@ -1257,6 +1260,8 @@ impl Run<'_> {
         if let Some(text) = text {
             thread.comments.push(ThreadComment { by: by.clone(), at, text });
         }
+        // A reply to a resolved thread opens it again, unless it resolves it as well.
+        let resolve = resolve.or(replied.then_some(false));
         let resolved = resolve.filter(|resolve| *resolve != thread.resolved);
         if let Some(resolved) = resolved {
             thread.resolved = resolved;

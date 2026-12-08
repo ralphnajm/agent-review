@@ -293,7 +293,7 @@ fn the_task_ids_a_review_had_still_name_it() {
 }
 
 #[test]
-fn threads_take_replies_and_are_resolved_and_reopened_by_either_side() {
+fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply() {
     let mut tasks = Tasks::default();
     ticket(&mut tasks);
     let id = ask(&mut tasks, "Fixed", None, &[], 3);
@@ -309,8 +309,11 @@ fn threads_take_replies_and_are_resolved_and_reopened_by_either_side() {
     assert_eq!(thread.comments[1].by, Actor::Agent { thread: self::thread("a") });
     assert!(thread.resolved);
     assert_eq!(review(&tasks, id).open_threads().count(), 0);
-    // The reviewer opens it again, and says why.
-    tasks.apply(&Role::Operator, say(id, Some(1), Some("Not convinced"), Some(false)), 6).unwrap();
+    // Opening it again takes a reply: on its own, `resolve: false` is refused.
+    assert!(tasks.apply(&Role::Operator, say(id, Some(1), None, Some(false)), 6).is_err());
+    assert!(review(&tasks, id).thread(1).unwrap().resolved);
+    // The reviewer replies, which opens it again.
+    tasks.apply(&Role::Operator, say(id, Some(1), Some("Not convinced"), None), 6).unwrap();
     assert!(!review(&tasks, id).thread(1).unwrap().resolved);
     // Either starts a thread of its own, on the review or on a file's line.
     tasks.apply(&worker(), say(id, None, Some("Should I split this?"), None), 7).unwrap();
@@ -615,4 +618,29 @@ fn a_review_waits_on_whom_the_work_is_for_never_on_whom_its_author_picks() {
         assert_eq!(the(&tasks, id).on, ReviewOn::Thread { thread: thread("chat") });
         assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(party)]);
     }
+}
+
+#[test]
+fn a_reply_to_a_resolved_thread_unresolves_it_whoever_sends_it() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    let changes = answer(Verdict::ChangesRequested, None, vec![on_line("a.rs", 2, "two", "Why?")]);
+    tasks.apply(&Role::Operator, Op::Answer { id, answer: changes }, 4).unwrap();
+    let bot = Role::Bot { id: "reviewer".into() };
+    for (at, who) in [(5, &Role::Operator), (7, &worker()), (9, &bot)] {
+        tasks.apply(&Role::Operator, say(id, Some(1), None, Some(true)), at).unwrap();
+        assert!(review(&tasks, id).thread(1).unwrap().resolved);
+        tasks.apply(who, say(id, Some(1), Some("One more thing"), None), at + 1).unwrap();
+        assert!(!review(&tasks, id).thread(1).unwrap().resolved, "{who:?}");
+        let last = review(&tasks, id).timeline.last().unwrap().clone();
+        assert_eq!((last.what, last.at), (ReviewChange::Reopened { thread: 1 }, at + 1));
+    }
+    // A reply that resolves it as well leaves it resolved, and a reply to an open thread is just a reply.
+    tasks.apply(&worker(), say(id, Some(1), Some("Done"), Some(true)), 11).unwrap();
+    assert!(review(&tasks, id).thread(1).unwrap().resolved);
+    tasks.apply(&Role::Operator, say(id, Some(1), Some("Reopening"), None), 12).unwrap();
+    let before = events(&tasks, id).len();
+    tasks.apply(&worker(), say(id, Some(1), Some("Sure"), None), 13).unwrap();
+    assert_eq!(events(&tasks, id).len(), before);
 }

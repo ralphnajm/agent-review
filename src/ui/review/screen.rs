@@ -795,14 +795,14 @@ impl ReviewScreen {
         cx.notify();
     }
 
-    /// Resolves `thread`, or opens it again, with the reply being written in it.
-    fn set_resolved(&mut self, thread: u64, resolved: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Resolves `thread`, with the reply being written in it.
+    fn resolve(&mut self, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
         let replying = self.reply.take_if(|(replying, _)| *replying == thread);
         let text = replying.map(|(_, input)| input.read(cx).value().to_string());
         // Resolved, it folds away again.
         self.expanded.remove(&thread);
         let id = self.id;
-        self.reviews.update(cx, |_, cx| Reviews::reply(id, thread, text, Some(resolved), cx));
+        self.reviews.update(cx, |_, cx| Reviews::reply(id, thread, text, Some(true), cx));
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -2087,14 +2087,12 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
         return body.into_any_element();
     }
     let (reply, cancel, send, resolve) = (view.clone(), view.clone(), view.clone(), view.clone());
-    let resolved = thread.resolved;
-    let resolve = Button::new(("thread-resolve", id))
-        .label(if resolved { "Reopen" } else { "Resolve" })
-        .ghost()
-        .small()
-        .on_click(move |_, window, cx| {
-            let _ = resolve.update(cx, |this, cx| this.set_resolved(id, !resolved, window, cx));
-        });
+    // A resolved thread opens again only with a reply, so it offers no button for that.
+    let resolve = (!thread.resolved).then(|| {
+        Button::new(("thread-resolve", id)).label("Resolve").ghost().small().on_click(move |_, window, cx| {
+            let _ = resolve.update(cx, |this, cx| this.resolve(id, window, cx));
+        })
+    });
     match &card.reply {
         Some(input) => body
             .child(Textarea::new(input))
@@ -2107,7 +2105,7 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                             let _ = cancel.update(cx, |this, cx| this.cancel_reply(window, cx));
                         },
                     ))
-                    .child(resolve)
+                    .children(resolve)
                     .child(Button::new(("thread-reply-send", id)).label("Reply").outline().small().on_click(
                         move |_, window, cx| {
                             let _ = send.update(cx, |this, cx| this.send_reply(window, cx));
@@ -2125,7 +2123,7 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                             let _ = reply.update(cx, |this, cx| this.start_reply(id, window, cx));
                         },
                     ))
-                    .child(resolve),
+                    .children(resolve),
             )
             .into_any_element(),
     }

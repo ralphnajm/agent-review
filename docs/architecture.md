@@ -194,12 +194,13 @@ review, as it does every ticket.
 - **Threads.** Comments are `CommentThread`s, numbered per review from 1, on a line or a range
   of lines of a file, on a file, or on the review as a whole, each with the lines it was written
   on. The reviewer's comments are a draft (`review_draft`) until an answer sends them, each
-  starting a thread. Either side replies, resolves and reopens (`Op::ReviewComment`: the
-  thread cards of the review screen, the `review_comment` tool). An update marks a thread
+  starting a thread. Either side replies and resolves (`Op::ReviewComment`: the thread cards
+  of the review screen, the `review_comment` tool); a reply to a resolved thread reopens it,
+  which is the only way to reopen one. An update marks a thread
   `outdated` when its lines no longer read as they did (`RequestReview::texts` has the files as
   they are now); it stays, folded, with the code it was written on. Resolved threads fold too.
 - **Timeline.** What happens is a `ReviewEvent` in `timeline`: asked, updated (with the files
-  that changed since), every answer, threads started, resolved and reopened, merged, cancelled.
+  that changed since), every answer, threads started, resolved and reopened by a reply, merged, cancelled.
   The Overview tab of the review screen shows it in order, each thread under the event that
   started it; earlier verdicts are history there. The Files tab shows the diff with the threads
   under their lines.
