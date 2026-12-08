@@ -1,0 +1,10 @@
+# With no MCP servers in the agents' own files, setup ends after the projects.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['setup_done'] = False; json.dump(settings, open(path, 'w'))"
+text Next
+click 888 608                 # Next
+text Add Projects…
+click 888 576                 # Next
+text Message Claude Code
+notext Skip
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
+shot done

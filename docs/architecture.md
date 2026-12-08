@@ -663,7 +663,7 @@ variable. A value may refer to the app's environment as `${NAME}` or `${NAME:-de
 
 | Agent | How a session gets the servers | The agent's own configuration |
 | --- | --- | --- |
-| Claude Code | `--mcp-config <file>`: a JSON file per session under the runtime folder (`$XDG_RUNTIME_DIR/agent-hub/mcp/`, mode 0600, removed with the session), with `"${AGENT_HUB_MCP_SECRET_n}"` for each value, which Claude Code expands | Every server named in Claude Code's own files (the user's and the projects' in `~/.claude.json`, and `.mcp.json` in the folder or above it) and not given is denied by name for the session: `--settings '{"deniedMcpServers":[{"serverName":…}]}'`. One with a given server's name isn't denied, which would keep the given one out too: Claude Code starts the given one in its place. The claude.ai account's connectors and plugins' servers stay; `--strict-mcp-config` would drop them with the files' servers |
+| Claude Code | `--mcp-config <file>`: a JSON file per session under the runtime folder (`$XDG_RUNTIME_DIR/agent-hub/mcp/`, mode 0600, removed with the session), with `"${AGENT_HUB_MCP_SECRET_n}"` for each value, which Claude Code expands | None of it: `--strict-mcp-config` loads only what's given, so the servers of Claude Code's own files (`~/.claude.json`, `.mcp.json`), its plugins' servers and the claude.ai account's connectors are all left out. Connectors aren't imported (they aren't in the files, and sign in with the account); the settings and setup say to add an equivalent server instead |
 | Codex | `config.mcp_servers` of `thread/start` and `thread/resume`: headers as `env_http_headers` (the variable's name) | Every server named in the user's or the project's `config.toml` and not given is sent with `enabled = false` for the thread |
 
 Where an agent's configuration can't say something, the server is started through the app's
@@ -682,13 +682,17 @@ overrides. Claude Code's `claude mcp login` only knows servers in its own files,
 a short session given the server alone (`--strict-mcp-config`) and asks it to authenticate
 (`mcp_authenticate`), opening the page it answers with in the browser.
 
-**The agents' own servers.** At the first start the servers of the agents' files (Claude Code's
-user, project and local scopes; Codex's user and project `config.toml`) are brought into the list
-once (`ar_store::mcp::plan_import`), after those files are copied to `backup-<date>/mcp/` with
-their whole paths (as they were, values included, readable only by the user): the user's become every repo's, a project's its repo's, with their values moved
-to the keyring and on or off as they were. Two agents' identical servers become one; the same name
-with a different setup gets the agent's name added. Later, a server that shows up in an agent's
-file and isn't known (`mcp_seen` holds the keys dealt with) is offered as a row to import or leave.
+**The agents' own servers.** Nothing comes in by itself. The servers of the agents' files (Claude
+Code's user, project and local scopes; Codex's user and project `config.toml`) are listed
+(`src/mcp.rs::candidates`, each marked when `ar_store::mcp::listed` finds it in the list already)
+in setup's last step (skipped when there are none; all selected, Import or Skip) and by **Import
+from Claude Code and Codex** in Settings (`src/ui/mcp_import.rs`). The chosen ones are brought in
+(`ar_store::mcp::plan_import`, `McpAction::Import`) after those files are copied to
+`backup-<date>/mcp/` with their whole paths (as they were, values included, readable only by the
+user): the user's become every repo's, a project's its repo's, with their values moved to the
+keyring and on or off as they were. Two agents' identical servers become one; the same name with a
+different setup gets the agent's name added. Every server shown is noted in `mcp_seen`; later, a
+server that shows up in an agent's file and isn't there is offered as a row to import or leave.
 
 ## Usage limits
 

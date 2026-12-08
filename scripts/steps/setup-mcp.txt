@@ -1,0 +1,28 @@
+# Setup ends with the MCP servers found in the agents' own files (Claude
+# Code's user servers and the project's .mcp.json here), all selected, to
+# Import or Skip; the claude.ai connectors aren't used, which it says. Only the
+# chosen ones come in, after the files are copied aside; the others aren't
+# offered again. Nothing came in before.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['setup_done'] = False; json.dump(settings, open(path, 'w'))"
+# setup: H="$XDG/../home" && printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$H/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
+text Next
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
+shot agents
+click 888 608                 # Next
+text Add Projects…
+shot projects
+click 888 576                 # Next
+text Import 2
+shot mcp
+click 406 494                 # not docs
+text Import 1
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
+click 875 602                 # Import 1
+text Message Claude Code
+entity mcp_server name=notes scope.kind=global imported_from=claude transport.command=notes-mcp enabled=true
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 1
+file data/agent-hub/mcp-secrets.json user-key-1
+sh test -n "$(find "$XDG/data/agent-hub" -path '*/backup-*/mcp/*' -name .claude.json)"
+# docs was shown, so it isn't offered by itself; Settings' import still lists it.
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_seen' AND id LIKE 'claude:project:%:docs' => 1
+shot done

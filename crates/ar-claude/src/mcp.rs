@@ -1,10 +1,8 @@
 //! The MCP servers a Claude Code session is started with: the configuration
-//! it's given (`--mcp-config`, a file of the session's own), keeping the
-//! servers of Claude Code's own files out ([`denying`]), and signing in to one.
-//!
-//! A session isn't started with `--strict-mcp-config`: that loads nothing but
-//! what's given, which drops the claude.ai account's connectors too. The
-//! short session that signs in to one server is, as it needs no other.
+//! it's given (`--mcp-config`, a file of the session's own, with
+//! `--strict-mcp-config` so nothing else loads: not Claude Code's own files,
+//! its plugins' servers or the claude.ai account's connectors), and signing in
+//! to one.
 //!
 //! The configuration holds no secret: the value of each environment variable
 //! and header is `${VARIABLE}`, which Claude Code fills in from its own
@@ -19,7 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, bail};
 use serde_json::{Map, Value, json};
 
-use ar_agents::mcp::{Plan, PlannedTransport, Server, Transport, launcher_args};
+use ar_agents::mcp::{Plan, PlannedTransport, Transport, launcher_args};
 use ar_agents::{DetectedAgent, StartOptions};
 
 /// How long the user has to sign in, in their browser.
@@ -62,23 +60,6 @@ pub fn config(plan: &Plan, launcher: Option<&Path>) -> Value {
         servers.insert(server.name.clone(), Value::Object(entry));
     }
     json!({ "mcpServers": servers })
-}
-
-/// What `--settings` takes to keep the servers of Claude Code's own files
-/// (`own`, their names) out of a session given `given`: each is denied by
-/// name (`deniedMcpServers`), which leaves the account's connectors and the
-/// plugins' servers alone. One with the name of a given server isn't: Claude
-/// Code starts the given one in its place, and a denied name would keep that
-/// out too. `None` when there's nothing to keep out.
-pub fn denying(own: &[String], given: &[Server]) -> Option<Value> {
-    let denied: Vec<Value> = own
-        .iter()
-        .filter(|name| !given.iter().any(|server| server.name == **name))
-        // Claude Code compares names as they are, and refuses an entry that could never match.
-        .filter(|name| !name.is_empty() && name.trim() == name.as_str())
-        .map(|name| json!({ "serverName": name }))
-        .collect();
-    (!denied.is_empty()).then(|| json!({ "deniedMcpServers": denied }))
 }
 
 /// Signs the user in to the remote server `name`, one of `options`'s: in a

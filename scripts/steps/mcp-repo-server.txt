@@ -1,7 +1,7 @@
 # An MCP server added in a repo's settings is the app's own: kept in hub.db
 # with the value of its variable apart (a private file here; the keyring on a
 # desktop), and given to the repo's next session at launch, beside the app's
-# tools. The agent's account connectors stay in its sessions. Nothing is
+# tools, and nothing else: not the agent's account connectors. Nothing is
 # written to the agent's files or the repo. Turned off, the next session
 # hasn't it.
 # The stand-in agent says which servers it was started with (`whichservers`),
@@ -31,8 +31,8 @@ sh test "$(stat -c %a "$XDG/data/agent-hub/mcp-secrets.json")" = 600
 sh ! grep -a -q s3cret-value "$HUB"
 # A short session of the agent says how it's doing.
 within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].name') || ' ' || json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => docs connected
-# That session has the agent's account connector too: the launch doesn't take it away.
-sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 1
+# That session hasn't the agent's account connector: the app's list is the only source.
+sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 0
 shot added
 # A new session in the repo is started with it.
 mark
@@ -43,7 +43,7 @@ changed 472 70 200 30
 click 835 444
 type whichservers
 key Return
-item Servers: agent-hub, docs; connectors: on; own: none. docs: TOKEN=s3cret-value.
+item Servers: agent-hub, docs; connectors: off; own: none. docs: TOKEN=s3cret-value.
 # What the agent was given names the variable that holds the value, not the value.
 sh grep -q 'AGENT_HUB_MCP_SECRET_' "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json
 sh ! grep -r -q s3cret-value "$XDG_RUNTIME_DIR/agent-hub"
@@ -76,4 +76,4 @@ changed 472 70 200 30
 click 835 444
 type whichservers again
 key Return
-item Servers: agent-hub; connectors: on; own: none.
+item Servers: agent-hub; connectors: off; own: none.

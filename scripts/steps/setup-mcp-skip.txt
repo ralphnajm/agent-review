@@ -1,0 +1,15 @@
+# Skipping setup's MCP servers step imports nothing, and the servers shown
+# aren't offered by themselves afterwards.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['setup_done'] = False; json.dump(settings, open(path, 'w'))"
+# setup: H="$XDG/../home" && printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$H/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
+text Next
+click 888 608                 # Next
+text Add Projects…
+click 888 576                 # Next
+text Import 2
+click 805 602                 # Skip
+text Message Claude Code
+entity mcp_seen key=claude:user::notes
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
+sh test -z "$(find "$XDG/data/agent-hub" -path '*/backup-*/mcp/*')"
+shot skipped

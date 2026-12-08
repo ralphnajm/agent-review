@@ -21,6 +21,7 @@ mod hover_card;
 mod icons;
 mod new_task;
 // Keeps the port's options (speed, pause) that nothing sets yet.
+mod mcp_import;
 mod mcp_servers;
 mod notifications;
 #[allow(dead_code)]
@@ -372,6 +373,10 @@ impl MainView {
         });
         if let Err(err) = saved {
             tracing::error!("Could not save the settings: {err}");
+        }
+        // The MCP servers chosen in setup; the others shown aren't offered again.
+        if !done.mcp_shown.is_empty() {
+            crate::mcp::import_chosen(&done.mcp, &done.mcp_shown, &self.settings.projects, cx);
         }
         let workspace = Self::workspace(&self.installed, self.settings.clone(), self.project.clone(), window, cx);
         self.screen = Screen::Workspace(workspace);

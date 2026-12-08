@@ -2,7 +2,8 @@
 //! turn off and delete: every repo's in Settings, a repo's in its settings,
 //! a bot's in the bot's. How each is doing comes from what the agents'
 //! sessions there last said (`ar_data::catalog`); a change reaches new
-//! sessions and a thread's next resume.
+//! sessions and a thread's next resume. Settings also imports servers from
+//! the agents' own files ([`crate::ui::mcp_import`]), as the user chooses.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizabl
 
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::mcp_import::{self, Choice};
 use crate::ui::project_settings::{badge, list, mono, muted, name as name_label, row};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::mcp::RemoteKind;
@@ -83,11 +85,19 @@ pub struct McpServersView {
     form: Option<Form>,
     /// What's wrong with the form.
     error: Option<String>,
+    /// The import from the agents' own files, while it's open.
+    import: Option<Import>,
     /// When the view opened (Unix seconds): older failed sign-ins aren't shown.
     opened: i64,
     /// The sign-ins that went through, and when: a new one has the agents asked again.
     signed_in: Vec<(String, i64)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The import from the agents' own files.
+enum Import {
+    Looking,
+    Found(Vec<Choice>),
 }
 
 /// The fields of a server.
@@ -140,15 +150,8 @@ impl McpServersView {
             cx.observe(&offers, |_, _, cx| cx.notify()),
             cx.observe(&found, |_, _, cx| cx.notify()),
         ];
-        // New servers in the agents' own files show up as rows to import.
-        let projects = match &place {
-            Place::Everywhere => data::settings().read(|settings| settings.projects.clone()),
-            Place::Repo(path) => vec![path.clone()],
-            Place::Bot { .. } => Vec::new(),
-        };
-        crate::mcp::scan(projects, cx);
         let signed_in = Self::signed_in(sign_ins.read(cx).get());
-        Self {
+        let view = Self {
             signed_in,
             place,
             servers,
@@ -156,9 +159,13 @@ impl McpServersView {
             offers,
             form: None,
             error: None,
+            import: None,
             opened: crate::clock::now(),
             _subscriptions: subscriptions,
-        }
+        };
+        // New servers in the agents' own files show up as rows to import.
+        crate::mcp::scan(view.projects(), cx);
+        view
     }
 
     fn signed_in(sign_ins: &[McpSignIn]) -> Vec<(String, i64)> {
@@ -273,6 +280,7 @@ impl McpServersView {
         let scope = original.as_ref().map_or_else(|| self.place.scope(), |server| server.scope.clone());
         let typed = cx.observe(&target, |_, _, cx| cx.notify());
         self.form = Some(Form { original, name, target, folder, values, scope, _target_typed: typed });
+        self.import = None;
         self.error = None;
         cx.notify();
     }
@@ -347,6 +355,104 @@ impl McpServersView {
     fn sign_in(&mut self, server: String, agent: AgentKind, cx: &mut Context<Self>) {
         let Some(project) = self.asked_folder().or_else(std::env::home_dir) else { return };
         data::apply(Actor::Operator, McpAction::SignIn { agent, server, project }, cx);
+    }
+
+    /// The projects whose agents' files are read here.
+    fn projects(&self) -> Vec<PathBuf> {
+        match &self.place {
+            Place::Everywhere => data::settings().read(|settings| settings.projects.clone()),
+            Place::Repo(path) => vec![path.clone()],
+            Place::Bot { .. } => Vec::new(),
+        }
+    }
+
+    /// Opens the import: looks in the agents' files for what it could bring in.
+    fn open_import(&mut self, cx: &mut Context<Self>) {
+        self.import = Some(Import::Looking);
+        self.form = None;
+        cx.notify();
+        let found = crate::mcp::candidates(self.projects(), cx);
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(import) = &mut this.import {
+                    *import = Import::Found(mcp_import::choices(found));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_choice(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(Import::Found(choices)) = &mut self.import
+            && let Some(choice) = choices.get_mut(index)
+        {
+            choice.chosen = !choice.chosen;
+            cx.notify();
+        }
+    }
+
+    fn import_chosen(&mut self, cx: &mut Context<Self>) {
+        let Some(Import::Found(choices)) = self.import.take() else { return };
+        let (chosen, shown) = mcp_import::chosen(&choices);
+        crate::mcp::import_chosen(&chosen, &shown, &self.projects(), cx);
+        if !chosen.is_empty() {
+            self.ask(cx);
+        }
+        cx.notify();
+    }
+
+    fn render_import(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let import = self.import.as_ref()?;
+        let theme = cx.theme().clone();
+        let count = match import {
+            Import::Found(choices) => choices.iter().filter(|choice| choice.chosen).count(),
+            Import::Looking => 0,
+        };
+        let body: Vec<AnyElement> = match import {
+            Import::Looking => {
+                vec![row(cx).child(muted("Looking in Claude Code and Codex…".into(), cx)).into_any_element()]
+            }
+            Import::Found(choices) if choices.is_empty() => vec![
+                row(cx).child(muted("No MCP servers found in Claude Code or Codex.".into(), cx)).into_any_element(),
+            ],
+            Import::Found(choices) => mcp_import::rows(choices, Self::toggle_choice, cx),
+        };
+        Some(
+            v_flex()
+                .py_1()
+                .border_b_1()
+                .border_color(theme.border.opacity(0.5))
+                .child(
+                    row(cx)
+                        .pb_1()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Import from Claude Code and Codex")),
+                )
+                .children(body)
+                .child(
+                    h_flex()
+                        .px_3()
+                        .py_2()
+                        .gap_1()
+                        .child(div().flex_1())
+                        .child(Button::new("cancel-import").label("Cancel").ghost().small().on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.import = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            Button::new("import-chosen")
+                                .label(if count > 0 { format!("Import {count}") } else { "Import".to_owned() })
+                                .primary()
+                                .small()
+                                .disabled(count == 0)
+                                .on_click(cx.listener(|this, _, _, cx| this.import_chosen(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The servers of the agents' own files to offer here: the user's, and the repo's.
@@ -585,10 +691,13 @@ impl Render for McpServersView {
         };
         let editing = self.form.as_ref().and_then(|form| form.original.as_ref()).map(|server| server.id.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
+        rows.extend(self.render_import(cx));
         if editing.is_none() {
             rows.extend(self.render_form(cx));
         }
-        for (index, own) in self.found().iter().enumerate() {
+        // The import, while open, lists them already.
+        let found = if self.import.is_some() { Vec::new() } else { self.found() };
+        for (index, own) in found.iter().enumerate() {
             rows.push(Self::render_found(index, own, cx));
         }
         for (index, server) in servers.iter().enumerate() {
@@ -623,6 +732,15 @@ impl Render for McpServersView {
                         // A bot's settings head their sections smaller.
                         if matches!(self.place, Place::Bot { .. }) { title } else { title.text(Text::Base, cx) }
                     }))
+                    .when(self.form.is_none() && self.import.is_none() && self.place == Place::Everywhere, |this| {
+                        this.child(
+                            Button::new("open-import")
+                                .label("Import from Claude Code and Codex")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| this.open_import(cx))),
+                        )
+                    })
                     .when(self.form.is_none(), |this| {
                         this.child(
                             Button::new("open-add")
@@ -638,6 +756,7 @@ impl Render for McpServersView {
                 this.child(div().text_color(theme.danger).child(SharedString::from(error)))
             })
             .child(list(empty, rows.into_iter(), cx))
+            .when(self.place == Place::Everywhere, |this| this.child(mcp_import::connectors_note(cx)))
             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(if in_file {
                 "Changes apply to new sessions and a thread's next resume. No keyring was found: secret values are kept in a file only you can read."
             } else {

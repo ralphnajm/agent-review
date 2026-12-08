@@ -1,5 +1,7 @@
 //! First-run setup: choose which of the installed agents to use, then the
-//! projects to work on, found from where those agents were used before.
+//! projects to work on, found from where those agents were used before, then
+//! the MCP servers to import from the agents' own files (a step skipped when
+//! there are none).
 
 use std::path::PathBuf;
 
@@ -17,23 +19,29 @@ use crate::agents;
 use crate::projects;
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::mcp_import::{self, Choice};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::title_bar::{self, TitleBar};
 use ar_agents::{AgentKind, DetectedAgent};
 use ar_orbs::{OrbSize, OrbState};
+use ar_store::mcp::Own;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Agents,
     Projects,
+    Mcp,
 }
 
-/// Setup is done: the agents the user enabled and the projects they added.
+/// Setup is done: the agents the user enabled, the projects they added, and
+/// the MCP servers they chose to import of those shown.
 #[derive(Debug, Clone)]
 pub struct SetupDone {
     pub agents: Vec<AgentKind>,
     pub projects: Vec<PathBuf>,
+    pub mcp: Vec<Own>,
+    pub mcp_shown: Vec<Own>,
 }
 
 struct Project {
@@ -49,6 +57,10 @@ pub struct SetupView {
     /// The agents whose projects were looked for, and how many were found.
     searched: Option<(Vec<AgentKind>, usize)>,
     searching: bool,
+    /// The MCP servers found in the agents' own files, to choose from.
+    mcp: Vec<Choice>,
+    /// Looking for them, after the projects.
+    looking: bool,
 }
 
 impl EventEmitter<SetupDone> for SetupView {}
@@ -57,7 +69,16 @@ impl SetupView {
     pub fn new(installed: Vec<DetectedAgent>, agents: Vec<AgentKind>, projects: Vec<PathBuf>) -> Self {
         let agents = agents.into_iter().filter(|kind| agents::supported(*kind)).collect();
         let projects = projects.into_iter().map(|path| Project { path, selected: true }).collect();
-        Self { installed, step: Step::Agents, agents, projects, searched: None, searching: false }
+        Self {
+            installed,
+            step: Step::Agents,
+            agents,
+            projects,
+            searched: None,
+            searching: false,
+            mcp: Vec::new(),
+            looking: false,
+        }
     }
 
     /// Adds `paths` the user doesn't have yet, selected.
@@ -95,6 +116,50 @@ impl SetupView {
             });
         })
         .detach();
+    }
+
+    fn selected_projects(&self) -> Vec<PathBuf> {
+        self.projects.iter().filter(|project| project.selected).map(|project| project.path.clone()).collect()
+    }
+
+    /// After the projects: the MCP servers of the agents' files, if there are any.
+    fn look_for_mcp(&mut self, cx: &mut Context<Self>) {
+        if self.looking {
+            return;
+        }
+        self.looking = true;
+        cx.notify();
+        let found = crate::mcp::candidates(self.selected_projects(), cx);
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                this.looking = false;
+                this.mcp = mcp_import::choices(found);
+                if this.mcp.is_empty() {
+                    this.finish(false, cx);
+                } else {
+                    this.step = Step::Mcp;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Done: with the chosen MCP servers if `import`, else none.
+    fn finish(&self, import: bool, cx: &mut Context<Self>) {
+        let (mut mcp, mcp_shown) = mcp_import::chosen(&self.mcp);
+        if !import {
+            mcp.clear();
+        }
+        cx.emit(SetupDone { agents: self.agents.clone(), projects: self.selected_projects(), mcp, mcp_shown });
+    }
+
+    fn toggle_mcp(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(choice) = self.mcp.get_mut(index) {
+            choice.chosen = !choice.chosen;
+            cx.notify();
+        }
     }
 
     fn toggle_agent(&mut self, kind: AgentKind, enabled: bool, cx: &mut Context<Self>) {
@@ -274,13 +339,56 @@ impl SetupView {
                     this.step = Step::Agents;
                     cx.notify();
                 })))
-                .child(Button::new("done").label("Done").primary().disabled(selected == 0).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let projects =
-                            this.projects.iter().filter(|project| project.selected).map(|p| p.path.clone()).collect();
-                        cx.emit(SetupDone { agents: this.agents.clone(), projects });
-                    },
-                ))),
+                .child(
+                    Button::new("done")
+                        .label("Next")
+                        .primary()
+                        .disabled(selected == 0)
+                        .loading(self.looking)
+                        .on_click(cx.listener(|this, _, _, cx| this.look_for_mcp(cx))),
+                ),
+            cx,
+        )
+    }
+
+    fn render_mcp(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let rows = mcp_import::rows(&self.mcp, Self::toggle_mcp, cx);
+        let list = v_flex()
+            .id("mcp-servers")
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .children(
+                rows.into_iter().map(|row| div().border_b_1().border_color(theme.border.opacity(0.5)).child(row)),
+            );
+        let count = self.mcp.iter().filter(|choice| choice.chosen).count();
+        step(
+            "MCP servers",
+            "Found in Claude Code and Codex. Agent Hub gives its sessions only the servers in its own list: import the ones to keep.",
+            v_flex().gap_3().child(list).child(mcp_import::connectors_note(cx)),
+            h_flex()
+                .gap_2()
+                .child(Button::new("back").label("Back").ghost().on_click(cx.listener(|this, _, _, cx| {
+                    this.step = Step::Projects;
+                    cx.notify();
+                })))
+                .child(div().flex_1())
+                .child(
+                    Button::new("skip")
+                        .label("Skip")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.finish(false, cx))),
+                )
+                .child(
+                    Button::new("import")
+                        .label(if count > 0 { format!("Import {count}") } else { "Import".to_owned() })
+                        .primary()
+                        .disabled(count == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.finish(true, cx))),
+                ),
             cx,
         )
     }
@@ -325,15 +433,17 @@ impl Render for SetupView {
         let number = match self.step {
             Step::Agents => 1,
             Step::Projects => 2,
+            Step::Mcp => 3,
         };
         let title_bar = TitleBar::new().child(
             h_flex().w_full().h_full().px_3().justify_between().text(Text::Sm, cx).child(title_bar::brand(cx)).child(
-                div().text_color(theme.muted_foreground).child(SharedString::from(format!("Step {number} of 2"))),
+                div().text_color(theme.muted_foreground).child(SharedString::from(format!("Step {number} of 3"))),
             ),
         );
         let body = match self.step {
             Step::Agents => self.render_agents(cx).into_any_element(),
             Step::Projects => self.render_projects(cx).into_any_element(),
+            Step::Mcp => self.render_mcp(cx).into_any_element(),
         };
         v_flex()
             .size_full()
