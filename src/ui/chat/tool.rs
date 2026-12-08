@@ -181,9 +181,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         .gap_1p5()
         .px_3()
         .py_2()
-        .rounded(px(TOOL_RADIUS))
-        .border_1()
-        .border_color(if asking { theme.warning } else { theme.border })
+        .when(asking, |this| this.rounded(px(TOOL_RADIUS)).border_1().border_color(theme.warning))
         .text(Text::Sm, cx)
         .child(
             h_flex()

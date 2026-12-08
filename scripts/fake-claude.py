@@ -491,15 +491,18 @@ class Session:
             "parent_tool_use_id": None, "session_id": self.id})
         return self.reply(["Understood,", "I", "won't", "run", "it."], 0.01)
 
-    def work(self, *durations):
+    def work(self, *durations, multiline=False):
         """A Bash call of each of `durations` seconds, taking in what was sent meanwhile as each
         ends, as Claude Code does; returns the texts taken in, or None if stopped."""
         taken = []
         for number, seconds in enumerate(durations, 1):
             tool_id = f"toolu_fake_{number}_{uuid.uuid4().hex[:8]}"
+            command = f"sleep {seconds}"
+            if multiline:
+                command += "\nprintf 'Step complete'"
             self.emit({"type": "assistant", "message": {"role": "assistant", "content": [
                 {"type": "tool_use", "id": tool_id, "name": "Bash",
-                 "input": {"command": f"sleep {seconds}", "description": f"Step {number}"}}]},
+                 "input": {"command": command, "description": f"Step {number}"}}]},
                 "parent_tool_use_id": None, "session_id": self.id, "uuid": str(uuid.uuid4())})
             if self.interrupted(seconds):
                 return None
@@ -509,7 +512,7 @@ class Session:
             taken += self.take_in()
         return taken
 
-    def reply(self, words, pause, work=None):
+    def reply(self, words, pause, work=None, *, multiline=False):
         """A reply of `words`, from reply.jsonl's shape; after `work` (durations of tool calls), if given."""
         lines = load("reply")
         recorded = next((line.get("session_id") for line in lines if line.get("session_id")), None)
@@ -518,7 +521,7 @@ class Session:
                 continue
             line = self.own(line, recorded)
             if work and line.get("type") == "stream_event":
-                taken = self.work(*work)
+                taken = self.work(*work, multiline=multiline)
                 if taken is None:
                     return self.end()
                 if taken:
@@ -592,7 +595,7 @@ class Session:
         if text.startswith(LIMIT_RESET):
             return self.reply(["Back", "at", "it."], 0.01)
         if "busy" in lowered:
-            return self.reply(["Done."], 0.01, work=(20, 4))
+            return self.reply(["Done."], 0.01, work=(20, 4), multiline="multiline" in lowered)
         if "slow" in lowered:
             return self.reply(["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4)
         if "questions" in lowered:
