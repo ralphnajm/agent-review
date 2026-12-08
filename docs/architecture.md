@@ -219,8 +219,10 @@ review, as it does every ticket.
   `Op::ReviewMerged`: the review is over, the ticket done, and the timeline says "Merged as
   <short id>: <subject>". When the branch doesn't apply, the agent doesn't merge: it rebases,
   commits and calls `request_review` again, which voids the approval, so the reviewer sees the
-  resolution first. "Merge" on the ticket and on the review screen (`Verdict::Merge`) asks for
-  the same without a review. When the thread that asked is gone, the app starts one in the
+  resolution first. "Merge" on the review screen (`Verdict::Merge`) asks for
+  the same without a review. A ticket has no Merge of its own: when the user tells its agent to skip the
+  review, the agent merges where they say and finishes the ticket with `task_complete` (an outcome, or the
+  squash commit of its worktree branch for the app to verify, `report_work_merge`). When the thread that asked is gone, the app starts one in the
   project for the ticket's agent to do the merge.
 - **Following the branch.** At startup and every minute the app looks at the open reviews
   (`follow_review_branches`): when the current head is in its target branch, or a commit with

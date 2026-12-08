@@ -22,7 +22,7 @@ entity review id=r1 on.ticket=t1
 text Search tasks
 click 520 105
 textcount 1 Open review
-text Merge
+notext Merge                   # merging happens in the review
 notext Approve
 notext Cancel task
 # Details › Id is the only copy button.

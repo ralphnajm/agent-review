@@ -214,12 +214,18 @@ impl WorkspaceView {
             .base_branch
             .as_deref()
             .filter(|base| info.worktree_of.is_some() && info.branch.as_deref().is_some_and(|branch| branch != *base))
-            .ok_or("This conversation doesn't have a worktree branch to merge")?;
+            .ok_or(format!(
+                "This conversation has no worktree branch for Agent Hub to verify: complete {id} with an outcome \
+                 saying where the work landed"
+            ))?;
         let repo = Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
         let found = verified_merge(&repo, commit, Some(base))?;
         let short = repo.abbreviate(&found.id).map_err(|err| format!("{err:#}"))?;
         if !repo.head().is_some_and(|head| repo.matches_squash(&found.id, &head)) {
-            return Err(format!("{short} doesn't squash-merge the worktree branch into {base}"));
+            return Err(format!(
+                "{short} doesn't squash-merge the worktree branch into {base}: if you merged it another way or \
+                 elsewhere, complete {id} with an outcome saying where it landed"
+            ));
         }
         let outcome = format!("Merged into {base} as {short}");
         self.apply_task(&Role::App, Op::WorkMerged { id, outcome: outcome.clone() }, cx)

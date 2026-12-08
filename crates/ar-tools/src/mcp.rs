@@ -122,7 +122,8 @@ pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
         text.push_str("\nThe user sees your work as the changes not committed yet, against this folder's HEAD.");
         text.push_str(
             "\nReviews show committed work: commit on your branch before you ask for one (request_review). Don't \
-             push, and merge into the base branch only once the review is approved or the user tells you to.",
+             push. Merge into the base branch once the review is approved, or merge without a review, into the \
+             branch the user names, when they tell you to.",
         );
     }
     let _ = write!(
