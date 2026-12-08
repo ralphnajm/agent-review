@@ -64,7 +64,7 @@ mod tests {
     use ar_tasks::data::{HistoryEntry, load, select};
     use ar_tasks::history::{Change, Entry};
     use ar_tasks::query::{AssigneeFilter, Filter};
-    use ar_tasks::{Actor, Assignee, Party, Role, Status};
+    use ar_tasks::{Actor, Assignee, Party, Status};
 
     use super::*;
 
@@ -133,6 +133,6 @@ mod tests {
             agent: Some(spec.kind),
             ..Filter::default()
         };
-        assert_eq!(hub.read(|read| select(read, &Role::Operator, &filter)).unwrap(), std::slice::from_ref(task));
+        assert_eq!(hub.read(|read| select(read, &filter)).unwrap(), std::slice::from_ref(task));
     }
 }

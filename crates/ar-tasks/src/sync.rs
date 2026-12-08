@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn a_bot_can_watch_on_creation_and_stop_and_start_again() {
         let mut tasks = Tasks::default();
-        let bot = Role::Bot { id: "planner".into(), projects: vec!["/p".into()] };
+        let bot = Role::Bot { id: "planner".into() };
         let task = NewTask { watch: true, agent: None, ..new("A bug") };
         let task = tasks.apply(&bot, Op::Create(task), 1).unwrap().created.unwrap();
         let blocked = Op::SetStatus { id: task, status: Status::Blocked, comment: Some("Needs access".into()) };
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn the_assigned_bot_hears_when_its_agent_stops() {
         let mut tasks = Tasks::default();
-        let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
+        let bot = Role::Bot { id: "hubie".into() };
         let id = started(&mut tasks, &bot, new("Index"), "a");
         let effects = follow(
             &mut tasks,
@@ -646,7 +646,7 @@ mod tests {
     #[test]
     fn only_a_reply_to_the_current_assignee_suppresses_its_stop_notice() {
         let mut tasks = Tasks::default();
-        let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
+        let bot = Role::Bot { id: "hubie".into() };
         let worker = thread("worker");
         let id = started(&mut tasks, &bot, new("Index"), &worker.id);
         let turn = ended("Index checked. The task was already reviewed.", false, false);
@@ -711,7 +711,7 @@ mod tests {
         let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
         let mark = Op::SetIdle { id, idle: true };
         assert!(tasks.apply(&Role::Agent { thread: thread("a") }, mark.clone(), 3).is_err());
-        let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
+        let bot = Role::Bot { id: "hubie".into() };
         assert!(tasks.apply(&bot, mark.clone(), 3).is_err());
         tasks.apply(&Role::App, mark, 3).unwrap();
         assert!(tasks.get(id).unwrap().idle);
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn marking_the_thread_done_finishes_its_task_and_tells_its_bot() {
         let mut tasks = Tasks::default();
-        let bot = Role::Bot { id: "planner".into(), projects: vec!["/p".into()] };
+        let bot = Role::Bot { id: "planner".into() };
         let id = started(&mut tasks, &bot, new("Index"), "a");
         let effects = follow(&mut tasks, &thread("a"), &ThreadEvent::MarkedDone);
         assert_eq!(tasks.get(id).unwrap().status, Status::Done);
@@ -752,7 +752,7 @@ mod tests {
 
     #[test]
     fn status_and_failure_notices_follow_the_assignee() {
-        let creator = Role::Bot { id: "planner".into(), projects: vec!["/p".into()] };
+        let creator = Role::Bot { id: "planner".into() };
         let worker = thread("worker");
         let agent = Role::Agent { thread: worker.clone() };
         let mut tasks = Tasks::default();
@@ -856,7 +856,7 @@ mod tests {
         );
         // The thread watching, the agent on it, a bot: none hears another agent's
         // comment. The operator, who watches the work they're given, does.
-        for role in [lead, Role::Agent { thread: thread("a") }, Role::Bot { id: "planner".into(), projects: vec![] }] {
+        for role in [lead, Role::Agent { thread: thread("a") }, Role::Bot { id: "planner".into() }] {
             let applied = tasks.apply(&role, Op::Comment { id, text: "For the operator".into() }, 4);
             if let Ok(applied) = applied {
                 assert_eq!(
@@ -882,7 +882,7 @@ mod tests {
         assert!(effects.contains(&Effect::NotifyOperator { task: id, notice: Notice::Comment }));
         assert!(effects.contains(&to_hubie("Comment on t1 from the agent of thread a: Halfway")), "{effects:?}");
         // The bot's own comment doesn't come back to it, and reaches the operator.
-        let bot = Role::Bot { id: "hubie".into(), projects: vec!["/p".into()] };
+        let bot = Role::Bot { id: "hubie".into() };
         let applied = tasks.apply(&bot, Op::Comment { id, text: "Noted".into() }, 5).unwrap();
         assert_eq!(effects_of(&tasks, &applied), [Effect::NotifyOperator { task: id, notice: Notice::Comment }]);
         // A status change reaches both.
@@ -920,7 +920,7 @@ mod tests {
     #[test]
     fn finishing_a_task_starts_nothing_that_waited_for_it() {
         let mut tasks = Tasks::default();
-        let bot = Role::Bot { id: "planner".into(), projects: vec!["/p".into()] };
+        let bot = Role::Bot { id: "planner".into() };
         let first = started(&mut tasks, &bot, new("Schema"), "a");
         let next = NewTask { blocked_by: vec![first], ..new("Migration") };
         let next = tasks.apply(&bot, Op::Create(next), 3).unwrap().created.unwrap();

@@ -215,7 +215,8 @@ const DECIDING: &str = "Decide what you can yourself, from the task and what you
 /// The definitions of the thread tools, for `tools/list`.
 pub fn definitions() -> Vec<Value> {
     let text = |what: &str| json!({ "type": "string", "description": what });
-    let thread = text("The thread's id, from thread_list.");
+    let thread =
+        text("The thread's id, from thread_list; or a bot, as bot:<id> or its name, for the bot's own thread.");
     let request = text("The request's id, from the message that brought it to you.");
     let deciding = |what: &str, brings: &str| {
         format!(

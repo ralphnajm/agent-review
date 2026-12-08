@@ -18,7 +18,7 @@ use crate::runner::{BotLink, ThreadInit, ThreadRunner};
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::bots::{Access, Bot, NewBot};
+use ar_store::bots::{Bot, NewBot};
 use ar_store::threads::{Participant, new_thread_id};
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{Assignee, Status, Task, ThreadRef};
@@ -30,8 +30,6 @@ pub struct BotForm {
     instructions: Entity<TextareaState>,
     /// The agent the bot runs as.
     agent: Option<ar_agents::AgentKind>,
-    /// The projects it may work in.
-    access: Access,
     error: Option<String>,
 }
 
@@ -143,7 +141,7 @@ impl WorkspaceView {
         });
         name.update(cx, |name, cx| name.focus(window, cx));
         let agent = self.agents.first().map(|agent| agent.kind);
-        self.bot_form = Some(BotForm { name, purpose, instructions, agent, access: Access::All, error: None });
+        self.bot_form = Some(BotForm { name, purpose, instructions, agent, error: None });
         self.bot_settings = None;
         self.open_bot_id = None;
         self.open_worker = None;
@@ -160,7 +158,6 @@ impl WorkspaceView {
             purpose: form.purpose.read(cx).value().trim().to_owned(),
             instructions: form.instructions.read(cx).value().to_string(),
             agent: None,
-            access: form.access.clone(),
         };
         if new.name.is_empty() {
             form.error = Some("A bot needs a name.".into());
@@ -354,16 +351,6 @@ impl WorkspaceView {
                     .into_any_element()
             })
             .collect();
-        let access = self.render_access(
-            "bot-form",
-            &form.access,
-            |this, access| {
-                if let Some(form) = &mut this.bot_form {
-                    form.access = access;
-                }
-            },
-            cx,
-        );
         div()
             .id("bot-form")
             .flex_1()
@@ -388,8 +375,6 @@ impl WorkspaceView {
                         this.child(div().text_color(theme.muted_foreground).child("Agent"))
                             .child(h_flex().gap_1().children(agents))
                     })
-                    .child(div().text_color(theme.muted_foreground).child("Works in"))
-                    .child(access)
                     .when_some(form.error.clone(), |this, error| {
                         this.child(div().text_color(theme.danger).child(SharedString::from(error)))
                     })
@@ -411,61 +396,5 @@ impl WorkspaceView {
                     ),
             )
             .into_any_element()
-    }
-}
-
-impl WorkspaceView {
-    /// Which projects a bot may work in: all of them (new ones too), or the
-    /// ones picked. `set` takes the new choice.
-    pub(super) fn render_access(
-        &self,
-        id: &'static str,
-        access: &Access,
-        set: impl Fn(&mut Self, Access) + Clone + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let all = matches!(access, Access::All);
-        let set_all = set.clone();
-        let mut row = h_flex().flex_wrap().gap_1().child(
-            Button::new((id, usize::MAX))
-                .label("All projects")
-                .small()
-                .ghost()
-                .selected(all)
-                .tooltip("New projects too")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    set_all(this, Access::All);
-                    cx.notify();
-                })),
-        );
-        for (index, project) in self.workspace.projects().iter().enumerate() {
-            let chosen = matches!(access, Access::Chosen(projects) if projects.contains(project));
-            let name = project
-                .file_name()
-                .map_or_else(|| project.display().to_string(), |name| name.to_string_lossy().into_owned());
-            let (toggled, current, set) = (project.clone(), access.clone(), set.clone());
-            row = row.child(
-                Button::new((id, index))
-                    .icon(icon(IconName::Folder, IconSize::Sm))
-                    .label(SharedString::from(name))
-                    .small()
-                    .ghost()
-                    .selected(chosen)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut projects = match &current {
-                            Access::All => Vec::new(),
-                            Access::Chosen(projects) => projects.clone(),
-                        };
-                        if let Some(at) = projects.iter().position(|project| *project == toggled) {
-                            projects.remove(at);
-                        } else {
-                            projects.push(toggled.clone());
-                        }
-                        set(this, Access::Chosen(projects));
-                        cx.notify();
-                    })),
-            );
-        }
-        row.into_any_element()
     }
 }

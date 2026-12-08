@@ -17,7 +17,7 @@ rclick 150 128
 text Delete
 click 200 146
 shot settings
-click 1138 294
+click 1150 215
 entity automation name="Check in" enabled=false
-click 1138 294
+click 1150 215
 entity automation name="Check in" enabled=true

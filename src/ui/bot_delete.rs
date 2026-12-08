@@ -256,7 +256,7 @@ impl WorkspaceView {
         if self.running_workers(&bot).is_empty()
             && let Some(project) = self.workspace.active().map(std::path::Path::to_path_buf)
         {
-            let role = Role::Bot { id: bot.id.clone(), projects: vec![project.clone()] };
+            let role = Role::Bot { id: bot.id.clone() };
             let task = ar_tasks::NewTask {
                 title: "Refresh the install guide".into(),
                 project: Some(project.clone()),

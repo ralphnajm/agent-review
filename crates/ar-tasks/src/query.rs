@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use ar_agents::AgentKind;
 
 use crate::model::{Actor, Assignee, Status, Task, TaskId, ThreadRef};
-use crate::permissions::Role;
 use crate::tasks::Tasks;
 
 /// How long done and cancelled tasks stay on the board, in seconds.
@@ -67,10 +66,10 @@ fn contains_words(task: &Task, text: &str) -> bool {
 }
 
 impl Tasks {
-    /// The tasks `role` sees that match `filter`: most urgent first, then
-    /// the most recently changed.
-    pub fn list(&self, role: &Role, filter: &Filter) -> Vec<&Task> {
-        let mut tasks: Vec<&Task> = self.all().filter(|task| role.sees(task) && filter.matches(task)).collect();
+    /// The tasks that match `filter`: most urgent first, then the most
+    /// recently changed.
+    pub fn list(&self, filter: &Filter) -> Vec<&Task> {
+        let mut tasks: Vec<&Task> = self.all().filter(|task| filter.matches(task)).collect();
         sort(&mut tasks);
         tasks
     }

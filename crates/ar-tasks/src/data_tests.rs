@@ -125,16 +125,11 @@ fn refusals_inside_the_action_write_nothing() {
     let agent_spec = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
     let id = create(&hub, &Role::Operator, NewTask { agent: Some(agent_spec), ..work("The operator's") });
     assert_eq!(load(&hub).get(id).unwrap().watchers, [Party::operator()]);
-    let elsewhere = ThreadRef { project: "/home/user/projects/other".into(), id: "a".into() };
     let agent = Role::Agent { thread: thread("a") };
     let before = load(&hub);
-    // Another project's agent doesn't see it.
-    let stranger = Role::Agent { thread: elsewhere };
-    let edit = Op::Comment { id, text: "Hi".into() };
-    assert!(matches!(apply(&hub, &stranger, edit), Err(Error::Refused(ar_data::Refused::NotFound(_)))));
-    // Nor does it delete it.
-    let delete = Op::Delete { id, with_subtasks: false };
-    assert!(matches!(apply(&hub, &stranger, delete), Err(Error::Refused(ar_data::Refused::NotFound(_)))));
+    // A task that isn't there isn't found.
+    let edit = Op::Comment { id: TaskId(99), text: "Hi".into() };
+    assert!(matches!(apply(&hub, &agent, edit), Err(Error::Refused(ar_data::Refused::NotFound(_)))));
     // Only the assignee moves an agent's work to done.
     let done = Op::SetStatus { id, status: Status::Done, comment: None };
     assert!(matches!(apply(&hub, &agent, done), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
@@ -390,7 +385,7 @@ fn the_boards_queries_answer_from_the_data() {
     let other = create(&hub, &Role::Operator, NewTask { project: None, ..work("No project") });
     apply(&hub, &Role::Operator, Op::SetStatus { id: two, status: Status::Done, comment: None }).unwrap();
     let ids = |tasks: Vec<Task>| tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
-    let select = |filter: Filter| ids(hub.read(|read| data::select(read, &Role::Operator, &filter)).unwrap());
+    let select = |filter: Filter| ids(hub.read(|read| data::select(read, &filter)).unwrap());
     assert_eq!(select(Filter { project: Some(Some(project())), ..Filter::default() }).len(), 2);
     assert_eq!(select(Filter { project: Some(None), ..Filter::default() }), [other]);
     assert_eq!(select(Filter { statuses: vec![Status::Done], ..Filter::default() }), [two]);
@@ -400,7 +395,7 @@ fn the_boards_queries_answer_from_the_data() {
     // The same as the tasks in memory list.
     let filter = Filter { text: Some("one".into()), ..Filter::default() };
     let tasks = load(&hub);
-    assert_eq!(select(filter.clone()), tasks.list(&Role::Operator, &filter).iter().map(|t| t.id).collect::<Vec<_>>());
+    assert_eq!(select(filter.clone()), tasks.list(&filter).iter().map(|t| t.id).collect::<Vec<_>>());
     // The board drops what closed two weeks before.
     let now = load(&hub).get(two).unwrap().updated;
     assert_eq!(ids(hub.read(|read| data::board(read, now)).unwrap()).len(), 3);
@@ -528,7 +523,7 @@ fn a_v1_folder_is_imported_once_after_a_backup_and_left_as_it_was() {
     // Written `in_progress` then, it's in development now.
     assert_eq!(two.status, Status::InDevelopment);
     let developing = Filter { statuses: vec![Status::InDevelopment], ..Filter::default() };
-    let found = hub.read(|read| data::select(read, &Role::Operator, &developing)).unwrap();
+    let found = hub.read(|read| data::select(read, &developing)).unwrap();
     assert_eq!(found.iter().map(|task| task.id).collect::<Vec<_>>(), [TaskId(2)]);
     assert_eq!(hub.read(|read| data::history(read, TaskId(2))).unwrap().len(), 3);
     assert_eq!(tasks.next_number(), 3);

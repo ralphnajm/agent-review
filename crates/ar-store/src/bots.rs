@@ -7,7 +7,8 @@
 //! `MEMORY.md` as the index its sessions start with. A bot is the app's, not
 //! a project's: its one long-running thread runs in its home (which the
 //! thread store keys it by, as it would a project's, though it's never shown
-//! as one), and it works in the projects its [`Access`] allows.
+//! as one). It isn't tied to projects either: it works in any, and keeps
+//! the ones it looks after in its memory, as the user tells it.
 //!
 //! Deleting a bot moves its folder to the trash (`settings::bots_trash_dir()`),
 //! stamped with when, where it's kept [`TRASH_DAYS`] and can be restored
@@ -37,15 +38,11 @@ const MIGRATIONS: [durable::Migration; 3] = [
         value["version"] = 1.into();
         value
     },
-    // Version 2: bots are the app's, not a project's. The projects a bot had
-    // become the ones it may work in; none (which meant none yet) becomes all.
+    // Version 2: bots are the app's, not a project's, so their projects go.
     |mut value| {
-        let projects = value.as_object_mut().and_then(|bot| bot.remove("projects"));
-        let chosen = projects.filter(|projects| projects.as_array().is_some_and(|list| !list.is_empty()));
-        value["access"] = match chosen {
-            Some(projects) => serde_json::json!({ "chosen": projects }),
-            None => serde_json::json!("all"),
-        };
+        if let Some(bot) = value.as_object_mut() {
+            bot.remove("projects");
+        }
         value["version"] = 2.into();
         value
     },
@@ -112,9 +109,6 @@ pub struct Bot {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    /// The projects it may work in.
-    #[serde(default)]
-    pub access: Access,
     /// Its thread's id.
     pub thread: String,
     pub created: i64,
@@ -140,34 +134,6 @@ pub struct NewBot {
     pub purpose: String,
     pub instructions: String,
     pub agent: Option<AgentKind>,
-    pub access: Access,
-}
-
-/// The projects a bot may work in. It isn't any project's: it works from
-/// its own home, and in these projects when its work takes it there.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    /// Every project, including ones added later.
-    #[default]
-    All,
-    /// Only these.
-    Chosen(Vec<PathBuf>),
-}
-
-impl Access {
-    /// Whether it may work in `project`.
-    pub fn allows(&self, project: &Path) -> bool {
-        match self {
-            Self::All => true,
-            Self::Chosen(projects) => projects.iter().any(|chosen| chosen == project),
-        }
-    }
-
-    /// The projects it may work in, of the user's `projects`.
-    pub fn projects(&self, projects: &[PathBuf]) -> Vec<PathBuf> {
-        projects.iter().filter(|project| self.allows(project)).cloned().collect()
-    }
 }
 
 /// The bots: their definitions in the app's data (`bot` entities, changed by
@@ -192,7 +158,7 @@ impl Entity for Bot {
 pub enum BotAction {
     /// A new bot; refused when its id is taken, by a deleted one too.
     Create(Bot),
-    /// The bot as it is now: its name, purpose, agent, access or session.
+    /// The bot as it is now: its name, purpose, agent or session.
     Save(Bot),
     /// The bot `id` deleted at `at`: it waits in the trash.
     Delete { id: String, at: i64 },
@@ -382,7 +348,6 @@ impl BotStore {
             agent,
             model: None,
             effort: None,
-            access: new.access.clone(),
             thread,
             created: now,
             session_started: None,
@@ -648,10 +613,8 @@ pub fn bot_prompt(
     checkpoint: Option<&str>,
     home: &Path,
 ) -> String {
-    let mut text = format!(
-        "You are {name}, a bot in Agent Hub: a standing agent with a role, a memory and the projects it looks after.",
-        name = bot.name
-    );
+    let mut text =
+        format!("You are {name}, a bot in Agent Hub: a standing agent with a role and a memory.", name = bot.name);
     if !bot.purpose.is_empty() {
         let _ = write!(text, "\nYour purpose: {}", bot.purpose);
     }
@@ -659,15 +622,8 @@ pub fn bot_prompt(
         text,
         "\n\nYou work from your home folder, {home}, not from a project. You don't change projects yourself: \
          you plan the work, hand it out to agents in the projects it's for, follow it and look at what comes \
-         back. You may work in {projects}.",
+         back. Keep the repos you look after in your memory, as the user tells you.",
         home = home.display(),
-        projects = match &bot.access {
-            Access::All => "every project in Agent Hub".to_owned(),
-            Access::Chosen(projects) if projects.is_empty() => "no project yet".to_owned(),
-            Access::Chosen(projects) => {
-                projects.iter().map(|project| project.display().to_string()).collect::<Vec<_>>().join(", ")
-            }
-        },
     );
     text.push_str(
         "\n\nThe threads working on your tasks wait on you, not on the user: what they need decided (their \
@@ -716,7 +672,6 @@ mod tests {
             purpose: "Keeps the docs right".into(),
             instructions: "Check the README weekly.".into(),
             agent: None,
-            access: Access::Chosen(vec![PathBuf::from("/p")]),
         }
     }
 
@@ -805,28 +760,25 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_of_a_project_becomes_the_apps_with_access_to_it() {
+    fn a_bot_of_a_project_becomes_the_apps_and_old_ones_load() {
         let dir = tempfile::tempdir().unwrap();
         let (bots, trash) = (dir.path().join("bots"), dir.path().join("trash"));
-        let write = |id: &str, projects: &str| {
+        let write = |id: &str, version: u64, extra: &str| {
             std::fs::create_dir_all(bots.join(id)).unwrap();
             let bot = format!(
-                r#"{{"version":1,"id":"{id}","name":"{id}","agent":"claude","projects":{projects},"thread":"t","created":0}}"#
+                r#"{{"version":{version},"id":"{id}","name":"{id}","agent":"claude",{extra},"thread":"t","created":0}}"#
             );
             std::fs::write(bots.join(id).join("bot.json"), bot).unwrap();
         };
-        write("kept", r#"["/work/a"]"#);
-        write("open", "[]");
+        write("project", 1, r#""projects":["/work/a"]"#);
+        write("chosen", 3, r#""access":{"chosen":["/work/a"]}"#);
         let hub = Arc::new(Hub::in_memory().unwrap());
         import(&hub, &bots, &trash, dir.path(), 0).unwrap();
         let store = BotStore::new(hub, bots.clone(), trash);
-        let kept = store.get("kept").unwrap();
-        assert_eq!(kept.access, Access::Chosen(vec![PathBuf::from("/work/a")]));
-        assert!(kept.access.allows(Path::new("/work/a")) && !kept.access.allows(Path::new("/work/b")));
-        let open = store.get("open").unwrap();
-        assert_eq!(open.access, Access::All);
-        let all = [PathBuf::from("/work/a"), PathBuf::from("/work/b")];
-        assert_eq!(open.access.projects(&all), all);
+        assert_eq!(store.list().iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>(), ["chosen", "project"]);
+        let prompt = |id: &str| bot_prompt(&store.get(id).unwrap(), "", "", false, None, Path::new("/home"));
+        assert!(prompt("project").contains("Keep the repos you look after in your memory"));
+        assert!(!prompt("chosen").contains("/work/a"));
     }
 
     #[test]

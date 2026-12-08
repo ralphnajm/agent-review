@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn a_task_notifies_once_when_it_newly_waits_on_the_operator() {
         let mut tasks = Tasks::default();
-        let bot = Role::Bot { id: "hubie".into(), projects: vec![worker().project] };
+        let bot = Role::Bot { id: "hubie".into() };
         let new = NewTask {
             title: "Work".into(),
             project: Some(worker().project),

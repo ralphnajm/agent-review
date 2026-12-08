@@ -1,5 +1,5 @@
-//! A bot's settings, in the main area: its name, the projects it may work
-//! in, its automations, its memory, and deleting it. Its workers are its threads in the
+//! A bot's settings, in the main area: its name, its automations, its
+//! memory, and deleting it. Its workers are its threads in the
 //! sidebar.
 
 use gpui::{
@@ -429,20 +429,7 @@ impl WorkspaceView {
         let Some(bot) = self.bots.iter().find(|bot| bot.id == settings.bot).cloned() else {
             return div().into_any_element();
         };
-        let (id, delete_id) = (bot.id.clone(), bot.id.clone());
-        let access = self.render_access(
-            "bot-access",
-            &bot.access,
-            move |this, access| {
-                let Some(mut bot) = this.bots.iter().find(|bot| bot.id == id).cloned() else { return };
-                bot.access = access;
-                if let Err(err) = this.bot_store.save(&bot) {
-                    tracing::error!("Could not save {}: {err}", bot.name);
-                }
-                this.bots = this.bot_store.list();
-            },
-            cx,
-        );
+        let delete_id = bot.id.clone();
         let section = |title: &'static str| {
             div().pt_4().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title)
         };
@@ -486,8 +473,6 @@ impl WorkspaceView {
                                     .child(bot.agent.name()),
                             ),
                     )
-                    .child(section("Works in"))
-                    .child(access)
                     .child(section("Automations"))
                     .child(self.render_bot_automations(&bot, cx))
                     .child(div().pt_4().child(settings.servers.clone()))

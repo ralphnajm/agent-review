@@ -27,7 +27,7 @@ fn agent() -> AgentSpec {
 }
 
 fn bot() -> Role {
-    Role::Bot { id: "planner".into(), projects: vec![project()] }
+    Role::Bot { id: "planner".into() }
 }
 
 fn new(title: &str) -> NewTask {
@@ -63,7 +63,7 @@ fn deleted_tasks_leave_queries_keep_their_links_and_can_be_restored() {
     assert!(tasks.get(id).is_none());
     assert_eq!(tasks.len(), 2);
     assert_eq!(tasks.deleted().iter().map(|task| task.id).collect::<Vec<_>>(), [id]);
-    assert!(tasks.list(&role, &Filter::default()).iter().all(|task| task.id != id));
+    assert!(tasks.list(&Filter::default()).iter().all(|task| task.id != id));
     assert!(tasks.on_board(&Filter::default(), 200).iter().all(|task| task.id != id));
     assert!(tasks.waiting_on_operator(|_| true).iter().all(|task| task.id != id));
     assert!(tasks.children(id).next().is_none());
@@ -196,34 +196,29 @@ fn bots_and_agents_delete_and_restore_any_task_they_see() {
 }
 
 #[test]
-fn deleting_and_restoring_stays_within_what_a_role_sees() {
+fn bots_and_agents_delete_and_restore_tasks_in_any_project() {
     let mut tasks = Tasks::default();
     let operator = Role::Operator;
     let agent = Role::Agent { thread: thread("worker") };
     let elsewhere = |title| NewTask { project: Some("/other".into()), ..new(title) };
     for role in [&bot(), &agent] {
         let there = create(&mut tasks, &operator, elsewhere("There"));
-        assert_eq!(
-            tasks.apply(role, Op::Delete { id: there, with_subtasks: false }, 101),
-            Err(Refused::NotFound(there))
-        );
-        tasks.apply(&operator, Op::Delete { id: there, with_subtasks: false }, 102).unwrap();
-        assert_eq!(
-            tasks.apply(role, Op::Restore { id: there, with_subtasks: false }, 103),
-            Err(Refused::NotFound(there))
-        );
+        tasks.apply(role, Op::Delete { id: there, with_subtasks: false }, 101).unwrap();
+        tasks.apply(role, Op::Restore { id: there, with_subtasks: false }, 102).unwrap();
+        assert!(tasks.get(there).is_some());
 
-        // A subtask out of view keeps the whole delete from happening.
+        // With its subtasks in another project too.
         let root = create(&mut tasks, &operator, NewTask { project: None, ..new("Shared") });
-        let hidden = create(&mut tasks, &operator, NewTask { parent: Some(root), ..elsewhere("Hidden subtask") });
-        let visible_root = role.sees(tasks.get(root).unwrap());
-        let refused = tasks.apply(role, Op::Delete { id: root, with_subtasks: true }, 104);
-        if visible_root {
-            assert!(matches!(refused, Err(Refused::NotAllowed(_))));
-        } else {
-            assert_eq!(refused, Err(Refused::NotFound(root)));
-        }
-        assert!(tasks.get(root).is_some() && tasks.get(hidden).is_some());
+        let child = create(&mut tasks, &operator, NewTask { parent: Some(root), ..elsewhere("Subtask") });
+        tasks.apply(role, Op::Delete { id: root, with_subtasks: true }, 103).unwrap();
+        assert!(tasks.get(root).is_none() && tasks.get(child).is_none());
+        tasks.apply(role, Op::Restore { id: root, with_subtasks: true }, 104).unwrap();
+        assert!(tasks.get(root).is_some() && tasks.get(child).is_some());
+        // A task that isn't deleted can't be restored.
+        assert_eq!(
+            tasks.apply(role, Op::Restore { id: there, with_subtasks: false }, 105),
+            Err(Refused::NotFound(there))
+        );
     }
 }
 
@@ -573,7 +568,7 @@ fn a_task_follows_its_thread_to_another_agent() {
 }
 
 #[test]
-fn bots_change_any_task_in_their_projects() {
+fn bots_change_any_task_in_any_project() {
     let mut tasks = Tasks::default();
     let other_thread = Role::Agent { thread: thread("someone") };
     let filed = create(&mut tasks, &other_thread, new("Filed by an agent"));
@@ -586,28 +581,40 @@ fn bots_change_any_task_in_their_projects() {
     assert_eq!(status(&tasks, filed), Status::InDevelopment);
     tasks.apply(&bot(), Op::Edit { id: theirs, edit: Edit::default() }, 1).unwrap();
     let moved = Edit { project: Some(Some("/other".into())), ..Edit::default() };
-    assert!(matches!(tasks.apply(&bot(), Op::Edit { id: theirs, edit: moved }, 1), Err(Refused::NotAllowed(_))));
+    tasks.apply(&bot(), Op::Edit { id: theirs, edit: moved }, 1).unwrap();
+    assert_eq!(tasks.get(theirs).unwrap().project, Some("/other".into()));
+    // A bot belongs to no project: its tasks have none unless it names one.
+    let own = create(&mut tasks, &bot(), NewTask { project: None, ..new("Plan") });
+    assert_eq!(tasks.get(own).unwrap().project, None);
+    let there = create(&mut tasks, &bot(), NewTask { project: Some("/other".into()), ..new("Fix there") });
+    assert_eq!(tasks.get(there).unwrap().project, Some("/other".into()));
 }
 
 #[test]
-fn roles_only_see_their_projects() {
+fn every_role_sees_every_project() {
     let mut tasks = Tasks::default();
     let here = create(&mut tasks, &Role::Operator, new("Here"));
     let there = create(&mut tasks, &Role::Operator, NewTask { project: Some("/other".into()), ..new("There") });
     let everywhere = create(&mut tasks, &Role::Operator, NewTask { project: None, ..new("No project") });
     let agent_role = Role::Agent { thread: thread("a") };
 
-    let ids = |role: &Role| tasks.list(role, &Filter::default()).iter().map(|t| t.id).collect::<Vec<_>>();
-    assert_eq!(ids(&agent_role), [here]);
-    assert_eq!(ids(&bot()).len(), 2);
-    assert!(!ids(&bot()).contains(&there));
-    assert_eq!(ids(&Role::Operator).len(), 3);
-    let hidden = tasks.apply(&agent_role, Op::Comment { id: there, text: "hi".into() }, 1);
-    assert_eq!(hidden, Err(Refused::NotFound(there)));
-    let elsewhere = tasks.apply(&bot(), Op::Edit { id: there, edit: Edit::default() }, 1);
-    assert_eq!(elsewhere, Err(Refused::NotFound(there)));
-    let parent_elsewhere = tasks.apply(&agent_role, Op::SetParent { id: here, parent: Some(everywhere) }, 1);
-    assert_eq!(parent_elsewhere, Err(Refused::NotFound(everywhere)));
+    assert_eq!(tasks.list(&Filter::default()).len(), 3);
+    // An agent reads, comments on and updates another project's tasks.
+    tasks.apply(&agent_role, Op::Comment { id: there, text: "hi".into() }, 1).unwrap();
+    tasks.apply(&agent_role, Op::SetParent { id: here, parent: Some(everywhere) }, 1).unwrap();
+    let blocked = Op::SetStatus { id: there, status: Status::Blocked, comment: Some("Waiting".into()) };
+    tasks.apply(&agent_role, blocked, 1).unwrap();
+    // So does a bot.
+    tasks.apply(&bot(), Op::Comment { id: there, text: "seen".into() }, 1).unwrap();
+    let edit = Edit { title: Some("There, sooner".into()), ..Edit::default() };
+    tasks.apply(&bot(), Op::Edit { id: there, edit }, 1).unwrap();
+    assert_eq!(tasks.get(there).unwrap().title, "There, sooner");
+    // What an agent may change still holds: it keeps tasks in their project,
+    // and its new ones go in its own.
+    let moved = Edit { project: Some(Some(project())), ..Edit::default() };
+    assert!(matches!(tasks.apply(&agent_role, Op::Edit { id: there, edit: moved }, 1), Err(Refused::NotAllowed(_))));
+    let own = create(&mut tasks, &agent_role, NewTask { project: None, ..new("Follow-up") });
+    assert_eq!(tasks.get(own).unwrap().project, Some(project()));
 }
 
 #[test]
@@ -768,14 +775,14 @@ fn lists_filter_and_sort_by_priority_then_change() {
     tasks.apply(&Role::Operator, Op::Comment { id: old, text: "bump".into() }, 500).unwrap();
     let newer = create(&mut tasks, &Role::Operator, new("Login copy"));
 
-    let all: Vec<TaskId> = tasks.list(&Role::Operator, &Filter::default()).iter().map(|t| t.id).collect();
+    let all: Vec<TaskId> = tasks.list(&Filter::default()).iter().map(|t| t.id).collect();
     assert_eq!(all, [urgent, old, newer]);
     let login = Filter { text: Some("LOGIN fix".into()), ..Filter::default() };
-    assert_eq!(tasks.list(&Role::Operator, &login).iter().map(|t| t.id).collect::<Vec<_>>(), [old]);
+    assert_eq!(tasks.list(&login).iter().map(|t| t.id).collect::<Vec<_>>(), [old]);
     let claude = Filter { assignee: Some(AssigneeFilter::Agent(AgentKind::Claude)), ..Filter::default() };
-    assert_eq!(tasks.list(&Role::Operator, &claude).iter().map(|t| t.id).collect::<Vec<_>>(), [old]);
+    assert_eq!(tasks.list(&claude).iter().map(|t| t.id).collect::<Vec<_>>(), [old]);
     let to_do = Filter { statuses: vec![Status::ToDo], project: Some(Some(project())), ..Filter::default() };
-    assert_eq!(tasks.list(&Role::Operator, &to_do).len(), 3);
+    assert_eq!(tasks.list(&to_do).len(), 3);
 }
 
 #[test]
@@ -795,9 +802,6 @@ fn history_says_who_changed_what() {
     let mut tasks = Tasks::default();
     let id = create(&mut tasks, &Role::Operator, new("Title"));
     let edit = Edit { title: Some("Better title".into()), purpose: Some(String::new()), ..Edit::default() };
-    let outsider = Role::Bot { id: "outsider".into(), projects: Vec::new() };
-    let applied = tasks.apply(&outsider, Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(agent())) }, 7);
-    assert!(applied.is_err(), "not one of the bot's projects");
     let applied = tasks.apply(&Role::Operator, Op::Edit { id, edit }, 7).unwrap();
     // An unchanged field isn't recorded.
     assert_eq!(applied.entries.len(), 1);
