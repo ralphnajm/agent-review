@@ -76,8 +76,8 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-routing`, `ar-tasks` |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes and versioned migrations that back the file up first. Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, the app's MCP servers (`mcp`), and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
-| [`ar-routing`](../crates/ar-routing) | The kinds of work a ticket states (`WorkKind`), the built-in presets (a pick and a cross-vendor fallback per kind) and the resolver that turns a kind, the agents on, their usage and catalogs into an agent, model and effort with its source, keeping Fable to medium effort. See [Routing](#routing). | `ar-agents` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model, state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts, `routing_history` records each pick and how the work turned out, and `learning` keeps the picks learned from that. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
+| [`ar-routing`](../crates/ar-routing) | The kinds of work a ticket states (`WorkKind`), the built-in presets (a pick and a cross-vendor fallback per kind) and the resolver that turns a kind, the agents on, their usage and catalogs into an agent, model and effort with its source, keeping Fable to medium effort, and the learning rules over them (`learn`). See [Routing](#routing). | `ar-agents` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Project Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
@@ -455,7 +455,7 @@ The task page shows a quiet line under the agent, such as `Sol · medium (small 
 Each task start or handoff adds a pick to a `routing_work` entity in
 `hub.db` ([`ar_tasks::routing_history`](../crates/ar-tasks/src/routing_history.rs)).
 It keeps the task's kind at the time, the thread's agent, model and effort, the
-source of the pick (`preset`, `fallback`, `override` or reserved `exploration`),
+source of the pick (`preset`, `fallback`, `override` or `exploration`),
 and when it started. Task actions save picks and outcomes with their respective
 task changes. Opening a finished task again starts a new record when work resumes.
 
@@ -473,7 +473,47 @@ pick and credits each finished cycle once to its first pick. Done is a success,
 and cancellation or deletion ends a cycle unsuccessfully. The first pick's
 sample includes any rework and reported usage from later picks. Cost summaries
 carry the number of cycles that reported any cost, since reporting can be
-partial. Learning can call `ar_routing::resolve_from` with its own preset.
+partial.
+
+#### Learning
+
+The app adjusts each kind's pick from these outcomes on its own, with no
+settings, UI or proposals ([`ar_routing::learn`](../crates/ar-routing/src/learn.rs)
+for the rules, [`ar_tasks::learning`](../crates/ar-tasks/src/learning.rs) for the
+store). Before routing a ticket with a kind, `route_task` runs `learning::learn`,
+then routes with `routing::route_op_with` and the resulting `Policy`.
+
+- Evidence is the finished cycles whose first pick the app made (`preset`,
+  `fallback` or `exploration`; overrides don't count), credited to that pick as
+  one of the kind's candidates (`learn::candidates`): the preset's pick and
+  fallback, then a few alternatives from the pool, none with Fable above medium.
+  A recorded model counts as the pool model it is (`opus` is Opus 5.5); anything
+  else isn't evidence.
+- A pick changes only when both it and another candidate have at least
+  `MIN_RUNS` (8) finished runs, and the other is worse at neither the share done
+  nor the share reworked, better by `MARGIN` (0.25) across the two, and worth its
+  cost: by reported cost when both have one, else tokens, it may cost up to
+  `1 + 2 × gain` times as much per run. The best such candidate wins. A learned
+  pick holds until another beats it the same way, the built-in one included.
+- What learning chose is kept as a `routing_learned` entity per kind in `hub.db`;
+  each change is logged with the old and new pick and the evidence for each
+  (`Routing learned a better pick for small fix: Sol · medium → Opus 5.5 · medium
+  (…)`). The built-in table is the floor: a kind without a learned pick, or with
+  one that's no longer a candidate, uses it, and the fallback becomes whichever of
+  the built-in pick and fallback is on the other vendor.
+  `learning::reset` (`agent-hub --reset-routing`) puts every kind back on it, and
+  only work started after the reset counts as evidence again.
+- Exploration: at a ticket's first start in a thread of its own, on the low-risk
+  kinds (`small_fix`, `refactor`, `review`), every tenth start of the kind the app
+  routed (`EXPLORE_EVERY`, counted from the routing history rather than drawn at
+  random, so starts are predictable and the first ones never explore) runs another
+  candidate whose agent is on, free and offers its model: the one
+  with the fewest runs, while it has fewer than 16. It's routed with source
+  `exploration`, which holds at the ticket's later starts while its agent is free.
+- `ar_routing::clamp` still runs on every route, so a learned or explored pick
+  can't take Fable above medium either.
+
+The task page's routing line shows the pick a ticket started with, learned or not.
 
 Agents talk to each other through threads, never task comments: a comment reaches
 agents only when the operator wrote it (to the thread working on the task and the

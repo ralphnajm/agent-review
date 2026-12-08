@@ -106,6 +106,15 @@ impl Work {
         });
     }
 
+    /// The usage reported across its picks.
+    pub fn usage(&self) -> WorkUsage {
+        let mut usage = WorkUsage::default();
+        for pick in &self.picks {
+            usage.add(pick.usage);
+        }
+        usage
+    }
+
     fn finish(&mut self, at: i64, succeeded: bool) {
         self.outcome = Some(Outcome {
             finished_at: at,
@@ -393,10 +402,7 @@ pub fn stats(read: &Reader<'_>) -> Result<BTreeMap<Route, Stats>, Error> {
             group.count += 1;
             group.successes += u32::from(outcome.succeeded);
             group.reworked += u32::from(outcome.needed_rework);
-            let mut usage = WorkUsage::default();
-            for pick in work.picks {
-                usage.add(pick.usage);
-            }
+            let usage = work.usage();
             group.cost_samples += u32::from(usage.cost_usd_nanos.is_some());
             group.usage.add(usage);
         }

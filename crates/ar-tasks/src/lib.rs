@@ -17,10 +17,13 @@
 //! - [`legacy`]: the tasks folder from before the data layer, imported once.
 //! - [`sync`]: keeping tasks and their threads in step.
 //! - [`routing`]: the agent a task starts with, picked from its kind of work.
+//! - [`routing_history`]: each pick and how the work turned out.
+//! - [`learning`]: better picks learned from that, on top of the presets.
 
 pub mod data;
 pub mod files;
 pub mod history;
+pub mod learning;
 pub mod legacy;
 pub mod model;
 pub mod participants;
@@ -35,6 +38,8 @@ pub mod tasks;
 
 #[cfg(test)]
 mod data_tests;
+#[cfg(test)]
+mod learning_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
