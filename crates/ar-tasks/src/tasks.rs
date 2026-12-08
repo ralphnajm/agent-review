@@ -911,14 +911,10 @@ impl Run<'_> {
         if matches!(new.kind, TaskKind::Review(_)) && new.parent.is_none() {
             new.parent = Some(self.ticket_for(&new));
         }
-        // The review of a bot's ticket is answered by that bot.
-        if matches!(new.kind, TaskKind::Review(_))
-            && let Some(Assignee::Bot { id }) =
-                new.parent.and_then(|parent| self.tasks.get(parent)).map(|t| &t.assignee)
-        {
-            new.assignee = Assignee::Bot { id: id.clone() };
-        }
         if let TaskKind::Review(request) = &mut new.kind {
+            if new.assignee == Assignee::Unassigned {
+                new.assignee = Assignee::operator();
+            }
             let asked = ReviewEvent { at: self.now, by: self.actor.clone(), what: ReviewChange::Requested };
             *request = ReviewRequest {
                 summary: std::mem::take(&mut request.summary),
@@ -1017,6 +1013,9 @@ impl Run<'_> {
         });
         if let Some(current) = current {
             let request = std::mem::take(request);
+            if new.assignee != Assignee::Unassigned {
+                self.set_assignment(current, &new.assignee, None);
+            }
             self.update_review(current, request, texts);
             return Ok(());
         }

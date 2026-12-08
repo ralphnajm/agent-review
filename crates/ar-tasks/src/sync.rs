@@ -235,6 +235,13 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     effects.push(Effect::Deliver { task: task.id, thread: requester, text });
                 }
             }
+            Change::Created if task.is_review() => {
+                if let Some(to @ Actor::Bot { .. }) = task.assignee.actor().filter(|to| *to != entry.actor) {
+                    let text =
+                        format!("Review {} ({}) is ready for you. Use review_get to read it.", task.id, task.title);
+                    effects.push(Effect::Notify { task: task.id, to, text });
+                }
+            }
             Change::ReviewUpdated => {
                 let summary = task.review_request().and_then(|request| match &request.timeline.last()?.what {
                     ReviewChange::Updated { summary, .. } => summary.clone(),

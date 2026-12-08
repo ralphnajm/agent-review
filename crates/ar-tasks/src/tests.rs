@@ -470,7 +470,10 @@ fn agents_make_subtasks_of_their_own_task_by_default_and_file_the_rest_for_triag
     assert_eq!(tasks.get(filed).unwrap().parent, None);
 
     let elsewhere = NewTask { project: Some("/other".into()), ..new("X") };
-    assert!(matches!(tasks.apply(&agent_role, Op::Create(elsewhere), 1), Err(Refused::NotAllowed(_))));
+    let elsewhere = create(&mut tasks, &agent_role, elsewhere);
+    let elsewhere = tasks.get(elsewhere).unwrap();
+    assert_eq!(elsewhere.project, Some("/other".into()));
+    assert_eq!(elsewhere.parent, Some(own));
 
     // It makes subtasks of any task it sees, and assigns them as it likes.
     let others = create(&mut tasks, &Role::Operator, new("The operator's"));
@@ -515,7 +518,6 @@ fn agents_change_any_task_in_their_project() {
 
     // What stays with the operator, the app and reviewers.
     assert!(refused(&mut tasks, Op::Start { id: other, thread: thread("z") }));
-    assert!(refused(&mut tasks, Op::Edit { id: own, edit: Edit { project: Some(None), ..Edit::default() } }));
     assert!(refused(&mut tasks, Op::Attach { id: other, thread: thread("z"), executing: false }));
     assert!(refused(&mut tasks, Op::Attach { id: other, thread: thread("a"), executing: true }));
 }
@@ -607,16 +609,15 @@ fn every_role_sees_every_project() {
     let edit = Edit { title: Some("There, sooner".into()), ..Edit::default() };
     tasks.apply(&bot(), Op::Edit { id: there, edit }, 1).unwrap();
     assert_eq!(tasks.get(there).unwrap().title, "There, sooner");
-    // What an agent may change still holds: it keeps tasks in their project,
-    // and its new ones go in its own.
     let moved = Edit { project: Some(Some(project())), ..Edit::default() };
-    assert!(matches!(tasks.apply(&agent_role, Op::Edit { id: there, edit: moved }, 1), Err(Refused::NotAllowed(_))));
+    tasks.apply(&agent_role, Op::Edit { id: there, edit: moved }, 1).unwrap();
+    assert_eq!(tasks.get(there).unwrap().project, Some(project()));
     let own = create(&mut tasks, &agent_role, NewTask { project: None, ..new("Follow-up") });
     assert_eq!(tasks.get(own).unwrap().project, Some(project()));
 }
 
 #[test]
-fn only_the_operator_reopens() {
+fn an_agent_can_reopen_a_done_ticket() {
     let mut tasks = Tasks::default();
     let own = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("C") });
     tasks.apply(&Role::Operator, Op::Start { id: own, thread: thread("a") }, 1).unwrap();
@@ -625,8 +626,8 @@ fn only_the_operator_reopens() {
     // Its work waits on its assignee, and anyone may move it on.
     assert_eq!(status(&tasks, own), Status::InReview);
     set(&mut tasks, &agent_role, own, Status::Done).unwrap();
-    assert!(matches!(set(&mut tasks, &agent_role, own, Status::ToDo), Err(Refused::NotAllowed(_))));
-    set(&mut tasks, &Role::Operator, own, Status::ToDo).unwrap();
+    set(&mut tasks, &agent_role, own, Status::ToDo).unwrap();
+    assert_eq!(status(&tasks, own), Status::ToDo);
 }
 
 #[test]
@@ -656,18 +657,19 @@ fn what_waits_on_the_operator() {
 }
 
 #[test]
-fn a_bots_work_never_waits_on_the_operator() {
+fn a_bots_work_can_have_a_code_review_for_the_operator() {
     let mut tasks = Tasks::default();
     let planner = Assignee::Bot { id: "planner".into() };
     // Filed for a bot from the operator's own chat.
     let chat = Role::Agent { thread: thread("chat") };
     let filed = create(&mut tasks, &chat, NewTask { assignee: planner.clone(), ..new("Filed") });
     set(&mut tasks, &Role::Operator, filed, Status::ToDo).unwrap();
-    // A bot's task whose worker asks the operator for a review: the bot reviews it.
+    // A code review follows its reviewer, independently of the ticket's assignee.
     let work = create(&mut tasks, &bot(), NewTask { assignee: planner, agent: Some(agent()), ..new("Work") });
     assert!(tasks.get(work).unwrap().goes_to_assignee());
     tasks.apply(&bot(), Op::Start { id: work, thread: thread("w") }, 1).unwrap();
-    create(&mut tasks, &Role::Agent { thread: thread("w") }, review_request("Look at it"));
+    let review = create(&mut tasks, &Role::Agent { thread: thread("w") }, review_request("Look at it"));
+    assert!(tasks.get(review).unwrap().assignee.is_operator());
     assert_eq!(status(&tasks, work), Status::InReview);
     // The operator's own task, which the bot watches, in review: it waits on the
     // operator, its assignee; watching doesn't make it the bot's.
@@ -677,13 +679,14 @@ fn a_bots_work_never_waits_on_the_operator() {
     set(&mut tasks, &Role::Operator, mine, Status::InReview).unwrap();
 
     let waiting: Vec<TaskId> = tasks.waiting_on_operator(|_| true).iter().map(|t| t.id).collect();
-    assert!(!waiting.contains(&filed) && !waiting.contains(&work), "{waiting:?}");
+    assert!(!waiting.contains(&filed), "{waiting:?}");
+    assert!(waiting.contains(&work), "{waiting:?}");
     assert!(waiting.contains(&mine), "{waiting:?}");
 }
 
 fn review_request(title: &str) -> NewTask {
     let request = ReviewRequest { summary: "Look".into(), ..ReviewRequest::default() };
-    NewTask { kind: TaskKind::Review(request), assignee: Assignee::operator(), project: None, ..new(title) }
+    NewTask { kind: TaskKind::Review(request), project: None, ..new(title) }
 }
 
 #[test]

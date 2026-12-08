@@ -216,11 +216,12 @@ shows the current one as a row and folds the ones before under "Earlier reviews"
   (`follow_review_branches`): when the current head is in its target branch, or a commit with
   the same change is (`pinned::branch_landed`, by ancestry or patch ID), the review closes as merged with
   that commit, whoever merged it.
-- **Answers given in chat.** An agent that isn't the reviewer records an answer the user gave
-  in its conversation with `review_answer` (`approve`, `request_changes`, `close`, with the
-  user's words in `note`); the timeline says "Approved by you in chat (recorded by <agent>)".
-  A bot answers the reviews of the tickets it reviews as the operator does, and replies and
-  resolves with `review_comment`.
+- **Reviewers and answers.** The operator is the default reviewer. The author can ask a
+  bot or person to review, and follow-up requests keep the reviewer unless the author names
+  someone else. Any bot can comment, request changes or approve any review. A conversation
+  agent records an answer the user gave in that conversation with `review_answer` (`approve`,
+  `request_changes`, `close`), quoting the user's words in `note`. The timeline says
+  "Approved by you in chat (recorded by <agent>)".
 - **Who hears what.** An answer goes to the thread that asked, with each comment's thread
   number, file and line. A reply in a thread reaches the other side: the agent as a message,
   the operator as a desktop notification ("The agent replied") unless the review is on screen.
@@ -478,13 +479,13 @@ reads and writes one JSON-RPC message per line over stdio.
 | `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
 | `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
 | `task_get`, `task_list` | Read tasks, of every project, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
-| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, change or assign a task, comment, report an outcome for review, or link a thread, subject to task permissions: agents and bots may change any task, in any project (an agent's new tasks go in its own project, a bot's in none unless it names one, and an agent doesn't move a task to another project), and only the operator, or the bot a ticket is assigned to, moves an agent's finished work from review to done. `watch: true` subscribes the calling bot (as a watcher) or task thread; `review` on `task_create` is deprecated and adds that party as a watcher. |
+| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. Any role can move a ticket across projects, reopen it or mark it done. An agent’s new task defaults to its own project. A bot’s new task has no project unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
 | `task_add_file` | Copies a file (a path, relative to the caller's project) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
-| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review, or updates the one already open (same id). Refused while tracked files have uncommitted changes. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
+| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review, or updates the one already open (same id). The optional `reviewer` takes `operator`, `bot:<id>` or `person:<id>`. A new review defaults to the operator. Updates keep the current reviewer unless one is specified. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
 | `review_list`, `review_get` | List the reviews of every project with their state, open threads and last update, and read one: what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline. An id a follow-up review had before still reads the review it became part of. |
-| `review_comment` | Replies in a review's thread, resolves it or opens it again, or starts a thread; for the author and the reviewer (a bot that reviews) alike. |
-| `review_answer` | A bot's answer to a review of a ticket it reviews; an agent's record of the answer the user gave in its conversation (`approve`, `request_changes`, `close`, with their words in `note`); and the report of the squash-merge of approved work (`merged`, with the commit). |
+| `review_comment` | Replies in a review's thread, resolves it or opens it again, or starts a thread. Any bot or conversation agent can use it. |
+| `review_answer` | Any bot can comment, approve or request changes on any review. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
 | `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every project and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
@@ -812,9 +813,10 @@ contents stay in `reviewed/blobs/`.
 A ticket's `assignee` is the operator, a bot, or unassigned. Its optional `agent` holds
 the agent kind, model and effort. Setting an agent fills any missing party from the caller.
 A bot configuring an agent takes ownership unless the operator holds the ticket. An agent is
-required to start work in In development. The default reviewer for agent work follows the
-assignee. An explicit reviewer remains independent. The board can filter by party and by
-agent or model, and Waiting on me follows the party and the separate reviewer where applicable.
+required to start work in In development. A completed ticket waits on its assignee when
+there is someone else to look at it. Code reviews have their own reviewer. The board can filter
+by party and by agent or model, and Waiting on me follows the party and the separate reviewer
+where applicable.
 
 `task_create` and `task_assign` accept `assignee` (`operator`, `bot:<name>` or
 `unassigned`) separately from `agent` (`claude` or `codex`), with optional `model`
