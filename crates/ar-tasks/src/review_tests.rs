@@ -369,8 +369,8 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
 #[test]
 fn a_bot_reviews_the_tickets_it_reviews_as_the_operator_does() {
     let mut tasks = Tasks::default();
-    let bot = Role::Bot { id: "reviewer".into(), projects: vec![project()] };
-    let other = Role::Bot { id: "planner".into(), projects: vec![project()] };
+    let bot = Role::Bot { id: "reviewer".into() };
+    let other = Role::Bot { id: "planner".into() };
     let work = ticket_for(&mut tasks, Assignee::Bot { id: "reviewer".into() });
     let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
     // The review is the bot's to answer, not the operator's to find waiting.

@@ -1,22 +1,20 @@
 //! Who may do what to which task.
 //!
 //! - The operator and the app may do anything.
-//! - A bot sees the tasks of its projects (and those with no project), and
-//!   creates, changes, assigns, starts, deletes and restores any of them.
-//! - An agent sees its project's tasks, and creates, changes, assigns,
-//!   completes, deletes and restores any of them. Its new tasks are subtasks
-//!   of its own task (the one its thread executes) unless it names another
-//!   parent, or backlog tasks when it has none. Moving a task into
-//!   development starts that task's agent. It attaches only its own thread,
-//!   for context or to pick up the task, and doesn't reopen tasks or move
-//!   them to another project. It replies in a
-//!   review's threads and resolves them, but doesn't review: it records the
-//!   answer the user gave in its conversation, with their words.
-//! - Tasks outside a role's view don't exist for it.
+//! - Every role sees every task, in every project, as everyone in a workspace
+//!   does in Linear.
+//! - A bot creates, changes, assigns, starts, deletes and restores any task.
+//! - An agent creates, changes, assigns, completes, deletes and restores any
+//!   task. Its new tasks are in its own project, and subtasks of its own
+//!   task (the one its thread executes) unless it names another parent, or
+//!   backlog tasks when it has none. Moving a task into development starts
+//!   that task's agent. It attaches only its own thread, for context or to
+//!   pick up the task, and doesn't reopen tasks or move them to another
+//!   project. It replies in a review's threads and resolves them, but doesn't
+//!   review: it records the answer the user gave in its conversation, with
+//!   their words.
 //! - Only an agent's work's assignee (or the operator) moves it to done;
 //!   others complete it, which puts it in review, waiting on the assignee.
-
-use std::path::PathBuf;
 
 use crate::model::{Actor, Assignee, Status, Task, TaskId, TaskKind, ThreadRef, Verdict};
 use crate::tasks::{NewTask, Op, Refused, Tasks};
@@ -28,8 +26,8 @@ pub enum Role {
     Operator,
     /// The app itself, keeping tasks in step with their threads.
     App,
-    /// A bot, with the projects it may work in.
-    Bot { id: String, projects: Vec<PathBuf> },
+    /// A bot. It belongs to no project and works in any.
+    Bot { id: String },
     /// The agent working in `thread`.
     Agent { thread: ThreadRef },
 }
@@ -43,32 +41,24 @@ impl Role {
             Self::Agent { thread } => Actor::Agent { thread: thread.clone() },
         }
     }
-
-    /// Whether this role may see `task` at all.
-    pub fn sees(&self, task: &Task) -> bool {
-        match self {
-            Self::Operator | Self::App => true,
-            Self::Bot { projects, .. } => task.project.as_ref().is_none_or(|project| projects.contains(project)),
-            Self::Agent { thread } => task.project.as_ref() == Some(&thread.project),
-        }
-    }
 }
 
 /// `op` as `role` may apply it (an agent's new task gets its project and
 /// parent filled in), or why it may not.
 pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
-    if let Op::Delete { id, with_subtasks } | Op::Restore { id, with_subtasks } = op {
-        admit_removal(tasks, role, id, with_subtasks, matches!(op, Op::Restore { .. }))?;
+    if let Op::Delete { id, .. } | Op::Restore { id, .. } = op {
+        let restore = matches!(op, Op::Restore { .. });
+        if restore { tasks.get_including_deleted(id).filter(|task| task.deleted) } else { tasks.get(id) }
+            .ok_or(Refused::NotFound(id))?;
         return Ok(op);
     }
 
-    // Tasks a role can't see don't exist for it.
     if let Some(id) = op.task() {
-        let task = tasks.get(id).filter(|task| role.sees(task)).ok_or(Refused::NotFound(id))?;
+        let task = tasks.get(id).ok_or(Refused::NotFound(id))?;
         assignee_only(role, task, &op)?;
     }
     for id in referenced(&op) {
-        tasks.get(id).filter(|task| role.sees(task)).ok_or(Refused::NotFound(id))?;
+        tasks.get(id).ok_or(Refused::NotFound(id))?;
     }
     match role {
         Role::Operator | Role::App => Ok(op),
@@ -81,33 +71,12 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
         _ if matches!(op, Op::Route { .. }) => Err(Refused::NotAllowed(
             "Agent Hub picks a task's agent from its kind as it starts; give the agent with task_assign instead".into(),
         )),
-        Role::Bot { id, projects } => admit_bot(tasks, id, projects, op),
+        Role::Bot { id } => admit_bot(tasks, id, op),
         Role::Agent { thread } => admit_agent(tasks, thread, op),
     }
 }
 
-/// Whether `role` may delete (or restore) `id`, with its subtasks when
-/// `with_subtasks`: it must see every task it removes.
-fn admit_removal(tasks: &Tasks, role: &Role, id: TaskId, with_subtasks: bool, restore: bool) -> Result<(), Refused> {
-    if restore { tasks.get_including_deleted(id).filter(|task| task.deleted) } else { tasks.get(id) }
-        .filter(|task| role.sees(task))
-        .ok_or(Refused::NotFound(id))?;
-    let subtasks = match (with_subtasks, restore) {
-        (false, _) => Vec::new(),
-        (true, false) => tasks.descendants(id),
-        (true, true) => tasks.deleted_subtasks(id),
-    };
-    let hidden = subtasks.iter().filter_map(|child| tasks.get_including_deleted(*child)).any(|child| !role.sees(child));
-    if hidden {
-        let verb = if restore { "restore" } else { "delete" };
-        return Err(Refused::NotAllowed(format!(
-            "Some of {id}'s subtasks are in projects you can't see. Ask the operator to {verb} them"
-        )));
-    }
-    Ok(())
-}
-
-/// Other tasks `op` names, which the role must be able to see too.
+/// Other tasks `op` names, which must exist.
 fn referenced(op: &Op) -> Vec<TaskId> {
     match op {
         Op::Create(new) | Op::RequestReview { review: new, .. } => {
@@ -143,18 +112,8 @@ fn assignee_name(assignee: &Assignee) -> String {
     }
 }
 
-fn admit_bot(tasks: &Tasks, bot: &str, projects: &[PathBuf], op: Op) -> Result<Op, Refused> {
-    let in_scope = |project: Option<&PathBuf>| project.is_none_or(|p| projects.contains(p));
+fn admit_bot(tasks: &Tasks, bot: &str, op: Op) -> Result<Op, Refused> {
     match &op {
-        Op::Create(new) if !in_scope(new.project.as_ref()) => {
-            return Err(Refused::NotAllowed("That project isn't one of this bot's".into()));
-        }
-        Op::Edit { edit, .. } if edit.project.as_ref().is_some_and(|project| !in_scope(project.as_ref())) => {
-            return Err(Refused::NotAllowed("That project isn't one of this bot's".into()));
-        }
-        Op::RequestReview { review, .. } if !in_scope(review.project.as_ref()) => {
-            return Err(Refused::NotAllowed("That project isn't one of this bot's".into()));
-        }
         Op::Answer { id, .. } if tasks.get(*id).is_some_and(|task| !reviews(tasks, bot, task)) => {
             return Err(Refused::NotAllowed(format!("{id} is for someone else to answer")));
         }

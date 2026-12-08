@@ -54,7 +54,7 @@ impl WorkspaceView {
     /// The role the agent of `caller` acts in: its bot's, for a bot's thread.
     pub(super) fn caller_role(&self, caller: &ThreadRef) -> Role {
         match self.bot_of_thread(&caller.id) {
-            Some(bot) => Role::Bot { id: bot.id.clone(), projects: bot.access.projects(self.workspace.projects()) },
+            Some(bot) => Role::Bot { id: bot.id.clone() },
             None => Role::Agent { thread: caller.clone() },
         }
     }

@@ -1,5 +1,5 @@
-# Make a bot from the New menu in Conversations, then rename it and limit it to the demo
-# project in its settings; both are saved in the data (its bot entity).
+# Make a bot from the New menu in Conversations, then rename it in its settings; it's saved in
+# the data (its bot entity). A bot isn't tied to projects: neither has a project picker.
 # setup: sed -i 's/"setup_done": true,/"setup_done": true, "bots": {"agent": "claude", "model": "legacy-model", "max_workers": 1},/' "$XDG/config/agent-hub/settings.json"
 click 350 60
 # The New menu offers a bot.
@@ -7,8 +7,10 @@ text New bot
 click 293 120
 text Name
 shot new-bot-form
+notext Works in
+notext All projects
 type Helper
-click 572 464
+click 572 385
 sql SELECT count(*) > 0 FROM entities WHERE kind = 'bot' AND body LIKE '%"name":"Helper"%' => 1
 entity bot name=Helper agent=claude
 sql SELECT count(*) FROM entities WHERE kind = 'bot' AND (json_extract(body, '$.model') IS NOT NULL OR json_type(body, '$.max_workers') IS NOT NULL) => 0
@@ -24,9 +26,7 @@ key ctrl+a
 type Reviewer Bot
 key Return
 sql SELECT count(*) > 0 FROM entities WHERE kind = 'bot' AND body LIKE '%"name":"Reviewer Bot"%' => 1
-# Works in: only the demo project.
-click 622 178
-sql SELECT count(*) > 0 FROM entities WHERE kind = 'bot' AND body LIKE '%"chosen"%' => 1
-sql SELECT count(*) > 0 FROM entities WHERE kind = 'bot' AND body LIKE '%/demo"%' => 1
-sql SELECT count(*) FROM entities WHERE kind = 'bot' AND body LIKE '%"access":"all"%' => 0
+notext Works in
+notext All projects
+sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_type(body, '$.access') IS NOT NULL => 0
 shot saved

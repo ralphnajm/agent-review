@@ -191,7 +191,7 @@ impl WorkspaceView {
         commit: &str,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
-        let (task, request) = ar_tools::tasks::review_named(self.tasks.tasks(), role, review)?;
+        let (task, request) = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
         let (id, ticket) = (task.id, task.parent);
         let folder = self.thread_folder(caller, cx);
         let repo = Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
@@ -212,18 +212,12 @@ impl WorkspaceView {
     /// The ticket's own thread reports the squash commit, as requested by Merge.
     pub(crate) fn report_work_merge(
         &mut self,
-        role: &Role,
         caller: &ThreadRef,
         id: TaskId,
         commit: &str,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
-        if !self
-            .tasks
-            .tasks()
-            .get(id)
-            .is_some_and(|task| role.sees(task) && task.threads.executing.as_ref() == Some(caller))
-        {
+        if self.tasks.tasks().get(id).is_none_or(|task| task.threads.executing.as_ref() != Some(caller)) {
             return Err(format!("This conversation doesn't work on {id}"));
         }
         let folder = self.thread_folder(caller, cx);

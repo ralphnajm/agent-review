@@ -6,7 +6,7 @@ text New bot
 click 293 120
 text Name
 type Keeper
-click 572 464
+click 572 385
 sql SELECT json_extract(body, '$.name') FROM entities WHERE kind = 'bot' => Keeper
 file data/agent-hub/bots/keeper/instructions.md
 nofile data/agent-hub/bots/keeper/bot.json

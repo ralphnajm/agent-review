@@ -529,7 +529,7 @@ impl WorkspaceView {
         match call {
             Call::Review { new, target } => self.request_review(&role, &caller, new, target.as_deref(), cx),
             Call::ReviewMerged { review, commit } => self.report_merge(&role, &caller, review, &commit, cx),
-            Call::WorkMerged { id, commit } => self.report_work_merge(&role, &caller, id, &commit, cx),
+            Call::WorkMerged { id, commit } => self.report_work_merge(&caller, id, &commit, cx),
             _ => Err("The app couldn't carry out this call".into()),
         }
     }

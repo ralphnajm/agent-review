@@ -12,6 +12,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::now;
 use ar_agents::delivery::{MessageCard, MessageSource, Origin};
 use ar_agents::transcript::Item;
+use ar_store::bots::Bot;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
 use ar_store::thread_data;
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
@@ -22,6 +23,35 @@ use ar_tools::threads::{self as thread_tools, Call};
 
 /// The most of one message notices show.
 const MESSAGE_MOST: usize = 4000;
+
+/// The thread `target` names among the `reachable` ones (project and id)
+/// for the agent of thread `caller`: a thread's id, or a bot (`bot:<id>`, or
+/// its name in any case) for the bot's own thread.
+fn find_thread<'a>(
+    caller: &str,
+    reachable: impl IntoIterator<Item = (PathBuf, &'a str)>,
+    bots: &[Bot],
+    target: &str,
+) -> Result<ThreadRef, String> {
+    let target = target.trim();
+    let bot = match target.strip_prefix("bot:") {
+        Some(id) => Some(
+            bots.iter()
+                .find(|bot| bot.id == id.trim())
+                .ok_or_else(|| format!("There's no bot {target}; thread_list lists the bots' threads"))?,
+        ),
+        None => bots.iter().find(|bot| bot.name.trim().eq_ignore_ascii_case(target)),
+    };
+    let id = bot.map_or(target, |bot| bot.thread.as_str());
+    if id == caller {
+        return Err("That's this conversation; give another thread's id".into());
+    }
+    reachable
+        .into_iter()
+        .find(|(_, known)| *known == id)
+        .map(|(project, id)| ThreadRef { project, id: id.to_owned() })
+        .ok_or_else(|| format!("There's no thread {target} you can reach; thread_list lists them"))
+}
 
 impl WorkspaceView {
     /// Carries out the thread tool `tool` called with `arguments` by the agent
@@ -70,17 +100,12 @@ impl WorkspaceView {
         }
     }
 
-    /// The threads the agent of `caller` may reach: its project's, or for a
-    /// bot, those of the projects it works in. Not its own.
+    /// The threads the agent of `caller` may reach, a bot's or not: those of
+    /// every project and every bot's own thread. Not its own.
     fn reachable(&self, caller: &ThreadRef) -> Vec<(PathBuf, &ThreadMeta)> {
-        let projects = match self.bot_of_thread(&caller.id) {
-            Some(bot) => {
-                let mut projects = bot.access.projects(self.workspace.projects());
-                projects.push(caller.project.clone());
-                projects
-            }
-            None => vec![caller.project.clone()],
-        };
+        let mut projects = self.workspace.projects().to_vec();
+        projects.extend(self.bots.iter().map(|bot| self.bot_store.home(&bot.id)));
+        projects.push(caller.project.clone());
         let mut threads = Vec::new();
         for project in projects {
             for meta in self.workspace.threads(&project) {
@@ -94,16 +119,11 @@ impl WorkspaceView {
         threads
     }
 
-    /// Thread `id`, if the agent of `caller` may reach it.
+    /// The thread `id` names (a thread's id, or a bot for its own thread),
+    /// if the agent of `caller` may reach it.
     pub(super) fn reachable_thread(&self, caller: &ThreadRef, id: &str) -> Result<ThreadRef, String> {
-        if id == caller.id {
-            return Err("That's this conversation; give another thread's id".into());
-        }
-        self.reachable(caller)
-            .into_iter()
-            .find(|(_, meta)| meta.id == id)
-            .map(|(project, meta)| ThreadRef { project, id: meta.id.clone() })
-            .ok_or_else(|| format!("There's no thread {id} you can reach; thread_list lists them"))
+        let reachable = self.reachable(caller).into_iter().map(|(project, meta)| (project, meta.id.as_str()));
+        find_thread(&caller.id, reachable, &self.bots, id)
     }
 
     /// The reachable threads, a line each, most recent first.
@@ -128,7 +148,7 @@ impl WorkspaceView {
                     let _ = write!(line, ", works on {}", task.id);
                 }
                 if let Some(bot) = self.bot_of_thread(&meta.id) {
-                    let _ = write!(line, ", the bot {}", bot.name);
+                    let _ = write!(line, ", the bot {}'s own thread (bot:{})", bot.name, bot.id);
                 }
                 let with = self.participant_names(&thread, meta, cx);
                 if !with.is_empty() {
@@ -424,5 +444,42 @@ mod tests {
         assert!(notice(name, WatchEvent::Error, true, Some("Overloaded")).ends_with("stopped:\n\nOverloaded"));
         assert!(notice(name, WatchEvent::Paused, false, None).contains("thread_continue_with"));
         assert_eq!(shortened(&"x".repeat(MESSAGE_MOST + 5)).chars().count(), MESSAGE_MOST + 1);
+    }
+
+    fn bot(id: &str, name: &str) -> Bot {
+        Bot {
+            version: 3,
+            id: id.into(),
+            name: name.into(),
+            purpose: String::new(),
+            agent: ar_agents::AgentKind::Claude,
+            model: None,
+            effort: None,
+            thread: format!("home-{id}"),
+            created: 0,
+            session_started: None,
+            deleted: None,
+        }
+    }
+
+    #[test]
+    fn a_worker_reaches_the_bot_it_works_for_by_id_or_name() {
+        let bots = [bot("hubie", "Hubie"), bot("docs", "Docs Keeper")];
+        let reachable = || {
+            [("/work/app", "worker"), ("/work/wg", "other"), ("/bots/hubie", "home-hubie"), ("/bots/docs", "home-docs")]
+                .map(|(project, id)| (PathBuf::from(project), id))
+        };
+        let find = |caller: &str, target: &str| find_thread(caller, reachable(), &bots, target);
+        let home = ThreadRef { project: "/bots/hubie".into(), id: "home-hubie".into() };
+        for target in ["bot:hubie", "Hubie", "hubie", " HUBIE ", "home-hubie"] {
+            assert_eq!(find("worker", target), Ok(home.clone()), "{target}");
+        }
+        assert_eq!(find("worker", "docs keeper").unwrap().id, "home-docs");
+        // Another repo's thread, by its id.
+        assert_eq!(find("worker", "other"), Ok(ThreadRef { project: "/work/wg".into(), id: "other".into() }));
+        assert!(find("worker", "bot:nobody").unwrap_err().contains("There's no bot bot:nobody"));
+        assert!(find("worker", "Nobody").unwrap_err().contains("There's no thread Nobody"));
+        // A bot doesn't message its own thread.
+        assert!(find("home-hubie", "Hubie").unwrap_err().contains("That's this conversation"));
     }
 }

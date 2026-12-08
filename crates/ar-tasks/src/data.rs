@@ -84,7 +84,7 @@ pub fn board(read: &Reader<'_>, now: i64) -> Result<Vec<Task>, Error> {
 /// The tasks `role` sees that match `filter`, as [`Tasks::list`] sorts them:
 /// what the indexes answer (project, status, parent, kind of assignee) is
 /// asked of the database, the rest checked here.
-pub fn select(read: &Reader<'_>, role: &Role, filter: &Filter) -> Result<Vec<Task>, Error> {
+pub fn select(read: &Reader<'_>, filter: &Filter) -> Result<Vec<Task>, Error> {
     let mut conditions = vec!["json_extract(body, '$.deleted') IS NOT 1".to_owned()];
     // Every value is text; `?1` is the kind.
     let mut values: Vec<String> = Vec::new();
@@ -127,7 +127,7 @@ pub fn select(read: &Reader<'_>, role: &Role, filter: &Filter) -> Result<Vec<Tas
     }
     let values: Vec<&dyn ar_data::ToSql> = values.iter().map(|value| value as &dyn ar_data::ToSql).collect();
     let found = read.filter::<Task>(&conditions.join(" AND "), &values)?;
-    let mut tasks: Vec<&Task> = found.iter().filter(|task| role.sees(task) && filter.matches(task)).collect();
+    let mut tasks: Vec<&Task> = found.iter().filter(|task| filter.matches(task)).collect();
     crate::query::sort(&mut tasks);
     Ok(tasks.into_iter().cloned().collect())
 }

@@ -54,7 +54,7 @@ mod tests {
     use ar_data::{Actor as DataActor, Hub};
     use ar_tasks::data::{load, select};
     use ar_tasks::query::{AssigneeFilter, Filter};
-    use ar_tasks::{Assignee, Party, Role, TaskId, ThreadRef};
+    use ar_tasks::{Assignee, Party, TaskId, ThreadRef};
 
     use super::*;
 
@@ -115,8 +115,7 @@ mod tests {
         assert_eq!(row[0].0["assignee"], json!({"type": "person", "id": "operator"}));
         assert_eq!((row[0].0.get("review"), row[0].0.get("review_follows_assignee")), (None, None));
         let mine = Filter { assignee: Some(AssigneeFilter::Operator), ..Filter::default() };
-        let mut found: Vec<TaskId> =
-            hub.read(|read| select(read, &Role::Operator, &mine)).unwrap().iter().map(|task| task.id).collect();
+        let mut found: Vec<TaskId> = hub.read(|read| select(read, &mine)).unwrap().iter().map(|task| task.id).collect();
         found.sort_unstable();
         assert_eq!(found, [TaskId(1), TaskId(5)]);
         // In review, the operator's work waits on them, the bot's on the bot.

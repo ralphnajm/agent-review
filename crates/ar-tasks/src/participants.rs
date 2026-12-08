@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn reassigning_a_running_ticket_replaces_its_participant_and_request_recipient() {
         let hub = Hub::in_memory().unwrap();
-        let hubie = Role::Bot { id: "hubie".into(), projects: vec![project()] };
+        let hubie = Role::Bot { id: "hubie".into() };
         let reassigned =
             |assignee| Op::Assign { id: crate::TaskId(1), assignee: Some(assignee), agent: AgentChange::Keep };
         hub.apply(&DataActor::App, &ThreadAction::Create { project: project(), meta: meta("worker") }).unwrap();
@@ -251,8 +251,8 @@ mod tests {
     #[test]
     fn only_its_bot_or_the_agent_that_started_it_decides_for_a_thread() {
         let hub = Hub::in_memory().unwrap();
-        let hubie = Role::Bot { id: "hubie".into(), projects: vec![project()] };
-        let other = Role::Bot { id: "other".into(), projects: vec![project()] };
+        let hubie = Role::Bot { id: "hubie".into() };
+        let other = Role::Bot { id: "other".into() };
         let for_hubie = Participants::started_by(Participant::Bot("hubie".into()));
         let history = task_in(&hub, &hubie, "Bot's", "worker");
         assert!(may_decide(&hubie, &for_hubie, &history));
@@ -272,8 +272,8 @@ mod tests {
     #[test]
     fn a_threads_participant_or_whoever_runs_its_task_moves_it_to_another_agent() {
         let hub = Hub::in_memory().unwrap();
-        let hubie = Role::Bot { id: "hubie".into(), projects: vec![project()] };
-        let other = Role::Bot { id: "other".into(), projects: vec![project()] };
+        let hubie = Role::Bot { id: "hubie".into() };
+        let other = Role::Bot { id: "other".into() };
         let for_hubie = Participants::started_by(Participant::Bot("hubie".into()));
         let for_operator = Participants::started_by(Participant::Operator);
         // The bot whose task it is, with or without having started it; not another bot.
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn threads_from_before_get_participants_by_the_same_rules() {
         let hub = Hub::in_memory().unwrap();
-        let hubie = Role::Bot { id: "hubie".into(), projects: vec![project()] };
+        let hubie = Role::Bot { id: "hubie".into() };
         task_in(&hub, &hubie, "Bot's", "worker");
         task_in(&hub, &Role::Operator, "Mine", "task");
         for id in ["chat", "worker", "task"] {

@@ -133,7 +133,7 @@ impl WorkspaceView {
                 "Sent".to_owned()
             }
             Action::CreateTask { title, purpose, project } => {
-                let role = Role::Bot { id: bot.id.clone(), projects: bot.access.projects(self.workspace.projects()) };
+                let role = Role::Bot { id: bot.id.clone() };
                 let new = NewTask {
                     title: title.clone(),
                     purpose: purpose.clone(),
@@ -184,11 +184,6 @@ impl WorkspaceView {
                     return Err("A task needs a title".into());
                 }
                 let project = Some(field("project")).filter(|project| !project.is_empty()).map(PathBuf::from);
-                if let Some(project) = &project
-                    && !bot.access.allows(project)
-                {
-                    return Err(format!("{} isn't one of your projects", project.display()));
-                }
                 return Ok(Some(Action::CreateTask { title, purpose: field("purpose"), project }));
             }
             Ok(text("message").map(|text| Action::Message { text: text.to_owned() }).or_else(|| current.cloned()))
