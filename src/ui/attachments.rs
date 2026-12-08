@@ -286,29 +286,39 @@ enum Block {
     Files(Vec<files::Embed>),
 }
 
-/// `text` in blocks: its Markdown, and the lines that embed a file each,
-/// outside code blocks.
+/// `text` in blocks: its Markdown, and the files it embeds outside code,
+/// each where it is: an image anywhere, another file on a line of its own
+/// (a link inside a sentence stays a link).
 fn blocks_of(text: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
-    let mut fenced = false;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
+    let mut at = 0;
+    let push_text = |blocks: &mut Vec<Block>, part: &str| match blocks.last_mut() {
+        // Space between files keeps them in a row.
+        Some(Block::Files(_)) if part.trim().is_empty() => {}
+        Some(Block::Text(text)) => text.push_str(part),
+        // Text after files starts on its first line that isn't blank.
+        _ => {
+            let blank = &part[..part.len() - part.trim_start().len()];
+            let from = blank.rfind('\n').map_or(0, |at| at + 1);
+            blocks.push(Block::Text(part[from..].to_owned()));
         }
-        let embed = (!fenced)
-            .then(|| files::embeds(trimmed))
-            .filter(|found| found.len() == 1 && found[0].range == (0..trimmed.len()))
-            .and_then(|mut found| found.pop());
-        match (embed, blocks.last_mut()) {
-            (Some(embed), Some(Block::Files(row))) => row.push(embed),
-            (Some(embed), _) => blocks.push(Block::Files(vec![embed])),
-            // A blank line between files keeps them in a row.
-            (None, Some(Block::Files(_))) if trimmed.is_empty() => {}
-            (None, Some(Block::Text(text))) => text.push_str(line),
-            (None, _) => blocks.push(Block::Text(line.to_owned())),
+    };
+    for embed in files::shown_embeds(text) {
+        let line_start = text[..embed.range.start].rfind('\n').map_or(0, |at| at + 1);
+        let line_end = text[embed.range.end..].find('\n').map_or(text.len(), |at| embed.range.end + at);
+        let alone =
+            text[line_start..embed.range.start].trim().is_empty() && text[embed.range.end..line_end].trim().is_empty();
+        if !(alone || embed.image) {
+            continue;
+        }
+        push_text(&mut blocks, &text[at..embed.range.start]);
+        at = embed.range.end;
+        match blocks.last_mut() {
+            Some(Block::Files(row)) => row.push(embed),
+            _ => blocks.push(Block::Files(vec![embed])),
         }
     }
+    push_text(&mut blocks, &text[at..]);
     blocks.retain(|block| !matches!(block, Block::Text(text) if text.trim().is_empty()));
     blocks
 }
@@ -419,6 +429,24 @@ mod tests {
         // A link inside a sentence, and one in a code block, stay text.
         let Block::Text(rest) = &blocks[2] else { panic!("{blocks:?}") };
         assert!(rest.starts_with("After, see [b.pdf]") && rest.contains("```\n![c.png]"), "{rest}");
+    }
+
+    #[test]
+    fn an_image_inside_a_sentence_shows_there() {
+        let text = "Before: ![a.png](<files/1/a.png>) after: ![b.png](<files/2/b.png>) ![c.png](files/3/c.png)\n\
+                    and `![d.png](<files/4/d.png>)` in code.\n";
+        let blocks = blocks_of(text);
+        assert_eq!(blocks.len(), 5, "{blocks:?}");
+        assert_eq!(blocks[4], Block::Text("and `![d.png](<files/4/d.png>)` in code.\n".into()));
+        assert_eq!(blocks[0], Block::Text("Before: ".into()));
+        assert!(matches!(&blocks[1], Block::Files(row) if row.len() == 1 && row[0].name == "a.png"), "{blocks:?}");
+        assert_eq!(blocks[2], Block::Text(" after: ".into()));
+        let Block::Files(row) = &blocks[3] else { panic!("{blocks:?}") };
+        assert_eq!(row.iter().map(|embed| embed.name.as_str()).collect::<Vec<_>>(), ["b.png", "c.png"]);
+        // What follows on the next line is text again; code shows as written.
+        let blocks = blocks_of("![a.png](<files/1/a.png>) x\nNext `![d.png](<files/4/d.png>)`\n");
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+        assert_eq!(blocks[1], Block::Text(" x\nNext `![d.png](<files/4/d.png>)`\n".into()));
     }
 
     #[test]
