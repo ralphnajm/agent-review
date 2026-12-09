@@ -1550,12 +1550,12 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "request_review",
-        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. Call again to update the summary and ask the reviewers to look again. It waits on whom your work is for: your ticket's assignee (a bot's ticket goes to the bot, which decides whether the operator should look too), or, without a ticket, whoever started this thread. You don't pick the reviewer and can't add reviewers to your own review. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
+        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. Call again to ask the reviewers to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee (a bot's ticket goes to the bot, which decides whether the operator should look too), or, without a ticket, whoever started this thread. You don't pick the reviewer and can't add reviewers to your own review. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": id("What to review, in a few words."),
-                "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown)."),
+                "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown). For an update, summarize the round in a few lines without repeating each thread."),
                 "target": id("The branch to merge into, such as main. Required for a new review. Updates keep the original target."),
                 "items": {
                     "type": "array",
@@ -1604,14 +1604,14 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_comment",
-        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with review_answer; separate comments are batched before delivery. Any bot or conversation agent can use it. As the author, reply only when needed. Use it to answer a reviewer's comment (say what you changed, or why you didn't), and resolve a thread once what it asked is done. A reply to a resolved thread opens it again. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again.",
+        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with review_answer; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "review": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too)."),
                 "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review's answer and review_get give it. Leave out to comment on the review's conversation, or, with a path, to start a thread on a file." },
                 "text": id("What to say (markdown)."),
-                "resolve": { "type": "boolean", "description": "With a thread: true resolves it (with a reply, after saying it). A reply alone opens a resolved thread again." },
+                "resolve": { "type": "boolean", "description": "With a thread, true resolves it. Omit text when you made the change as asked. A reply alone opens a resolved thread again." },
                 "path": id("For a new thread on a file: its path."),
                 "line": { "type": "integer", "minimum": 1, "description": "For a new thread on a file: the line, or the last line of a range." },
                 "side": side_property("The side of the diff that line is on: RIGHT (the default) for an added or unchanged line, numbered in the file as it is, or LEFT for a removed line, numbered as it was."),
@@ -1623,7 +1623,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_answer",
-        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead.",
+        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use review_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use request_review for one short update on the round. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1899,7 +1899,10 @@ mod tests {
         let agent = Role::Agent { thread: caller.clone() };
         changes_requested(&mut base, review);
 
-        let reply = json!({"review": review, "thread": 1, "text": "Covered in login_test.rs", "resolve": true});
+        let reply = json!({
+            "review": review, "thread": 1, "resolve": true,
+            "text": "I covered the fallback instead because the redirect already has a test."
+        });
         assert_eq!(
             call(&mut base, &agent, &caller, "review_comment", reply).unwrap(),
             format!("Said in thread 1 of review {review}, now resolved")
@@ -1907,7 +1910,7 @@ mod tests {
         let request = base.tasks().review(review).unwrap().request.clone();
         let thread = request.thread(1).unwrap();
         assert!(thread.resolved);
-        assert_eq!(thread.comments[1].text, "Covered in login_test.rs");
+        assert_eq!(thread.comments[1].text, "I covered the fallback instead because the redirect already has a test.");
         assert_eq!(thread.comments[1].by, Actor::Agent { thread: caller.clone() });
         assert!(request.open_threads().next().is_none());
 
@@ -1915,7 +1918,7 @@ mod tests {
         let reopen = json!({"review": review, "thread": 1, "resolve": false});
         assert!(call(&mut base, &agent, &caller, "review_comment", reopen).is_err());
         // Replying opens it again; it starts a thread of its own on a line, and reads them back.
-        let reply = json!({"review": review, "thread": 1, "text": "Covered the logout path too"});
+        let reply = json!({"review": review, "thread": 1, "text": "Do you want a separate test for logout?"});
         assert_eq!(
             call(&mut base, &agent, &caller, "review_comment", reply).unwrap(),
             format!("Said in thread 1 of review {review}, now open")
@@ -1927,7 +1930,7 @@ mod tests {
         );
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
         for expected in [
-            "- Thread 1 · login.rs:2-4 [open]\n    the operator: Cover the redirect\n    the agent of thread session: Covered in login_test.rs\n    the agent of thread session: Covered the logout path too",
+            "- Thread 1 · login.rs:2-4 [open]\n    the operator: Cover the redirect\n    the agent of thread session: I covered the fallback instead because the redirect already has a test.\n    the agent of thread session: Do you want a separate test for logout?",
             "- Thread 2 · login.rs:9 [open]\n    the agent of thread session: Should this move?",
             "- the agent of thread session resolved thread 1",
             "- the agent of thread session reopened thread 1",
@@ -2028,8 +2031,14 @@ mod tests {
         let told = call(&mut base, &bot, &caller, "review_answer", changes).unwrap();
         assert!(told.starts_with(&format!("Review {review}: changes requested\n\nNearly")), "{told}");
         assert!(told.contains("- search.rs:3 (thread 1): Name it"), "{told}");
-        call(&mut base, &agent, &worker, "review_comment", json!({"review": review, "thread": 1, "text": "Named"}))
-            .unwrap();
+        let resolve = json!({"review": review, "thread": 1, "resolve": true});
+        assert_eq!(
+            call(&mut base, &agent, &worker, "review_comment", resolve).unwrap(),
+            format!("Thread 1 of review {review} is resolved")
+        );
+        let thread = base.tasks().review(review).unwrap().request.thread(1).unwrap();
+        assert!(thread.resolved);
+        assert_eq!(thread.comments.len(), 1);
         let round = json!({
             "review": review, "verdict": "approve", "note": "The search is ready",
             "comments": [{"text": "Good across all files"}, {"thread": 1, "text": "Thanks", "resolve": true}]

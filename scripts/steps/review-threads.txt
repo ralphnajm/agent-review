@@ -1,9 +1,9 @@
 # One review per ticket, like a pull request: the user comments and requests
-# changes, the agent replies in a thread and pushes an update to the same
+# changes, the agent explains why it kept one line and updates the same
 # review, the user resolves the thread and opens it again by replying in it
 # (a resolved thread offers only Reply), the comment on lines that changed
-# shows as outdated, and approving ends it: the agent squash-merges the
-# branch and the ticket is done.
+# shows as outdated and the agent resolves it without a reply. On approval,
+# the agent squash-merges the branch and the ticket is done.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Greet by name"
 click 835 444
 type review the demo
@@ -87,6 +87,9 @@ shot reopened
 click 760 163
 text You: Greet the user by their name.
 shot outdated
+# The agent made the requested change. Resolve with no text and keep only the original comment.
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":2,"resolve":true}' "Thread 2 of review r1 is resolved"
+sql SELECT json_extract(body, '$.request.threads[1].resolved') || ':' || json_array_length(body, '$.request.threads[1].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 1:1
 # The Overview is the review's conversation, in order.
 click 102 61
 textmatch Claude Code asked you to review · [0-9a-f]{7}

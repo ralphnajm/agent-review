@@ -665,8 +665,9 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
     } else if !verdict.ends() {
         let _ = write!(
             text,
-            "\n\nReply in a thread when an answer is needed, or resolve it with review_comment (review \"{id}\" and the thread's number). \
-             When the work is changed, commit it and call request_review again: it updates this review."
+            "\n\nWhen you make a change as asked, resolve its thread with review_comment (review \"{id}\", the thread number, resolve: true, no text). \
+             Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. \
+             Commit the changes and call request_review again with one update of a few lines, without repeating each thread."
         );
     }
     text
@@ -1339,8 +1340,9 @@ mod tests {
                     - src/login.rs:42 (thread 1): Check for None\n- README.md (thread 2): Say how\n\
                     - src/user.rs:L45–R894 (thread 3): Why one?\n  ```diff\n  -let a = 1;\n  -let b = 2;\n  \
                     +let ab = (1, 2);\n  ```\n\n\
-                    Reply in a thread when an answer is needed, or resolve it with review_comment (review \"r1\" and the thread's number). \
-                    When the work is changed, commit it and call request_review again: it updates this review.";
+                    When you make a change as asked, resolve its thread with review_comment (review \"r1\", the thread number, resolve: true, no text). \
+                    Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. \
+                    Commit the changes and call request_review again with one update of a few lines, without repeating each thread.";
         assert!(
             effects_of(&tasks, &applied).contains(&Effect::ReviewRound {
                 review: id,

@@ -117,6 +117,9 @@ Commit on your branch in the repo's commit style. Reviews show committed work on
 Before requesting review and again before merging, fetch if there's a remote and rebase onto the latest base.
 Resolve conflicts yourself. If you're stuck, ask the user or the bot that runs the task. Merge only from an up-to-date branch.
 Use request_review when the change should be reviewed. Set target to the base branch on the first request. Updates keep that target. Review is the default for tasks.
+When you make a review change as asked, resolve the thread without a reply.
+Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment.
+When asking for another review, summarize the round in a few lines without repeating each thread.
 Small fixes the user asks you to merge directly can skip review.
 Squash-merge into the base once the review is approved or the user tells you to merge.
 Push only when told to.";
@@ -829,7 +832,14 @@ mod tests {
         assert!(prompt.contains(CARDS_GUIDANCE), "{prompt}");
         assert!(prompt.contains("scratch pad") && prompt.contains("/data/t1.scratch"), "{prompt}");
         assert!(prompt.contains(REPO_GUIDANCE), "{prompt}");
-        assert!(REPO_GUIDANCE.lines().count() <= 12);
+        for guidance in [
+            "When you make a review change as asked, resolve the thread without a reply.",
+            "Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment.",
+            "When asking for another review, summarize the round in a few lines without repeating each thread.",
+        ] {
+            assert!(prompt.contains(guidance), "{prompt}");
+        }
+        assert!(REPO_GUIDANCE.lines().count() <= 15);
 
         let checkout = WorkspaceInfo {
             folder: PathBuf::from("/p/app"),

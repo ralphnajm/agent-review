@@ -687,6 +687,9 @@ class Session:
         reset = text.startswith(notice)
         text = text.removeprefix(notice)
         lowered = text.lower()
+        if re.match(r"Review r\d+: (?:changes requested|comments)\n\n", text):
+            # Match fixture keywords in the review feedback, without the app's instructions at the end.
+            lowered = text.rsplit("\n\n", 1)[0].lower()
         if "spend limit" in lowered or self.spend_until > time.time():
             return self.replay("spend-limit")
         if text.startswith(CONTINUATION):
