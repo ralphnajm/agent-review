@@ -206,6 +206,8 @@ impl WorkspaceView {
             project: props.project.clone(),
             assignee: props.assignee,
             agent: props.agent,
+            any_agent: props.any_agent,
+            strongest: props.strongest,
             priority: props.priority,
             parent: props.parent,
             blocked_by: props.blocked_by.clone(),
@@ -322,8 +324,12 @@ impl WorkspaceView {
                 self,
                 Field::Agent,
                 Self::agent_avatar(props.agent.as_ref(), IconSize::Sm, cx),
-                props.agent.as_ref().map_or_else(|| "Agent".to_owned(), |spec| self.agent_spec_name(spec, cx)),
-                props.agent.is_none(),
+                match &props.agent {
+                    Some(spec) => self.agent_spec_name(spec, cx),
+                    None if props.any_agent => "Any agent".to_owned(),
+                    None => "Agent".to_owned(),
+                },
+                props.agent.is_none() && !props.any_agent,
                 cx,
             ),
             chip(

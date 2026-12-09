@@ -27,7 +27,6 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::Value;
 
-use ar_routing::{Source, WorkKind};
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
 use crate::history::{Cause, Change, Entry, Field};
@@ -48,9 +47,10 @@ pub struct NewTask {
     pub project: Option<PathBuf>,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
-    /// The kind of work it is, from which the agent is picked as it starts
-    /// when it has none (or filled in when it has one without a model).
-    pub work: Option<WorkKind>,
+    /// Agent Hub picks the agent as it starts ([`crate::routing`]); `agent` is then none.
+    pub any_agent: bool,
+    /// Runs its agent's strongest model, unless it names a model.
+    pub strongest: bool,
     pub priority: Priority,
     pub parent: Option<TaskId>,
     pub blocked_by: Vec<TaskId>,
@@ -74,7 +74,8 @@ pub struct Edit {
     pub project: Option<Option<PathBuf>>,
     pub priority: Option<Priority>,
     pub outcome: Option<Option<String>>,
-    pub work: Option<Option<WorkKind>>,
+    /// Whether it runs its agent's strongest model.
+    pub strongest: Option<bool>,
 }
 
 /// How an assignment changes the agent.
@@ -84,6 +85,8 @@ pub enum AgentChange {
     Keep,
     /// `None` removes the agent.
     Set(Option<AgentSpec>),
+    /// Agent Hub picks the agent as the task starts ([`crate::routing`]).
+    Any,
 }
 
 /// A change to the tasks. Ops live only while they're applied, so a large
@@ -263,12 +266,11 @@ pub enum Op {
         id: TaskId,
         idle: bool,
     },
-    /// The agent the app picked for the task as it starts, from its kind of
-    /// work ([`crate::routing`]), and where the pick came from.
+    /// The agent the app picked for a task that names none, as it starts
+    /// ([`crate::routing`]).
     Route {
         id: TaskId,
         agent: AgentSpec,
-        source: Source,
     },
 }
 
@@ -739,7 +741,8 @@ impl Run<'_> {
                 self.task(id)?;
                 let task = self.task_mut(id);
                 task.agent = Some(agent);
-                task.routed = None;
+                // An agent given by hand is no longer the app's to pick.
+                task.any_agent = false;
                 let reason = reason.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty());
                 self.record(id, Change::Continued { with, reason });
                 Ok(())
@@ -749,10 +752,11 @@ impl Run<'_> {
                 self.task_mut_checked(id)?.idle = idle;
                 Ok(())
             }
-            Op::Route { id, agent, source } => {
-                self.task(id)?;
+            Op::Route { id, agent } => {
+                if !self.task(id)?.any_agent {
+                    return Err(Refused::Invalid(format!("{id} names its agent")));
+                }
                 let task = self.task_mut(id);
-                task.routed = Some(source);
                 let from = task.agent.replace(agent.clone());
                 self.set_if_changed(id, Field::Agent, &from.as_ref(), &Some(&agent));
                 Ok(())
@@ -860,11 +864,16 @@ impl Run<'_> {
     fn assign(&mut self, id: TaskId, assignee: Option<Assignee>, agent: AgentChange) -> Result<(), Refused> {
         let task = self.task(id)?;
         let mut party = assignee.unwrap_or_else(|| task.assignee.clone());
-        let setting_agent = matches!(agent, AgentChange::Set(Some(_)));
-        let given = matches!(agent, AgentChange::Set(_));
+        let setting_agent = matches!(agent, AgentChange::Set(Some(_)) | AgentChange::Any);
+        let mut any = match agent {
+            AgentChange::Keep => task.any_agent,
+            AgentChange::Set(_) => false,
+            AgentChange::Any => true,
+        };
         let mut agent = match agent {
             AgentChange::Keep => task.agent.clone(),
             AgentChange::Set(agent) => agent,
+            AgentChange::Any => None,
         };
         if setting_agent {
             if matches!(self.actor, Actor::Bot { .. }) && matches!(task.assignee, Assignee::Person { .. }) {
@@ -873,12 +882,11 @@ impl Run<'_> {
             party = self.party_for_agent(party);
         } else if party == Assignee::Unassigned {
             agent = None;
+            any = false;
         }
         self.set_assignment(id, &party, agent.as_ref());
-        // An agent given by hand is no longer the app's pick.
-        if given {
-            self.task_mut(id).routed = None;
-        }
+        let from = std::mem::replace(&mut self.task_mut(id).any_agent, any);
+        self.set_if_changed(id, Field::AnyAgent, &from, &any);
         Ok(())
     }
 
@@ -949,7 +957,10 @@ impl Run<'_> {
             self.task(*by)?;
         }
         let id = TaskId(self.tasks.next);
-        if new.agent.is_some() || new.work.is_some() {
+        if new.any_agent {
+            new.agent = None;
+        }
+        if new.agent.is_some() || new.any_agent {
             new.assignee = self.party_for_agent(new.assignee);
         }
         self.tasks.next += 1;
@@ -963,8 +974,9 @@ impl Run<'_> {
             project: new.project,
             assignee: new.assignee,
             agent: new.agent,
-            work: new.work,
-            routed: None,
+            any_agent: new.any_agent,
+            strongest: new.strongest,
+            ran: None,
             status: if new.ready { Status::ToDo } else { Status::Backlog },
             priority: new.priority,
             created_by: self.actor.clone(),
@@ -1412,17 +1424,10 @@ impl Run<'_> {
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
             self.set_if_changed(id, Field::Outcome, &from, &outcome);
         }
-        if let Some(work) = edit.work {
-            self.set_work(id, work)?;
+        if let Some(strongest) = edit.strongest {
+            let from = std::mem::replace(&mut self.task_mut(id).strongest, strongest);
+            self.set_if_changed(id, Field::Strongest, &from, &strongest);
         }
-        Ok(())
-    }
-
-    /// Sets the kind of work `id` is.
-    fn set_work(&mut self, id: TaskId, work: Option<WorkKind>) -> Result<(), Refused> {
-        self.task(id)?;
-        let from = std::mem::replace(&mut self.task_mut(id).work, work);
-        self.set_if_changed(id, Field::WorkKind, &from, &work);
         Ok(())
     }
 

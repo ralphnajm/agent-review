@@ -20,15 +20,13 @@
 //! - [`legacy`]: the tasks folder from before the data layer, imported once.
 //! - [`legacy_reviews`]: reviews as they were kept when they were tasks.
 //! - [`sync`]: keeping tasks and their threads in step.
-//! - [`routing`]: the agent a task starts with, picked from its kind of work.
-//! - [`routing_history`]: each pick and how the work turned out.
-//! - [`learning`]: better picks learned from that, on top of the presets.
+//! - [`routing`]: the agent a task that names none starts with.
+//! - [`routing_history`]: what ran on each task and how the work turned out.
 //! - [`widgets`]: cards in agents' messages, bound to the tickets and reviews they name.
 
 pub mod data;
 pub mod files;
 pub mod history;
-pub mod learning;
 pub mod legacy;
 pub mod legacy_reviews;
 pub mod mentions;
@@ -51,17 +49,14 @@ pub mod widgets;
 #[cfg(test)]
 mod data_tests;
 #[cfg(test)]
-mod learning_tests;
-#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod tests;
 
-pub use ar_routing::WorkKind;
 pub use data::TaskAction;
 pub use files::FileStore;
 pub use model::{
-    Actor, AgentSpec, Assignee, ExternalRef, OPERATOR, Party, Priority, Status, Task, TaskFile, TaskId, ThreadRef,
+    Actor, AgentSpec, Assignee, ExternalRef, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,
 };
 pub use permissions::Role;
 pub use review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};

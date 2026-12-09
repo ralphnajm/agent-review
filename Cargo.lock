@@ -122,7 +122,6 @@ dependencies = [
  "ar-profiles",
  "ar-pty",
  "ar-repo",
- "ar-routing",
  "ar-store",
  "ar-syntax",
  "ar-tasks",
@@ -343,15 +342,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ar-routing"
-version = "0.1.0"
-dependencies = [
- "ar-agents",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ar-store"
 version = "0.1.0"
 dependencies = [
@@ -381,7 +371,6 @@ dependencies = [
  "ar-agents",
  "ar-data",
  "ar-repo",
- "ar-routing",
  "ar-store",
  "jiff",
  "serde",
@@ -399,7 +388,6 @@ dependencies = [
  "ar-data",
  "ar-pty",
  "ar-repo",
- "ar-routing",
  "ar-store",
  "ar-tasks",
  "async-channel",

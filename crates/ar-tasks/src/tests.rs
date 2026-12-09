@@ -971,3 +971,64 @@ fn a_blocked_task_moved_back_by_hand_goes_on_in_its_thread() {
     let applied = tasks.apply(&Role::Operator, develop, 103).unwrap();
     assert_eq!((status(&tasks, id), applied.start), (Status::InDevelopment, vec![]));
 }
+
+#[test]
+fn a_task_naming_no_agent_gets_the_apps_pick_at_each_start_until_one_is_given() {
+    use crate::routing::{Offered, route_op};
+    let mut tasks = Tasks::default();
+    let role = bot();
+    let id = create(&mut tasks, &role, NewTask { any_agent: true, ..new("Fix the typo") });
+    let task = tasks.get(id).unwrap();
+    // An agent does it, so it can start, and its finished work goes to its assignee.
+    assert!(task.any_agent && task.agent.is_none() && task.has_agent() && task.goes_to_assignee());
+    let offered = |claude, codex| {
+        [
+            Offered { agent: AgentKind::Claude, used: Some(claude) },
+            Offered { agent: AgentKind::Codex, used: Some(codex) },
+        ]
+    };
+    let op = route_op(tasks.get(id).unwrap(), &offered(80.0, 30.0)).unwrap();
+    // Only the app picks.
+    assert!(matches!(tasks.apply(&role, op.clone(), 101), Err(Refused::NotAllowed(_))));
+    tasks.apply(&Role::App, op, 101).unwrap();
+    let codex = AgentSpec { kind: AgentKind::Codex, model: None, effort: None };
+    assert_eq!(tasks.get(id).unwrap().agent, Some(codex));
+    assert!(tasks.get(id).unwrap().any_agent);
+    // The same pick again is no change; usage that moved picks again.
+    assert_eq!(route_op(tasks.get(id).unwrap(), &offered(80.0, 30.0)), None);
+    assert!(route_op(tasks.get(id).unwrap(), &offered(10.0, 30.0)).is_some());
+    // An agent given by hand is used as it is, and the app no longer picks.
+    let given = AgentChange::Set(Some(agent()));
+    tasks.apply(&role, Op::Assign { id, assignee: None, agent: given }, 102).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert!(!task.any_agent);
+    assert_eq!(task.agent, Some(agent()));
+    assert_eq!(route_op(task, &offered(10.0, 30.0)), None);
+    let pick = Op::Route { id, agent: AgentSpec { kind: AgentKind::Codex, model: None, effort: None } };
+    assert!(matches!(tasks.apply(&Role::App, pick, 103), Err(Refused::Invalid(_))));
+    // Any agent again leaves the pick to the app.
+    tasks.apply(&role, Op::Assign { id, assignee: None, agent: AgentChange::Any }, 104).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert!(task.any_agent && task.agent.is_none());
+    // Continuing with another agent gives it.
+    let claude = AgentSpec { kind: AgentKind::Claude, model: None, effort: None };
+    tasks.apply(&Role::App, Op::Continue { id, agent: claude, with: "Claude".into(), reason: None }, 105).unwrap();
+    assert!(!tasks.get(id).unwrap().any_agent);
+}
+
+#[test]
+fn the_strongest_model_is_a_choice_of_the_task() {
+    let mut tasks = Tasks::default();
+    let role = Role::Operator;
+    let id = create(&mut tasks, &role, NewTask { agent: Some(agent()), strongest: true, ..new("Rethink sync") });
+    assert!(tasks.get(id).unwrap().strongest);
+    let edit = Edit { strongest: Some(false), ..Edit::default() };
+    let applied = tasks.apply(&role, Op::Edit { id, edit }, 101).unwrap();
+    assert!(!tasks.get(id).unwrap().strongest);
+    assert!(
+        applied
+            .entries
+            .iter()
+            .any(|(_, entry)| matches!(entry.change, Change::Set { field: crate::history::Field::Strongest, .. }))
+    );
+}

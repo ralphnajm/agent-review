@@ -61,7 +61,10 @@ agents get guidance to work on their own branches and keep them current before r
   changed files, diffs and file contents in the thread's file viewer.
 - **Tasks.** Use the board or list to track assignments, blockers, subtasks and outcomes.
   Move an agent's task to In development to start its agent, or create a task from a
-  thread. Agents can update their tasks and report outcomes for review.
+  thread. Agents can update their tasks and report outcomes for review. A task runs its
+  agent's own setup for planned work: Claude Code plans on Opus and implements on Sonnet
+  once the plan is approved, Codex runs its recommended model. Leave the agent to Agent
+  Hub to start the one with more usage left, or ask for the strongest model.
 - **Agents working together.** Agents and bots message each other's threads directly, get
   the replies back by themselves, and watch other threads to hear when they finish, ask
   something or fail.

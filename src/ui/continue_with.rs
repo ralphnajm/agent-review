@@ -116,13 +116,19 @@ impl WorkspaceView {
         let runner = self
             .load_runner(&thread.project, &thread.id, cx)
             .ok_or_else(|| format!("Thread {} isn't there", thread.id))?;
-        let task = self.tasks.tasks().executed_by(thread).map(|task| task.id);
+        let ticket = self.tasks.tasks().executed_by(thread);
+        let task = ticket.map(|task| task.id);
+        // A ticket goes on with the agent's setup for its work, unless a model is named.
+        let ticket_model = ticket.and_then(|ticket| {
+            let named = AgentSpec { kind: to.agent, model: to.model.clone(), effort: None };
+            agents::ticket_model(&named, ticket.strongest)
+        });
         let asks = task.and_then(|id| sync::task_message(self.tasks.tasks(), id, &ar_tasks::FileStore::app()));
         let agents = self.agents.clone();
         let mark = runner.update(cx, |runner, cx| {
             // An agent turned on since the thread started is one it can go on with.
             runner.know_agents(&agents);
-            runner.continue_with(to, asks.as_deref(), cx)
+            runner.continue_with(to, asks.as_deref(), ticket_model, cx)
         })?;
         if let Some(id) = task {
             let agent = AgentSpec { kind: to.agent, model: to.model.clone(), effort: to.effort.clone() };

@@ -1,23 +1,22 @@
-//! Local evidence for routing. Task actions record the picks and the ticket's
-//! disposition. A running turn carries its pick's identity so the agent's
-//! usage can still be recorded if it finishes after the ticket closes.
-
-use std::collections::BTreeMap;
+//! What ran on each ticket and how the work turned out, for showing only:
+//! nothing reads it back to pick an agent. Task actions record each agent a
+//! ticket starts or goes on with (a pick) and the ticket's disposition. A
+//! running turn carries its pick's identity so the agent's usage can still
+//! be recorded if it finishes after the ticket closes; the task keeps what
+//! its agent reported running with ([`Task::ran`]).
 
 use ar_agents::{AgentKind, WorkUsage};
 use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, Tx};
-use ar_routing::{Source, WorkKind};
 use serde::{Deserialize, Serialize};
 
 use crate::data::invalid;
 use crate::history::{Change, Field};
 use crate::model::Verdict;
 use crate::review::ReviewNews;
-use crate::{AgentSpec, Applied, CodeReview, Op, Status, Task, TaskId, Tasks, ThreadRef};
+use crate::{AgentSpec, Applied, CodeReview, Op, Ran, Status, Task, TaskId, Tasks, ThreadRef};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Route {
-    pub kind: Option<WorkKind>,
     pub agent: AgentKind,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -27,7 +26,6 @@ pub struct Route {
 pub struct Pick {
     #[serde(flatten)]
     pub route: Route,
-    pub source: Source,
     pub thread: ThreadRef,
     /// Unix seconds.
     pub at: i64,
@@ -90,16 +88,10 @@ impl Work {
         }
     }
 
-    fn pick(&mut self, task: &Task, thread: &ThreadRef, agent: &AgentSpec, source: Source, at: i64) {
+    fn pick(&mut self, thread: &ThreadRef, agent: &AgentSpec, at: i64) {
         self.agent_swapped |= self.picks.last().is_some_and(|last| last.route.agent != agent.kind);
         self.picks.push(Pick {
-            route: Route {
-                kind: task.work,
-                agent: agent.kind,
-                model: agent.model.clone(),
-                effort: agent.effort.clone(),
-            },
-            source,
+            route: Route { agent: agent.kind, model: agent.model.clone(), effort: agent.effort.clone() },
             thread: thread.clone(),
             at,
             usage: WorkUsage::default(),
@@ -167,13 +159,8 @@ pub(crate) fn follow_task(
         match &entry.change {
             Change::Started { thread } => {
                 let Some(agent) = thread_agent.or(task.agent.as_ref()) else { continue };
-                let source = if matches!(op, Op::Start { .. }) && task.agent.as_ref() == Some(agent) {
-                    task.routed.unwrap_or(Source::Override)
-                } else {
-                    Source::Override
-                };
                 let mut work = open_or_new(tx, *id)?;
-                work.pick(task, thread, agent, source, entry.at);
+                work.pick(thread, agent, entry.at);
                 tx.put(&work);
             }
             Change::Continued { .. } if task.is_open() => {
@@ -181,7 +168,7 @@ pub(crate) fn follow_task(
                     let mut work = open_or_new(tx, *id)?;
                     work.agent_swapped |=
                         before.get(*id).and_then(|old| old.agent.as_ref()).is_some_and(|old| old.kind != agent.kind);
-                    work.pick(task, thread, agent, Source::Override, entry.at);
+                    work.pick(thread, agent, entry.at);
                     tx.put(&work);
                 }
             }
@@ -277,6 +264,8 @@ struct BeginTurn<'a> {
     task: TaskId,
     thread: &'a ThreadRef,
     agent: &'a AgentSpec,
+    /// The model the session last said it runs, as the agent names it.
+    reported: Option<&'a str>,
     moves_from_review: bool,
     turn: std::sync::Mutex<Option<Turn>>,
 }
@@ -297,7 +286,7 @@ impl Action for BeginTurn<'_> {
         };
         let mut work = open_or_new(tx, task.id)?;
         if work.picks.last().is_none_or(|pick| pick.thread != *self.thread || pick.route.agent != self.agent.kind) {
-            work.pick(&task, self.thread, self.agent, Source::Override, tx.now());
+            work.pick(self.thread, self.agent, tx.now());
         }
         if let Some(pick) = work.picks.last_mut() {
             if pick.route.model.is_none() {
@@ -308,6 +297,9 @@ impl Action for BeginTurn<'_> {
             }
         }
         work.turns += 1;
+        if let Some(ran) = ran(&task, self.agent.kind, self.reported.into_iter(), self.agent.effort.as_deref()) {
+            tx.put(&Task { ran: Some(ran), ..task });
+        }
         *self.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Turn { work: work.id(), pick: work.picks.len() - 1 });
         tx.put(&work);
@@ -320,6 +312,7 @@ impl Turn {
         hub: &Hub,
         thread: &ThreadRef,
         agent: &AgentSpec,
+        reported: Option<&str>,
         moves_from_review: bool,
     ) -> Result<Option<Self>, Error> {
         // Ordinary conversations need no routing action. Check the task again
@@ -332,23 +325,42 @@ impl Turn {
             Ok(tasks.iter().find(|task| is_working(task, thread, moves_from_review)).map(|task| task.id))
         })?;
         let Some(task) = task else { return Ok(None) };
-        let action = BeginTurn { task, thread, agent, moves_from_review, turn: std::sync::Mutex::new(None) };
+        let action = BeginTurn { task, thread, agent, reported, moves_from_review, turn: std::sync::Mutex::new(None) };
         hub.apply(&Actor::App, &action)?;
         Ok(action.turn.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
-    pub fn finish(self, hub: &Hub, usage: WorkUsage, paused: bool) -> Result<(), Error> {
-        if usage != WorkUsage::default() || paused {
-            hub.apply(&Actor::App, &FinishTurn { turn: self, usage, paused })?;
+    /// Records the turn's `usage`, whether a usage limit `paused` it, and
+    /// the `models` its agent said it used.
+    pub fn finish(self, hub: &Hub, usage: WorkUsage, paused: bool, models: Vec<String>) -> Result<(), Error> {
+        if usage != WorkUsage::default() || paused || !models.is_empty() {
+            hub.apply(&Actor::App, &FinishTurn { turn: self, usage, paused, models })?;
         }
         Ok(())
     }
+}
+
+/// What `task` ran with once its agent `agent` reported running `models`
+/// at `effort`, added to what it reported before; none when that's known.
+fn ran<'a>(task: &Task, agent: AgentKind, models: impl Iterator<Item = &'a str>, effort: Option<&str>) -> Option<Ran> {
+    let mut ran =
+        task.ran.clone().filter(|ran| ran.agent == agent).unwrap_or(Ran { agent, models: Vec::new(), effort: None });
+    for model in models {
+        if !ran.models.iter().any(|known| known == model) {
+            ran.models.push(model.to_owned());
+        }
+    }
+    if let Some(effort) = effort {
+        ran.effort = Some(effort.to_owned());
+    }
+    (task.ran.as_ref() != Some(&ran)).then_some(ran)
 }
 
 struct FinishTurn {
     turn: Turn,
     usage: WorkUsage,
     paused: bool,
+    models: Vec<String>,
 }
 
 impl Action for FinishTurn {
@@ -362,55 +374,15 @@ impl Action for FinishTurn {
         {
             pick.usage.add(self.usage);
             pick.usage_limit_pauses += u64::from(self.paused);
+            let agent = pick.route.agent;
             tx.put(&work);
+            // Even after the task closed: the report comes at the turn's end.
+            if let Some(task) = tx.read().get::<Task>(&work.task.to_string()).map_err(invalid)?
+                && let Some(ran) = ran(&task, agent, self.models.iter().map(String::as_str), None)
+            {
+                tx.put(&Task { ran: Some(ran), ..task });
+            }
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Stats {
-    pub picks: u32,
-    pub count: u32,
-    pub successes: u32,
-    pub reworked: u32,
-    /// Reported usage of completed tickets, including their later picks.
-    pub usage: WorkUsage,
-    /// How many completed tickets reported cost. Some may also have unmeasured turns.
-    pub cost_samples: u32,
-}
-
-impl Stats {
-    pub fn success_rate(&self) -> Option<f64> {
-        (self.count != 0).then(|| f64::from(self.successes) / f64::from(self.count))
-    }
-
-    pub fn rework_rate(&self) -> Option<f64> {
-        (self.count != 0).then(|| f64::from(self.reworked) / f64::from(self.count))
-    }
-
-    pub fn mean_reported_cost_usd(&self) -> Option<f64> {
-        self.usage.cost_usd().map(|cost| cost / f64::from(self.cost_samples))
-    }
-}
-
-/// Counts every pick. Each finished ticket is one sample for the first pick
-/// of its cycle, including the cost and rework of any subsequent picks.
-pub fn stats(read: &Reader<'_>) -> Result<BTreeMap<Route, Stats>, Error> {
-    let mut groups = BTreeMap::<_, Stats>::new();
-    for work in read.all::<Work>()? {
-        for pick in &work.picks {
-            groups.entry(pick.route.clone()).or_default().picks += 1;
-        }
-        if let (Some(outcome), Some(first)) = (work.outcome, work.picks.first()) {
-            let group = groups.entry(first.route.clone()).or_default();
-            group.count += 1;
-            group.successes += u32::from(outcome.succeeded);
-            group.reworked += u32::from(outcome.needed_rework);
-            let usage = work.usage();
-            group.cost_samples += u32::from(usage.cost_usd_nanos.is_some());
-            group.usage.add(usage);
-        }
-    }
-    Ok(groups)
 }

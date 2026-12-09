@@ -187,6 +187,9 @@ pub struct ThreadRunner {
     finished_at: Option<i64>,
     /// Whether the thread's first session starts in a new git worktree, which its agent makes.
     pub in_worktree: bool,
+    /// Whether the thread's next new session starts by planning, where its
+    /// agent can: a ticket's first ([`StartOptions::plan_first`]).
+    pub plan_first: bool,
     /// The folder the agent's session was started in, when it isn't the
     /// project's: the session of an agent that carries the thread on starts
     /// in the folder the thread works in, and is resumed there.
@@ -207,6 +210,8 @@ pub struct ThreadRunner {
     listening: u64,
     routing_turn: Option<ar_tasks::routing_history::Turn>,
     work_usage: ar_agents::WorkUsage,
+    /// The models the agent said the turn ran on, for the task it works on.
+    models_used: Vec<String>,
     /// Whether the worktree of a done thread can be removed, once checked.
     worktree_removal: Option<Removal>,
     /// Follows the folder's reads for the removal check, while the thread is done.
@@ -471,6 +476,7 @@ impl ThreadRunner {
             stopping: false,
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
             in_worktree: false,
+            plan_first: false,
             session_folder,
             unsaved_from: None,
             session: None,
@@ -482,6 +488,7 @@ impl ThreadRunner {
             listening: 0,
             routing_turn: None,
             work_usage: ar_agents::WorkUsage::default(),
+            models_used: Vec::new(),
             worktree_removal: None,
             folder_watch: None,
             removal,
@@ -1033,7 +1040,9 @@ impl ThreadRunner {
             && let Some(agent) = self.routing_agent(cx)
         {
             let thread = ar_tasks::ThreadRef { project: self.cwd.clone(), id: self.id.clone() };
-            match ar_tasks::routing_history::Turn::begin(&crate::data::hub(cx), &thread, &agent, moves_from_review) {
+            let hub = crate::data::hub(cx);
+            let reported = self.transcript.model.as_deref();
+            match ar_tasks::routing_history::Turn::begin(&hub, &thread, &agent, reported, moves_from_review) {
                 Ok(turn) => self.routing_turn = turn,
                 Err(err) => tracing::error!(thread = %self.id, "Could not record the task's turn: {err}"),
             }
@@ -1042,8 +1051,9 @@ impl ThreadRunner {
 
     fn finish_routing_turn(&mut self, paused: bool, cx: &mut Context<Self>) {
         let usage = std::mem::take(&mut self.work_usage);
+        let models = std::mem::take(&mut self.models_used);
         if let Some(turn) = self.routing_turn.take()
-            && let Err(err) = turn.finish(&crate::data::hub(cx), usage, paused)
+            && let Err(err) = turn.finish(&crate::data::hub(cx), usage, paused, models)
         {
             tracing::error!(thread = %self.id, "Could not record the task's usage: {err}");
         }
@@ -2020,6 +2030,9 @@ impl ThreadRunner {
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),
             resume_at: self.resume_at.take(),
+            // A ticket's sessions get its agent's helpers for the work, and its first plans first.
+            ticket: self.task_party.is_some(),
+            plan_first: std::mem::take(&mut self.plan_first) && self.transcript.session_id.is_none(),
             ..StartOptions::default()
         };
         // The user's MCP servers for where the thread works (a bot's own, for its thread),
@@ -2100,6 +2113,11 @@ impl ThreadRunner {
             && self.routing_turn.is_some()
         {
             self.work_usage.add(usage);
+        }
+        if let Event::ModelsUsed(models) = &event
+            && self.routing_turn.is_some()
+        {
+            self.models_used.clone_from(models);
         }
         if matches!(event, Event::TurnFinished { .. }) {
             self.refresh_usage(cx);
@@ -2459,10 +2477,14 @@ impl ThreadRunner {
     /// the handoff. Returns the mark; refused, changing nothing, during a
     /// turn, before the thread's first message, or for an agent or model
     /// that isn't there.
+    /// `ticket_model` is the model it goes on with when `to` names none: the
+    /// agent's setup for its ticket's work ([`agents::ticket_model`]), if it
+    /// works on one.
     pub fn continue_with(
         &mut self,
         to: &ContinueWith,
         task: Option<&str>,
+        ticket_model: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<Continued, String> {
         if self.transcript.is_empty() {
@@ -2548,8 +2570,11 @@ impl ThreadRunner {
         self.transcript.forget_session();
         // The thread is the new agent's from here, in the folder it works in.
         self.active = index;
-        self.model_choice =
-            to.model.as_ref().map(|choice| model.as_ref().map_or(choice.clone(), |model| model.id.clone()));
+        self.model_choice = to
+            .model
+            .as_ref()
+            .map(|choice| model.as_ref().map_or(choice.clone(), |model| model.id.clone()))
+            .or(ticket_model);
         self.effort_choice.clone_from(&to.effort);
         self.in_worktree = false;
         self.session_folder = Some(works_in).filter(|folder| *folder != self.cwd);
@@ -3872,7 +3897,7 @@ mod continue_tests {
         }
 
         fn continue_with(&mut self, to: &ContinueWith, task: Option<&str>) -> Result<Continued, String> {
-            self.runner.update(&mut self.cx, |runner, cx| runner.continue_with(to, task, cx))
+            self.runner.update(&mut self.cx, |runner, cx| runner.continue_with(to, task, None, cx))
         }
 
         /// Follows the session until `done`, which `what` names.
@@ -4022,6 +4047,22 @@ mod continue_tests {
         let (cwd, session_folder) =
             runner.read_with(&cx, |runner, _| (runner.cwd().to_path_buf(), runner.session_folder.clone()));
         assert_eq!((cwd, session_folder), (no_repo, Some(own)));
+    }
+
+    #[test]
+    fn a_ticket_goes_on_with_the_agents_setup_for_its_work_unless_a_model_is_named() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("draft it");
+        bench.wait("Claude's reply", |runner| answered(runner, "OK: draft it"));
+        let go_on = |bench: &mut Bench, to: &ContinueWith| {
+            let setup = Some("opusplan".to_owned());
+            bench.runner.update(&mut bench.cx, |runner, cx| runner.continue_with(to, None, setup, cx)).unwrap();
+            bench.wait("the handoff's reply", |runner| !runner.transcript.busy);
+            bench.read(|runner| runner.model_choice.clone())
+        };
+        assert_eq!(go_on(&mut bench, &to(AgentKind::Claude)).as_deref(), Some("opusplan"));
+        let named = ContinueWith { model: Some("sonnet".into()), ..to(AgentKind::Claude) };
+        assert_eq!(go_on(&mut bench, &named).as_deref(), Some("sonnet"));
     }
 
     #[test]

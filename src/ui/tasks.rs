@@ -436,14 +436,14 @@ impl WorkspaceView {
         if task.status == Status::InDevelopment {
             return Ok(());
         }
-        // The agent its kind picks, or the one it was given.
-        let kind = match ar_tasks::routing::route(task, &self.offered(cx)) {
-            Some(route) => route.agent,
-            None if task.work.is_some() => return Err("None of your agents can take it: turn one on".into()),
-            None => match &task.agent {
+        // The agent the app picks for it, or the one it was given.
+        let kind = if task.any_agent {
+            ar_tasks::routing::vendor(&self.offered(cx)).ok_or("None of your agents can take it: turn one on")?
+        } else {
+            match &task.agent {
                 Some(spec) => spec.kind,
                 None => return Ok(()),
-            },
+            }
         };
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
@@ -459,52 +459,32 @@ impl WorkspaceView {
         Ok(())
     }
 
-    /// The agents tasks can start with, for routing them by their kind: those
-    /// on, with their catalogs and whether their usage limit stops them now.
-    pub(crate) fn offered(&self, cx: &gpui::App) -> Vec<ar_routing::Offered> {
-        let catalog = self.catalog.read(cx);
+    /// The agents a task that names none can start with: those on, with how
+    /// much of their tightest usage window they've used (100 while limited).
+    pub(crate) fn offered(&self, cx: &gpui::App) -> Vec<ar_tasks::routing::Offered> {
         let book = crate::usage::UsageBook::global(cx);
         let book = book.as_ref().map(|book| book.read(cx));
         let at = now();
         self.agents
             .iter()
-            .map(|agent| ar_routing::Offered {
+            .map(|agent| ar_tasks::routing::Offered {
                 agent: agent.kind,
-                limited: book.and_then(|book| book.status(agent.kind)).is_some_and(|status| status.is_limited(at)),
-                models: catalog.models.get(&agent.kind).cloned().unwrap_or_default(),
-                default_model: catalog.model.get(&agent.kind).cloned(),
+                used: book.and_then(|book| book.status(agent.kind)).and_then(|status| status.used_percent(at)),
             })
             .collect()
     }
 
-    /// Gives task `id` the agent, model and effort it starts with, when its
-    /// kind of work picks them or Fable's limit lowers its effort
-    /// (`ar_tasks::routing`): the app's pick, made again at each start, from
-    /// the picks learned so far (`ar_tasks::learning`). It may `explore` an
-    /// alternative, at a first start in a thread of its own.
-    fn route_task(&mut self, id: TaskId, explore: bool, cx: &mut Context<Self>) -> Result<(), String> {
+    /// Gives task `id`, when it names no agent, the one it starts with
+    /// (`ar_tasks::routing`), picked again at each start as usage changes.
+    fn route_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
         let offered = self.offered(cx);
-        if task.work.is_some() && ar_tasks::routing::route(task, &offered).is_none() {
+        if task.any_agent && ar_tasks::routing::vendor(&offered).is_none() {
             return Err(format!("None of your agents can take {id}: turn one on"));
         }
-        let policy = if task.work.is_some() {
-            let hub = crate::data::hub(cx);
-            // Changes are logged as they're learned.
-            if let Err(err) = ar_tasks::learning::learn(&hub) {
-                tracing::warn!("Couldn't learn routing picks: {err}");
-            }
-            hub.read(ar_tasks::learning::policy).unwrap_or_else(|err| {
-                tracing::warn!("Couldn't read the learned routing picks, using the built-in ones: {err}");
-                ar_routing::learn::Policy::default()
-            })
-        } else {
-            ar_routing::learn::Policy::default()
-        };
-        let Some(op) = ar_tasks::routing::route_op_with(task, &offered, &policy, explore) else { return Ok(()) };
-        if let Op::Route { agent, source, .. } = &op {
-            let kind = task.work.map_or("no kind", ar_routing::WorkKind::name);
-            tracing::info!("Routing {id} ({kind}) to {agent:?}, from {source:?}");
+        let Some(op) = ar_tasks::routing::route_op(task, &offered) else { return Ok(()) };
+        if let Op::Route { agent, .. } = &op {
+            tracing::info!("Routing {id} to {}", agent.kind.name());
         }
         self.apply_task(&Role::App, op, cx).map(|_| ()).map_err(|err| err.to_string())
     }
@@ -519,10 +499,12 @@ impl WorkspaceView {
         start: &StartTask,
         cx: &mut Context<Self>,
     ) -> Result<ThreadRef, String> {
-        self.route_task(id, start.thread.is_none(), cx)?;
+        self.route_task(id, cx)?;
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
-        let ar_tasks::AgentSpec { kind, model, effort } =
-            task.agent.ok_or_else(|| format!("Assign {id} to an agent first"))?;
+        let spec = task.agent.clone().ok_or_else(|| format!("Assign {id} to an agent first"))?;
+        // The agent's own setup for a ticket's work, unless the ticket names a model.
+        let model = crate::agents::ticket_model(&spec, task.strongest);
+        let ar_tasks::AgentSpec { kind, effort, .. } = spec;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
@@ -584,6 +566,8 @@ impl WorkspaceView {
             runner.update(cx, |runner, _| {
                 runner.choose(kind, model, effort);
                 runner.in_worktree = worktree;
+                // A ticket's first session plans first, where its agent can.
+                runner.plan_first = true;
             });
             runner
         };

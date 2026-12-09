@@ -62,18 +62,6 @@ fn main() -> ExitCode {
         eprintln!("agent-hub: {err}");
         return ExitCode::FAILURE;
     }
-    // `agent-hub --reset-routing` puts the picks routing learned back on the built-in
-    // presets (`ar_tasks::learning::reset`), for debugging; no window.
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--reset-routing") {
-        let reset = ar_data::Hub::open(&ar_store::settings::hub_file()).and_then(|hub| ar_tasks::learning::reset(&hub));
-        return match reset {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("agent-hub: can't reset routing: {err}");
-                ExitCode::FAILURE
-            }
-        };
-    }
     // `agent-hub [path]` opens the project in `path`, or else the first of the user's projects.
     let project = match std::env::args_os().nth(1).map(PathBuf::from) {
         None => None,

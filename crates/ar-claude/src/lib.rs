@@ -45,6 +45,13 @@ impl Adapter for ClaudeAdapter {
         true
     }
 
+    /// Fable when asked for the strongest; else `opusplan`, Claude Code's
+    /// own setup for planned work: Opus while it plans, Sonnet once the plan
+    /// is approved.
+    fn ticket_model(&self, strongest: bool) -> Option<&'static str> {
+        Some(if strongest { "fable" } else { "opusplan" })
+    }
+
     fn protocol(&self) -> Box<dyn Protocol> {
         Box::new(Claude::default())
     }
@@ -126,7 +133,10 @@ impl Adapter for ClaudeAdapter {
         }
         // The session's MCP servers go in a file of its own, which only the user can
         // read and which goes with the session.
-        let mut protocol = Claude::default();
+        let mut protocol = Claude {
+            after_plan: plans_first(options).then_some(options.permission_mode).flatten(),
+            ..Claude::default()
+        };
         if let (Some(dir), false) = (&options.runtime_dir, options.mcp_servers.is_empty()) {
             let plan = ar_agents::mcp::Plan::from_env(&options.mcp_servers);
             let config = mcp::config(&plan, options.mcp_launcher.as_deref()).to_string();
@@ -192,6 +202,31 @@ pub struct Claude {
     /// The file the session's MCP servers were written to, if they were
     /// ([`mcp::config`]); they're passed as an argument otherwise.
     mcp_config: Option<PathBuf>,
+    /// The mode a session that started by planning works in once its plan
+    /// is approved; none once it does.
+    after_plan: Option<PermissionMode>,
+}
+
+/// Whether a session starts by planning: a new one asked to.
+fn plans_first(options: &StartOptions) -> bool {
+    options.plan_first && options.resume.is_none()
+}
+
+/// The subagents a ticket's session gets besides Claude Code's own, as
+/// `--agents` takes them: a read-only search on Haiku, as cheap helper work.
+fn ticket_agents() -> Value {
+    json!({
+        "Explore": {
+            "description": "Fast read-only search of the codebase: finds files and code by pattern or keyword and \
+                answers questions about how it works. Use it for searches across many files, so their output \
+                stays out of your context; say how thorough to be.",
+            "prompt": "You search a codebase and report what you find, without changing anything. Use Glob, \
+                Grep and Read to find what you were asked for, and answer with the files and lines that matter, \
+                quoting only what's needed. Say what you couldn't find.",
+            "tools": ["Glob", "Grep", "Read"],
+            "model": "haiku",
+        }
+    })
 }
 
 /// Claude Code's name for `mode`.
@@ -237,8 +272,18 @@ impl Protocol for Claude {
                 args.extend([OsString::from(flag), OsString::from(value)]);
             }
         }
-        if let Some(mode) = options.permission_mode {
+        if plans_first(options) {
+            // It works in the app's mode once the plan is approved ([`Claude::after_plan`]); bypassing
+            // permissions then has to be allowed from the start.
+            args.extend([OsString::from("--permission-mode"), OsString::from("plan")]);
+            if options.permission_mode == Some(PermissionMode::FullAccess) {
+                args.push(OsString::from("--allow-dangerously-skip-permissions"));
+            }
+        } else if let Some(mode) = options.permission_mode {
             args.extend([OsString::from("--permission-mode"), OsString::from(permission_mode(mode))]);
+        }
+        if options.ticket {
+            args.extend([OsString::from("--agents"), OsString::from(ticket_agents().to_string())]);
         }
         // Not in `claude --help`: the Agent SDK's resumeSessionAt, which keeps the
         // conversation up to that message of the agent's and drops what followed.
@@ -355,7 +400,17 @@ impl Protocol for Claude {
                 input["answers"] = Value::Object(answers);
                 json!({"behavior": "allow", "updatedInput": input})
             }
-            PromptAnswer::Approve => json!({"behavior": "allow", "updatedInput": input}),
+            // A session that started by planning works in the app's mode once its plan is approved.
+            PromptAnswer::Approve => {
+                match self.after_plan.take_if(|_| matches!(request.prompt, Some(Prompt::Plan { .. }))) {
+                    Some(mode) => json!({
+                        "behavior": "allow",
+                        "updatedInput": input,
+                        "updatedPermissions": [{"type": "setMode", "mode": permission_mode(mode), "destination": "session"}],
+                    }),
+                    None => json!({"behavior": "allow", "updatedInput": input}),
+                }
+            }
             PromptAnswer::KeepPlanning => json!({
                 "behavior": "deny",
                 "message": "The user wants to keep planning before you start. Ask what to change, or refine the plan."
@@ -474,6 +529,9 @@ impl Protocol for Claude {
                 let tokens = result.usage.as_ref().map(wire::TurnUsage::tokens);
                 if tokens.is_some() || cost_usd_nanos.is_some() {
                     decoded.events.push(Event::WorkUsage(ar_agents::WorkUsage { tokens, cost_usd_nanos }));
+                }
+                if !result.model_usage.is_empty() {
+                    decoded.events.push(Event::ModelsUsed(result.model_usage.keys().cloned().collect()));
                 }
                 let error = result.is_error.then(|| match result.result.filter(|text| !text.is_empty()) {
                     Some(text) => text,
@@ -1491,6 +1549,8 @@ mod tests {
             worktree: None,
             resume_at: Some("m1".into()),
             permission_mode: Some(PermissionMode::FullAccess),
+            ticket: false,
+            plan_first: false,
         };
         let args = Claude::default().args(&options);
         // The secret is the process's, never an argument.
@@ -1718,6 +1778,84 @@ mod tests {
         assert_eq!(answer(PromptAnswer::Approve), "allow");
         assert_eq!(answer(PromptAnswer::KeepPlanning), "deny");
         assert_eq!(asked("Bash", &json!({"command": "ls"})).prompt, None);
+    }
+
+    #[test]
+    fn a_tickets_new_session_plans_first_on_opusplan_with_a_haiku_explore_agent() {
+        let adapter = ClaudeAdapter;
+        assert_eq!(adapter.ticket_model(false), Some("opusplan"));
+        assert_eq!(adapter.ticket_model(true), Some("fable"));
+        let ticket = StartOptions {
+            model: adapter.ticket_model(false).map(str::to_owned),
+            permission_mode: Some(PermissionMode::Auto),
+            ticket: true,
+            plan_first: true,
+            ..StartOptions::default()
+        };
+        let args = |options: &StartOptions| -> Vec<String> {
+            Claude::default().args(options).iter().map(|arg| arg.to_str().unwrap().to_owned()).collect()
+        };
+        let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|found| found == pair);
+        let started = args(&ticket);
+        assert!(has(&started, ["--model", "opusplan"]));
+        assert!(has(&started, ["--permission-mode", "plan"]));
+        assert!(!started.iter().any(|arg| arg == "--effort" || arg == "--allow-dangerously-skip-permissions"));
+        let agents: Value =
+            serde_json::from_str(&started[started.iter().position(|a| a == "--agents").unwrap() + 1]).unwrap();
+        assert_eq!(agents["Explore"]["model"], "haiku");
+        assert_eq!(agents["Explore"]["tools"], json!(["Glob", "Grep", "Read"]));
+        // Full access once the plan is approved has to be allowed from the start.
+        let full = StartOptions { permission_mode: Some(PermissionMode::FullAccess), ..ticket.clone() };
+        let started = args(&full);
+        assert!(has(&started, ["--permission-mode", "plan"]));
+        assert!(started.iter().any(|arg| arg == "--allow-dangerously-skip-permissions"));
+        // Resumed, it goes on in the app's mode, with the same helpers.
+        let resumed = args(&StartOptions { resume: Some("abc".into()), ..ticket.clone() });
+        assert!(has(&resumed, ["--permission-mode", "auto"]));
+        assert!(resumed.iter().any(|arg| arg == "--agents"));
+        // A new session that carries a ticket on from another agent doesn't plan again.
+        let handed = args(&StartOptions { plan_first: false, ..ticket.clone() });
+        assert!(has(&handed, ["--permission-mode", "auto"]));
+        assert!(handed.iter().any(|arg| arg == "--agents"));
+        // Any other session is as it was.
+        let chat = args(&StartOptions { ticket: false, plan_first: false, ..ticket });
+        assert!(has(&chat, ["--permission-mode", "auto"]));
+        assert!(!chat.iter().any(|arg| arg == "--agents"));
+    }
+
+    #[test]
+    fn a_plan_approved_switches_a_session_that_planned_first_to_the_apps_mode() {
+        let plan = asked("ExitPlanMode", &json!({"plan": "1. Read\n2. Change"}));
+        let mut claude = Claude { after_plan: Some(PermissionMode::Auto), ..Claude::default() };
+        let decision = |claude: &mut Claude, answer| {
+            let reply = claude.answer_prompt(&plan, &answer);
+            serde_json::from_str::<Value>(&reply[0]).unwrap()["response"]["response"].clone()
+        };
+        // Planned further, it stays in plan mode.
+        assert_eq!(decision(&mut claude, PromptAnswer::KeepPlanning).get("updatedPermissions"), None);
+        let approved = decision(&mut claude, PromptAnswer::Approve);
+        assert_eq!(approved["behavior"], "allow");
+        assert_eq!(
+            approved["updatedPermissions"],
+            json!([{"type": "setMode", "mode": "auto", "destination": "session"}])
+        );
+        // Once: a later plan of the session leaves the mode to Claude Code.
+        assert_eq!(decision(&mut claude, PromptAnswer::Approve).get("updatedPermissions"), None);
+    }
+
+    #[test]
+    fn a_turns_end_says_the_models_it_ran_on() {
+        let result = json!({
+            "type": "result", "subtype": "success", "is_error": false, "result": "ok",
+            "modelUsage": {"claude-opus-5-5": {"inputTokens": 1}, "claude-haiku-5-5": {"inputTokens": 2}}
+        });
+        assert_eq!(
+            decode(&result).events,
+            [
+                Event::ModelsUsed(vec!["claude-opus-5-5".into(), "claude-haiku-5-5".into()]),
+                Event::TurnFinished { error: None }
+            ]
+        );
     }
 
     #[test]

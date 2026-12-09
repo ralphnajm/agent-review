@@ -560,6 +560,7 @@ impl Transcript {
             // into the turn (which joins the conversation as it's taken in): the conversation doesn't change.
             Event::WorkspaceChanged { .. }
             | Event::WorkUsage(_)
+            | Event::ModelsUsed(_)
             | Event::Usage(_)
             | Event::LimitResetApplied(_)
             | Event::PermissionMode(_)

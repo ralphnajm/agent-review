@@ -73,7 +73,8 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
             Err(Refused::NotAllowed("Only Agent Hub verifies a ticket's merge".into()))
         }
         _ if matches!(op, Op::Route { .. }) => Err(Refused::NotAllowed(
-            "Agent Hub picks a task's agent from its kind as it starts; give the agent with task_assign instead".into(),
+            "Agent Hub picks the agent of a task that names none as it starts; give the agent with task_assign instead"
+                .into(),
         )),
         Role::Bot { .. } if matches!(op, Op::PinReview { .. } | Op::ReviewRequester { .. }) => Err(only_the_app()),
         Role::Bot { .. } => Ok(op),

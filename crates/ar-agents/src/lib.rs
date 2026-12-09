@@ -108,6 +108,14 @@ pub trait Adapter: Send + Sync {
         false
     }
 
+    /// The model a ticket's work runs on when the ticket names none, as the
+    /// agent takes it: its strongest when the ticket asks for it, else its
+    /// own setup for such work, if it has one. None leaves the agent's own
+    /// default ([`StartOptions::ticket`] says what else a ticket gets).
+    fn ticket_model(&self, _strongest: bool) -> Option<&'static str> {
+        None
+    }
+
     /// The changes to files a call of the tool `name` with `input` (JSON)
     /// makes, when it's one of the agent's file-editing tools.
     fn edits(&self, _name: &str, _input: &str) -> Vec<FileEdit> {
@@ -408,6 +416,9 @@ pub enum Event {
     /// How full the context window is; ask with [`Session::request_context_usage`].
     ContextUsage(ContextUsage),
     WorkUsage(WorkUsage),
+    /// The models the turn ran on, as the agent names them: a cheaper one may
+    /// implement what a stronger one planned, and helpers may use others.
+    ModelsUsed(Vec<String>),
     /// The agent moved to work in another folder, such as a git worktree it
     /// made; `None` when it went back to where the session started.
     WorkspaceChanged {
@@ -780,6 +791,12 @@ pub struct StartOptions {
     pub resume_at: Option<String>,
     /// How much the agent may do without asking; its own default when unset.
     pub permission_mode: Option<PermissionMode>,
+    /// The session works on a ticket: it gets the agent's helpers for a
+    /// ticket's work, where it has some.
+    pub ticket: bool,
+    /// A new session starts by planning, where the agent can, and works
+    /// once the plan is approved, in `permission_mode` then.
+    pub plan_first: bool,
 }
 
 /// How much an agent may do without asking, in words every agent shares;

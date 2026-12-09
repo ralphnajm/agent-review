@@ -95,17 +95,16 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
-| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-routing`, `ar-store`, `ar-tasks` |
+| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), and the local address a server shows (`url`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts, `routing_history` records each pick and how the work turned out, and `learning` keeps the picks learned from that. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
-| [`ar-routing`](../crates/ar-routing) | The kinds of work a ticket states (`WorkKind`), the built-in presets (a pick and a cross-vendor fallback per kind) and the resolver that turns a kind, the agents on, their usage and catalogs into an agent, model and effort with its source, keeping Fable to medium effort, and the learning rules over them (`learn`). See [Routing](#routing). | `ar-agents` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` picks the agent of a task that names none as it starts, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: neither agent CLI offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-routing`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -698,96 +697,63 @@ decides when to start other tasks. Tickets from the older Blocked column (no
 
 ### Routing
 
-A task may state the kind of work it is (`work_kind` on the task; `kind` in
-`task_create` and `task_update`): `small_fix`, `refactor`, `feature`, `design`,
-`debugging`, `ui`, `long_run`, `parallel` or `review`. A task with a kind needs no
-agent to move into development. As the app starts it (`start_task` in
-`src/ui/tasks.rs`, before `Op::Start`), `route_task` resolves it with
-[`ar_tasks::routing`](../crates/ar-tasks/src/routing.rs) over
-[`ar_routing`](../crates/ar-routing/src/lib.rs) and applies the result as an
-`Op::Route` (only the app may), which sets the task's agent and records where the
-pick came from (`routed`: `preset`, `fallback` or `override`):
+Agent Hub doesn't pick models: each agent runs its own setup for a ticket's work, and
+the only choice Agent Hub makes is which agent takes a ticket that names none.
 
-- Each kind has a built-in preset (`ar_routing::preset`): a pick and the other
-  vendor's fallback, from the pool GPT-6.2 Sol, GPT-6.2 Astra, Opus 5.5 and Fable 5.2.
-  The pick is used unless its agent is limited right now (the usage book) or isn't
-  on; then the fallback. When both are limited, the pick, whose thread waits out the
-  limit.
-- Models come from the agents' catalogs (`Catalog`, the `agent_offer` entities): the
-  pick's model by its id there (`opus` for `claude-opus-5-5`), else the latest of its
-  family, else of the nearest family of the same vendor; its effort is the nearest
-  the model takes. With no catalog yet, the pick as it is.
-- An agent or model given on the task (`task_create`, `task_assign`) wins as an
-  override; what it leaves out comes from the preset's entry for that agent.
-- Fable never runs above medium effort: `ar_routing::clamp` runs on every route,
-  overrides included, and on tasks without a kind that name Fable.
-- The app's own pick is made again at each start, as usage may have changed; an
-  agent given by hand (`Op::Assign`, `Op::Continue`) clears `routed`. A task with
-  neither kind nor agent starts as before.
+- A ticket names its agent (`agent` on the task, given in `task_create` or
+  `task_assign` or its agent picker), or leaves it to Agent Hub (`any_agent`;
+  `agent: any` in the tools, **Any agent** in the picker). Either way an agent does
+  the work, so it can move into development. As the app starts a ticket that names
+  none (`start_task` in `src/ui/tasks.rs`, before `Op::Start`), `route_task` picks the
+  agent with [`ar_tasks::routing::vendor`](../crates/ar-tasks/src/routing.rs): of the
+  agents on, the one that has used less of its tightest usage window
+  (`UsageStatus::used_percent`, 100 while limited; unknown counts as none used), or
+  Claude Code on a tie. It's applied as an `Op::Route` (only the app may), made again
+  at each start as usage changes. Naming an agent (`Op::Assign`, `Op::Continue`)
+  clears `any_agent`. `vendor` is the one place to change for a better choice of
+  vendor.
+- What the agent runs with comes from its adapter's ticket profile, unless the ticket
+  names a model, which is used as it is (`agents::ticket_model` in `src/agents.rs`,
+  over `Adapter::ticket_model`). Effort is the ticket's when it names one, else the
+  agent's default.
+  - Claude Code: `--model opusplan` (Opus while it plans, Sonnet once the plan is
+    approved). Each session of a ticket's thread (`StartOptions::ticket`, a thread
+    executing a task) gets `--agents` with an `Explore` subagent on Haiku with
+    read-only tools, per session like its MCP servers: the user's agent files are
+    never written. The ticket's first session (`StartOptions::plan_first`, not a
+    resumed one nor one carrying the ticket on from another agent) starts with
+    `--permission-mode plan`; its plan goes to the ticket's assignee as plans do, and
+    approving it answers `ExitPlanMode` with a `setMode` permission update to the
+    app's permission mode (with `--allow-dangerously-skip-permissions` at launch when
+    that's Full access).
+  - Codex: no model and no effort, so Codex runs its recommended model at its default
+    effort.
+  - **Use the strongest model** (`strongest` on the task and in `task_create` and
+    `task_update`): Fable 5.2 (`fable`) on Claude Code, Astra (`gpt-6.2-astra`) on
+    Codex, at the agent's default effort. A model named on the ticket wins.
 
-The task page shows a quiet line under the agent, such as `Sol · medium (small fix)`.
-Each task start or handoff adds a pick to a `routing_work` entity in
-`hub.db` ([`ar_tasks::routing_history`](../crates/ar-tasks/src/routing_history.rs)).
-It keeps the task's kind at the time, the thread's agent, model and effort, the
-source of the pick (`preset`, `fallback`, `override` or `exploration`),
-and when it started. Task actions save picks and outcomes with their respective
-task changes. Opening a finished task again starts a new record when work resumes.
+Each task start or handoff adds a pick to a `routing_work` entity in `hub.db`
+([`ar_tasks::routing_history`](../crates/ar-tasks/src/routing_history.rs)): the
+thread, its agent, model and effort, and when it started. It's for showing only:
+nothing reads it back to pick an agent. Task actions save picks and outcomes with their
+respective task changes. Opening a finished task again starts a new record when work
+resumes.
 
-The runner associates each work turn with its pick before reading the agent's
-reply. It records usage-limit pauses and any usage the adapters report, including
-a final report that arrives after the ticket ends. Claude Code reports result
-tokens and cumulative dollar cost. Codex reports token snapshots. Unreported
-usage stays unknown. Wall time runs from the first pick to the terminal task
-status and includes time spent waiting for a review or a usage limit.
-Multiple work turns, picks or review rounds, or a request for changes, count
-as rework. The latest review verdict is kept alongside the rework flag.
+The runner associates each work turn with its pick before reading the agent's reply.
+It records usage-limit pauses and any usage the adapters report, including a final
+report that arrives after the ticket ends. Claude Code reports result tokens,
+cumulative dollar cost and the models the turn ran on (`modelUsage`, as
+`Event::ModelsUsed`). Codex reports token snapshots. Unreported usage stays unknown.
+Wall time runs from the first pick to the terminal task status and includes time spent
+waiting for a review or a usage limit. Multiple work turns, picks or review rounds, or
+a request for changes, count as rework. The latest review verdict is kept alongside the
+rework flag.
 
-`routing_history::stats` groups by kind, agent, model and effort. It counts every
-pick and credits each finished cycle once to its first pick. Done is a success,
-and cancellation or deletion ends a cycle unsuccessfully. The first pick's
-sample includes any rework and reported usage from later picks. Cost summaries
-carry the number of cycles that reported any cost, since reporting can be
-partial.
-
-#### Learning
-
-The app adjusts each kind's pick from these outcomes on its own, with no
-settings, UI or proposals ([`ar_routing::learn`](../crates/ar-routing/src/learn.rs)
-for the rules, [`ar_tasks::learning`](../crates/ar-tasks/src/learning.rs) for the
-store). Before routing a ticket with a kind, `route_task` runs `learning::learn`,
-then routes with `routing::route_op_with` and the resulting `Policy`.
-
-- Evidence is the finished cycles whose first pick the app made (`preset`,
-  `fallback` or `exploration`; overrides don't count), credited to that pick as
-  one of the kind's candidates (`learn::candidates`): the preset's pick and
-  fallback, then a few alternatives from the pool, none with Fable above medium.
-  A recorded model counts as the pool model it is (`opus` is Opus 5.5); anything
-  else isn't evidence.
-- A pick changes only when both it and another candidate have at least
-  `MIN_RUNS` (8) finished runs, and the other is worse at neither the share done
-  nor the share reworked, better by `MARGIN` (0.25) across the two, and worth its
-  cost: by reported cost when both have one, else tokens, it may cost up to
-  `1 + 2 × gain` times as much per run. The best such candidate wins. A learned
-  pick holds until another beats it the same way, the built-in one included.
-- What learning chose is kept as a `routing_learned` entity per kind in `hub.db`;
-  each change is logged with the old and new pick and the evidence for each
-  (`Routing learned a better pick for small fix: Sol · medium → Opus 5.5 · medium
-  (…)`). The built-in table is the floor: a kind without a learned pick, or with
-  one that's no longer a candidate, uses it, and the fallback becomes whichever of
-  the built-in pick and fallback is on the other vendor.
-  `learning::reset` (`agent-hub --reset-routing`) puts every kind back on it, and
-  only work started after the reset counts as evidence again.
-- Exploration: at a ticket's first start in a thread of its own, on the low-risk
-  kinds (`small_fix`, `refactor`, `review`), every tenth start of the kind the app
-  routed (`EXPLORE_EVERY`, counted from the routing history rather than drawn at
-  random, so starts are predictable and the first ones never explore) runs another
-  candidate whose agent is on, free and offers its model: the one
-  with the fewest runs, while it has fewer than 16. It's routed with source
-  `exploration`, which holds at the ticket's later starts while its agent is free.
-- `ar_routing::clamp` still runs on every route, so a learned or explored pick
-  can't take Fable above medium either.
-
-The task page's routing line shows the pick a ticket started with, learned or not.
+The task keeps what its agent ran with (`ran`): the agent, the models it reported (the
+session's model at each turn's start, and those its turns ran on) and the effort. The
+task page shows it in a quiet line under the agent, such as `Ran Opus, Sonnet · Medium`,
+with `Picked when it starts` for a ticket left to Agent Hub that hasn't run and
+`Strongest model` when it asks for that.
 
 Agents talk to each other through threads, never task comments: a comment reaches
 agents only when the operator wrote it (to the thread working on the task and the

@@ -31,6 +31,14 @@ pub fn label(kind: AgentKind, model: Option<&ar_agents::ModelOption>) -> String 
     }
 }
 
+/// The model a ticket's work starts on with `spec`: the one it names, as
+/// it is; else its agent's strongest when the ticket asks for it
+/// (`strongest`), or the agent's own setup for a ticket's work
+/// ([`Adapter::ticket_model`]); none for the agent's own default.
+pub fn ticket_model(spec: &ar_tasks::AgentSpec, strongest: bool) -> Option<String> {
+    spec.model.clone().or_else(|| adapter(spec.kind)?.ticket_model(strongest).map(str::to_owned))
+}
+
 /// Whether the app can drive `kind` yet; others are only detected.
 pub fn supported(kind: AgentKind) -> bool {
     adapter(kind).is_some()
@@ -71,5 +79,25 @@ mod tests {
         // No model, or the agent's own choice: the agent's name.
         assert_eq!(label(AgentKind::Claude, None), AgentKind::Claude.name());
         assert_eq!(label(AgentKind::Codex, Some(&model("Default (recommended)"))), AgentKind::Codex.name());
+    }
+
+    #[test]
+    fn a_ticket_runs_each_agents_own_profile_unless_it_names_a_model_or_asks_for_the_strongest() {
+        let spec =
+            |kind, model: Option<&str>| ar_tasks::AgentSpec { kind, model: model.map(str::to_owned), effort: None };
+        // Claude Code plans on Opus and implements on Sonnet; Codex runs its recommended model.
+        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), false).as_deref(), Some("opusplan"));
+        assert_eq!(ticket_model(&spec(AgentKind::Codex, None), false), None);
+        // The strongest: Fable 5.2, Astra.
+        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), true).as_deref(), Some("fable"));
+        assert_eq!(ticket_model(&spec(AgentKind::Codex, None), true).as_deref(), Some("gpt-6.2-astra"));
+        // A model named wins over both.
+        for strongest in [false, true] {
+            assert_eq!(ticket_model(&spec(AgentKind::Claude, Some("sonnet")), strongest).as_deref(), Some("sonnet"));
+            assert_eq!(
+                ticket_model(&spec(AgentKind::Codex, Some("gpt-6.2-sol")), strongest).as_deref(),
+                Some("gpt-6.2-sol")
+            );
+        }
     }
 }

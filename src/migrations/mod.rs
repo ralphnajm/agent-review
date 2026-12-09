@@ -32,6 +32,8 @@ mod reviews_as_their_own_entities;
 mod reviews_have_reviewers;
 #[path = "2026_12_09_reviews_merge_into_local_branches.rs"]
 mod reviews_merge_into_local_branches;
+#[path = "2026_12_09_routing_without_kinds.rs"]
+mod routing_without_kinds;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
 #[path = "2026_12_04_thread_participants.rs"]
@@ -54,6 +56,8 @@ pub const SCRIPTS: &[Script] = &[
     threads_without_review_state::SCRIPT,
     blocked_tasks_to_do::SCRIPT,
     interrupted_usage_pauses::SCRIPT,
+    // Raw rows too: typed history fails on the kinds of work's entries.
+    routing_without_kinds::SCRIPT,
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,

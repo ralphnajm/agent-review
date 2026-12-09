@@ -692,7 +692,6 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
 
 mod routing_evidence {
     use ar_agents::{AgentKind, WorkUsage};
-    use ar_routing::{Source, WorkKind};
 
     use crate::routing_history::{self, ReviewResult, Turn, Work};
     use crate::{AgentChange, AgentSpec};
@@ -701,23 +700,22 @@ mod routing_evidence {
 
     fn spec(agent: AgentKind) -> AgentSpec {
         let model = match agent {
-            AgentKind::Claude => ar_routing::OPUS,
-            AgentKind::Codex => ar_routing::SOL,
+            AgentKind::Claude => "claude-opus-5-5",
+            AgentKind::Codex => "gpt-6.2-sol",
         };
         AgentSpec { kind: agent, model: Some(model.into()), effort: Some("medium".into()) }
     }
 
     fn ticket(hub: &Hub) -> TaskId {
-        create(
-            hub,
-            &Role::Operator,
-            NewTask { work: Some(WorkKind::SmallFix), agent: Some(spec(AgentKind::Codex)), ..work("Fix it") },
-        )
+        create(hub, &Role::Operator, NewTask { any_agent: true, ..work("Fix it") })
     }
 
-    fn start(hub: &Hub, task: TaskId, thread: &ThreadRef, source: Source) {
+    fn start(hub: &Hub, task: TaskId, thread: &ThreadRef) {
         let agent = spec(AgentKind::Codex);
-        apply(hub, &Role::App, Op::Route { id: task, agent, source }).unwrap();
+        // Again at a later start, the same agent is no change.
+        if records(hub, task).is_empty() {
+            apply(hub, &Role::App, Op::Route { id: task, agent }).unwrap();
+        }
         apply(hub, &Role::Operator, Op::Start { id: task, thread: thread.clone() }).unwrap();
     }
 
@@ -752,20 +750,18 @@ mod routing_evidence {
         let task = ticket(&hub);
         let thread = thread("worker");
         let agent = spec(AgentKind::Codex);
-        apply(&hub, &Role::App, Op::Route { id: task, agent: agent.clone(), source: Source::Preset }).unwrap();
+        apply(&hub, &Role::App, Op::Route { id: task, agent: agent.clone() }).unwrap();
         assert!(records(&hub, task).is_empty());
         let op = Op::Start { id: task, thread: thread.clone() };
         let action = TaskAction::new(Role::Operator, op);
         assert!(hub.apply(&DataActor::App, &action).is_err());
         assert!(records(&hub, task).is_empty());
         hub.apply(&DataActor::Operator, &action).unwrap();
-        let turn = Turn::begin(&hub, &thread, &agent, true).unwrap().unwrap();
+        let turn = Turn::begin(&hub, &thread, &agent, None, true).unwrap().unwrap();
         let before = records(&hub, task).pop().unwrap();
         let pick = &before.picks[0];
-        assert_eq!(pick.route.kind, Some(WorkKind::SmallFix));
         assert_eq!(pick.route.model, agent.model);
         assert_eq!(pick.route.effort, agent.effort);
-        assert_eq!(pick.source, Source::Preset);
         assert_eq!(pick.thread, thread);
         assert_eq!(before.turns, 1);
         assert_eq!(before.outcome, None);
@@ -774,9 +770,9 @@ mod routing_evidence {
             .unwrap();
         status(&hub, task, Status::Done);
         status(&hub, task, Status::ToDo);
-        start(&hub, task, &thread, Source::Fallback);
+        start(&hub, task, &thread);
         let usage = WorkUsage { tokens: Some(123), cost_usd_nanos: Some(456) };
-        turn.finish(&hub, usage, false).unwrap();
+        turn.finish(&hub, usage, false, Vec::new()).unwrap();
         drop(hub);
 
         let reopened = Hub::open(&db).unwrap();
@@ -787,7 +783,6 @@ mod routing_evidence {
         assert_eq!(outcome.wall_seconds, outcome.finished_at - pick.at);
         assert_eq!(rows[0].picks[0].usage, usage);
         assert_eq!(rows[1].picks[0].usage, WorkUsage::default());
-        assert_eq!(rows[1].picks[0].source, Source::Fallback);
         assert_eq!(rows[1].outcome, None);
     }
 
@@ -802,7 +797,7 @@ mod routing_evidence {
         ] {
             let task = ticket(&hub);
             let thread = thread(&format!("worker-{task}"));
-            start(&hub, task, &thread, Source::Preset);
+            start(&hub, task, &thread);
             let review = ask(&hub, task, &thread);
             if verdict == Verdict::Commented {
                 // A revised submission while already in review is its own round.
@@ -830,7 +825,7 @@ mod routing_evidence {
         let hub = Hub::in_memory().unwrap();
         let task = ticket(&hub);
         let thread = thread("worker");
-        start(&hub, task, &thread, Source::Preset);
+        start(&hub, task, &thread);
         let review = ask(&hub, task, &thread);
         answer(&hub, review, Verdict::ChangesRequested);
         assert!(records(&hub, task)[0].outcome.is_none());
@@ -847,12 +842,12 @@ mod routing_evidence {
         let hub = Hub::in_memory().unwrap();
         let task = ticket(&hub);
         let thread = thread("worker");
-        start(&hub, task, &thread, Source::Preset);
+        start(&hub, task, &thread);
         for _ in 0..2 {
-            Turn::begin(&hub, &thread, &spec(AgentKind::Codex), true)
+            Turn::begin(&hub, &thread, &spec(AgentKind::Codex), None, true)
                 .unwrap()
                 .unwrap()
-                .finish(&hub, WorkUsage::default(), false)
+                .finish(&hub, WorkUsage::default(), false, Vec::new())
                 .unwrap();
         }
         status(&hub, task, Status::Done);
@@ -869,16 +864,16 @@ mod routing_evidence {
             let thread = thread(&format!("worker-{task}"));
             let codex = spec(AgentKind::Codex);
             let claude = spec(AgentKind::Claude);
-            start(&hub, task, &thread, Source::Preset);
-            Turn::begin(&hub, &thread, &codex, true)
+            start(&hub, task, &thread);
+            Turn::begin(&hub, &thread, &codex, None, true)
                 .unwrap()
                 .unwrap()
-                .finish(&hub, WorkUsage::default(), true)
+                .finish(&hub, WorkUsage::default(), true, Vec::new())
                 .unwrap();
-            Turn::begin(&hub, &thread, &codex, true)
+            Turn::begin(&hub, &thread, &codex, None, true)
                 .unwrap()
                 .unwrap()
-                .finish(&hub, WorkUsage::default(), false)
+                .finish(&hub, WorkUsage::default(), false, Vec::new())
                 .unwrap();
             if switch_in_place {
                 apply(
@@ -906,7 +901,6 @@ mod routing_evidence {
             let work = records(&hub, task).pop().unwrap();
             assert_eq!(work.picks.len(), 2);
             assert_eq!(work.picks[0].usage_limit_pauses, 1);
-            assert_eq!(work.picks[1].source, Source::Override);
             assert_eq!(work.picks[1].route.agent, claude.kind);
             assert_eq!(work.turns, 2);
             assert!(work.agent_swapped);
@@ -915,53 +909,30 @@ mod routing_evidence {
     }
 
     #[test]
-    fn groups_fixture_tickets_by_kind_agent_model_and_effort() {
+    fn the_task_keeps_the_models_its_agent_reported_and_its_effort() {
         let hub = Hub::in_memory().unwrap();
+        let task = ticket(&hub);
+        let thread = thread("worker");
+        start(&hub, task, &thread);
         let codex = spec(AgentKind::Codex);
+        let ran = |hub: &Hub| hub.read(|read| read.get::<Task>(&task.to_string())).unwrap().unwrap().ran;
+        let turn = Turn::begin(&hub, &thread, &codex, Some("gpt-6.2-sol"), true).unwrap().unwrap();
+        let expected = |models: &[&str]| crate::Ran {
+            agent: AgentKind::Codex,
+            models: models.iter().map(|model| (*model).to_owned()).collect(),
+            effort: Some("medium".into()),
+        };
+        assert_eq!(ran(&hub), Some(expected(&["gpt-6.2-sol"])));
+        // The models used in the turn, as its end reports them, add to those, once each.
+        let used = vec!["gpt-6.2-sol".to_owned(), "gpt-6.2-luna".to_owned()];
+        turn.finish(&hub, WorkUsage::default(), false, used).unwrap();
+        assert_eq!(ran(&hub), Some(expected(&["gpt-6.2-sol", "gpt-6.2-luna"])));
+        // Another agent starts afresh.
         let claude = spec(AgentKind::Claude);
-        for (n, terminal) in [Some(Status::Done), Some(Status::Cancelled), None].into_iter().enumerate() {
-            let task = ticket(&hub);
-            let thread = thread(&format!("worker-{task}"));
-            start(&hub, task, &thread, Source::Preset);
-            let turn = Turn::begin(&hub, &thread, &codex, true).unwrap().unwrap();
-            turn.finish(&hub, WorkUsage { tokens: Some(100), cost_usd_nanos: None }, false).unwrap();
-            if n == 0 {
-                apply(
-                    &hub,
-                    &Role::App,
-                    Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None },
-                )
-                .unwrap();
-                let turn = Turn::begin(&hub, &thread, &claude, true).unwrap().unwrap();
-                turn.finish(&hub, WorkUsage { tokens: Some(50), cost_usd_nanos: Some(250_000_000) }, false).unwrap();
-            }
-            if let Some(terminal) = terminal {
-                status(&hub, task, terminal);
-            }
-        }
-        let groups = hub.read(routing_history::stats).unwrap();
-        assert_eq!(groups.len(), 2);
-        let chosen = &groups[&routing_history::Route {
-            kind: Some(WorkKind::SmallFix),
-            agent: codex.kind,
-            model: codex.model,
-            effort: codex.effort,
-        }];
-        assert_eq!((chosen.picks, chosen.count, chosen.cost_samples), (3, 2, 1));
-        assert_eq!(chosen.success_rate(), Some(0.5));
-        assert_eq!(chosen.rework_rate(), Some(0.5));
-        assert_eq!(chosen.mean_reported_cost_usd(), Some(0.25));
-        assert_eq!(chosen.usage.tokens, Some(250));
-
-        let replacement = &groups[&routing_history::Route {
-            kind: Some(WorkKind::SmallFix),
-            agent: claude.kind,
-            model: claude.model,
-            effort: claude.effort,
-        }];
-        assert_eq!((replacement.picks, replacement.count), (1, 0));
-        assert_eq!(replacement.success_rate(), None);
-        assert_eq!(replacement.rework_rate(), None);
-        assert_eq!(replacement.mean_reported_cost_usd(), None);
+        apply(&hub, &Role::App, Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None })
+            .unwrap();
+        Turn::begin(&hub, &thread, &claude, Some("claude-opus-5-5"), true).unwrap().unwrap();
+        let ran = ran(&hub).unwrap();
+        assert_eq!((ran.agent, ran.models), (AgentKind::Claude, vec!["claude-opus-5-5".to_owned()]));
     }
 }

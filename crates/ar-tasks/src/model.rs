@@ -8,7 +8,6 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use ar_agents::AgentKind;
-use ar_routing::{Source, WorkKind};
 
 /// A task's id, `t42`: short, so people and agents can say it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,15 +56,17 @@ pub struct Task {
     pub assignee: Assignee,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
-    /// The kind of work it is, from which the app picks the agent, model and
-    /// effort it starts with ([`ar_routing`]); none for a task whose agent is
-    /// given by hand.
-    #[serde(default, rename = "work_kind", skip_serializing_if = "Option::is_none")]
-    pub work: Option<WorkKind>,
-    /// Where `agent` came from when the app picked it as the task started;
-    /// none when it was given and not resolved since.
+    /// Agent Hub picks the agent as it starts, as it names none
+    /// ([`crate::routing`]): `agent` then holds the last pick, made again at
+    /// each start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_agent: bool,
+    /// Runs its agent's strongest model, unless it names a model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strongest: bool,
+    /// What its agent ran with, as the agent reported it: for showing only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub routed: Option<Source>,
+    pub ran: Option<Ran>,
     #[serde(default)]
     pub status: Status,
     #[serde(default)]
@@ -139,9 +140,9 @@ impl Task {
         if self.status == Status::Blocked { &self.asked } else { &[] }
     }
 
-    /// Whether an agent does the work: it has one, or one is picked for its kind as it starts.
+    /// Whether an agent does the work: it has one, or one is picked as it starts.
     pub fn has_agent(&self) -> bool {
-        self.agent.is_some() || self.work.is_some()
+        self.agent.is_some() || self.any_agent
     }
 
     /// Whether its finished work waits in review on its assignee: an agent
@@ -288,6 +289,18 @@ impl From<AssigneeRecord> for Assignee {
             AssigneeRecord::Operator => Self::operator(),
         }
     }
+}
+
+/// What a task's agent ran with, as its sessions reported it: the agent,
+/// the models it used (a cheaper one may implement what a stronger one
+/// planned, and helpers may use others) and the effort.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// The agent working on behalf of the assignee, with its optional overrides.

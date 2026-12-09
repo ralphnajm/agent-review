@@ -65,6 +65,12 @@ impl Adapter for CodexAdapter {
         true
     }
 
+    /// Astra when asked for the strongest; else none, so Codex runs its own
+    /// recommended model at its default effort.
+    fn ticket_model(&self, strongest: bool) -> Option<&'static str> {
+        strongest.then_some("gpt-6.2-astra")
+    }
+
     fn protocol(&self) -> Box<dyn Protocol> {
         Box::new(Codex::default())
     }
@@ -1161,6 +1167,28 @@ mod tests {
         assert_eq!(decoded.events, [] as [Event; 0]);
         let accepted: Value = serde_json::from_str(&decoded.replies[0]).unwrap();
         assert_eq!(accepted["result"], json!({"action": "accept"}));
+    }
+
+    #[test]
+    fn a_ticket_runs_codexs_own_model_and_effort_unless_it_asks_for_the_strongest() {
+        let adapter = CodexAdapter;
+        assert_eq!(adapter.ticket_model(false), None);
+        assert_eq!(adapter.ticket_model(true), Some("gpt-6.2-astra"));
+        let opened = |model: Option<&str>| {
+            let options = StartOptions { model: model.map(str::to_owned), ticket: true, ..StartOptions::default() };
+            let mut codex = Codex::new(options, PathBuf::from("/p"));
+            let thread: Value = serde_json::from_str(&codex.open_thread()).unwrap();
+            codex.thread = Some("t".into());
+            let turn: Value = serde_json::from_str(&codex.start_turn(&[])).unwrap();
+            (thread["params"].clone(), turn["params"].clone())
+        };
+        let (thread, turn) = opened(adapter.ticket_model(false));
+        for params in [&thread, &turn] {
+            assert!(params.get("model").is_none() && params.get("effort").is_none(), "{params}");
+        }
+        let (thread, turn) = opened(adapter.ticket_model(true));
+        assert_eq!((thread["model"].clone(), turn["model"].clone()), (json!("gpt-6.2-astra"), json!("gpt-6.2-astra")));
+        assert!(turn.get("effort").is_none());
     }
 
     #[test]

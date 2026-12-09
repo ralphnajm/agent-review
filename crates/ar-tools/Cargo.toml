@@ -12,7 +12,6 @@ anyhow.workspace = true
 ar-agents = { path = "../ar-agents" }
 ar-data = { path = "../ar-data" }
 ar-repo = { path = "../ar-repo" }
-ar-routing = { path = "../ar-routing" }
 ar-pty = { path = "../ar-pty" }
 ar-store = { path = "../ar-store" }
 ar-tasks = { path = "../ar-tasks" }

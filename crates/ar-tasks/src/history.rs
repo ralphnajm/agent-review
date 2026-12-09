@@ -100,8 +100,10 @@ pub enum Field {
     Outcome,
     /// The reason recorded in the former Blocked column, only in older history.
     BlockedReason,
-    /// The kind of work it is ([`ar_routing::WorkKind`]).
-    WorkKind,
+    /// Whether Agent Hub picks its agent as it starts.
+    AnyAgent,
+    /// Whether it runs its agent's strongest model.
+    Strongest,
 }
 
 /// Why a status moved by itself.

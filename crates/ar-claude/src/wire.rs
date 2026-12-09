@@ -365,6 +365,9 @@ pub struct TurnResult {
     pub result: Option<String>,
     pub total_cost_usd: Option<f64>,
     pub usage: Option<TurnUsage>,
+    /// The usage by model, keyed by the model's name: the models the session ran on.
+    #[serde(default, rename = "modelUsage")]
+    pub model_usage: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]

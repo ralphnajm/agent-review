@@ -21,7 +21,7 @@ entity task "title=Review the docs" assignee.type=person assignee.id=operator
 key g
 text Choose agent…
 mark
-click 1095 313                # Claude Code, to its models
+click 1095 345                # Claude Code, to its models
 changed 1040 378 120 34
 click 1095 333                # Default model
 key Escape

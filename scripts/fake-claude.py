@@ -69,6 +69,9 @@ Each user message plays a recorded turn picked by a word in it:
     calltool <server> <tool> <text>   calls that tool with `{"text": <text>}` through
                        the gateway (`tool_call`), asking permission first as Claude Code
                        does, for `mcp__gateway__tool_call`: the reply "Called: <answer>"
+    whichsetup         the reply "Model: <--model>; mode: <--permission-mode>; agents:
+                       <names, with their models, of --agents>.", "default" for
+                       what it wasn't given, "none" without agents
     anything else     the reply "OK: <the message>"
 
 Asked to continue a turn cut short by its usage limit, it replies "Back at it."
@@ -169,6 +172,14 @@ class Session:
             given = Path(given).read_text()
         self.servers = json.loads(given).get("mcpServers", {})
         self.strict = "--strict-mcp-config" in args
+        # The model, mode and subagents it was started with (a ticket's setup, ar_claude).
+        given = lambda flag: args[args.index(flag) + 1] if flag in args else None
+        agents = json.loads(given("--agents") or "{}")
+        self.setup = (
+            f"Model: {given('--model') or 'default'}; mode: {given('--permission-mode') or 'default'}; agents: "
+            + (", ".join(f"{name} on {agent.get('model', 'default')}" for name, agent in sorted(agents.items())) or "none")
+            + "."
+        )
         # The settings of the launch: the same, a file's or the JSON itself.
         settings = args[args.index("--settings") + 1] if "--settings" in args else "{}"
         if not settings.lstrip().startswith("{"):
@@ -718,6 +729,8 @@ class Session:
         called = re.search(r"calltool (\S+) (\S+) (.+)", text)
         if called:
             return self.call_through(called.group(1), called.group(2), {"text": called.group(3).strip()})
+        if "whichsetup" in lowered:
+            return self.reply(self.setup.split(), 0.01)
         if "serveit" in lowered:
             # A small server, started through Agent Hub's process_start as an agent would.
             started = self.call_tool("process_start", {

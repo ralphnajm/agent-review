@@ -97,6 +97,10 @@ pub struct Props {
     pub priority: Priority,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
+    /// Agent Hub picks the agent as it starts.
+    pub any_agent: bool,
+    /// It runs its agent's strongest model.
+    pub strongest: bool,
     pub project: Option<PathBuf>,
     pub blocked_by: Vec<TaskId>,
     pub parent: Option<TaskId>,
@@ -109,6 +113,8 @@ impl Default for Props {
             priority: Priority::Normal,
             assignee: Assignee::Unassigned,
             agent: None,
+            any_agent: false,
+            strongest: false,
             project: None,
             blocked_by: Vec::new(),
             parent: None,
@@ -123,6 +129,10 @@ enum Pick {
     Priority(Priority),
     Assignee(Assignee),
     NoAgent,
+    /// Agent Hub picks the agent as the task starts.
+    AnyAgent,
+    /// Turns running the agent's strongest model on or off.
+    Strongest,
     /// Shows the agent's models and effort.
     Agent(AgentKind),
     /// Back from an agent's models to the assignees.
@@ -220,6 +230,8 @@ impl WorkspaceView {
                     priority: task.priority,
                     assignee: task.assignee.clone(),
                     agent: task.agent.clone(),
+                    any_agent: task.any_agent,
+                    strongest: task.strongest,
                     project: task.project.clone(),
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
@@ -269,6 +281,16 @@ impl WorkspaceView {
 
     pub(super) fn bot_name(&self, id: &str) -> String {
         self.bots.iter().find(|bot| bot.id == id).map_or_else(|| id.to_owned(), |bot| bot.name.clone())
+    }
+
+    /// A model as its agent reported running it (`claude-opus-5-5`), by its
+    /// name in the catalog when it's there.
+    pub(super) fn reported_model_name(&self, kind: AgentKind, model: &str, cx: &App) -> String {
+        self.catalog_models(kind, cx)
+            .into_iter()
+            .filter(|option| option.model.as_deref() == Some(model) || option.id == model)
+            .min_by_key(|option| (option.id == "default", option.id.contains('['), option.id.len()))
+            .map_or_else(|| model.to_owned(), |option| option.name)
     }
 
     pub(super) fn model_name(&self, kind: AgentKind, id: &str, cx: &App) -> String {
@@ -405,7 +427,7 @@ impl WorkspaceView {
             Field::Assignee => self.assignee_choices(&props.assignee, cx),
             Field::Agent => match picker.agent {
                 Some(kind) => self.agent_choices(kind, props.agent.as_ref(), cx),
-                None => self.agent_kinds(props.agent.as_ref(), cx),
+                None => self.agent_kinds(&props, cx),
             },
             Field::Project => std::iter::once(Choice::new(
                 "No repo",
@@ -508,13 +530,20 @@ impl WorkspaceView {
             .collect()
     }
 
-    fn agent_kinds(&self, current: Option<&AgentSpec>, cx: &App) -> Vec<Choice> {
-        let mut choices = vec![Choice::new(
-            "No agent",
-            Mark::Icon(IconName::CircleDashed, cx.theme().muted_foreground),
-            current.is_none(),
-            Pick::NoAgent,
-        )];
+    /// No agent, any (Agent Hub's pick as it starts), each agent, and
+    /// whether it runs the strongest model.
+    fn agent_kinds(&self, props: &Props, cx: &App) -> Vec<Choice> {
+        let muted = cx.theme().muted_foreground;
+        let current = props.agent.as_ref().filter(|_| !props.any_agent);
+        let mut choices = vec![
+            Choice::new(
+                "No agent",
+                Mark::Icon(IconName::CircleDashed, muted),
+                current.is_none() && !props.any_agent,
+                Pick::NoAgent,
+            ),
+            Choice::new("Any agent", Mark::Icon(IconName::Shuffle, muted), props.any_agent, Pick::AnyAgent),
+        ];
         for agent in &self.agents {
             let mut choice = Choice::new(
                 agent.kind.name(),
@@ -525,6 +554,15 @@ impl WorkspaceView {
             choice.more = true;
             choices.push(choice);
         }
+        choices.push(
+            Choice::new(
+                "Use the strongest model",
+                Mark::Icon(IconName::Crown, muted),
+                props.strongest,
+                Pick::Strongest,
+            )
+            .group("Model"),
+        );
         choices
     }
 
@@ -642,6 +680,10 @@ impl WorkspaceView {
                 return;
             }
             Pick::NoAgent => Some(None),
+            Pick::Strongest => {
+                stays = true;
+                None
+            }
             Pick::Model(model) => {
                 stays = true;
                 agent.map(|kind| {
@@ -698,11 +740,16 @@ impl WorkspaceView {
                         let watching = self.tasks.tasks().get(id).is_some_and(|task| task.watchers.contains(&party));
                         Some(Op::SetWatcher { id, party, watch: !watching })
                     }
-                    _ => agent_change.filter(|agent| *agent != props.agent).map(|agent| Op::Assign {
-                        id,
-                        assignee: None,
-                        agent: AgentChange::Set(agent),
-                    }),
+                    Pick::AnyAgent if !props.any_agent => {
+                        Some(Op::Assign { id, assignee: None, agent: AgentChange::Any })
+                    }
+                    Pick::Strongest => {
+                        Some(Op::Edit { id, edit: Edit { strongest: Some(!props.strongest), ..Edit::default() } })
+                    }
+                    // Naming the agent the app picked last makes it the task's own.
+                    _ => agent_change
+                        .filter(|agent| *agent != props.agent || props.any_agent)
+                        .map(|agent| Op::Assign { id, assignee: None, agent: AgentChange::Set(agent) }),
                 };
                 if let Some(op) = op {
                     self.task_op(op, cx);
@@ -724,8 +771,17 @@ impl WorkspaceView {
                         Pick::Assignee(assignee) => {
                             if assignee == Assignee::Unassigned {
                                 form.props.agent = None;
+                                form.props.any_agent = false;
                             }
                             form.props.assignee = assignee;
+                        }
+                        Pick::Strongest => form.props.strongest = !form.props.strongest,
+                        Pick::AnyAgent => {
+                            if form.props.assignee == Assignee::Unassigned {
+                                form.props.assignee = Assignee::operator();
+                            }
+                            form.props.agent = None;
+                            form.props.any_agent = true;
                         }
                         _ => {
                             if let Some(agent) = agent_change {
@@ -733,6 +789,7 @@ impl WorkspaceView {
                                     form.props.assignee = Assignee::operator();
                                 }
                                 form.props.agent = agent;
+                                form.props.any_agent = false;
                             }
                         }
                     }
@@ -950,6 +1007,8 @@ mod tests {
             priority: Priority::High,
             assignee: Assignee::operator(),
             agent: Some(AgentSpec { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) }),
+            any_agent: false,
+            strongest: true,
             project: Some("/work/demo".into()),
             blocked_by: vec![TaskId(3)],
             parent: Some(TaskId(1)),

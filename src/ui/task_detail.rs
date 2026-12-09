@@ -1105,23 +1105,27 @@ impl WorkspaceView {
         describe(change)
     }
 
-    /// A quiet line under the agent of a task with a kind of work, saying
-    /// what runs it: `Sol · medium (small fix)`, or that it's picked at start.
-    fn routing_line(&self, task: &Task, cx: &App) -> Option<AnyElement> {
-        let kind = task.work?;
-        let picked = task.agent.as_ref().map(|spec| {
-            let model = spec.model.as_deref().map(|id| {
-                let models = self.catalog_models(spec.kind, cx);
-                ar_routing::short_name(ar_routing::runs(id, &models))
-                    .map_or_else(|| self.model_name(spec.kind, id, cx), str::to_owned)
-            });
-            let model = model.unwrap_or_else(|| spec.kind.name().to_owned());
-            std::iter::once(model).chain(spec.effort.clone()).collect::<Vec<_>>().join(" · ")
+    /// A quiet line under a task's agent saying what it ran with, as its
+    /// agent reported (`Ran Opus 5.5, Sonnet 5.5 · High`), that its agent is
+    /// picked as it starts, and whether it runs the strongest model.
+    fn ran_line(&self, task: &Task, cx: &App) -> Option<AnyElement> {
+        let ran = task.ran.as_ref().map(|ran| {
+            let models: Vec<String> =
+                ran.models.iter().map(|model| self.reported_model_name(ran.agent, model, cx)).collect();
+            let models = if models.is_empty() { ran.agent.name().to_owned() } else { models.join(", ") };
+            let effort = ran.effort.as_deref().map(crate::ui::chat::effort_label);
+            std::iter::once(format!("Ran {models}")).chain(effort.map(|effort| effort.to_string())).collect::<Vec<_>>()
         });
-        let text = format!("{} ({})", picked.as_deref().unwrap_or("Picked when it starts"), kind.label());
+        let picked = (task.any_agent && ran.is_none()).then(|| vec!["Picked when it starts".to_owned()]);
+        let strongest = task.strongest.then(|| "Strongest model".to_owned());
+        let parts: Vec<String> = ran.or(picked).into_iter().flatten().chain(strongest).collect();
+        if parts.is_empty() {
+            return None;
+        }
+        let text = parts.join(" · ");
         Some(
             div()
-                .id("routing-line")
+                .id("ran-line")
                 .role(gpui::accesskit::Role::Status)
                 .aria_label(text.clone())
                 .pl_8() // the labels' edge: the row's inset, the mark slot and the gap
@@ -1204,8 +1208,12 @@ impl WorkspaceView {
             self,
             Field::Agent,
             Self::agent_avatar(task.agent.as_ref(), IconSize::Md, cx),
-            task.agent.as_ref().map_or_else(|| "No agent".to_owned(), |spec| self.agent_spec_name(spec, cx)),
-            task.agent.is_none(),
+            match &task.agent {
+                Some(spec) => self.agent_spec_name(spec, cx),
+                None if task.any_agent => "Any agent".to_owned(),
+                None => "No agent".to_owned(),
+            },
+            task.agent.is_none() && !task.any_agent,
             cx,
         );
         let project = chip(
@@ -1258,7 +1266,7 @@ impl WorkspaceView {
                     .child(priority)
                     .child(assignee)
                     .child(agent)
-                    .children(self.routing_line(task, cx))
+                    .children(self.ran_line(task, cx))
                     .child(project),
             )
             .child(v_flex().child(property_heading("Watching", cx)).children(watchers))
@@ -1457,11 +1465,10 @@ pub fn describe(change: &Change) -> String {
             (Field::StartWhenUnblocked, _) => "changed when it starts".into(),
             (Field::Outcome, _) => "recorded the outcome".into(),
             (Field::BlockedReason, _) => "said why it's blocked".into(),
-            (Field::WorkKind, Value::String(kind)) => match ar_routing::WorkKind::parse(kind) {
-                Some(kind) => format!("set the kind to {}", kind.label()),
-                None => "changed the kind".into(),
-            },
-            (Field::WorkKind, _) => "removed the kind".into(),
+            (Field::AnyAgent, Value::Bool(true)) => "left the agent to Agent Hub".into(),
+            (Field::AnyAgent, _) => "stopped leaving the agent to Agent Hub".into(),
+            (Field::Strongest, Value::Bool(true)) => "set it to run the strongest model".into(),
+            (Field::Strongest, _) => "stopped running the strongest model".into(),
             (Field::Assignee, Value::Object(map)) => match map.get("type").and_then(Value::as_str) {
                 Some("operator") => "assigned it to you".into(),
                 Some("person") if map.get("id").and_then(Value::as_str) == Some(ar_tasks::OPERATOR) => {
