@@ -465,7 +465,11 @@ impl ChatView {
             .px_4()
             .pb_3()
             .gap_1p5()
-            .children(running.map(|pill| div().absolute().bottom_full().left_4().pb_2().child(pill)))
+            // Centered over the column; the wrapper takes no clicks, so the
+            // conversation on either side of the pill still does.
+            .children(running.map(|pill| {
+                div().absolute().bottom_full().left_0().right_0().pb_2().flex().justify_center().child(pill)
+            }))
             .children(self.render_readiness(cx))
             .children(self.render_plan(cx))
             .children(self.render_paused(cx))
@@ -527,6 +531,15 @@ impl ChatView {
         let bot = self.thread(cx).bot.as_ref()?.id.clone();
         let workspace = self.workspace.as_ref()?.upgrade()?;
         workspace.update(cx, |workspace, cx| workspace.render_running_tasks(&bot, cx))
+    }
+
+    /// Whether the pill of a bot's tasks shows above the message box.
+    pub(super) fn has_running_tasks(&self, cx: &App) -> bool {
+        let Some(bot) = self.thread(cx).bot.as_ref() else { return false };
+        self.workspace
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+            .is_some_and(|workspace| !workspace.read(cx).bot_running_tasks(&bot.id).is_empty())
     }
 
     /// Attaches the files at `paths` to the message: each a chip at the

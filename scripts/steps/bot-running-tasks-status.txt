@@ -1,0 +1,76 @@
+# The pill above a bot's message box sums up what its tasks' threads are
+# doing, not just that they're in development: idle, paused by a usage limit,
+# or running, with the running ones first in its panel. It sits centered over
+# the message box, and the conversation beside it still takes clicks.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Search conversations
+click 140 135
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+# Enough conversation to reach the pill's height.
+type first filler line of words
+key Return
+item OK: first filler line of words
+type second filler line of words
+key Return
+item OK: second filler line of words
+type third filler line of words
+key Return
+item OK: third filler line of words
+type fourth filler line of words
+key Return
+item OK: fourth filler line of words
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+# Two tasks whose agents answer and stop: all idle.
+sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Quick task $n\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
+sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
+within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t_: Quick task _' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%OK:%') => 2
+text All idle
+mark
+click 835 746
+changed 625 612 425 115
+shot all-idle
+key Escape
+restored 625 612 425 115
+sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"cancelled\"}" || exit; done
+# Two Codex tasks that hit the usage limit: all paused.
+sh for n in 3 4; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Limited task $n\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}" || exit; done
+sh for n in 3 4; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
+within 20 entity thread "title=Task t3: Limited task 3" state=paused
+within 20 entity thread "title=Task t4: Limited task 4" state=paused
+text All paused
+mark
+click 835 746
+changed 625 612 425 115
+shot all-paused
+key Escape
+restored 625 612 425 115
+# The conversation beside the pill takes the wheel and clicks.
+mark
+scroll 550 746 -1
+changed 472 100 300 500
+shot scrolled
+# The reply beside the pill, at its height, selects and copies.
+dclick 525 752
+key ctrl+c
+clipboard fourth
+# The jump to the latest message sits above the pill, clear of it.
+mark
+click 836 697
+changed 472 100 300 500
+# One task at work and one done with its turn, beside the paused ones: the
+# running one leads the panel, the idle one ends it.
+sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"$([ $n = 5 ] && echo Busy || echo Quick) task $n\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
+sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
+within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t6: Quick task 6' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%OK:%') => 1
+entity thread "title=Task t5: Busy task 5" state=running
+text 1 running · 2 paused · 1 idle
+mark
+click 835 746
+changed 625 500 425 230
+shot some-running

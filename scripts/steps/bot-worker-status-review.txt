@@ -29,7 +29,7 @@ shot job-running
 entity thread "title=Task t1: Probe the job" state=running
 sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running] Task t1: Probe the job (Claude Code), works on t1, asked for review r1 (changes requested)"
 text 1 task running
-click 553 746                 # the pill opens the running tasks
+click 835 746                 # the pill opens the running tasks
 move 680 698                  # the worker's row
 text Thread Task t1: Probe the job · Running
 shot running

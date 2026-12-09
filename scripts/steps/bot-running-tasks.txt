@@ -16,16 +16,16 @@ sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.
 wait 1500
 shot two-running
 # The pill opens the panel of them.
-click 553 746
+click 835 746
 wait 500
 shot panel
 # Escape closes it; the pill takes the keys with Shift+Tab, and Enter opens it again.
 mark
 key Escape
-changed 472 612 430 120
+changed 625 612 430 120
 mark
 key shift+Tab Return
-changed 472 612 430 120
+changed 625 612 430 120
 # Down moves to the next row.
 key Down
 wait 300
@@ -39,8 +39,8 @@ shot worker
 click 150 128
 text 2 tasks running
 mark
-click 553 746
-changed 472 612 430 120
+click 835 746
+changed 625 612 430 120
 mark
 move 876 642
 changed 901 590 175 145
@@ -53,9 +53,9 @@ click 150 128
 text 2 tasks running
 mark
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "cancelled"}'
-changed 472 735 170 22
+changed 750 735 170 22
 shot one-running
 mark
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "cancelled"}'
-changed 472 735 170 22
+changed 750 735 170 22
 shot none-left
