@@ -286,11 +286,12 @@ impl Delivery {
 
     /// Whether a batch has something to send after the current reservation.
     pub fn has_ready_notices(&self) -> bool {
-        self.notices_ready
-            && self
-                .notices
-                .as_ref()
-                .is_some_and(|batch| batch.render(self.prepare_pauses, self.request_waits).is_some())
+        self.notices_ready && self.has_deliverable_notices()
+    }
+
+    /// A pending batch can still contain only updates that have gone stale.
+    pub fn has_deliverable_notices(&self) -> bool {
+        self.notices.as_ref().is_some_and(|batch| batch.render(self.prepare_pauses, self.request_waits).is_some())
     }
 
     pub fn queue_notice(&mut self, id: impl FnOnce() -> String, at: i64, notice: BotNotice) {
@@ -422,6 +423,12 @@ impl Delivery {
     pub fn release(&mut self) -> Vec<Step> {
         self.paused = false;
         self.flush()
+    }
+
+    /// Send notices that collected during a usage pause at the scheduled resume.
+    pub fn release_after_limit(&mut self) -> Vec<Step> {
+        self.notices_ready = self.notices.is_some();
+        self.release()
     }
 
     /// Whether a message delivered now would go at once, in a turn of its

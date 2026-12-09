@@ -1,5 +1,5 @@
-# A usage limit's pause goes on by itself once the limit resets, and the
-# conversation shows it as a quiet line saying when, not as a message.
+# A cut-off turn continues once its usage limit resets. The reset note
+# appears on the same line as the continuation.
 click 835 444
 type hit the limit briefly
 key Return
@@ -7,5 +7,5 @@ entity thread "title=hit the limit briefly" state=paused
 # The limit resets 2 s after it's hit; the thread goes on 15 s after that.
 within 30 item Back at it.
 entity thread "title=hit the limit briefly" state=idle
-item "origin":"app"
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Your last turn was cut short%Your usage limit has reset.%' => 1
 shot line

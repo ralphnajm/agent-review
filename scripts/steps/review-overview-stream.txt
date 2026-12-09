@@ -14,8 +14,8 @@ item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo","assignee":"bot:watcher"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review r1 is open for the bot watcher on t1"
-# The bot hears it's ready, which opens its conversation.
-within 10 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%Review r1 (Check the demo) is ready for you.%' => 1
+# The bot hears it's ready in its next notice batch after the quiet period.
+within 35 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%Review r1 (Check the demo) is ready for you.%' => 1
 # The bot asks you too, with a note, and comments on the conversation: posted
 # at once, no thread, and the agent that asked hears it as a message.
 sh python3 scripts/mcp-call.py "Watcher chat" review_add_reviewer '{"review":"r1","reviewer":"operator","note":"The README wording is yours to settle."}' "Review r1 now waits on bot:watcher, the operator"

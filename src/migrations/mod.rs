@@ -20,6 +20,8 @@ mod bots_without_access;
 mod drop_done_fold;
 #[path = "2026_12_09_general_comments_as_comments.rs"]
 mod general_comments_as_comments;
+#[path = "2026_12_09_interrupted_usage_pauses.rs"]
+mod interrupted_usage_pauses;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_08_reviews_as_branch_pairs.rs"]
@@ -49,6 +51,7 @@ pub const SCRIPTS: &[Script] = &[
     // read raw rows only, so they need nothing before them.
     threads_without_review_state::SCRIPT,
     blocked_tasks_to_do::SCRIPT,
+    interrupted_usage_pauses::SCRIPT,
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,

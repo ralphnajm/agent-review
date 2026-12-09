@@ -64,7 +64,7 @@ Each user message plays a recorded turn picked by a word in it:
                        "<server>: <NAME>=<value>, …", the values as its process has them
     anything else      the reply "OK: <the message>"
 
-Told its usage limit has reset (LIMIT_RESET), it replies "Back at it."
+Asked to continue a turn cut short by its usage limit, it replies "Back at it."
 
 Asked to hand over to a fresh session (a bot whose session is full), it replies
 "Carry on: watch the index.", which the fresh session gets as its first message.
@@ -114,7 +114,7 @@ QUESTIONS = [
 ]
 # How Agent Hub's request to a bot to hand over to a fresh session begins (ar_store::bots::HANDOFF_REQUEST).
 HANDOFF_REQUEST = "Agent Hub: your session is about to give way to a fresh one"
-# What Agent Hub tells a thread a usage limit paused once the limit resets (LIMIT_RESET_MESSAGE in src/runner.rs).
+# The note Agent Hub sends with a continuation or queued work after a usage reset.
 LIMIT_RESET = "Your usage limit has reset."
 # How Agent Hub's handoff to the agent that carries a thread on begins (ar_agents::handoff::CONTINUATION).
 CONTINUATION = "Agent Hub: you're continuing work that"
@@ -584,6 +584,9 @@ class Session:
 
     def turn(self, message):
         text = text_of(message)
+        notice = LIMIT_RESET + "\n"
+        reset = text.startswith(notice)
+        text = text.removeprefix(notice)
         lowered = text.lower()
         if "spend limit" in lowered or self.spend_until > time.time():
             return self.replay("spend-limit")
@@ -637,8 +640,10 @@ class Session:
                 if "Bash:" in text:
                     return self.replay("tool", fresh_requests=True)
             return self.reply(["Resumed", "session", self.id], 0.01)
-        if text.startswith(LIMIT_RESET):
+        if text.startswith("Your last turn was cut short") and LIMIT_RESET in text:
             return self.reply(["Back", "at", "it."], 0.01)
+        if reset and "count this notice" in text:
+            return self.reply(f"Reset noted with: {text}".split(), 0.01)
         if "narrate" in lowered:
             last = 30 if "hold" in lowered else 1
             return self.reply(["The", "build", "passes."], 0.01, work=(1, 1, NARRATED[0], 1, NARRATED[1], 1, last))

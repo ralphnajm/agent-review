@@ -12,8 +12,9 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task, WeakEntity};
 
 use crate::agents;
 use crate::clock::{now, now_millis};
@@ -46,6 +47,53 @@ use ar_tools::mcp;
 use ar_tools::tasks::ToolRole;
 
 use crate::usage::UsageBook;
+
+/// Paused runners share one pace for automatic recovery, across repos and agents.
+#[derive(Default)]
+struct LimitResumes {
+    paused: Vec<WeakEntity<ThreadRunner>>,
+    next: Option<Instant>,
+}
+
+impl Global for LimitResumes {}
+
+impl LimitResumes {
+    fn resume_next(cx: &mut App) {
+        let clock = cx.background_executor().now();
+        let resumes = cx.default_global::<Self>();
+        if resumes.next.is_some_and(|next| clock < next) {
+            return;
+        }
+        resumes.paused.retain(|runner| runner.upgrade().is_some());
+        let now = now();
+        let oldest = resumes
+            .paused
+            .clone()
+            .into_iter()
+            .filter_map(|runner| {
+                let runner = runner.upgrade()?;
+                let thread = runner.read(cx);
+                let pause = thread.pause?;
+                (thread.auto_resumes < MAX_AUTO_RESUMES
+                    && thread.ready_after_limit(pause, now, cx)
+                    && thread.has_limit_work(pause))
+                .then_some((pause.since, runner))
+            })
+            .min_by_key(|(since, _)| *since);
+        if let Some((_, runner)) = oldest {
+            cx.default_global::<Self>().next = Some(clock + LIMIT_RESUME_SPACING);
+            runner.update(cx, |runner, cx| {
+                runner.auto_resumes += 1;
+                runner.resume_after_limit(cx);
+            });
+            cx.spawn(async |cx| {
+                cx.background_executor().timer(LIMIT_RESUME_SPACING).await;
+                cx.update(Self::resume_next);
+            })
+            .detach();
+        }
+    }
+}
 
 /// What every thread shares: the agents, their models, where the app
 /// listens for the tool server it gives them, and where threads and the
@@ -194,6 +242,8 @@ pub struct ThreadRunner {
     auto_resumes: u32,
     /// Set while the agent's usage limit holds the thread; it goes on when the limit resets.
     pause: Option<Pause>,
+    /// Adds the reset note to the bot's batch or the first message released.
+    limit_reset_note: bool,
     /// Whether the conversation shows the error of the usage limit that holds
     /// the thread, or held it until it went on and was refused again: it
     /// shows once, until a turn goes through.
@@ -447,6 +497,7 @@ impl ThreadRunner {
             auto_resumes: 0,
             limit_shown: pause.is_some(),
             pause,
+            limit_reset_note: false,
             resume_timer: None,
             pause_notices: Vec::new(),
             notice_timer: None,
@@ -582,13 +633,17 @@ impl ThreadRunner {
     pub fn meta(&self, cx: &App) -> Option<ThreadMeta> {
         // Its first message names it; when that isn't at hand, the name it has.
         let title = if self.transcript.offset == 0 {
-            let first = self.transcript.items.iter().find_map(|item| match item {
-                Item::User { text, attachments, .. } => {
-                    Some(if text.is_empty() { attachments.join(", ") } else { text.clone() })
-                }
-                _ => None,
-            })?;
-            title_from(&first)
+            self.transcript
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::User { text, attachments, .. } => {
+                        let first = if text.is_empty() { attachments.join(", ") } else { text.clone() };
+                        Some(title_from(&first))
+                    }
+                    _ => None,
+                })
+                .or_else(|| self.title.clone())?
         } else {
             self.title.clone()?
         };
@@ -678,7 +733,7 @@ impl ThreadRunner {
         }
         self.finished_at = Some(now());
         self.restart_message = None;
-        self.end_pause();
+        self.end_pause(cx);
         cx.emit(SaveThread);
         cx.emit(ThreadEvent::MarkedDone);
         self.check_worktree(cx);
@@ -1009,7 +1064,7 @@ impl ThreadRunner {
         self.join(Participant::Operator, cx);
         // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
-        self.end_pause();
+        self.end_pause(cx);
         let message = Queued {
             id: message_id(),
             text,
@@ -1175,14 +1230,14 @@ impl ThreadRunner {
 
     /// Holds the thread until its agent's usage limit resets: at `until`, or
     /// when the agent's usage says it has.
-    fn pause_for_limit(&mut self, until: Option<i64>, cx: &mut Context<Self>) {
+    fn pause_for_limit(&mut self, until: Option<i64>, interrupted: bool, cx: &mut Context<Self>) {
         let until = until.or_else(|| {
             let (book, kind) = (UsageBook::global(cx)?, self.agent_kind()?);
             book.read(cx).status(kind)?.limited_until(now())
         });
         // A reset time already past says nothing: the agent's usage is read again instead.
         let until = until.filter(|until| *until > now());
-        self.pause = Some(Pause { since: now(), until });
+        self.pause = Some(Pause { since: now(), until, interrupted });
         tracing::info!(thread = %self.id, ?until, "Paused by the agent's usage limit");
         let steps = self.delivery.stopped();
         self.run(steps, cx);
@@ -1195,6 +1250,11 @@ impl ThreadRunner {
     /// clock, and the agent's usage followed as it's read.
     fn arm_pause(&mut self, cx: &mut Context<Self>) {
         let Some(pause) = self.pause else { return };
+        let runner = cx.weak_entity();
+        let paused = &mut cx.default_global::<LimitResumes>().paused;
+        if !paused.contains(&runner) {
+            paused.push(runner);
+        }
         // Refused again after going on by itself: longer each time, up to an hour.
         let backoff = if self.auto_resumes > 0 {
             (LIMIT_CHECK << self.auto_resumes.saturating_sub(1).min(4)).min(3600)
@@ -1207,13 +1267,13 @@ impl ThreadRunner {
             pause.until.map_or(pause.since + LIMIT_CHECK, |until| until + LIMIT_GRACE).max(self.resume_after);
         self.usage_watch =
             UsageBook::global(cx).map(|book| cx.observe(&book, |this: &mut Self, _, cx| this.check_pause(cx)));
-        self.schedule_resume(cx);
+        self.schedule_resume(false, cx);
     }
 
     /// Looks at the pause again within [`LIMIT_TICK`], or sooner when its time
     /// comes sooner. The timer's clock stops while the machine sleeps, the wall
     /// clock doesn't: a short tick finds the limit gone soon after it wakes.
-    fn schedule_resume(&mut self, cx: &mut Context<Self>) {
+    fn schedule_resume(&mut self, ready: bool, cx: &mut Context<Self>) {
         if self.pause.is_none() {
             return;
         }
@@ -1222,8 +1282,8 @@ impl ThreadRunner {
                 .and_then(|pause| pause.until)
                 .map_or(i64::MAX, |until| (until + LIMIT_GRACE).max(self.resume_after)),
         );
-        let wait = (due - now()).clamp(1, LIMIT_TICK);
-        let wait = std::time::Duration::from_secs(u64::try_from(wait).unwrap_or(1));
+        let wait = if ready { LIMIT_TICK } else { (due - now()).clamp(1, LIMIT_TICK) };
+        let wait = Duration::from_secs(u64::try_from(wait).unwrap_or(1));
         self.resume_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, Self::check_pause);
@@ -1247,30 +1307,51 @@ impl ThreadRunner {
         }
     }
 
-    /// Goes on if the limit is gone; else reads the agent's usage again when
-    /// that's due, and waits for the next tick.
+    fn ready_after_limit(&self, pause: Pause, now: i64, cx: &App) -> bool {
+        now >= self.resume_after && self.agent_enabled() && self.limit_gone(pause, now, cx)
+    }
+
+    fn agent_enabled(&self) -> bool {
+        self.agent_kind().is_some_and(|kind| crate::data::settings().read(|settings| settings.agent_enabled(kind)))
+    }
+
+    fn has_limit_work(&self, pause: Pause) -> bool {
+        (pause.interrupted && self.bot.is_none()) || self.has_queued_limit_work()
+    }
+
+    fn has_queued_limit_work(&self) -> bool {
+        self.delivery.has_deliverable_notices()
+            || self
+                .delivery
+                .pending()
+                .any(|message| message.pauses.is_empty() || render_pause_notices(message.clone()).is_some())
+    }
+
+    /// Releases an idle thread when its limit lifts. Work that waited gets a
+    /// slot in the shared schedule.
     fn check_pause(&mut self, cx: &mut Context<Self>) {
         let Some(pause) = self.pause else { return };
         let now = now();
-        let enabled =
-            self.agent_kind().is_some_and(|kind| crate::data::settings().read(|settings| settings.agent_enabled(kind)));
-        if enabled && now >= self.resume_after && self.limit_gone(pause, now, cx) {
-            if self.auto_resumes >= MAX_AUTO_RESUMES {
+        if self.ready_after_limit(pause, now, cx) {
+            if !self.has_limit_work(pause) {
+                self.resume_after_limit(cx);
+            } else if self.auto_resumes >= MAX_AUTO_RESUMES {
                 // Refused every time: the user goes on when they choose.
                 tracing::info!(thread = %self.id, "Waiting for the user after repeated usage limits");
                 self.resume_timer = None;
                 self.usage_watch = None;
             } else {
-                self.auto_resumes += 1;
-                self.resume_after_limit(cx);
+                // Inspect all runners once this runner's update has returned.
+                cx.defer(LimitResumes::resume_next);
+                self.schedule_resume(true, cx);
             }
             return;
         }
-        if enabled && now >= self.next_usage_read {
+        if self.agent_enabled() && now >= self.next_usage_read {
             self.next_usage_read = now + LIMIT_CHECK;
             self.refresh_usage(cx);
         }
-        self.schedule_resume(cx);
+        self.schedule_resume(false, cx);
     }
 
     /// Goes on past a usage limit's pause for someone other than the user,
@@ -1305,22 +1386,26 @@ impl ThreadRunner {
         }
     }
 
-    /// Ends the pause and tells the agent to go on, in a turn of its own:
-    /// what waits goes once the agent took that, and stays held if the limit
-    /// refuses it again.
+    /// Continues a cut-off chat turn or releases the real messages that waited.
+    /// A bot hears of the reset with the notices it has waiting.
     fn resume_after_limit(&mut self, cx: &mut Context<Self>) {
-        self.end_pause();
-        tracing::info!(thread = %self.id, "Going on after the usage limit");
-        let message = Queued {
-            id: message_id(),
-            text: LIMIT_RESET_MESSAGE.to_owned(),
-            attachments: Vec::new(),
-            images: Vec::new(),
-            origin: Origin::App,
-            cards: Vec::new(),
-            pauses: Vec::new(),
+        let Some(pause) = self.pause else { return };
+        self.end_pause(cx);
+        let steps = if pause.interrupted && self.bot.is_none() {
+            self.delivery.deliver_alone(Queued {
+                id: message_id(),
+                text: LIMIT_CONTINUE_MESSAGE.to_owned(),
+                attachments: Vec::new(),
+                images: Vec::new(),
+                origin: Origin::App,
+                cards: Vec::new(),
+                pauses: Vec::new(),
+            })
+        } else {
+            self.limit_reset_note = self.has_queued_limit_work();
+            self.delivery.release_after_limit()
         };
-        let steps = self.delivery.deliver_alone(message);
+        tracing::info!(thread = %self.id, "Usage limit pause lifted");
         cx.emit(SaveThread);
         self.run(steps, cx);
     }
@@ -1350,8 +1435,11 @@ impl ThreadRunner {
     }
 
     /// Forgets the pause, such as when the user goes on or the task moved to another agent.
-    fn end_pause(&mut self) {
-        self.pause = None;
+    fn end_pause(&mut self, cx: &mut Context<Self>) {
+        if self.pause.take().is_some() {
+            let runner = cx.weak_entity();
+            cx.default_global::<LimitResumes>().paused.retain(|paused| *paused != runner);
+        }
         self.resume_timer = None;
         self.usage_watch = None;
     }
@@ -1359,7 +1447,7 @@ impl ThreadRunner {
     /// Stops waiting for the usage limit; what waits stays held for the user.
     pub fn cancel_pause(&mut self, cx: &mut Context<Self>) {
         if self.pause.is_some() {
-            self.end_pause();
+            self.end_pause(cx);
             cx.emit(SaveThread);
             cx.notify();
         }
@@ -1378,7 +1466,7 @@ impl ThreadRunner {
         let changed = self.push_error("You've hit your session limit · resets 5pm (UTC)".to_owned());
         self.add_hint();
         self.changed(changed, cx);
-        self.pause_for_limit(Some(now() + 2 * 3600 + 10 * 60), cx);
+        self.pause_for_limit(Some(now() + 2 * 3600 + 10 * 60), self.transcript.busy, cx);
     }
 
     /// The user's last message, with its files when it was sent in this run
@@ -1544,7 +1632,7 @@ impl ThreadRunner {
         self.notice_timer = self.delivery.notices().map(|batch| {
             let millis = u64::try_from(batch.deadline().saturating_sub(notice_clock())).unwrap_or(0);
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(millis)).await;
+                cx.background_executor().timer(Duration::from_millis(millis)).await;
                 let _ = this.update(cx, Self::wake_notices);
             })
         });
@@ -1594,7 +1682,7 @@ impl ThreadRunner {
         self.pause_notices.push(notice);
         if first {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                cx.background_executor().timer(Duration::from_secs(2)).await;
                 let _ = this.update(cx, Self::queue_pause_batches);
             })
             .detach();
@@ -1652,14 +1740,16 @@ impl ThreadRunner {
                     };
                     if !self.start_session(&first, cx) {
                         started = false;
-                        // What the app had for the agent waits for the user to try again;
-                        // the user's own message stays in the message box.
+                        // Queued work waits for another try. A message typed
+                        // to start a turn stays in the message box.
                         self.delivery.ended();
                         let _ = self.delivery.stopped();
                         if let Some(Step::Send(message)) = steps.pop_front() {
                             let original = self.delivery.original_message(&message).cloned();
                             self.delivery.finish_notices(false);
-                            if let Some(mut message) = original.filter(|message| message.origin != Origin::User) {
+                            if let Some(mut message) =
+                                original.filter(|message| message.origin != Origin::User || self.limit_reset_note)
+                            {
                                 if !message.pauses.is_empty() {
                                     message.text.clear();
                                     message.cards.clear();
@@ -1730,9 +1820,17 @@ impl ThreadRunner {
         }
         let files = message.attachments.iter().cloned().map(Attachment::Path);
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
-        let sent = session.send(&message.text, &attachments);
+        let note_reset = self.limit_reset_note && !self.delivery.has_deliverable_notices();
+        let sent = if note_reset {
+            session.send(&format!("{LIMIT_RESET_NOTE}\n{}", message.text), &attachments)
+        } else {
+            session.send(&message.text, &attachments)
+        };
+        if note_reset && sent.is_ok() {
+            self.limit_reset_note = false;
+        }
         // A turn starting ends any usage pause: the agent takes work again.
-        self.end_pause();
+        self.end_pause(cx);
         let mut changed = self.transcript.items.len();
         if message.origin == Origin::Handoff {
             // What a bot wrote for its fresh session starts that session's first turn
@@ -2050,7 +2148,7 @@ impl ThreadRunner {
         let went_on = !was_busy && self.transcript.busy;
         if went_on {
             // Working again, by itself: no usage limit holds it.
-            self.end_pause();
+            self.end_pause(cx);
         }
         if save || went_on {
             self.stream_save = None;
@@ -2089,7 +2187,7 @@ impl ThreadRunner {
             cx.emit(thread_event);
         }
         if let Some(LimitHit { until }) = limited {
-            self.pause_for_limit(until, cx);
+            self.pause_for_limit(until, was_busy, cx);
             // Those watching hear of the pause once, not each time going on is refused again.
             if self.auto_resumes == 0
                 && let Some(pause) = self.pause
@@ -2381,7 +2479,7 @@ impl ThreadRunner {
         }
         self.delivery.ended();
         // Nothing of it goes on later: not its pause, nor a turn to pick up after a restart.
-        self.end_pause();
+        self.end_pause(cx);
         self.auto_resumes = 0;
         self.limit_shown = false;
         self.limit_hit = None;
@@ -2869,7 +2967,7 @@ impl AppPrompt {
             return None;
         }
         match text {
-            LIMIT_RESET_MESSAGE => Some(Self::LimitReset),
+            LEGACY_LIMIT_RESET_MESSAGE | LIMIT_CONTINUE_MESSAGE => Some(Self::LimitReset),
             CARRY_ON_MESSAGE => Some(Self::CarriedOn),
             // With what the agent is to do again, which the conversation doesn't show.
             text if text.starts_with(RESTART_MESSAGE) => Some(Self::Restarted),
@@ -2891,8 +2989,11 @@ const RESTART_MESSAGE: &str = "Agent Hub restarted while you were working. Carry
 
 /// What a thread cut short tells its agent when the user carries on.
 const CARRY_ON_MESSAGE: &str = "Your last turn was cut short before it finished. Carry on where you left off.";
-/// What a thread paused by a usage limit tells its agent when the limit resets.
-const LIMIT_RESET_MESSAGE: &str = "Your usage limit has reset. Carry on where you left off.";
+/// The reset note accompanies the continuation or the first message from the queue.
+const LIMIT_RESET_NOTE: &str = "Your usage limit has reset.";
+const LIMIT_CONTINUE_MESSAGE: &str =
+    "Your last turn was cut short before it finished. Your usage limit has reset. Carry on where you left off.";
+const LEGACY_LIMIT_RESET_MESSAGE: &str = "Your usage limit has reset. Carry on where you left off.";
 /// How often a paused thread has its agent's usage read again, in seconds.
 const LIMIT_CHECK: i64 = 300;
 /// How often, at most, a paused thread looks at the wall clock, in seconds.
@@ -2902,11 +3003,13 @@ const LIMIT_TICK: i64 = 30;
 const MAX_AUTO_RESUMES: u32 = 5;
 /// How long after a limit's reset a paused thread goes on, in seconds.
 const LIMIT_GRACE: i64 = 15;
+/// Minimum time between automatic starts after usage resets.
+const LIMIT_RESUME_SPACING: Duration = Duration::from_secs(30);
 /// How long what an agent writes may go unsaved: a crash loses at most this much of it.
-const STREAM_SAVE: std::time::Duration = std::time::Duration::from_secs(1);
+const STREAM_SAVE: Duration = Duration::from_secs(1);
 
 /// Bound the wait for agents whose context report is late or missing.
-const ROLLOVER_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const ROLLOVER_CHECK_WAIT: Duration = Duration::from_secs(1);
 
 /// Whether `event` is the agent writing: its reply or its thinking, its own or a subagent's.
 fn writes(event: &Event) -> bool {
@@ -2918,7 +3021,7 @@ fn writes(event: &Event) -> bool {
 }
 
 /// How long an agent whose session ends for good has to finish, as when the app quits.
-pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// The folder a thread works in, as the agent that carries it on reads it:
 /// where, its branch, and what git says of it (the changes not committed,
@@ -3109,7 +3212,6 @@ mod tests {
 /// report just over 150,000 tokens, so it hands over to a fresh session.
 #[cfg(all(test, unix))]
 mod handoff_tests {
-    use std::time::Duration;
 
     use gpui::TestAppContext;
 
@@ -3339,6 +3441,7 @@ mod handoff_tests {
     #[test]
     fn a_pause_goes_on_within_a_tick_of_its_reset_even_after_the_machine_slept() {
         let mut bench = Bench::new();
+        bench.update(|runner, _| runner.bot = None);
         hit_the_limit(&mut bench);
         // The machine sleeps past the reset: the wall clock moves on, the timers' clock doesn't.
         bench.update(|runner, _| {
@@ -3349,7 +3452,10 @@ mod handoff_tests {
         bench.cx.executor().advance_clock(Duration::from_secs(LIMIT_TICK.unsigned_abs()));
         bench.wait("the thread to go on", went_on);
         let lines = bench.lines();
-        assert_eq!(lines[lines.len() - 2..], [format!("App: {LIMIT_RESET_MESSAGE}"), "Agent: Back at it.".to_owned()]);
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [format!("App: {LIMIT_CONTINUE_MESSAGE}"), "Agent: Back at it.".to_owned()]
+        );
         // The line says when it went on.
         let at = bench.read(|runner| match &runner.transcript.items[runner.transcript.items.len() - 2] {
             Item::User { text, origin, at, .. } => {
@@ -3362,8 +3468,87 @@ mod handoff_tests {
     }
 
     #[test]
+    fn idle_threads_and_bots_clear_the_pause_without_sending_a_turn() {
+        for bot in [false, true] {
+            let mut bench = Bench::new();
+            if !bot {
+                bench.update(|runner, _| runner.bot = None);
+            }
+            bench.send("hello");
+            bench.wait("the first reply", |runner| answered(runner, "OK: hello"));
+            let before = bench.lines();
+            bench.update(|runner, cx| {
+                runner.pause_for_limit(Some(now() + 60), false, cx);
+                runner.pause.as_mut().unwrap().until = Some(now() - LIMIT_GRACE);
+                runner.check_pause(cx);
+            });
+            assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+            assert_eq!(bench.lines(), before);
+            bench.send("real work");
+            bench.wait("the next real reply", |runner| answered(runner, "OK: real work"));
+            assert_eq!(&bench.lines()[before.len()..], ["User: real work", "Agent: OK: real work"]);
+        }
+    }
+
+    #[test]
+    fn three_threads_resume_oldest_first_thirty_seconds_apart() {
+        let mut bench = Bench::new();
+        let runners: Vec<_> = (0..3)
+            .map(|_| {
+                let runner = &bench.runner;
+                bench.cx.update(|cx| {
+                    let source = runner.read(cx);
+                    let app = SharedContext {
+                        agents: source.agents.clone(),
+                        catalog: source.catalog.clone(),
+                        app_socket: None,
+                        store: source.store.clone(),
+                        policies: source.policies.clone(),
+                        reviews: source.reviews.clone(),
+                    };
+                    let cwd = source.cwd.clone();
+                    let folder = source.folder.clone();
+                    cx.new(|cx| {
+                        let init = ThreadInit::new(message_id());
+                        ThreadRunner::new(app, cwd, init, folder, ToolPolicy::default(), cx)
+                    })
+                })
+            })
+            .collect();
+        let reset = now() - LIMIT_GRACE;
+        // Arm in reverse order. The first runner to check must let the oldest start.
+        for (index, runner) in [1_i64, 2, 3].into_iter().zip(&runners).rev() {
+            runner.update(&mut bench.cx, |runner, cx| {
+                runner.pause_for_limit(Some(now() + 60), true, cx);
+                let pause = runner.pause.as_mut().unwrap();
+                pause.since = reset + index - 30;
+                pause.until = Some(reset);
+            });
+        }
+        let resumed = |cx: &TestAppContext| {
+            runners.iter().map(|runner| runner.read_with(cx, |runner, _| runner.pause().is_none())).collect::<Vec<_>>()
+        };
+        runners[2].update(&mut bench.cx, ThreadRunner::check_pause);
+        bench.cx.run_until_parked();
+        assert_eq!(resumed(&bench.cx), [true, false, false]);
+        for expected in [[true, true, false], [true, true, true]] {
+            let before = resumed(&bench.cx);
+            bench.cx.executor().advance_clock(LIMIT_RESUME_SPACING.checked_sub(Duration::from_secs(1)).unwrap());
+            assert_eq!(resumed(&bench.cx), before);
+            bench.cx.executor().advance_clock(Duration::from_secs(1));
+            assert_eq!(resumed(&bench.cx), expected);
+        }
+        for runner in runners {
+            bench.runner = runner;
+            bench.wait("one continuation to finish", went_on);
+            assert_eq!(bench.lines().iter().filter(|line| line.contains(LIMIT_RESET_NOTE)).count(), 1);
+        }
+    }
+
+    #[test]
     fn a_fresh_read_of_the_agents_usage_saying_it_takes_work_ends_a_pause() {
         let mut bench = Bench::new();
+        bench.update(|runner, _| runner.bot = None);
         let book = bench.cx.update(|cx| {
             crate::data::use_hub(std::sync::Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
             UsageBook::init_without_connectors(cx)
@@ -3388,6 +3573,7 @@ mod handoff_tests {
     #[test]
     fn a_message_to_a_thread_paused_by_a_limit_since_gone_goes_at_once() {
         let mut bench = Bench::new();
+        bench.update(|runner, _| runner.bot = None);
         hit_the_limit(&mut bench);
         // The reset has passed, and no tick has come since.
         bench.update(|runner, cx| {
@@ -3398,13 +3584,14 @@ mod handoff_tests {
         });
         bench.wait("the message to reach the agent", |runner| answered(runner, "the index is ready"));
         let lines = bench.lines();
-        assert!(lines.contains(&format!("App: {LIMIT_RESET_MESSAGE}")), "{lines:#?}");
+        assert!(lines.contains(&format!("App: {LIMIT_CONTINUE_MESSAGE}")), "{lines:#?}");
         assert!(bench.read(|runner| runner.pause().is_none() && runner.waiting().is_empty()));
     }
 
     #[test]
     fn a_bot_has_a_paused_thread_go_on_only_once_its_limit_is_gone() {
         let mut bench = Bench::new();
+        bench.update(|runner, _| runner.bot = None);
         hit_the_limit(&mut bench);
         // Still limited: it says until when, and stays paused.
         let until = bench.read(|runner| runner.pause().and_then(|pause| pause.until));
@@ -3432,51 +3619,62 @@ mod handoff_tests {
     }
 
     #[test]
-    fn notices_to_a_paused_thread_wait_out_of_sight_and_go_in_once_when_it_goes_on() {
+    fn a_paused_bot_receives_its_waiting_notice_batch_with_the_reset_note() {
         let mut bench = Bench::new();
         hit_the_limit(&mut bench);
         let before = bench.lines();
-        let notices = ["t101 (Index the docs) is paused", "t94 (Fix the build) is paused"];
+        let notices = ["The index is ready, count this notice", "The build is fixed"];
         bench.update(|runner, cx| {
-            for notice in notices {
-                runner.deliver(notice.into(), Origin::Task, cx);
+            runner.deliver("The checker is ready".into(), Origin::Thread, cx);
+            for text in notices {
+                runner.queue_bot_notice(
+                    BotNotice {
+                        group: text.into(),
+                        origin: Origin::Task,
+                        card: MessageCard { title: "Worker update".into(), text: text.into(), source: None },
+                        kind: NoticeKind::Comment,
+                    },
+                    cx,
+                );
             }
-            runner.deliver("Reply from thread x: noted".into(), Origin::Thread, cx);
         });
         bench.cx.run_until_parked();
-        // No turn: no other error, and the chat lists nothing as queued.
         assert_eq!(bench.lines(), before);
-        assert_eq!(before.iter().filter(|line| line.starts_with("Error")).count(), 1);
         assert!(bench.read(|runner| {
-            runner.pause().is_some() && !runner.is_busy() && runner.queued().is_empty() && runner.waiting().len() == 3
+            runner.pause().is_some()
+                && !runner.is_busy()
+                && runner.queued().is_empty()
+                && runner.delivery.has_deliverable_notices()
+                && !runner.delivery.has_ready_notices()
         }));
-        // The limit resets: the agent goes on, then takes what waited, once.
-        bench.update(|runner, _| {
+        // A reset makes the waiting batch eligible for the scheduled start,
+        // even before its quiet-period timer expires.
+        bench.update(|runner, cx| {
             let pause = runner.pause.as_mut().unwrap();
             pause.since -= 4 * 3600;
             pause.until = Some(now() - 60);
+            runner.check_pause(cx);
         });
-        bench.cx.executor().advance_clock(Duration::from_secs(LIMIT_TICK.unsigned_abs()));
-        bench.wait("what waited to reach the agent", |runner| {
-            runner.pause().is_none() && runner.waiting().is_empty() && answered(runner, "noted")
+        bench.wait("the pending batch", |runner| {
+            runner.pause().is_none() && answered(runner, "Reset noted with: Updates")
         });
         let lines = bench.lines();
-        let count = |line: &str| lines.iter().filter(|said| *said == line).count();
-        assert_eq!(count(&format!("App: {LIMIT_RESET_MESSAGE}")), 1, "{lines:#?}");
-        assert_eq!(
-            lines[before.len()..before.len() + 2],
-            [format!("App: {LIMIT_RESET_MESSAGE}"), "Agent: Back at it.".into()]
-        );
+        let after = &lines[before.len()..];
+        assert_eq!(after.len(), 4, "{lines:#?}");
+        assert_eq!(after[0], "Thread: The checker is ready");
+        assert_eq!(after[1], "Agent: OK: The checker is ready");
+        assert!(after[2].starts_with("Task: Updates"), "{lines:#?}");
+        assert!(after[3].starts_with("Agent: Reset noted with:"), "{lines:#?}");
         for notice in notices {
-            assert_eq!(count(&format!("Task: {notice}")), 1, "{lines:#?}");
+            assert!(after[2..].iter().all(|line| line.matches(notice).count() == 1), "{lines:#?}");
         }
-        assert_eq!(count("Thread: Reply from thread x: noted"), 1, "{lines:#?}");
-        assert_eq!(lines.iter().filter(|line| line.starts_with("Error")).count(), 1, "{lines:#?}");
+        assert!(bench.read(|runner| runner.delivery.pending_notices().is_none()));
     }
 
     #[test]
     fn a_spend_limit_pauses_until_its_reset_and_shows_once() {
         let mut bench = Bench::new();
+        bench.update(|runner, _| runner.bot = None);
         bench.send("spend limit");
         bench.wait("the pause", |runner| runner.pause().is_some() && !runner.is_busy());
         // Until the reset the limit gives (an hour away, as the stand-in has it).
@@ -3715,7 +3913,7 @@ mod continue_tests {
         }
         assert_eq!(lines[marked + 1], "Agent: Carrying on after Codex. Already done, not redone: OK: write the notes");
         assert_eq!(lines.len(), marked + 2);
-        assert!(!lines.iter().any(|line| line.contains(LIMIT_RESET_MESSAGE)));
+        assert!(!lines.iter().any(|line| line.contains(LIMIT_RESET_NOTE)));
 
         // A session of Claude's own, and the thread's record says so.
         let session = bench.session_id();

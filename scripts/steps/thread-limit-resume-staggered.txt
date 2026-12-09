@@ -1,0 +1,17 @@
+# Restore three threads with work to do and an idle chat after a reset.
+# The idle chat clears its pause right away. The bot takes the last slot and
+# gets the reset note as part of its pending notice.
+# setup: python3 "$ROOT/scripts/seed-limit-pauses.py"
+entity thread "title=Idle before limit" state=idle
+within 15 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-1' AND json_extract(body, '$.text') = 'Back at it.' => 1
+entity thread "title=Stopped second" state=paused
+entity thread "title=Watcher's chat" state=paused
+within 40 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-2' AND json_extract(body, '$.text') = 'Back at it.' => 1
+entity thread "title=Watcher's chat" state=paused
+within 40 item Reset noted with: The index is ready
+entity thread "title=Watcher's chat" state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner IN ('19d0000000a-1-3', '19d0000000a-1-0') AND json_extract(body, '$.origin') = 'app' => 0
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-3' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Your last turn was cut short%Your usage limit has reset.%' => 2
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' => 1
+sql SELECT min(gap) >= 29 FROM (SELECT json_extract(body, '$.at') - lag(json_extract(body, '$.at')) OVER (ORDER BY json_extract(body, '$.at')) AS gap FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') IN ('app', 'task')) => 1

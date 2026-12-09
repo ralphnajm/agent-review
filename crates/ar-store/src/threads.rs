@@ -133,6 +133,13 @@ pub struct Pause {
     /// When the limit resets, if the agent said; else the app checks the agent's usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// The limit cut off a turn. Older versions only saved pauses after failed turns.
+    #[serde(default = "paused_turn")]
+    pub interrupted: bool,
+}
+
+fn paused_turn() -> bool {
+    true
 }
 
 impl ThreadMeta {
@@ -539,7 +546,7 @@ mod tests {
     fn a_saved_pause_holds_only_while_the_agents_limit_does() {
         let paused = ThreadMeta {
             state: ThreadState::Paused,
-            paused: Some(Pause { since: 100, until: Some(1_000) }),
+            paused: Some(Pause { since: 100, until: Some(1_000), interrupted: true }),
             ..meta("p", 100)
         };
         // No read of the agent's usage since: until its reset time.
@@ -549,7 +556,7 @@ mod tests {
         assert_eq!(paused.state_now(Some(false), 500), ThreadState::Idle);
         assert_eq!(paused.state_now(Some(true), 2_000), ThreadState::Paused);
         // A pause with no reset time holds until the usage says otherwise.
-        let open = ThreadMeta { paused: Some(Pause { since: 100, until: None }), ..paused.clone() };
+        let open = ThreadMeta { paused: Some(Pause { since: 100, until: None, interrupted: true }), ..paused.clone() };
         assert_eq!(open.state_now(None, 9_999), ThreadState::Paused);
         assert_eq!(open.state_now(Some(false), 9_999), ThreadState::Idle);
         // Other states are as saved.
