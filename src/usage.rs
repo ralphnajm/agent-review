@@ -99,6 +99,19 @@ impl UsageBook {
         self.usage(agent).is_some_and(|usage| usage.unsupported)
     }
 
+    /// Until when new tickets don't start on `agent`, after a thread moved
+    /// away from it at its limit, if they don't.
+    pub fn cooldown_until(&self, agent: AgentKind) -> Option<i64> {
+        self.usage(agent).and_then(|usage| usage.cooldown_until)
+    }
+
+    /// Keeps new tickets off `agent` until `until` (Unix seconds).
+    pub fn cool_down(&mut self, agent: AgentKind, until: i64, cx: &mut Context<Self>) {
+        if !self.frozen {
+            data::apply(Actor::App, UsageAction::Cooldown { agent, until }, cx);
+        }
+    }
+
     /// Why reading `agent`'s usage failed last, if it did.
     pub fn error(&self, agent: AgentKind) -> Option<&str> {
         self.usage(agent).and_then(|usage| usage.error.as_deref())
@@ -151,12 +164,7 @@ impl UsageBook {
     /// Shows `update` as `agent`'s usage, without saving it, for screenshots.
     #[cfg(debug_assertions)]
     fn test_status(&mut self, agent: AgentKind, update: UsageUpdate, cx: &mut Context<Self>) {
-        let mut usage = self.usage(agent).cloned().unwrap_or(AgentUsage {
-            status: UsageStatus::new(agent),
-            error: None,
-            unsupported: false,
-            reset_attempt: None,
-        });
+        let mut usage = self.usage(agent).cloned().unwrap_or_else(|| AgentUsage::new(agent));
         usage.status.apply(update, now());
         self.usage.retain(|known| known.status.agent != agent);
         self.usage.push(usage);

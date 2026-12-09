@@ -57,10 +57,18 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
     /// Agent Hub picks the agent as it starts, as it names none
-    /// ([`crate::routing`]): `agent` then holds the last pick, made again at
-    /// each start.
+    /// ([`crate::routing`]): `agent` then holds the pick, which its thread
+    /// keeps (unless the app moves it at a usage limit).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub any_agent: bool,
+    /// Why Agent Hub picked its agent, in a few words (such as "Claude Code
+    /// at 91% of its 5-hour limit"), while it picks: for showing only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_because: Option<String>,
+    /// Its thread moved to another agent at its agent's usage limit
+    /// ([`crate::routing::handover`]): it doesn't move back by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handed_over: bool,
     /// Runs its agent's strongest model, unless it names a model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strongest: bool,

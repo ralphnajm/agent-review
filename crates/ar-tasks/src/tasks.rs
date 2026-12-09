@@ -254,11 +254,15 @@ pub enum Op {
     },
     /// The thread working on it goes on with another agent or model
     /// (`with`, as shown), which becomes the task's; `reason` says why.
+    /// `handover`: the app moved it at its agent's usage limit, so the app
+    /// still picks the task's agent, and the thread doesn't move back by
+    /// itself ([`crate::routing::handover`]).
     Continue {
         id: TaskId,
         agent: AgentSpec,
         with: String,
         reason: Option<String>,
+        handover: bool,
     },
     /// Marks whether the task's agent stopped without completing it (the
     /// app, following its thread).
@@ -267,10 +271,11 @@ pub enum Op {
         idle: bool,
     },
     /// The agent the app picked for a task that names none, as it starts
-    /// ([`crate::routing`]).
+    /// ([`crate::routing`]), and why, in a few words.
     Route {
         id: TaskId,
         agent: AgentSpec,
+        why: Option<String>,
     },
 }
 
@@ -748,13 +753,18 @@ impl Run<'_> {
             }
             Op::Complete { id, outcome } => self.complete(id, &outcome),
             Op::Answer { id, answer } => self.answer(id, answer),
-            Op::Continue { id, agent, with, reason } => {
+            Op::Continue { id, agent, with, reason, handover } => {
+                if handover && !self.task(id)?.any_agent {
+                    return Err(Refused::Invalid(format!("{id} names its agent, so it waits for its limit")));
+                }
                 self.task(id)?;
+                let reason = reason.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty());
                 let task = self.task_mut(id);
                 task.agent = Some(agent);
-                // An agent given by hand is no longer the app's to pick.
-                task.any_agent = false;
-                let reason = reason.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty());
+                // An agent given by hand is no longer the app's to pick; one the app moved to still is.
+                task.any_agent = handover;
+                task.handed_over = handover;
+                task.picked_because = if handover { reason.clone() } else { None };
                 self.record(id, Change::Continued { with, reason });
                 Ok(())
             }
@@ -763,11 +773,14 @@ impl Run<'_> {
                 self.task_mut_checked(id)?.idle = idle;
                 Ok(())
             }
-            Op::Route { id, agent } => {
+            Op::Route { id, agent, why } => {
                 if !self.task(id)?.any_agent {
                     return Err(Refused::Invalid(format!("{id} names its agent")));
                 }
                 let task = self.task_mut(id);
+                task.picked_because = why.map(|why| why.trim().to_owned()).filter(|why| !why.is_empty());
+                // A new thread: one moved at a limit before is behind it.
+                task.handed_over = false;
                 let from = task.agent.replace(agent.clone());
                 self.set_if_changed(id, Field::Agent, &from.as_ref(), &Some(&agent));
                 Ok(())
@@ -896,6 +909,11 @@ impl Run<'_> {
             any = false;
         }
         self.set_assignment(id, &party, agent.as_ref());
+        if !any {
+            let task = self.task_mut(id);
+            task.picked_because = None;
+            task.handed_over = false;
+        }
         let from = std::mem::replace(&mut self.task_mut(id).any_agent, any);
         self.set_if_changed(id, Field::AnyAgent, &from, &any);
         Ok(())
@@ -986,6 +1004,8 @@ impl Run<'_> {
             assignee: new.assignee,
             agent: new.agent,
             any_agent: new.any_agent,
+            picked_because: None,
+            handed_over: false,
             strongest: new.strongest,
             ran: None,
             status: if new.ready { Status::ToDo } else { Status::Backlog },

@@ -1,8 +1,9 @@
-# A bot's ticket naming any agent starts on the one with more usage left (Claude Code, the
-# only one on here) in its setup for a ticket's work: opusplan (Opus plans, Sonnet
+# A bot's ticket naming any agent starts on the one with the most usage left (Claude Code,
+# the only one on here) in its setup for a ticket's work: opusplan (Opus plans, Sonnet
 # implements), planning first, with a read-only Explore helper on Haiku. A model named is
-# used as it is; the strongest is Fable. The task's page says what ran, in a quiet line
-# under the agent. The fake claude says what it was started with (`whichsetup`).
+# used as it is; the strongest is Fable. The task's page says why its agent was picked and
+# what ran, in a quiet line under the agent. The fake claude says what it was started with
+# (`whichsetup`).
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
 text Search conversations
@@ -29,11 +30,11 @@ click 25 105
 text Search tasks
 click 1090 290                # Fix the typo's card opens its page
 text Leave a comment…
-text Ran Haiku · Med
+text The only agent on · Ran Haiku · Med
 # Its agent picker leaves the agent to Agent Hub, and turns the strongest model on.
 key g
 text Choose agent…
 shot picker
 click 1130 409               # Use the strongest model
 entity task "title=Fix the typo" strongest=true any_agent=true
-within 5 text Ran Haiku · Med · Strongest model
+within 5 text The only agent on · Ran Haiku · Med · Strongest model

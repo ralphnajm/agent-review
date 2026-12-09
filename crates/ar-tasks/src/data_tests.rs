@@ -714,7 +714,7 @@ mod routing_evidence {
         let agent = spec(AgentKind::Codex);
         // Again at a later start, the same agent is no change.
         if records(hub, task).is_empty() {
-            apply(hub, &Role::App, Op::Route { id: task, agent }).unwrap();
+            apply(hub, &Role::App, Op::Route { id: task, agent, why: None }).unwrap();
         }
         apply(hub, &Role::Operator, Op::Start { id: task, thread: thread.clone() }).unwrap();
     }
@@ -750,7 +750,7 @@ mod routing_evidence {
         let task = ticket(&hub);
         let thread = thread("worker");
         let agent = spec(AgentKind::Codex);
-        apply(&hub, &Role::App, Op::Route { id: task, agent: agent.clone() }).unwrap();
+        apply(&hub, &Role::App, Op::Route { id: task, agent: agent.clone(), why: None }).unwrap();
         assert!(records(&hub, task).is_empty());
         let op = Op::Start { id: task, thread: thread.clone() };
         let action = TaskAction::new(Role::Operator, op);
@@ -879,7 +879,13 @@ mod routing_evidence {
                 apply(
                     &hub,
                     &Role::App,
-                    Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None },
+                    Op::Continue {
+                        id: task,
+                        agent: claude.clone(),
+                        with: "Claude".into(),
+                        reason: None,
+                        handover: false,
+                    },
                 )
                 .unwrap();
             } else {
@@ -929,8 +935,12 @@ mod routing_evidence {
         assert_eq!(ran(&hub), Some(expected(&["gpt-6.2-sol", "gpt-6.2-luna"])));
         // Another agent starts afresh.
         let claude = spec(AgentKind::Claude);
-        apply(&hub, &Role::App, Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None })
-            .unwrap();
+        apply(
+            &hub,
+            &Role::App,
+            Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None, handover: false },
+        )
+        .unwrap();
         Turn::begin(&hub, &thread, &claude, Some("claude-opus-5-5"), true).unwrap().unwrap();
         let ran = ran(&hub).unwrap();
         assert_eq!((ran.agent, ran.models), (AgentKind::Claude, vec!["claude-opus-5-5".to_owned()]));

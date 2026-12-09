@@ -33,11 +33,21 @@ pub struct AgentUsage {
     pub unsupported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_attempt: Option<ResetAttempt>,
+    /// New tickets don't start on it until then, in Unix seconds: a thread
+    /// moved away from it at its limit (`ar_tasks::routing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<i64>,
 }
 
 impl AgentUsage {
-    fn new(agent: AgentKind) -> Self {
-        Self { status: UsageStatus::new(agent), error: None, unsupported: false, reset_attempt: None }
+    pub fn new(agent: AgentKind) -> Self {
+        Self {
+            status: UsageStatus::new(agent),
+            error: None,
+            unsupported: false,
+            reset_attempt: None,
+            cooldown_until: None,
+        }
     }
 }
 
@@ -100,6 +110,12 @@ pub enum UsageAction {
         idempotency_key: String,
         result: Result<(), String>,
     },
+    /// New tickets don't start on `agent` until `until` (Unix seconds): the
+    /// app moved a thread away from it at its limit. A later time wins.
+    Cooldown {
+        agent: AgentKind,
+        until: i64,
+    },
 }
 
 /// The agent's connector reads its usage again when this counter changes.
@@ -126,6 +142,7 @@ impl Action for UsageAction {
             Self::Refresh { .. } => "usage.refresh",
             Self::ApplyReset { .. } => "usage.apply_reset",
             Self::ResetFinished { .. } => "usage.reset_finished",
+            Self::Cooldown { .. } => "usage.cooldown",
         }
     }
 
@@ -206,6 +223,16 @@ impl Action for UsageAction {
                 {
                     attempt.result = Some(result.clone());
                     attempt.at = tx.now();
+                    tx.put(&usage);
+                }
+            }
+            Self::Cooldown { agent, until } => {
+                if *tx.actor() != Actor::App {
+                    return Err(Refused::NotAllowed("Only Agent Hub puts an agent in cooldown.".into()));
+                }
+                let mut usage = current(tx, *agent);
+                if usage.cooldown_until.is_none_or(|known| known < *until) {
+                    usage.cooldown_until = Some(*until);
                     tx.put(&usage);
                 }
             }
@@ -291,6 +318,22 @@ mod tests {
         // Again, it does nothing.
         let applied = hub.apply(&Actor::App, &UsageAction::Import(vec![old])).unwrap();
         assert_eq!(applied.changes.changes.len(), 0);
+    }
+
+    #[test]
+    fn a_cooldown_is_the_apps_and_the_later_one_stays() {
+        let hub = Hub::in_memory().unwrap();
+        let cooldown = |until| UsageAction::Cooldown { agent: AgentKind::Claude, until };
+        assert!(hub.apply(&Actor::Operator, &cooldown(500)).is_err());
+        hub.apply(&Actor::App, &cooldown(500)).unwrap();
+        hub.apply(&Actor::App, &cooldown(300)).unwrap();
+        assert_eq!(hub.read(|read| Ok(claude(read))).unwrap().cooldown_until, Some(500));
+        // What the agent says later leaves it.
+        let connector = Actor::Connector { name: "claude".into() };
+        hub.apply(&connector, &UsageAction::Record { agent: AgentKind::Claude, update: update(3.) }).unwrap();
+        assert_eq!(hub.read(|read| Ok(claude(read))).unwrap().cooldown_until, Some(500));
+        hub.apply(&Actor::App, &cooldown(900)).unwrap();
+        assert_eq!(hub.read(|read| Ok(claude(read))).unwrap().cooldown_until, Some(900));
     }
 
     fn codex_resets() -> UsageUpdate {

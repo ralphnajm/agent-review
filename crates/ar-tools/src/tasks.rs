@@ -1243,7 +1243,10 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
         let _ = write!(text, "\nFinished work waits in review on: {} (the assignee)", assignee_name(&task.assignee));
     }
     if task.any_agent {
-        let _ = write!(text, "\nAgent: picked by Agent Hub at each start, the one with more usage left");
+        let _ = write!(text, "\nAgent: picked by Agent Hub as it starts, the one with the most usage left");
+        if let (Some(agent), Some(why)) = (&task.agent, &task.picked_because) {
+            let _ = write!(text, " (now {}: {why})", agent.kind.name());
+        }
     }
     if let Some(ran) = &task.ran {
         let models = if ran.models.is_empty() { String::new() } else { format!(" on {}", ran.models.join(", ")) };
@@ -1379,7 +1382,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<name> or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
-        "description": "Agent working for the assignee: claude, codex, or any to have Agent Hub start the one with more usage left, picked again at each start. Set to null to remove it."
+        "description": "Agent working for the assignee: claude, codex, or any to have Agent Hub start the one with the most usage left (a thread keeps its agent, unless the app moves it at a usage limit). Set to null to remove it."
     });
     let model = id(
         "Optional model for the agent, used as given. Left out, the agent runs its own defaults for a ticket: Claude Code plans on Opus and implements on Sonnet once the plan is approved, and Codex runs its recommended model.",
@@ -1670,7 +1673,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     tools.extend(crate::processes::definitions());
     tools.push(json!({
         "name": "task_assign",
-        "description": "Changes the assignee or the agent working for them. Omit a field to keep its current value. Use it to give the task another party, or an agent: any to have Agent Hub start the one with more usage left, or one by name, with a model or effort only for a specific reason (what you give is used as it is).",
+        "description": "Changes the assignee or the agent working for them. Omit a field to keep its current value. Use it to give the task another party, or an agent: any to have Agent Hub start the one with the most usage left (and move its thread to another at a usage limit), or one by name (which stays and waits at a limit), with a model or effort only for a specific reason (what you give is used as it is).",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The task's id."), "assignee": id(assignee), "agent": agent, "model": model, "effort": effort },
@@ -2334,7 +2337,8 @@ mod tests {
     /// each as it starts it (as `start_task` does) and it runs with the pick.
     #[test]
     fn a_ticket_naming_any_agent_starts_with_the_one_the_app_picks_and_a_named_one_is_used_as_given() {
-        use ar_tasks::routing::Offered;
+        use ar_agents::usage::{UsageStatus, UsageWindow};
+        use ar_tasks::routing::Vendor;
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
         let mut base = HubTasks::new(hub).unwrap();
         let project = PathBuf::from("/p");
@@ -2343,16 +2347,22 @@ mod tests {
         let call = |base: &mut HubTasks, tool, args| {
             carry_out(base, &bot, &home, &home.project, parse(tool, &args).unwrap()).unwrap()
         };
+        // Each agent with its 5-hour window at the percent given.
         let offered = |claude, codex| {
-            [
-                Offered { agent: AgentKind::Claude, used: Some(claude) },
-                Offered { agent: AgentKind::Codex, used: Some(codex) },
-            ]
+            let vendor = |agent, id: &str, used| {
+                let mut usage = UsageStatus::new(agent);
+                usage.windows =
+                    vec![UsageWindow { id: id.into(), label: "5-hour".into(), used_percent: used, resets_at: None }];
+                Vendor { agent, usage: Some(usage), cooldown_until: None }
+            };
+            [vendor(AgentKind::Claude, "five_hour", claude), vendor(AgentKind::Codex, "primary", codex)]
         };
         // What the app does once a move into development is checked: route it, then start it in a thread.
-        let start = |base: &mut HubTasks, id: TaskId, offered: &[Offered]| {
+        let start = |base: &mut HubTasks, id: TaskId, offered: &[Vendor]| {
             let task = base.tasks().get(id).unwrap().clone();
-            if let Some(op) = ar_tasks::routing::route_op(&task, offered) {
+            let pick = ar_tasks::routing::pick(offered, 0);
+            let why = |pick: &ar_tasks::routing::Pick| pick.why.text(pick.agent, |at| at.to_string());
+            if let Some(op) = ar_tasks::routing::route_op(&task, pick.as_ref(), why) {
                 base.apply(&Role::App, op).unwrap();
             }
             let thread = ThreadRef { project: project.clone(), id: format!("w{id}") };
@@ -2378,7 +2388,8 @@ mod tests {
         assert_eq!((task.agent, task.status), (Some(codex), Status::InDevelopment));
         assert_eq!(task.threads.executing.unwrap().id, format!("w{id}"));
         let text = call(&mut base, "task_get", json!({"id": id})).unwrap();
-        assert!(text.contains("Agent: picked by Agent Hub at each start"), "{text}");
+        assert!(text.contains("Agent: picked by Agent Hub as it starts"), "{text}");
+        assert!(text.contains("(now Codex: 80% left, Claude Code 40%)"), "{text}");
 
         // An agent, model and effort the bot gives are used as they are, and strongest is the ticket's.
         let id = create(
@@ -2393,7 +2404,7 @@ mod tests {
         assert!(!base.tasks().get(id).unwrap().strongest);
 
         // Only the app routes.
-        let route = Op::Route { id, agent: AgentSpec { kind: AgentKind::Codex, model: None, effort: None } };
+        let route = Op::Route { id, agent: AgentSpec { kind: AgentKind::Codex, model: None, effort: None }, why: None };
         assert!(base.apply(&bot, route).unwrap_err().contains("picks the agent"));
         // The kinds of work are gone; a model needs an agent named.
         assert!(!format!("{}", json!(definitions(ToolRole::Bot))).contains("small_fix"));
@@ -2405,7 +2416,8 @@ mod tests {
         let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
         let refused = call(&mut base, "task_update", json!({"id": id, "status": "in_development"})).unwrap_err();
         assert!(refused.contains("Assign"), "{refused}");
-        assert_eq!(ar_tasks::routing::route_op(base.tasks().get(id).unwrap(), &offered(0.0, 0.0)), None);
+        let pick = ar_tasks::routing::pick(&offered(0.0, 0.0), 0);
+        assert_eq!(ar_tasks::routing::route_op(base.tasks().get(id).unwrap(), pick.as_ref(), |_| String::new()), None);
         // Any agent, given later.
         call(&mut base, "task_assign", json!({"id": id, "agent": "any"})).unwrap();
         assert!(base.tasks().get(id).unwrap().any_agent);

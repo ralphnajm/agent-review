@@ -64,7 +64,8 @@ agents get guidance to work on their own branches and keep them current before r
   thread. Agents can update their tasks and report outcomes for review. A task runs its
   agent's own setup for planned work: Claude Code plans on Opus and implements on Sonnet
   once the plan is approved, Codex runs its recommended model. Leave the agent to Agent
-  Hub to start the one with more usage left, or ask for the strongest model.
+  Hub to start the one with the most subscription usage left, and to move the work to the
+  other agent when the first hits its usage limit, or ask for the strongest model.
 - **Repos.** See every repo you added with its branch, browse its files and read them with
   syntax highlighting, and open a repo's overview: its remote and worktrees, the agents'
   included.

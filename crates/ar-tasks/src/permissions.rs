@@ -72,6 +72,9 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
         _ if matches!(op, Op::WorkMerged { .. }) => {
             Err(Refused::NotAllowed("Only Agent Hub verifies a ticket's merge".into()))
         }
+        _ if matches!(op, Op::Continue { handover: true, .. }) => {
+            Err(Refused::NotAllowed("Only Agent Hub moves a task's thread at its agent's usage limit".into()))
+        }
         _ if matches!(op, Op::Route { .. }) => Err(Refused::NotAllowed(
             "Agent Hub picks the agent of a task that names none as it starts; give the agent with task_assign instead"
                 .into(),

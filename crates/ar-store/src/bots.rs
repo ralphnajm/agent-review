@@ -632,9 +632,10 @@ pub fn bot_prompt(
     );
     text.push_str(
         "\n\nWhen you make work for an agent, give it agent any and leave the model and effort out: \
-         Agent Hub starts the agent with more usage left, and each runs its own defaults (Claude Code plans on \
-         Opus, then implements on Sonnet once the plan is approved). Name an agent or model only for a specific \
-         reason; what you name is used as it is. Ask for the strongest model only for work that's genuinely hard \
+         Agent Hub starts the agent with the most usage left (and moves the work to the other one if its agent \
+         hits its usage limit), and each runs its own defaults (Claude Code plans on Opus, then implements on \
+         Sonnet once the plan is approved). Name an agent or model only for a specific reason; what you name is \
+         used as it is, and waits at its usage limit. Ask for the strongest model only for work that's genuinely hard \
          or ambiguous.",
     );
     text.push_str(

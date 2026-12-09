@@ -1105,9 +1105,11 @@ impl WorkspaceView {
         describe(change)
     }
 
-    /// A quiet line under a task's agent saying what it ran with, as its
-    /// agent reported (`Ran Opus 5.5, Sonnet 5.5 · High`), that its agent is
-    /// picked as it starts, and whether it runs the strongest model.
+    /// A quiet line under a task's agent saying why Agent Hub picked it
+    /// (`Claude Code at 91% of its 5-hour limit`, under Codex) or that it's
+    /// picked as it starts, what it ran with, as its agent reported (`Ran
+    /// Opus 5.5, Sonnet 5.5 · High`), and whether it runs the strongest
+    /// model. It wraps rather than cut the reason short.
     fn ran_line(&self, task: &Task, cx: &App) -> Option<AnyElement> {
         let ran = task.ran.as_ref().map(|ran| {
             let models: Vec<String> =
@@ -1116,9 +1118,11 @@ impl WorkspaceView {
             let effort = ran.effort.as_deref().map(crate::ui::chat::effort_label);
             std::iter::once(format!("Ran {models}")).chain(effort.map(|effort| effort.to_string())).collect::<Vec<_>>()
         });
-        let picked = (task.any_agent && ran.is_none()).then(|| vec!["Picked when it starts".to_owned()]);
+        // The agent it's about is just above.
+        let why = task.picked_because.clone().filter(|_| task.any_agent && task.agent.is_some());
+        let picked = why.or_else(|| (task.any_agent && ran.is_none()).then(|| "Picked when it starts".to_owned()));
         let strongest = task.strongest.then(|| "Strongest model".to_owned());
-        let parts: Vec<String> = ran.or(picked).into_iter().flatten().chain(strongest).collect();
+        let parts: Vec<String> = picked.into_iter().chain(ran.into_iter().flatten()).chain(strongest).collect();
         if parts.is_empty() {
             return None;
         }
@@ -1131,7 +1135,6 @@ impl WorkspaceView {
                 .pl_8() // the labels' edge: the row's inset, the mark slot and the gap
                 .pr_3()
                 .pb_1()
-                .truncate()
                 .text(Text::Xs, cx)
                 .text_color(cx.theme().muted_foreground)
                 .child(text)

@@ -709,14 +709,37 @@ the only choice Agent Hub makes is which agent takes a ticket that names none.
   `task_assign` or its agent picker), or leaves it to Agent Hub (`any_agent`;
   `agent: any` in the tools, **Any agent** in the picker). Either way an agent does
   the work, so it can move into development. As the app starts a ticket that names
-  none (`start_task` in `src/ui/tasks.rs`, before `Op::Start`), `route_task` picks the
-  agent with [`ar_tasks::routing::vendor`](../crates/ar-tasks/src/routing.rs): of the
-  agents on, the one that has used less of its tightest usage window
-  (`UsageStatus::used_percent`, 100 while limited; unknown counts as none used), or
-  Claude Code on a tie. It's applied as an `Op::Route` (only the app may), made again
-  at each start as usage changes. Naming an agent (`Op::Assign`, `Op::Continue`)
-  clears `any_agent`. `vendor` is the one place to change for a better choice of
-  vendor.
+  none and has no thread yet (`start_task` in `src/ui/tasks.rs`, before `Op::Start`),
+  `route_task` picks the agent with
+  [`ar_tasks::routing::pick`](../crates/ar-tasks/src/routing.rs), the one place the
+  vendor is chosen, over `WorkspaceView::vendors`: the agents on and not signed out,
+  each with its `UsageStatus` and cooldown. It leaves out an agent that's limited
+  (`is_limited`), whose tightest plan window (Claude Code's `five_hour` and
+  `seven_day`, Codex's `primary` and `secondary`; one model's windows don't count) is
+  at or above 85%, or that's in cooldown. Of the rest it takes the most headroom (100 −
+  the tightest window's percent; an agent whose usage isn't known after those that say,
+  Claude Code on a tie); within 10 points, the one whose weekly window resets sooner,
+  as unused weekly usage is lost then. With every agent out, it starts on the one that
+  frees up first (its limit, windows and cooldown all over), whose thread waits in the
+  usage pause, and a comment on the ticket says so ("Waiting for Claude Code's limit at
+  14:30."). The pick is applied as an `Op::Route` (only the app may) with its reason in
+  words, kept as `Task::picked_because` and shown under the ticket's agent (display
+  only). A thread keeps its agent: a ticket that already has one isn't routed again.
+  Naming an agent (`Op::Assign`, `Op::Continue` by hand) clears `any_agent` (a pin,
+  which always wins).
+- At a usage limit: when the thread of a ticket naming no agent pauses at its agent's
+  limit (`ThreadEvent::Paused`, `WorkspaceView::hand_over_at_limit`),
+  [`routing::handover`](../crates/ar-tasks/src/routing.rs) asks `pick`'s rules of the
+  other agents. If one takes work, the thread goes on with it through the same path as
+  `thread_continue_with` (`continue_thread_at_limit`, between turns, keeping the folder,
+  with the handoff of `continuation_prompt`: the ticket, the plan, the conversation and
+  `git status`/diff stat), as an `Op::Continue` with `handover: true` (only the app may)
+  that keeps `any_agent`, sets `handed_over` and the reason. The limited agent goes in
+  cooldown until its reset plus 5 minutes (`UsageAction::Cooldown`, `cooldown_until` on
+  `ar_data::usage::AgentUsage`, which new tickets respect), and a comment says
+  "Moved to Codex: Claude Code hit its 5-hour limit (resets 14:30)." A ticket naming
+  its agent, or a thread moved once already (`handed_over`), waits for the limit as
+  before; it doesn't move back by itself. Paid extra usage is never turned on.
 - What the agent runs with comes from its adapter's ticket profile, unless the ticket
   names a model, which is used as it is (`agents::ticket_model` in `src/agents.rs`,
   over `Adapter::ticket_model`). Effort is the ticket's when it names one, else the

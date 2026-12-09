@@ -29,6 +29,7 @@ use ar_agents::delivery::{
 use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
+use ar_agents::usage::UsageUpdate;
 use ar_agents::{
     AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep, PromptAnswer, Session,
     StartOptions,
@@ -238,6 +239,9 @@ pub struct ThreadRunner {
     handoff_put_off: bool,
     /// Set by the agent saying its usage limit refused the running turn.
     limit_hit: Option<LimitHit>,
+    /// What the agent said about its usage as its limit last refused a turn,
+    /// which the app's usage book may not have taken in yet as the pause comes.
+    limit_usage: Option<UsageUpdate>,
     /// How much work the agent started goes on outside its turn, as it last
     /// said: it takes up its work again by itself when that ends.
     background_work: usize,
@@ -500,6 +504,7 @@ impl ThreadRunner {
             rollover_check: None,
             handoff_put_off: false,
             limit_hit: None,
+            limit_usage: None,
             background_work: 0,
             auto_resumes: 0,
             limit_shown: pause.is_some(),
@@ -1236,6 +1241,12 @@ impl ThreadRunner {
     /// The usage limit that holds the thread, while one does.
     pub fn pause(&self) -> Option<Pause> {
         self.pause
+    }
+
+    /// What the agent said about its usage as its limit paused the thread,
+    /// while the limit holds it.
+    pub fn limit_usage(&self) -> Option<&UsageUpdate> {
+        self.limit_usage.as_ref().filter(|_| self.pause.is_some())
     }
 
     /// Holds the thread until its agent's usage limit resets: at `until`, or
@@ -2103,6 +2114,7 @@ impl ThreadRunner {
         if let Event::Usage(update) = &event {
             if update.is_limited() && self.transcript.busy {
                 self.limit_hit = Some(LimitHit { until: update.limited_until });
+                self.limit_usage = Some(update.clone());
             }
             if let (Some(book), Some(kind)) = (UsageBook::global(cx), self.agent_kind()) {
                 let update = update.clone();
@@ -3641,7 +3653,7 @@ mod handoff_tests {
         }));
         bench.update(|runner, _| runner.pause.as_mut().unwrap().since -= 60);
         // The agent's usage, read again, says it's no longer limited: an hour before the reset it gave.
-        let update = ar_agents::usage::UsageUpdate { limited: Some(false), ..Default::default() };
+        let update = UsageUpdate { limited: Some(false), ..Default::default() };
         book.update(&mut bench.cx, |book, cx| book.record(AgentKind::Claude, update, cx));
         // The usage observation alone clears the pause, without advancing the clock.
         bench.cx.run_until_parked();

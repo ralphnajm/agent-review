@@ -12,6 +12,8 @@ use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
 use crate::runner::{ThreadInit, ThreadRunner};
 use crate::tasks::TaskError;
+use crate::usage::clock_time;
+use ar_agents::Readiness;
 use ar_agents::delivery::{BotNotice, MessageCard, NoticeKind, Origin, PauseNotice};
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
@@ -128,6 +130,9 @@ impl WorkspaceView {
         }
         if matches!(event, ThreadEvent::TurnEnded { .. }) {
             self.worker_finished(thread, cx);
+        }
+        if matches!(event, ThreadEvent::Paused { .. }) {
+            self.hand_over_at_limit(thread, cx);
         }
         // The operator marked it done: they needn't hear it.
         if matches!(event, ThreadEvent::MarkedDone) {
@@ -436,9 +441,11 @@ impl WorkspaceView {
         if task.status == Status::InDevelopment {
             return Ok(());
         }
-        // The agent the app picks for it, or the one it was given.
-        let kind = if task.any_agent {
-            ar_tasks::routing::vendor(&self.offered(cx)).ok_or("None of your agents can take it: turn one on")?
+        // The agent the app picks for it, or the one it was given (or its thread has).
+        let kind = if task.any_agent && task.threads.executing.is_none() {
+            ar_tasks::routing::pick(&self.vendors(cx), now())
+                .ok_or("None of your agents can take it: turn one on and sign in")?
+                .agent
         } else {
             match &task.agent {
                 Some(spec) => spec.kind,
@@ -459,34 +466,105 @@ impl WorkspaceView {
         Ok(())
     }
 
-    /// The agents a task that names none can start with: those on, with how
-    /// much of their tightest usage window they've used (100 while limited).
-    pub(crate) fn offered(&self, cx: &gpui::App) -> Vec<ar_tasks::routing::Offered> {
+    /// The agents a task that names none can start with: those on and not
+    /// signed out or too old, with their usage and cooldown as the app's
+    /// usage book has them.
+    pub(crate) fn vendors(&self, cx: &gpui::App) -> Vec<ar_tasks::routing::Vendor> {
         let book = crate::usage::UsageBook::global(cx);
         let book = book.as_ref().map(|book| book.read(cx));
-        let at = now();
+        let catalog = self.catalog.read(cx);
         self.agents
             .iter()
-            .map(|agent| ar_tasks::routing::Offered {
+            .filter(|agent| {
+                !matches!(
+                    catalog.readiness.get(&agent.kind),
+                    Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. })
+                )
+            })
+            .map(|agent| ar_tasks::routing::Vendor {
                 agent: agent.kind,
-                used: book.and_then(|book| book.status(agent.kind)).and_then(|status| status.used_percent(at)),
+                usage: book.and_then(|book| book.status(agent.kind)).cloned(),
+                cooldown_until: book.and_then(|book| book.cooldown_until(agent.kind)),
             })
             .collect()
     }
 
-    /// Gives task `id`, when it names no agent, the one it starts with
-    /// (`ar_tasks::routing`), picked again at each start as usage changes.
+    /// Gives task `id`, when it names no agent and has no thread yet, the
+    /// agent with the most usage left (`ar_tasks::routing`), saying why on
+    /// the ticket. When every agent is out it starts on the one that frees
+    /// up first, its thread waiting in the usage pause, and says so in a
+    /// comment.
     fn route_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
-        let offered = self.offered(cx);
-        if task.any_agent && ar_tasks::routing::vendor(&offered).is_none() {
-            return Err(format!("None of your agents can take {id}: turn one on"));
+        let at = now();
+        let pick = ar_tasks::routing::pick(&self.vendors(cx), at);
+        if task.any_agent && task.threads.executing.is_none() && pick.is_none() {
+            return Err(format!("None of your agents can take {id}: turn one on and sign in"));
         }
-        let Some(op) = ar_tasks::routing::route_op(task, &offered) else { return Ok(()) };
-        if let Op::Route { agent, .. } = &op {
-            tracing::info!("Routing {id} to {}", agent.kind.name());
+        let why = |pick: &ar_tasks::routing::Pick| pick.why.text(pick.agent, |time| clock_time(time, at));
+        let Some(op) = ar_tasks::routing::route_op(task, pick.as_ref(), why) else { return Ok(()) };
+        if let Op::Route { agent, why: Some(why), .. } = &op {
+            tracing::info!("Routing {id} to {}: {why}", agent.kind.name());
         }
-        self.apply_task(&Role::App, op, cx).map(|_| ()).map_err(|err| err.to_string())
+        self.apply_task(&Role::App, op, cx).map_err(|err| err.to_string())?;
+        if let Some(pick) = pick.filter(ar_tasks::routing::Pick::waits)
+            && let Err(err) = self.apply_task(&Role::App, Op::Comment { id, text: format!("{}.", why(&pick)) }, cx)
+        {
+            tracing::warn!("Couldn't say on {id} that it waits for a limit: {err}");
+        }
+        Ok(())
+    }
+
+    /// Moves the thread of a ticket naming no agent to another agent with
+    /// room, when its agent's usage limit paused it (`ar_tasks::routing::handover`):
+    /// with a handoff, keeping its folder, putting the limited agent in
+    /// cooldown until its reset and saying so on the ticket. A ticket naming
+    /// its agent, or a thread moved once already, waits for the limit instead.
+    /// Paid extra usage is never turned on.
+    pub(super) fn hand_over_at_limit(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
+        let Some(task) = self.tasks.tasks().executed_by(thread).filter(|task| task.is_open()).cloned() else {
+            return;
+        };
+        let Some(runner) = self.runners.get(&thread.id).cloned() else { return };
+        let Some(from) = runner.read(cx).agent_kind() else { return };
+        let at = now();
+        let mut vendors = self.vendors(cx);
+        if !vendors.iter().any(|vendor| vendor.agent == from) {
+            vendors.push(ar_tasks::routing::Vendor { agent: from, usage: None, cooldown_until: None });
+        }
+        // The pause says the agent is limited, even before its usage book does.
+        if let Some(vendor) = vendors.iter_mut().find(|vendor| vendor.agent == from) {
+            let usage = vendor.usage.get_or_insert_with(|| ar_agents::usage::UsageStatus::new(from));
+            if let Some(update) = runner.read(cx).limit_usage() {
+                usage.apply(update.clone(), at);
+            }
+            if !usage.is_limited(at) {
+                let until = runner.read(cx).pause().and_then(|pause| pause.until);
+                usage.limited = Some(ar_agents::usage::Limited { until, reason: None });
+            }
+        }
+        let Some((to, out)) = ar_tasks::routing::handover(&task, from, &vendors, at) else {
+            tracing::info!("Task {} waits for {}'s limit", task.id, from.name());
+            return;
+        };
+        let reason = out.text(from, |time| clock_time(time, at));
+        let continue_with =
+            crate::runner::ContinueWith { agent: to, model: None, effort: None, reason: Some(reason.clone()) };
+        match self.continue_thread_at_limit(thread, &continue_with, cx) {
+            Ok(mark) => {
+                tracing::info!(thread = %thread.id, "Moved task {} to {}: {reason}", task.id, mark.with);
+                if let (Some(book), Some(until)) =
+                    (crate::usage::UsageBook::global(cx), ar_tasks::routing::cooldown_until(&out))
+                {
+                    book.update(cx, |book, cx| book.cool_down(from, until, cx));
+                }
+                let text = format!("Moved to {}: {reason}.", to.name());
+                if let Err(err) = self.apply_task(&Role::App, Op::Comment { id: task.id, text }, cx) {
+                    tracing::warn!("Couldn't say on {} that it moved: {err}", task.id);
+                }
+            }
+            Err(err) => tracing::warn!("Couldn't move task {} to {} at its limit: {err}", task.id, to.name()),
+        }
     }
 
     /// Starts task `id`'s agent on it: in a new thread, or in the one given or
