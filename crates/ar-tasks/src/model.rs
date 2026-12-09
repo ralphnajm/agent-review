@@ -446,7 +446,7 @@ pub struct ReviewRequest {
     /// The comment threads on it, in the order they were started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<CommentThread>,
-    /// What happened to it, oldest first: asked, updated, answered, threads resolved.
+    /// What happened to it, oldest first: asked, updated, answered, commented on, threads resolved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timeline: Vec<ReviewEvent>,
     /// What the work changed when it was last asked for: what the review
@@ -511,7 +511,7 @@ impl ReviewRequest {
     }
 
     /// When something last happened to it (it was asked for, updated or
-    /// answered, or something was said in a thread), in Unix seconds; none
+    /// answered, or something was said in it or a thread), in Unix seconds; none
     /// for one from before reviews kept what happened to them.
     pub fn last_activity(&self) -> Option<i64> {
         let said = self.threads.iter().flat_map(|thread| &thread.comments).map(|comment| comment.at);
@@ -632,16 +632,28 @@ pub struct ReviewCommit {
     pub subject: String,
     /// Unix seconds.
     pub time: i64,
+    /// Who wrote it, as git has them; empty for a commit kept before reviews kept them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub email: String,
 }
 
-/// A conversation on a review: on a line or a range of lines of a file, on
-/// a file, or on the review as a whole. Whoever reviews and whoever asked
-/// both reply in it and resolve it.
+impl ReviewCommit {
+    pub fn short_id(&self) -> &str {
+        self.id.get(..7).unwrap_or(&self.id)
+    }
+}
+
+/// A conversation on a review: on a line or a range of lines of a file, or
+/// on a file. Whoever reviews and whoever asked both reply in it and resolve
+/// it. What's said on the review as a whole is a [`ReviewChange::Comment`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentThread {
     /// Its number in its review, from 1: how replies name it.
     pub id: u64,
-    /// The file it's on; none for a thread on the review as a whole.
+    /// The file it's on; none only for a thread on the review as a whole from
+    /// before those were comments (`2026_12_09_general_comments_as_comments`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// The line, numbered in the file as it was when written (or, on the
@@ -708,11 +720,11 @@ pub struct ReviewEvent {
 pub enum ReviewChange {
     /// It was asked for.
     Requested,
-    /// Its author changed the work and asked again: what they said changed,
-    /// and the files that did since it was last asked for.
+    /// Its author changed the work and asked its reviewers again, with the
+    /// files that changed since it was last asked for. As on a pull request,
+    /// the commits pushed show by themselves, and what the author said goes
+    /// as a [`Self::Comment`] of its own after it.
     Updated {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
     },
@@ -726,9 +738,15 @@ pub enum ReviewChange {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         threads: Vec<u64>,
     },
-    /// A thread was started outside a reviewer's answer.
+    /// A thread on a file was started outside a reviewer's answer.
     Commented {
         thread: u64,
+    },
+    /// A comment on the review's conversation, as on a pull request's: said
+    /// to everyone at once, not part of an answer, and not a thread, so
+    /// it's neither replied to nor resolved.
+    Comment {
+        text: String,
     },
     Resolved {
         thread: u64,

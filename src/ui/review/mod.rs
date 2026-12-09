@@ -317,6 +317,19 @@ impl WorkspaceView {
                     tracing::error!("Couldn't comment on review {id}: {err}");
                 }
             }
+            ReviewEvent::Say { id, text } => {
+                let comment = Op::ReviewComment {
+                    id: *id,
+                    thread: None,
+                    text: Some(text.clone()),
+                    resolve: None,
+                    path: None,
+                    line: None,
+                };
+                if let Err(err) = self.apply_task(&Role::Operator, comment, cx) {
+                    tracing::error!("Couldn't comment on review {id}: {err}");
+                }
+            }
             ReviewEvent::AddReviewer { id, party } => {
                 let add = Op::AddReviewer { id: *id, party: party.clone(), note: None };
                 if let Err(err) = self.apply_task(&Role::Operator, add, cx) {

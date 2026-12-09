@@ -90,7 +90,8 @@ shot outdated
 click 102 61
 text Claude Code asked for a review
 text You requested changes
-text Claude Code updated the review · 1 file changed
+text Claude Code asked you to review again
+text Claude Code commented: Greets the signed-in user now.
 text You resolved the thread on src/main.rs:7
 text You reopened the thread on src/main.rs:7
 shot overview

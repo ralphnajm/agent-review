@@ -185,7 +185,8 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
         [
             &ReviewChange::Requested,
             &ReviewChange::Submitted { verdict: Verdict::ChangesRequested, comment: None, threads: vec![1, 2] },
-            &ReviewChange::Updated { summary: Some("Explained it".into()), changed: vec![] },
+            &ReviewChange::Updated { changed: vec![] },
+            &ReviewChange::Comment { text: "Explained it".into() },
         ]
     );
     // What it first said stays its summary.
@@ -223,7 +224,16 @@ fn approving_and_closing_end_the_review() {
     assert_eq!(state(&tasks, id), ReviewState::Approved);
     assert_eq!(the(&tasks, id).status, ReviewStatus::Closed);
     assert_eq!(tasks.get(work).unwrap().status, Status::Done, "no branch of its own: approved is done");
-    assert!(tasks.apply(&Role::Operator, say(id, None, Some("Late"), None), 5).is_err());
+    // It takes no more threads on its files; its conversation goes on.
+    let on_file = Op::ReviewComment {
+        id,
+        thread: None,
+        text: Some("Late".into()),
+        resolve: None,
+        path: Some("a.rs".into()),
+        line: Some(1),
+    };
+    assert!(tasks.apply(&Role::Operator, on_file, 5).is_err());
     // A closing comment isn't a thread to answer in.
     assert_eq!(review(&tasks, id).threads, Vec::new());
 
@@ -329,7 +339,7 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
     // The reviewer replies, which opens it again.
     tasks.apply(&Role::Operator, say(id, Some(1), Some("Not convinced"), None), 6).unwrap();
     assert!(!review(&tasks, id).thread(1).unwrap().resolved);
-    // Either starts a thread of its own, on the review or on a file's line.
+    // Either starts a thread of its own on a file's line; on the review, it's a comment.
     tasks.apply(&worker(), say(id, None, Some("Should I split this?"), None), 7).unwrap();
     let on_file = Op::ReviewComment {
         id,
@@ -340,15 +350,15 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
         line: Some(9),
     };
     tasks.apply(&worker(), on_file, 7).unwrap();
-    assert_eq!(review(&tasks, id).thread(2).unwrap().place(), "the review");
-    assert_eq!(review(&tasks, id).thread(3).unwrap().place(), "b.rs:9");
+    assert_eq!(review(&tasks, id).threads.len(), 2);
+    assert_eq!(review(&tasks, id).thread(2).unwrap().place(), "b.rs:9");
     assert_eq!(
         events(&tasks, id)[2..],
         [
             &ReviewChange::Resolved { thread: 1 },
             &ReviewChange::Reopened { thread: 1 },
+            &ReviewChange::Comment { text: "Should I split this?".into() },
             &ReviewChange::Commented { thread: 2 },
-            &ReviewChange::Commented { thread: 3 },
         ]
     );
     // Nothing to say and nothing to do, or a thread that isn't there, is refused.
@@ -657,4 +667,35 @@ fn a_reply_to_a_resolved_thread_unresolves_it_whoever_sends_it() {
     let before = events(&tasks, id).len();
     tasks.apply(&worker(), say(id, Some(1), Some("Sure"), None), 13).unwrap();
     assert_eq!(events(&tasks, id).len(), before);
+}
+
+#[test]
+fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    // A line comment written in Files waits for an answer; a comment on the conversation doesn't.
+    let applied = tasks.apply(&Role::Operator, say(id, None, Some("  Looks close, one question  "), None), 4).unwrap();
+    assert_eq!(applied.reviews.len(), 1, "posted by itself, with no answer");
+    let request = review(&tasks, id);
+    assert_eq!(request.threads, Vec::new(), "not a thread");
+    let posted = request.timeline.last().unwrap();
+    assert_eq!((posted.at, &posted.by), (4, &Actor::Operator));
+    assert_eq!(posted.what, ReviewChange::Comment { text: "Looks close, one question".into() });
+    assert_eq!(request.last_activity(), Some(4));
+    // It changes nothing about where the review stands.
+    assert_eq!(state(&tasks, id), ReviewState::WaitingOnReviewer);
+    assert_eq!(request.answer, None);
+    // It has no number: there's nothing to resolve or reply in.
+    assert!(tasks.apply(&Role::Operator, say(id, Some(1), None, Some(true)), 5).is_err());
+    // An answer is said with another comment, from either side.
+    tasks.apply(&worker(), say(id, None, Some("Ask away"), None), 5).unwrap();
+    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { text: "Ask away".into() }));
+    assert_eq!(review(&tasks, id).threads, Vec::new());
+    // Nothing to say is refused.
+    assert!(tasks.apply(&worker(), say(id, None, Some("  "), None), 6).is_err());
+    // It's still said once the review is over, as on a merged pull request.
+    tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, Vec::new()) }, 6).unwrap();
+    tasks.apply(&worker(), say(id, None, Some("Thanks"), None), 7).unwrap();
+    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { text: "Thanks".into() }));
 }

@@ -48,6 +48,7 @@ gpui_kit_assets::icon_assets!(
         FolderTree,
         FolderX,
         GitBranch,
+        GitCommitVertical,
         GitCompareArrows,
         GitMerge,
         GitPullRequest,

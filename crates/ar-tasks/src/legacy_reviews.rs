@@ -222,13 +222,14 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
     let mut started_in: Vec<(u64, usize, LineComment)> = Vec::new();
     for (round, task) in chain.iter().enumerate() {
         let asked = task.request();
-        let what = if round == 0 {
-            ReviewChange::Requested
-        } else {
-            let summary = Some(asked.summary.trim().to_owned()).filter(|summary| !summary.is_empty());
-            ReviewChange::Updated { summary, changed: Vec::new() }
-        };
+        let what = if round == 0 { ReviewChange::Requested } else { ReviewChange::Updated { changed: Vec::new() } };
         request.timeline.push(ReviewEvent { at: task.created, by: task.created_by.clone(), what });
+        // What a later round said is a comment of its own, as an update's is.
+        let summary = asked.summary.trim();
+        if round > 0 && !summary.is_empty() {
+            let what = ReviewChange::Comment { text: summary.to_owned() };
+            request.timeline.push(ReviewEvent { at: task.created, by: task.created_by.clone(), what });
+        }
         let reviewer = task.assignee.actor().unwrap_or(Actor::Operator);
         if let Some(answer) = &asked.answer {
             let said =
@@ -665,7 +666,8 @@ mod tests {
         // The answers and the follow-ups are its timeline, in order.
         let changes =
             |threads: Vec<u64>| ReviewChange::Submitted { verdict: Verdict::ChangesRequested, comment: None, threads };
-        let updated = |summary: &str| ReviewChange::Updated { summary: Some(summary.into()), changed: vec![] };
+        let updated = ReviewChange::Updated { changed: vec![] };
+        let said = |text: &str| ReviewChange::Comment { text: text.into() };
         let timeline: Vec<(i64, ReviewChange)> =
             request.timeline.iter().map(|event| (event.at, event.what.clone())).collect();
         assert_eq!(
@@ -673,11 +675,14 @@ mod tests {
             [
                 (10, ReviewChange::Requested),
                 (15, changes(vec![1, 2, 3])),
-                (20, updated("Round 3")),
+                (20, updated.clone()),
+                (20, said("Round 3")),
                 (25, changes(vec![4])),
-                (30, updated("Round 4")),
+                (30, updated.clone()),
+                (30, said("Round 4")),
                 (35, changes(vec![])),
-                (40, updated("Round 5")),
+                (40, updated.clone()),
+                (40, said("Round 5")),
             ]
         );
         // Again changes nothing.

@@ -153,7 +153,8 @@ pub enum Call {
     },
     ReviewList(ReviewFilter),
     ReviewGet(ReviewRef),
-    /// Say something in a review's thread (or start one), or resolve it. A reply opens a resolved thread again.
+    /// Say something in a review's thread (or start one on a file), or resolve it; or, naming neither, comment
+    /// on the review's conversation. A reply opens a resolved thread again.
     ReviewComment {
         review: ReviewRef,
         thread: Option<u64>,
@@ -458,6 +459,10 @@ fn answer(
         Call::ReviewGet(name) => Ok(full_review(review_named(base.tasks(), name)?)),
         Call::ReviewComment { review, thread, text, resolve, path, line } => {
             let id = review_named(base.tasks(), review)?.id;
+            if thread.is_none() && path.as_deref().is_none_or(|path| path.trim().is_empty()) {
+                base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, line })?;
+                return Ok(format!("Commented on review {id}"));
+            }
             let said = text.as_deref().is_some_and(|text| !text.trim().is_empty());
             // A reply to a resolved thread opens it again: say so.
             let resolved = |tasks: &Tasks| {
@@ -1137,8 +1142,7 @@ fn full_review(review: &CodeReview) -> String {
         let who = actor_name(&event.by);
         let what = match &event.what {
             ReviewChange::Requested => "asked for it".to_owned(),
-            ReviewChange::Updated { summary: Some(summary), .. } => format!("updated it: {summary}"),
-            ReviewChange::Updated { summary: None, .. } => "updated it".to_owned(),
+            ReviewChange::Updated { .. } => "updated the work and asked again".to_owned(),
             ReviewChange::Submitted { verdict, comment, .. } => {
                 let said = comment.as_deref().map_or_default(|comment| format!(": {comment}"));
                 // An agent doesn't review: it wrote down what the user said in its conversation.
@@ -1146,6 +1150,7 @@ fn full_review(review: &CodeReview) -> String {
                 format!("answered{recorded}, {}{said}", verdict.label())
             }
             ReviewChange::Commented { thread } => format!("started thread {thread}"),
+            ReviewChange::Comment { text } => format!("commented: {}", text.trim().replace('\n', "\n    ")),
             ReviewChange::Resolved { thread } => format!("resolved thread {thread}"),
             ReviewChange::Reopened { thread } => format!("reopened thread {thread}"),
             ReviewChange::Merged { commit, subject } => {
@@ -1519,7 +1524,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_get",
-        "description": "Reads a review: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, merged). Use it to read a review by id. Write Review r12 in chat to link to it, or use a Markdown link like [Review r12](agent-hub://review/r12).",
+        "description": "Reads a review: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, commented on its conversation, merged). Use it to read a review by id. Write Review r12 in chat to link to it, or use a Markdown link like [Review r12](agent-hub://review/r12).",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too).") },
@@ -1529,14 +1534,14 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_comment",
-        "description": "Replies in a comment thread of a review, or resolves it; without a thread, starts a new one on the review as a whole, or on a file and line. Any bot or conversation agent can use it. Use it to answer a reviewer's comment (say what you changed, or why you didn't), and resolve a thread once what it asked is done. A reply to a resolved thread opens it again. What you say reaches the other side; it doesn't change who the review waits on: after changing the work, commit and call request_review again.",
+        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: at once, to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. Any bot or conversation agent can use it. Use it to answer a reviewer's comment (say what you changed, or why you didn't), and resolve a thread once what it asked is done. A reply to a resolved thread opens it again. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "review": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too)."),
-                "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review's answer and review_get give it. Leave out to start a thread." },
+                "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review's answer and review_get give it. Leave out to comment on the review's conversation, or, with a path, to start a thread on a file." },
                 "text": id("What to say (markdown)."),
-                "resolve": { "type": "boolean", "description": "true resolves the thread (with a reply, after saying it). A reply alone opens a resolved thread again." },
+                "resolve": { "type": "boolean", "description": "With a thread: true resolves it (with a reply, after saying it). A reply alone opens a resolved thread again." },
                 "path": id("For a new thread on a file: its path."),
                 "line": { "type": "integer", "minimum": 1, "description": "For a new thread on a file: the line." },
             },
@@ -1853,6 +1858,25 @@ mod tests {
         let refused = call(&mut base, &agent, &caller, "review_comment", missing).unwrap_err();
         assert!(refused.contains("has no thread 9"), "{refused}");
         assert!(parse("review_comment", &json!({"thread": 1})).is_err());
+    }
+
+    #[test]
+    fn a_comment_without_a_thread_is_posted_on_the_reviews_conversation() {
+        let (_dir, mut base, caller, review) = base_with_review();
+        let agent = Role::Agent { thread: caller.clone() };
+        let comment = json!({"review": review, "text": "Kept the old table: it's shared"});
+        assert_eq!(
+            call(&mut base, &agent, &caller, "review_comment", comment).unwrap(),
+            format!("Commented on review {review}")
+        );
+        let request = &base.tasks().review(review).unwrap().request;
+        assert_eq!(request.threads, Vec::new(), "no thread to resolve");
+        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        assert!(
+            detail.contains("- the agent of thread session commented: Kept the old table: it's shared"),
+            "{detail}"
+        );
+        assert!(call(&mut base, &agent, &caller, "review_comment", json!({"review": review})).is_err());
     }
 
     #[test]

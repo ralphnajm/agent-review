@@ -226,12 +226,10 @@ impl WorkspaceView {
                         runner.update(cx, |runner, cx| runner.queue_pause_notice(notice, cx));
                     }
                 }
-                // An agent's reply in a review's thread reaches its reviewer as other
-                // review activity does: a notification that opens the review.
-                Effect::ReviewNotify { review, to: Actor::Operator, text } => {
-                    tracing::info!("For the operator: {text}");
-                    self.notify_review(review, "The agent replied", cx);
-                }
+                // An agent's reply in a review's thread, or someone else's comment on its
+                // conversation, reaches the operator as other review activity does: a
+                // notification that opens the review.
+                Effect::ReviewNotify { review, to: Actor::Operator, text } => self.notify_review(review, text, cx),
                 Effect::ReviewNotify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
                 Effect::Stalled { task, thread, to, text } => {
                     if let Actor::Bot { id } = to {

@@ -1,0 +1,95 @@
+# A review's Overview is one stream in order of time, as a pull request's
+# conversation: the commits pushed, the bot that asked you to review with its
+# note, a comment on the conversation (posted at once, with no Reply or
+# Resolve), the agent asking again with what it said as a comment of its
+# own, a thread on a line as a compact card that opens it in Files, and the
+# approval.
+# setup: for bot in watcher:Watcher:19d0000000a-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more about the demo"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo","assignee":"bot:watcher"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review r1 is open for the bot watcher on t1"
+# The bot hears it's ready, which opens its conversation.
+within 10 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%Review r1 (Check the demo) is ready for you.%' => 1
+# The bot asks you too, with a note, and comments on the conversation: posted
+# at once, no thread, and the agent that asked hears it as a message.
+sh python3 scripts/mcp-call.py "Watcher chat" review_add_reviewer '{"review":"r1","reviewer":"operator","note":"The README wording is yours to settle."}' "Review r1 now waits on bot:watcher, the operator"
+sh python3 scripts/mcp-call.py "Watcher chat" review_comment '{"review":"r1","text":"The wording reads well to me."}' "Commented on review r1"
+sql SELECT json_extract(body, '$.request.timeline[2].event') FROM entities WHERE kind = 'review' AND id = 'r1' => comment
+sql SELECT json_array_length(coalesce(json_extract(body, '$.request.threads'), '[]')) FROM entities WHERE kind = 'review' AND id = 'r1' => 0
+within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%commented on review r1 (Check the demo): The wording reads well to me.%' => 1
+# The agent commits more and asks again, saying what changed: the commit
+# shows by itself, then the ask, then what it said as a comment. Commit
+# times are in seconds and the stream orders by them: the second commit must
+# come a second after the bot's comment, which nothing shows.
+wait 1100
+sh printf 'Even more.\n' >> "$PROJECT/README.md"
+sh scripts/commit-work.sh "$PROJECT" "Say even more"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Added a line."}' "Review r1 on t1 is updated"
+sql SELECT json_extract(body, '$.request.timeline[4].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Added a line.
+# Then it starts a thread on a line.
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Is this line too long?","path":"README.md","line":3}' "Said in thread 1 of review r1"
+type Look at Review r1
+key Return
+item OK: Look at Review r1
+click 600 655                 # the reply's Review r1
+text Approve
+click 102 61                  # Overview
+text Demo pushed 1 commit
+text Say more about the demo
+text Say even more
+text Watcher asked you to review
+text The README wording is yours to settle.
+text Watcher commented: The wording reads well to me.
+text Claude Code asked Watcher and you to review again
+text Claude Code commented: Added a line.
+text Claude Code commented on README.md:3
+text Thread on README.md:3: Is this line too long?
+notext Resolve
+notext Reply
+notext Commits
+shot stream
+scroll 670 500 10
+shot stream-end
+# The comment box posts at once.
+click 693 775                 # the comment box
+type Agreed, ship it.
+key ctrl+Return
+within 10 sql SELECT json_extract(body, '$.request.timeline[6].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Agreed, ship it.
+text You commented: Agreed, ship it.
+notext Resolve
+shot commented
+# The thread's card opens it in Files, at its line.
+click 693 705                 # the thread's card
+text Filter files
+text Thread on README.md:3
+shot thread-in-files
+click 102 61
+# A commit's subject opens what it changed alone, and All changes goes back.
+click 450 415
+text All changes
+notext Thread on README.md:3
+shot commit
+click 1240 104                # All changes
+notext All changes
+click 102 61
+click 1240 62                 # Approve
+within 30 entity review id=r1 request.answer.verdict.type=approved
+# The agent merges the approved work; its review reopens on the whole stream.
+within 30 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
+click 664 679                 # the merge reply's Review r1
+text Filter files
+click 102 61                  # Overview
+text You approved
+text You commented: Agreed, ship it.
+# Over, its conversation still takes comments, as a merged pull request's does.
+text Add a comment…
+notext Resolve
+shot approved-top
+scroll 670 500 20
+shot approved

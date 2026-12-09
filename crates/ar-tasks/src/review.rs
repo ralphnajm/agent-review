@@ -277,6 +277,8 @@ pub enum ReviewNews {
         thread: u64,
         resolved: bool,
     },
+    /// Something was said on its conversation: the last comment in its timeline.
+    Commented,
     /// `party` was asked to review it too.
     ReviewerAdded {
         party: Party,

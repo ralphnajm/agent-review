@@ -1,6 +1,8 @@
 //! A review on its own screen, read like a pull request. The Overview is
-//! its conversation: when it was asked for and updated, each answer, and
-//! the comment threads with their replies. Files shows what the work's
+//! its conversation, one stream in order of time as on a pull request's:
+//! its commits, the comments on it, each answer, the threads on its files
+//! as compact cards, and what else happened (asked, reviewers added,
+//! threads resolved, merged), with the comment box at the end. Files shows what the work's
 //! branch changed, pinned when the review was last asked for (its head
 //! commit against where it left its base branch): the files on the left and
 //! their diffs in one scroll on the right, with the threads under their
@@ -52,7 +54,7 @@ use ar_store::threads::relative_time;
 use ar_store::ui_state::ReviewLayout;
 use ar_syntax::Language;
 use ar_tasks::model::{
-    Actor, CommentThread, LineComment, ReviewChange, ReviewEvent, ReviewFile, ReviewItem, ReviewRequest,
+    Actor, CommentThread, LineComment, ReviewChange, ReviewCommit, ReviewEvent, ReviewFile, ReviewItem, ReviewRequest,
     ReviewSnapshot, Verdict,
 };
 use ar_tasks::{CodeReview, Party, ReviewId, TaskId, ThreadRef};
@@ -63,6 +65,9 @@ const FILES_WIDTH: f32 = 300.;
 const HEADER_SLACK: f32 = 48.;
 /// Check local refs for new commits while the review is displayed.
 const REF_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+/// The width of the Overview stream's left column, where its line runs: a
+/// face, or a small row's icon, centered on it.
+const GUTTER: f32 = 32.;
 
 /// What the review screen asks of the workspace.
 #[derive(Debug, Clone)]
@@ -215,6 +220,49 @@ struct ThreadCard {
     now: i64,
 }
 
+/// Something the Overview's stream shows, in its place in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment<'a> {
+    Commit(&'a ReviewCommit),
+    /// The `index`th event of the review's timeline.
+    Event(usize, &'a ReviewEvent),
+}
+
+/// The review's commits (as it keeps them from when it was last asked for)
+/// and what happened to it, in one stream, oldest first; a commit goes
+/// before what happened at the same second.
+pub fn stream(request: &ReviewRequest) -> Vec<Moment<'_>> {
+    let mut commits: Vec<&ReviewCommit> =
+        request.snapshot.as_ref().map_or_else(Vec::new, |snapshot| snapshot.commits.iter().rev().collect());
+    commits.sort_by_key(|commit| commit.time);
+    let mut commits = commits.into_iter().peekable();
+    let mut moments = Vec::new();
+    for (index, event) in request.timeline.iter().enumerate() {
+        while let Some(commit) = commits.next_if(|commit| commit.time <= event.at) {
+            moments.push(Moment::Commit(commit));
+        }
+        moments.push(Moment::Event(index, event));
+    }
+    moments.extend(commits.map(Moment::Commit));
+    moments
+}
+
+/// What a thread on a file says on its compact card: how many replies it
+/// has, or that it's resolved or outdated.
+pub fn thread_status(thread: &CommentThread) -> String {
+    if thread.resolved {
+        return "Resolved".to_owned();
+    }
+    if thread.outdated {
+        return "Outdated".to_owned();
+    }
+    match thread.comments.len().saturating_sub(1) {
+        0 => String::new(),
+        1 => "1 reply".to_owned(),
+        replies => format!("{replies} replies"),
+    }
+}
+
 /// Lines `first` to `last` of `text`, from 1.
 pub fn lines_of(text: &str, first: u32, last: u32) -> Option<String> {
     let skip = first.checked_sub(1)? as usize;
@@ -223,24 +271,29 @@ pub fn lines_of(text: &str, first: u32, last: u32) -> Option<String> {
 }
 
 /// What happened to a review, as its timeline says it: the icon and the
-/// sentence. `who` did it and `place` says where a thread is. An answer an
+/// sentence. `who` did it and `place` says where a thread is; `party` names
+/// someone who reviews, and `reviewers` are whom it waits on. An answer an
 /// agent wrote down is the operator's, given in the chat.
 pub fn event_line(
     event: &ReviewEvent,
     who: &str,
     place: impl Fn(u64) -> String,
     party: impl Fn(&Party) -> String,
+    reviewers: &[Party],
 ) -> (IconName, String) {
     let recorded = matches!(event.by, Actor::Agent { .. });
+    let whom = |added: &Party| if added.is_operator() { "you".to_owned() } else { party(added) };
     match &event.what {
         ReviewChange::Requested => (IconName::Eye, format!("{who} asked for a review")),
-        ReviewChange::Updated { changed, .. } => {
-            let files = match changed.len() {
-                0 => String::new(),
-                1 => " · 1 file changed".to_owned(),
-                count => format!(" · {count} files changed"),
+        // Asked again: the commits pushed and what was said show by themselves.
+        ReviewChange::Updated { .. } => {
+            let names: Vec<String> = reviewers.iter().map(whom).collect();
+            let line = match names.as_slice() {
+                [] => format!("{who} asked for a review again"),
+                [one] => format!("{who} asked {one} to review again"),
+                [rest @ .., last] => format!("{who} asked {} and {last} to review again", rest.join(", ")),
             };
-            (IconName::GitBranch, format!("{who} updated the review{files}"))
+            (IconName::Eye, line)
         }
         ReviewChange::Submitted { verdict, .. } if recorded => {
             let said = match verdict {
@@ -264,7 +317,10 @@ pub fn event_line(
             };
             (verdict_icon(verdict), format!("{who} {did}"))
         }
-        ReviewChange::Commented { .. } => (IconName::MessageSquare, format!("{who} commented")),
+        ReviewChange::Commented { thread } => {
+            (IconName::MessageSquare, format!("{who} commented on {}", place(*thread)))
+        }
+        ReviewChange::Comment { .. } => (IconName::MessageSquare, format!("{who} commented")),
         ReviewChange::Resolved { thread } => {
             (IconName::CircleCheck, format!("{who} resolved the thread on {}", place(*thread)))
         }
@@ -277,8 +333,7 @@ pub fn event_line(
             (IconName::GitMerge, format!("Merged as {short}{by}: {subject}"))
         }
         ReviewChange::ReviewerAdded { party: added, .. } => {
-            let whom = if added.is_operator() { "you".to_owned() } else { party(added) };
-            (IconName::UserPlus, format!("{who} asked {whom} to review"))
+            (IconName::UserPlus, format!("{who} asked {} to review", whom(added)))
         }
         ReviewChange::Cancelled => (IconName::CircleX, format!("{who} cancelled the review")),
     }
@@ -358,6 +413,10 @@ pub struct ReviewScreen {
     /// The explicitly selected file or the file at the top of the diff.
     selected: Option<String>,
     composer: Option<Composer>,
+    /// The one commit Files shows, opened from the Overview; none for all the work.
+    commit: Option<ReviewCommit>,
+    /// The commits whose authors were asked for, to show their faces.
+    authors_of: Vec<String>,
     /// The resolved and outdated threads opened by hand.
     expanded: HashSet<u64>,
     /// The reply being written, and the thread it's in.
@@ -467,6 +526,8 @@ impl ReviewScreen {
             filter,
             selected: None,
             composer: None,
+            commit: None,
+            authors_of: Vec::new(),
             expanded: HashSet::new(),
             reply: None,
             names: Vec::new(),
@@ -537,6 +598,8 @@ impl ReviewScreen {
         let request_changed = self.requested != next;
         self.requested = next;
         self.following = request.is_some_and(follows_refs);
+        self.look_up_authors(cx);
+        let request = self.reviews.read(cx).request(self.id);
         let Some(snapshot) = self.requested.clone() else {
             self.loaded = Some(Ok(Loaded::default()));
             return;
@@ -544,6 +607,8 @@ impl ReviewScreen {
         self.loading_refs = true;
         let root = self.root.clone();
         let following = self.following;
+        let commit = self.commit.as_ref().map(|commit| commit.id.clone());
+        let one_commit = commit.is_some();
         let merged = request.and_then(|request| request.merged.as_ref()).map(|merged| merged.commit.clone());
         let mut threads = request.map_or_else(Vec::new, |request| request.threads.clone());
         let shown =
@@ -552,6 +617,11 @@ impl ReviewScreen {
             let repo = Repo::discover(&root)?;
             let requested = (snapshot.base, snapshot.head);
             let range = match (following, snapshot.branch, snapshot.base_branch, merged) {
+                // One commit, opened from the Overview: what it changed on its own.
+                _ if commit.is_some() => {
+                    let commit = commit.unwrap_or_default();
+                    (repo.parent_or_empty(&commit), commit)
+                }
                 (true, Some(branch), Some(target), _) => repo.review_range(&branch, &target)?,
                 (_, _, _, Some(merged)) if repo.is_ancestor(&requested.1, &merged) => (requested.0.clone(), merged),
                 (_, _, _, Some(merged)) => (repo.parent_or_empty(&merged), merged),
@@ -564,7 +634,8 @@ impl ReviewScreen {
             let changes = pinned::changes(&root, base, head)?;
             let files: Vec<_> =
                 repo.blobs_between(base, head)?.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect();
-            let live_threads = if requested == range {
+            // A commit's lines aren't the work's: its threads stay as the work shows them.
+            let live_threads = if requested == range || one_commit {
                 HashMap::new()
             } else {
                 let paths = ar_tasks::review_threads::changed_paths(&snapshot.files, &files);
@@ -602,6 +673,14 @@ impl ReviewScreen {
                             this.selected = files.first().map(|file| file.path.clone());
                         }
                         set_files(&this.diff, diffs, cx);
+                        let live_threads = if one_commit {
+                            this.loaded
+                                .take()
+                                .and_then(Result::ok)
+                                .map_or_else(HashMap::new, |loaded| loaded.live_threads)
+                        } else {
+                            live_threads
+                        };
                         this.loaded = Some(Ok(Loaded { files, versions, commits, range: Some(range), live_threads }));
                         this.sync_viewed(cx);
                     }
@@ -699,7 +778,9 @@ impl ReviewScreen {
 
     /// Opens the comment box on `target`, with the text of written comment `editing`.
     fn compose(&mut self, target: Target, editing: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.open(cx) {
+        // A commit's lines aren't where the work's threads are: comments go on all of it.
+        if !self.open(cx) || self.commit.is_some() {
+            self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
             return;
         }
         let text = editing
@@ -757,6 +838,68 @@ impl ReviewScreen {
         self.reviews.update(cx, |reviews, cx| reviews.remove_comment(id, index, cx));
         if self.composer.as_ref().is_some_and(|composer| composer.editing.is_some()) {
             self.composer = None;
+        }
+    }
+
+    /// Asks the profile connector who wrote the review's commits, as it keeps
+    /// them, for their faces in the Overview: initials until it knows.
+    fn look_up_authors(&mut self, cx: &mut Context<Self>) {
+        let commits = self.requested.as_ref().map_or(&[][..], |snapshot| snapshot.commits.as_slice());
+        let shas: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+        if shas.is_empty() || shas == self.authors_of {
+            return;
+        }
+        let authors = commits
+            .iter()
+            .map(|commit| ar_profiles::CommitAuthor {
+                sha: commit.id.clone(),
+                name: commit.author.clone(),
+                email: commit.email.clone(),
+            })
+            .collect();
+        self.authors_of = shas;
+        let ask = ar_profiles::data::Ask::Authors { authors };
+        let action = ar_profiles::data::ProfileAction::Ask { project: self.project.clone(), ask };
+        crate::data::apply(ar_data::Actor::App, action, cx);
+    }
+
+    /// Shows what `commit` changed on its own in Files.
+    fn open_commit(&mut self, commit: ReviewCommit, cx: &mut Context<Self>) {
+        self.composer = None;
+        self.commit = Some(commit);
+        self.tab = ScreenTab::Files;
+        self.loaded = None;
+        self.load(cx);
+        cx.notify();
+    }
+
+    /// Back to all the work's changes in Files, from one commit's.
+    fn show_all_changes(&mut self, cx: &mut Context<Self>) {
+        if self.commit.take().is_some() {
+            self.load(cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens thread `id` in Files, at its lines.
+    fn open_thread(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(thread) = self.reviews.read(cx).request(self.id).and_then(|request| request.thread(id)).cloned()
+        else {
+            return;
+        };
+        let Some(target) = Target::of_thread(self.live_thread(&thread)) else { return };
+        self.show_all_changes(cx);
+        // Folded, it opens.
+        if thread.is_settled() {
+            self.expanded.insert(id);
+        }
+        self.select(&target.path, cx);
+        if let Some(position) = target.position() {
+            self.diff.update(cx, |diff, cx| {
+                if diff.has_line(&position) {
+                    diff.scroll_to_line(position, cx);
+                }
+            });
         }
     }
 
@@ -836,13 +979,22 @@ impl ReviewScreen {
         }
     }
 
-    /// Posts what's written at the end of the Overview, with the comments
-    /// written on lines, as a comment without a verdict.
+    /// Posts what's written at the end of the Overview as a comment on the
+    /// review's conversation, at once: no answer, and the comments written
+    /// on lines wait for one.
     fn post_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overall.read(cx).value().trim().is_empty() {
+        if self.overall.read(cx).value().trim().is_empty() || !self.takes_comments(cx) {
             return;
         }
-        self.answer(Verdict::Commented, window, cx);
+        let id = self.id;
+        self.reviews.update(cx, |reviews, cx| reviews.post_overall(id, cx));
+        self.overall.update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Whether its conversation takes comments: unless it was cancelled, even once it's over.
+    fn takes_comments(&self, cx: &App) -> bool {
+        self.reviews.read(cx).get(self.id).is_some_and(|review| review.status != ar_tasks::ReviewStatus::Cancelled)
     }
 
     /// Ctrl+Enter: adds the comment, sends the reply or posts the comment on
@@ -1247,6 +1399,10 @@ impl ReviewScreen {
         let diff = self.diff.read(cx);
         let mut annotations = Vec::new();
         let mut notes = HashMap::new();
+        // One commit's lines aren't the work's, which its threads and comments are on.
+        if self.commit.is_some() {
+            return (annotations, notes);
+        }
         // The diff lays out its first frame without knowing its width; a note under a file's
         // header would make it as narrow as the note. Those come in the frame after.
         let painted = self.scroll_selection.painted.get();
@@ -1642,37 +1798,22 @@ impl ReviewScreen {
             body = body.child(section("Notes", cx).child(v_flex().gap_2().children(items)));
         }
         body = body.child(self.render_reviewers(task, cx));
-        let timeline = self.render_timeline(request, now, cx);
-        if !timeline.is_empty() {
-            body = body.child(section("Timeline", cx).child(v_flex().gap_4().children(timeline)));
-        }
-        if let Some(Ok(loaded)) = &self.loaded
-            && !loaded.commits.is_empty()
-        {
-            let commits = loaded.commits.iter().map(|commit| {
-                h_flex()
+        let moments = self.render_stream(task, now, cx);
+        let comment_box = self.takes_comments(cx).then(|| self.render_comment_box(cx));
+        if !moments.is_empty() || comment_box.is_some() {
+            // The line the stream's rows hang on, behind their icons and faces.
+            let line = div().absolute().top_0().bottom_0().left(px(GUTTER / 2. - 1.)).w(px(2.)).bg(theme.border);
+            body = body.child(
+                v_flex()
+                    .id("review-stream")
+                    .role(gpui::Role::List)
+                    .aria_label("Timeline")
+                    .relative()
                     .gap_3()
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(theme.mono_font_family.clone())
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(commit.short_id().to_owned())),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(commit.subject.clone())))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(relative_time(now, commit.time))),
-                    )
-            });
-            body = body.child(section("Commits", cx).child(v_flex().gap_1p5().children(commits)));
-        }
-        if self.open(cx) {
-            body = body.child(self.render_comment_box(cx));
+                    .child(line)
+                    .children(moments)
+                    .children(comment_box),
+            );
         }
         div().id("review-overview").size_full().overflow_y_scroll().child(body).into_any_element()
     }
@@ -1725,86 +1866,319 @@ impl ReviewScreen {
             .into_any_element()
     }
 
-    /// What happened to the review, oldest first: each event in a line,
-    /// with what was said on the whole and the threads it started under it.
-    /// Threads no event names (from before reviews had a timeline) come last.
-    fn render_timeline(&self, request: &ReviewRequest, now: i64, cx: &Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let view = cx.entity().downgrade();
+    /// The Overview's stream, oldest first ([`stream`]): commits and what
+    /// happened as small rows on its line, comments and answers with a
+    /// message as cards with their writer's face, and under an answer the
+    /// threads it started (those on files as compact cards that open them in
+    /// Files). Threads nothing names (from before reviews had a timeline)
+    /// come last.
+    fn render_stream(&self, review: &CodeReview, now: i64, cx: &Context<Self>) -> Vec<AnyElement> {
+        let request = &review.request;
+        let reviewers: Vec<Party> = review.reviewers.iter().map(|reviewer| reviewer.party.clone()).collect();
         let place = |thread: u64| request.thread(thread).map_or_else(|| "the review".to_owned(), CommentThread::place);
-        let card = |thread: &CommentThread| {
-            render_note(&Note::Thread(self.thread_card(thread, thread.place(), cx)), &view, cx)
-        };
         let mut shown = HashSet::new();
         let mut rows = Vec::new();
-        for (index, event) in request.timeline.iter().enumerate() {
-            let (glyph, line) = event_line(event, &self.name(&event.by), place, |party| self.party_name(party));
-            let (said, started) = match &event.what {
-                ReviewChange::ReviewerAdded { note, .. } => (note.clone(), Vec::new()),
-                ReviewChange::Updated { summary, .. } => (summary.clone(), Vec::new()),
-                ReviewChange::Submitted { comment, threads, .. } => (comment.clone(), threads.clone()),
-                ReviewChange::Commented { thread } => (None, vec![*thread]),
-                _ => (None, Vec::new()),
+        // Commits one after another, with nothing between them, show as pushed together.
+        let mut pushed: Vec<&ReviewCommit> = Vec::new();
+        let flush = |pushed: &mut Vec<&ReviewCommit>, rows: &mut Vec<AnyElement>| {
+            if !pushed.is_empty() {
+                rows.push(Self::render_pushed(pushed, now, cx));
+                pushed.clear();
+            }
+        };
+        for moment in stream(request) {
+            let (index, event) = match moment {
+                Moment::Commit(commit) => {
+                    pushed.push(commit);
+                    continue;
+                }
+                Moment::Event(index, event) => (index, event),
             };
-            let threads: Vec<AnyElement> = started
+            flush(&mut pushed, &mut rows);
+            let who = self.name(&event.by);
+            let (glyph, line) = event_line(event, &who, place, |party| self.party_name(party), &reviewers);
+            let started: Vec<u64> = match &event.what {
+                ReviewChange::Submitted { threads, .. } => threads.clone(),
+                ReviewChange::Commented { thread } => vec![*thread],
+                _ => Vec::new(),
+            };
+            let started: Vec<&CommentThread> = started
                 .into_iter()
                 .filter(|thread| shown.insert(*thread))
                 .filter_map(|thread| request.thread(thread))
-                .map(card)
                 .collect();
-            rows.push(
-                h_flex()
-                    .id(("review-event", index))
-                    .role(gpui::Role::ListItem)
-                    .aria_label(line.clone())
-                    .gap_3()
-                    .items_start()
-                    .child(
-                        div().flex_none().pt_0p5().child(icon(glyph, IconSize::Md).text_color(theme.muted_foreground)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_start()
-                                    .child(div().flex_1().min_w_0().child(SharedString::from(line)))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text(Text::Xs, cx)
-                                            .text_color(theme.muted_foreground)
-                                            .child(SharedString::from(relative_time(now, event.at))),
-                                    ),
-                            )
-                            .children(said.filter(|said| !said.trim().is_empty()).map(|said| {
-                                div()
-                                    .p_3()
-                                    .rounded_lg()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(theme.secondary)
-                                    .child(markdown(("review-said", index), said, &view))
-                            }))
-                            .children(threads),
-                    )
-                    .into_any_element(),
-            );
+            let (said, card) = match &event.what {
+                ReviewChange::Comment { text } => (Some(text), true),
+                ReviewChange::Submitted { comment, .. } => (comment.as_ref(), true),
+                ReviewChange::ReviewerAdded { note, .. } => (note.as_ref(), false),
+                _ => (None, false),
+            };
+            let said = said.filter(|said| !said.trim().is_empty());
+            let id = SharedString::from(format!("review-event-{index}"));
+            let mut moment = v_flex().gap_2();
+            moment = match said {
+                // Something said: a card with its writer's face.
+                Some(text) if card => moment.child(self.render_card(&id, event, &who, &line, text, now, cx)),
+                // An event, with what was said to whom in a card under it.
+                _ => moment.child(small_row(id, glyph, &line, event.at, now, cx)).children(said.map(|said| {
+                    let card = note_card(cx).id(("review-note", index)).role(gpui::Role::Note);
+                    let card = card.aria_label(SharedString::from(said.clone()));
+                    indented(card.child(markdown(("review-said", index), said.clone(), &cx.entity().downgrade())))
+                })),
+            };
+            for thread in started {
+                moment = moment.child(indented(self.render_started(thread, cx)));
+            }
+            rows.push(moment.into_any_element());
         }
-        let rest: Vec<AnyElement> =
-            request.threads.iter().filter(|thread| !shown.contains(&thread.id)).map(card).collect();
+        flush(&mut pushed, &mut rows);
+        let rest: Vec<&CommentThread> = request.threads.iter().filter(|thread| !shown.contains(&thread.id)).collect();
         if !rest.is_empty() {
-            rows.push(v_flex().gap_2().children(rest).into_any_element());
+            let rest = rest.into_iter().map(|thread| self.render_started(thread, cx));
+            rows.push(indented(v_flex().gap_2().children(rest)).into_any_element());
         }
         rows
     }
 
-    /// The box at the end of the Overview to comment on the review as a
-    /// whole, as on a pull request's conversation: what's written is the
-    /// review's draft message, posted here or with an answer from the tab row.
+    /// A thread under what started it: one on a file as a compact card, one
+    /// on the whole (what came with an answer) in full, to reply and resolve.
+    fn render_started(&self, thread: &CommentThread, cx: &Context<Self>) -> AnyElement {
+        if thread.path.is_none() {
+            let view = cx.entity().downgrade();
+            return render_note(&Note::Thread(self.thread_card(thread, thread.place(), cx)), &view, cx);
+        }
+        let theme = cx.theme();
+        let mut current = thread.clone();
+        current.outdated = self.live_thread(thread).outdated;
+        let status = thread_status(&current);
+        let first = thread.comments.first();
+        let said = first.map_or_default(|comment| comment.text.lines().next().unwrap_or_default().to_owned());
+        let face = first.map(|comment| face(&comment.by, &self.project, IconSize::Md, cx));
+        let label = if status.is_empty() {
+            format!("Thread on {}: {said}", thread.place())
+        } else {
+            format!("Thread on {}: {said} · {status}", thread.place())
+        };
+        let id = thread.id;
+        let glyph = if thread.resolved { IconName::CircleCheck } else { IconName::MessageSquare };
+        h_flex()
+            .id(("review-thread-card", id))
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(label))
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.secondary_hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_thread(id, cx)))
+            .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(280.))
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(thread.place())),
+            )
+            .children(face)
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(said)))
+            .when(!status.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(status)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Commits pushed together: who pushed how many, then each of them.
+    fn render_pushed(commits: &[&ReviewCommit], now: i64, cx: &Context<Self>) -> AnyElement {
+        let authors: Vec<String> = commits
+            .iter()
+            .map(|commit| {
+                crate::ui::avatar::author(&commit.id, cx).map_or_else(|| commit.author.clone(), |profile| profile.name)
+            })
+            .collect();
+        let count = match commits.len() {
+            1 => "1 commit".to_owned(),
+            count => format!("{count} commits"),
+        };
+        let line = match authors.first() {
+            Some(author) if !author.is_empty() && authors.iter().all(|other| other == author) => {
+                format!("{author} pushed {count}")
+            }
+            _ => format!("Pushed {count}"),
+        };
+        let first = commits.first().map_or_default(|commit| commit.id.clone());
+        let at = commits.last().map_or(now, |commit| commit.time);
+        let id = SharedString::from(format!("review-pushed-{first}"));
+        v_flex()
+            .gap_1p5()
+            .child(small_row(id, IconName::GitCommitVertical, &line, at, now, cx))
+            .children(commits.iter().map(|commit| Self::render_commit(commit, now, cx)))
+            .into_any_element()
+    }
+
+    /// A commit on the stream's line: its author's face, its subject (which
+    /// opens what it changed in Files), its short id and when it was made.
+    fn render_commit(commit: &ReviewCommit, now: i64, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let author = crate::ui::avatar::author(&commit.id, cx);
+        let name = author.as_ref().map_or_else(|| commit.author.clone(), |profile| profile.name.clone());
+        let label = if name.is_empty() {
+            format!("Commit {}: {}", commit.short_id(), commit.subject)
+        } else {
+            format!("Commit {} by {name}: {}", commit.short_id(), commit.subject)
+        };
+        let opened = commit.clone();
+        h_flex()
+            .id(SharedString::from(format!("review-commit-{}", commit.id)))
+            .role(gpui::Role::ListItem)
+            .aria_label(SharedString::from(label))
+            .gap_3()
+            .child(gutter(div().bg(theme.background).child(icon(IconName::GitCommitVertical, IconSize::Sm)), cx))
+            .text_color(theme.foreground)
+            .child(crate::ui::avatar::avatar(author.as_ref(), IconSize::Md, cx))
+            .child(
+                div()
+                    .id(SharedString::from(format!("review-commit-open-{}", commit.id)))
+                    .role(gpui::Role::Link)
+                    .aria_label(SharedString::from(commit.subject.clone()))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(theme.primary))
+                    .tooltip(|window, cx| Tooltip::new("Show what it changed").build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_commit(opened.clone(), cx)))
+                    .child(SharedString::from(commit.subject.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(theme.mono_font_family.clone())
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(commit.short_id().to_owned())),
+            )
+            .child(time(commit.time, now, cx))
+            .into_any_element()
+    }
+
+    /// Something said on the review, as a card: its writer's face beside it,
+    /// then who and what (`line`, which starts with `who`), when, and what they said.
+    #[expect(clippy::too_many_arguments, reason = "a card is all of these")]
+    fn render_card(
+        &self,
+        id: &str,
+        event: &ReviewEvent,
+        who: &str,
+        line: &str,
+        text: &str,
+        now: i64,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (name, rest) = match line.strip_prefix(who) {
+            Some(rest) if !who.is_empty() => (who.to_owned(), rest.trim().to_owned()),
+            _ => (String::new(), line.to_owned()),
+        };
+        h_flex()
+            .id(SharedString::from(id.to_owned()))
+            .role(gpui::Role::ListItem)
+            .aria_label(SharedString::from(format!("{line}: {text}")))
+            .gap_3()
+            .items_start()
+            .child(gutter(face(&event.by, &self.project, IconSize::Xl, cx), cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .px_3()
+                            .py_2()
+                            .gap_1p5()
+                            .bg(theme.secondary)
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .when(!name.is_empty(), |this| {
+                                this.child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(rest)),
+                            )
+                            .child(time(event.at, now, cx)),
+                    )
+                    .child(div().px_3().py_2().child(markdown(
+                        SharedString::from(format!("{id}-text")),
+                        text.to_owned(),
+                        &cx.entity().downgrade(),
+                    ))),
+            )
+            .into_any_element()
+    }
+
+    /// The bar over Files while it shows one commit: which, and back to all the work's changes.
+    fn render_commit_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let commit = self.commit.as_ref()?;
+        let theme = cx.theme().clone();
+        let label = format!("Commit {}: {}", commit.short_id(), commit.subject);
+        Some(
+            h_flex()
+                .id("review-commit-bar")
+                .role(gpui::Role::Status)
+                .aria_label(SharedString::from(label))
+                .flex_none()
+                .h(px(40.))
+                .px_3()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                .child(icon(IconName::GitCommitVertical, IconSize::Sm).text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(theme.mono_font_family.clone())
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(commit.short_id().to_owned())),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(commit.subject.clone())))
+                .child(
+                    Button::new("review-all-changes")
+                        .label("All changes")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.show_all_changes(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The box at the end of the Overview to comment on the review's
+    /// conversation, as on a pull request's: Comment posts what's written at
+    /// once; an answer from the tab row takes it as its message instead.
     fn render_comment_box(&self, cx: &mut Context<Self>) -> AnyElement {
         let operator = crate::ui::avatar::operator(Some(&self.project), cx);
         let empty = self.overall.read(cx).value().trim().is_empty();
@@ -1813,7 +2187,7 @@ impl ReviewScreen {
             .id("review-comment-box")
             .gap_3()
             .items_start()
-            .child(div().flex_none().pt_1().child(crate::ui::avatar::avatar(operator.as_ref(), IconSize::Xl, cx)))
+            .child(gutter(crate::ui::avatar::avatar(operator.as_ref(), IconSize::Xl, cx), cx).pt_1())
             .child(
                 v_flex().flex_1().min_w_0().gap_2().child(Textarea::new(&self.overall)).child(
                     h_flex().justify_end().child(
@@ -1836,10 +2210,17 @@ impl Render for ReviewScreen {
         let theme = cx.theme().clone();
         let content = match self.tab {
             ScreenTab::Overview => self.render_overview(cx),
-            ScreenTab::Files => h_flex()
+            ScreenTab::Files => v_flex()
                 .size_full()
-                .child(self.render_file_list(cx))
-                .child(div().flex_1().min_w_0().h_full().child(self.render_files(&self.viewed, cx)))
+                .children(self.render_commit_bar(cx))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_file_list(cx))
+                        .child(div().flex_1().min_w_0().h_full().child(self.render_files(&self.viewed, cx))),
+                )
                 .into_any_element(),
         };
         v_flex()
@@ -1877,6 +2258,76 @@ fn centered(text: &'static str, cx: &App) -> AnyElement {
         .justify_center()
         .text_color(cx.theme().muted_foreground)
         .child(text)
+        .into_any_element()
+}
+
+/// The stream's left column, with `child` centered on its line.
+fn gutter(child: impl IntoElement, _cx: &App) -> gpui::Div {
+    div().flex_none().w(px(GUTTER)).flex().justify_center().child(child)
+}
+
+/// `child` on a circle that hides the stream's line behind it.
+fn circled(child: impl IntoElement, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    div()
+        .size(IconSize::Xl.px())
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .text_color(theme.muted_foreground)
+        .child(child)
+}
+
+/// `child` in the stream's column of text, past its line.
+fn indented(child: impl IntoElement) -> gpui::Div {
+    div().pl(px(GUTTER + 12.)).child(child)
+}
+
+/// When something happened, as the stream says it.
+fn time(at: i64, now: i64, cx: &App) -> gpui::Div {
+    div()
+        .flex_none()
+        .text(Text::Xs, cx)
+        .text_color(cx.theme().muted_foreground)
+        .child(SharedString::from(relative_time(now, at)))
+}
+
+/// Something that happened, as a small muted row on the stream's line.
+fn small_row(id: SharedString, glyph: IconName, line: &str, at: i64, now: i64, cx: &App) -> AnyElement {
+    h_flex()
+        .id(id)
+        .role(gpui::Role::ListItem)
+        .aria_label(SharedString::from(line.to_owned()))
+        .gap_3()
+        .child(gutter(circled(icon(glyph, IconSize::Sm), cx), cx))
+        .child(
+            div().flex_1().min_w_0().text_color(cx.theme().muted_foreground).child(SharedString::from(line.to_owned())),
+        )
+        .child(time(at, now, cx))
+        .into_any_element()
+}
+
+/// Who did something, as their face at `size`: the operator's picture, or
+/// the mark of an agent, a bot or the app on a circle.
+fn face(actor: &Actor, project: &Path, size: IconSize, cx: &App) -> AnyElement {
+    if *actor == Actor::Operator {
+        return crate::ui::avatar::avatar(crate::ui::avatar::operator(Some(project), cx).as_ref(), size, cx);
+    }
+    let mark = if size == IconSize::Xl { IconSize::Md } else { IconSize::Sm };
+    let theme = cx.theme();
+    div()
+        .size(size.px())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.secondary)
+        .child(crate::ui::avatar::actor_mark(actor, Some(project), mark, cx))
         .into_any_element()
 }
 
@@ -2314,12 +2765,16 @@ mod tests {
         let event = |by: Actor, what: ReviewChange| ReviewEvent { at: 0, by, what };
         let agent = || Actor::Agent { thread: ThreadRef { project: "/p".into(), id: "a".into() } };
         let line = |event: &ReviewEvent, who: &str| {
-            event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}")).1
+            let reviewers = [Party::Bot { id: "hubie".into() }, Party::operator()];
+            event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}"), &reviewers).1
         };
         let submitted = |verdict| ReviewChange::Submitted { verdict, comment: None, threads: Vec::new() };
         assert_eq!(line(&event(agent(), ReviewChange::Requested), "Claude Code"), "Claude Code asked for a review");
-        let updated = ReviewChange::Updated { summary: None, changed: vec!["a".into(), "b".into()] };
-        assert_eq!(line(&event(agent(), updated), "Claude Code"), "Claude Code updated the review · 2 files changed");
+        let updated = ReviewChange::Updated { changed: vec!["a".into(), "b".into()] };
+        assert_eq!(
+            line(&event(agent(), updated), "Claude Code"),
+            "Claude Code asked Bot { id: \"hubie\" } and you to review again"
+        );
         assert_eq!(line(&event(Actor::Operator, submitted(Verdict::ChangesRequested)), "You"), "You requested changes");
         assert_eq!(line(&event(Actor::Operator, submitted(Verdict::Approved)), "You"), "You approved");
         // An answer an agent wrote down is the operator's, given in the chat.
@@ -2344,5 +2799,58 @@ mod tests {
         assert_eq!(line(&event(hubie.clone(), added(Party::operator())), "Hubie"), "Hubie asked you to review");
         let other = Party::Bot { id: "other".into() };
         assert_eq!(line(&event(hubie, added(other)), "Hubie"), "Hubie asked Bot { id: \"other\" } to review");
+        let comment = ReviewChange::Comment { text: "Why a table?".into() };
+        assert_eq!(line(&event(Actor::Operator, comment), "You"), "You commented");
+    }
+
+    #[test]
+    fn the_stream_merges_commits_and_events_in_order_of_time() {
+        let commit = |id: &str, time| ReviewCommit {
+            id: id.into(),
+            subject: format!("Commit {id}"),
+            time,
+            author: String::new(),
+            email: String::new(),
+        };
+        let event = |at, what| ReviewEvent { at, by: Actor::Operator, what };
+        let request = ReviewRequest {
+            // Kept newest first.
+            snapshot: Some(ReviewSnapshot {
+                commits: vec![commit("c3", 40), commit("c2", 20), commit("c1", 5)],
+                ..ReviewSnapshot::default()
+            }),
+            timeline: vec![
+                event(10, ReviewChange::Requested),
+                event(20, ReviewChange::Comment { text: "Why?".into() }),
+                event(30, ReviewChange::Submitted { verdict: Verdict::Approved, comment: None, threads: Vec::new() }),
+            ],
+            ..ReviewRequest::default()
+        };
+        let order: Vec<String> = stream(&request)
+            .into_iter()
+            .map(|moment| match moment {
+                Moment::Commit(commit) => commit.id.clone(),
+                Moment::Event(index, _) => format!("e{index}"),
+            })
+            .collect();
+        // A commit goes before what happened at the same second.
+        assert_eq!(order, ["c1", "e0", "c2", "e1", "e2", "c3"]);
+        assert_eq!(stream(&ReviewRequest::default()), []);
+    }
+
+    #[test]
+    fn a_thread_card_says_its_replies_or_that_it_is_settled() {
+        let reply = ar_tasks::model::ThreadComment { by: Actor::Operator, at: 2, text: "Done".into() };
+        let mut thread = thread(Some(3), false);
+        thread.comments.push(reply.clone());
+        assert_eq!(thread_status(&thread), "");
+        thread.comments.push(reply.clone());
+        assert_eq!(thread_status(&thread), "1 reply");
+        thread.comments.push(reply);
+        assert_eq!(thread_status(&thread), "2 replies");
+        thread.outdated = true;
+        assert_eq!(thread_status(&thread), "Outdated");
+        thread.resolved = true;
+        assert_eq!(thread_status(&thread), "Resolved");
     }
 }

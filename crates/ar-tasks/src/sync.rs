@@ -74,7 +74,8 @@ pub enum Effect {
     /// for it, as soon as it can take it.
     ReviewDeliver { review: ReviewId, thread: ThreadRef, text: String },
     /// Tell `to` (one of the review's reviewers: the operator, or a bot; or
-    /// the agent of a thread) about a review.
+    /// the agent of a thread) about a review. For the operator, `text` is
+    /// the notification's line.
     ReviewNotify { review: ReviewId, to: Actor, text: String },
 }
 
@@ -229,7 +230,8 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
 /// requester hears the reviewer's answer and what they say in its threads,
 /// and that it was cancelled; its reviewers hear what an agent says in them
 /// and that it was updated, and a bot that it waits on them, with what
-/// whoever added them said. Resolving a thread wakes nobody.
+/// whoever added them said. A comment on its conversation reaches everyone
+/// it concerns ([`commented`]). Resolving a thread wakes nobody.
 fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
     let mut effects = Vec::new();
     for (id, actor, news) in &applied.reviews {
@@ -256,7 +258,8 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 if matches!(actor, Actor::Agent { .. }) {
                     let text = format!("{} replied in {name}: {}", capitalised(&actor_name(actor)), said.text);
                     for to in &reviewers {
-                        effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
+                        let text = if *to == Actor::Operator { "The agent replied".to_owned() } else { text.clone() };
+                        effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text });
                     }
                 } else if let Some(thread) = to_requester {
                     let text = format!(
@@ -266,6 +269,12 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     );
                     effects.push(Effect::ReviewDeliver { review: *id, thread, text });
                 }
+            }
+            ReviewNews::Commented => {
+                let Some(ReviewChange::Comment { text }) = request.timeline.last().map(|event| &event.what) else {
+                    continue;
+                };
+                effects.extend(commented(tasks, review, actor, to_requester, text));
             }
             // A bot asked to review hears of it; the operator sees it waiting on them.
             ReviewNews::Opened => {
@@ -288,8 +297,9 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             }
             // The operator hears of it as the review waiting on them again.
             ReviewNews::Updated => {
+                // What its author said of it is the comment right after it.
                 let summary = match &request.timeline.last().map(|event| &event.what) {
-                    Some(ReviewChange::Updated { summary, .. }) => summary.clone(),
+                    Some(ReviewChange::Comment { text }) => Some(text.clone()),
                     _ => None,
                 };
                 let said = summary.map_or_default(|summary| format!(": {summary}"));
@@ -307,6 +317,41 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             }
             _ => {}
         }
+    }
+    effects
+}
+
+/// Who hears of `text`, which `actor` said on `review`'s conversation, as
+/// on a pull request: its author (the thread that asked, `requester`, as a
+/// message as its answers come), its reviewers, and its ticket's assignee,
+/// watchers and the threads watching it; never `actor`. The operator gets a
+/// notification.
+fn commented(
+    tasks: &Tasks,
+    review: &crate::review::CodeReview,
+    actor: &Actor,
+    requester: Option<ThreadRef>,
+    text: &str,
+) -> Vec<Effect> {
+    let id = review.id;
+    let said = format!("{} commented on review {id} ({}): {text}", capitalised(&actor_name(actor)), review.title);
+    let mut effects = Vec::new();
+    let author = requester.map(|thread| Actor::Agent { thread });
+    if let Some(Actor::Agent { thread }) = &author {
+        let text = format!("{said}\n\nAnswer with review_comment, naming no thread, if it needs an answer.");
+        effects.push(Effect::ReviewDeliver { review: id, thread: thread.clone(), text });
+    }
+    let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
+    let assignee = ticket.and_then(|ticket| ticket.assignee.actor());
+    let watching = ticket.map_or_default(|ticket| watchers(tasks, ticket, actor));
+    let mut told: Vec<Actor> = author.into_iter().collect();
+    for to in review.reviewer_actors().into_iter().chain(assignee).chain(watching) {
+        if to == *actor || told.contains(&to) {
+            continue;
+        }
+        told.push(to.clone());
+        let text = if to == Actor::Operator { "New comment".to_owned() } else { said.clone() };
+        effects.push(Effect::ReviewNotify { review: id, to, text });
     }
     effects
 }
@@ -1152,12 +1197,7 @@ mod tests {
         let applied = tasks.apply(&agent, reply("It can't be None here", None), 5).unwrap();
         assert_eq!(
             effects_of(&tasks, &applied),
-            [Effect::ReviewNotify {
-                review: id,
-                to: Actor::Operator,
-                text: "The agent of thread a replied in thread 1 of review r1 (src/login.rs:42): It can't be None here"
-                    .into()
-            }]
+            [Effect::ReviewNotify { review: id, to: Actor::Operator, text: "The agent replied".into() }]
         );
         // The operator's goes to the agent.
         let applied = tasks.apply(&Role::Operator, reply("It can, after logout", None), 6).unwrap();
@@ -1183,6 +1223,63 @@ mod tests {
         assert_eq!((applied.review, applied.review_opened), (Some(id), false));
         assert!(!effects_of(&tasks, &applied).iter().any(|effect| matches!(effect, Effect::ReviewNotify { .. })));
         assert_eq!(tasks.waiting_on_operator(|_| false).iter().map(|t| t.id).collect::<Vec<_>>(), [work]);
+    }
+
+    #[test]
+    fn a_comment_on_a_reviews_conversation_reaches_everyone_it_concerns_but_its_writer() {
+        let mut tasks = Tasks::default();
+        // The operator's ticket, watched by a bot too; its agent asks for the review.
+        let work = started(&mut tasks, &Role::Operator, new("Fix login"), "a");
+        let hubie = Party::Bot { id: "hubie".into() };
+        tasks.apply(&Role::Operator, Op::SetWatcher { id: work, party: hubie, watch: true }, 2).unwrap();
+        let agent = Role::Agent { thread: thread("a") };
+        let id = tasks.apply(&agent, review("Login fix"), 3).unwrap().review.unwrap();
+        let comment = |text: &str| Op::ReviewComment {
+            id,
+            thread: None,
+            text: Some(text.into()),
+            resolve: None,
+            path: None,
+            line: None,
+        };
+        let to_hubie =
+            |text: &str| Effect::ReviewNotify { review: id, to: Actor::Bot { id: "hubie".into() }, text: text.into() };
+
+        // The operator's reaches the thread that asked, as a message as answers do, and the watching bot.
+        let applied = tasks.apply(&Role::Operator, comment("Why a new table?"), 4).unwrap();
+        assert_eq!(
+            effects_of(&tasks, &applied),
+            [
+                Effect::ReviewDeliver {
+                    review: id,
+                    thread: thread("a"),
+                    text: "The operator commented on review r1 (Login fix): Why a new table?\n\n\
+                           Answer with review_comment, naming no thread, if it needs an answer."
+                        .into()
+                },
+                to_hubie("The operator commented on review r1 (Login fix): Why a new table?"),
+            ]
+        );
+        // The agent's reaches the operator, its reviewer, as a notification, and the bot; not itself.
+        let applied = tasks.apply(&agent, comment("The old one is shared"), 5).unwrap();
+        assert_eq!(
+            effects_of(&tasks, &applied),
+            [
+                Effect::ReviewNotify { review: id, to: Actor::Operator, text: "New comment".into() },
+                to_hubie("The agent of thread a commented on review r1 (Login fix): The old one is shared"),
+            ]
+        );
+        // A bot's reaches the author and the operator, not the bot.
+        let bot = Role::Bot { id: "hubie".into() };
+        let applied = tasks.apply(&bot, comment("Agreed"), 6).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        assert!(
+            matches!(&effects[..], [
+                Effect::ReviewDeliver { thread: to, .. },
+                Effect::ReviewNotify { to: Actor::Operator, .. },
+            ] if *to == thread("a")),
+            "{effects:?}"
+        );
     }
 
     #[test]

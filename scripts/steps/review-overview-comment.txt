@@ -1,8 +1,8 @@
-# A review the agent asked for: comment on it as a whole from the end of
-# its Overview, as on a pull request's conversation. The draft is kept
-# across the tabs; Ctrl+Enter or the Comment button posts it to the
-# timeline and the agent's thread, the box empties, and the review stays
-# open for an answer.
+# A review the agent asked for: comment on its conversation from the end of
+# its Overview, as on a pull request's. The draft is kept across the tabs;
+# Ctrl+Enter or the Comment button posts it at once as a comment of its own
+# (no thread: no Reply or Resolve), the agent's thread hears it, the box
+# empties, and the review stays open for an answer.
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 text Approve
@@ -12,10 +12,10 @@ click 102 61
 text Add a comment…
 notext Comment on the whole
 shot overview
-click 693 529
+click 693 480
 type Looks good so far.
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Looks good so far."%' => 1
-# A message on the whole can go with an approval or a request for changes.
+# What's written can still go with an approval or a request for changes.
 text Approve
 text Request changes
 shot typed
@@ -26,20 +26,24 @@ click 102 61
 notext Filter files
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Looks good so far."%' => 1
 shot kept
-click 693 529
+click 693 480
 key ctrl+Return
-text You commented
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review r1: comments%Looks good so far.%' => 1
+text You commented: Looks good so far.
+notext Reply
+notext Resolve
+sql SELECT json_array_length(coalesce(json_extract(body, '$.request.threads'), '[]')) FROM entities WHERE kind = 'review' AND id = 'r1' => 0
+within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%The operator commented on review r1 (Check the demo): Looks good so far.%' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 text Add a comment…
 text Approve
 notext Request changes
 shot posted
 # The Comment button posts too.
-click 693 727
+click 693 575
 type One more thing.
-click 1020 786
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review r1: comments%One more thing.%' => 1
+click 1020 634                # Comment
+text You commented: One more thing.
+within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%The operator commented on review r1 (Check the demo): One more thing.%' => 1
 # Still open: a comment isn't an answer.
 entity review id=r1 status=open
 noentity review id=r1 request.waiting_on=author

@@ -234,10 +234,12 @@ pub enum Op {
         id: ReviewId,
         answer: ReviewAnswer,
     },
-    /// Says `text` in thread `thread` of review `id`, or starts a thread
-    /// with it (on the review as a whole, or on `path` and its `line`) when
-    /// none is named; `resolve: true` resolves the thread. A reply to a
-    /// resolved thread opens it again, whoever sends it.
+    /// Says `text` in thread `thread` of review `id`, starts a thread with
+    /// it on `path` (and its `line`), or, naming neither, posts it on the
+    /// review's conversation: a comment, said at once to everyone it
+    /// concerns, which is no thread and so neither replied to nor resolved.
+    /// `resolve: true` resolves the thread. A reply to a resolved thread
+    /// opens it again, whoever sends it.
     ReviewComment {
         id: ReviewId,
         thread: Option<u64>,
@@ -1133,8 +1135,12 @@ impl Run<'_> {
             request.items = update.items;
         }
         request.waiting_on = WaitingOn::Reviewer;
-        let summary = Some(update.summary.trim().to_owned()).filter(|summary| !summary.is_empty());
-        request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Updated { summary, changed } });
+        request.timeline.push(ReviewEvent { at, by: by.clone(), what: ReviewChange::Updated { changed } });
+        // What the author says of the update is a comment of its own, when they say something.
+        let summary = update.summary.trim();
+        if !summary.is_empty() {
+            request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Comment { text: summary.to_owned() } });
+        }
         self.tell(id, ReviewNews::Updated);
         self.applied.review = Some(id);
         self.awaits_review(id);
@@ -1230,11 +1236,14 @@ impl Run<'_> {
     ) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let text = text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+        let path = path.map(|path| path.trim().to_owned()).filter(|path| !path.is_empty());
+        if thread.is_none() && path.is_none() {
+            return self.comment_on_review(id, text);
+        }
         let request = self.open_review(id)?;
         let Some(number) = thread else {
             let text = text.ok_or_else(|| Refused::Invalid("Say which thread, or what to say in a new one".into()))?;
             let number = request.next_thread();
-            let path = path.map(|path| path.trim().to_owned()).filter(|path| !path.is_empty());
             request.threads.push(CommentThread {
                 id: number,
                 line: line.filter(|_| path.is_some()),
@@ -1280,6 +1289,20 @@ impl Run<'_> {
         if let Some(resolved) = resolved {
             self.tell(id, ReviewNews::Resolved { thread: number, resolved });
         }
+        Ok(())
+    }
+
+    /// Posts `text` on review `id`'s conversation, as on a pull request's:
+    /// at once, on an open review or one that's over (not a cancelled one).
+    fn comment_on_review(&mut self, id: ReviewId, text: Option<String>) -> Result<(), Refused> {
+        let (at, by) = (self.now, self.actor.clone());
+        let text = text.ok_or_else(|| Refused::Invalid("Say what to comment, or which thread to reply in".into()))?;
+        let review = self.review_mut(id)?;
+        if review.status == ReviewStatus::Cancelled {
+            return Err(Refused::Invalid(format!("Review {id} is cancelled")));
+        }
+        review.request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Comment { text } });
+        self.tell(id, ReviewNews::Commented);
         Ok(())
     }
 

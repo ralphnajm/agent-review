@@ -18,6 +18,8 @@ use ar_data::data_migrations::{self, Script};
 mod bots_without_access;
 #[path = "2026_12_09_drop_done_fold.rs"]
 mod drop_done_fold;
+#[path = "2026_12_09_general_comments_as_comments.rs"]
+mod general_comments_as_comments;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_08_reviews_as_branch_pairs.rs"]
@@ -34,6 +36,8 @@ mod thread_participants;
 mod threads_without_review_state;
 #[path = "2026_12_08_tickets_have_people.rs"]
 mod tickets_have_people;
+#[path = "2026_12_09_update_summaries_as_comments.rs"]
+mod update_summaries_as_comments;
 
 #[path = "2026_12_09_blocked_tasks_to_do.rs"]
 mod blocked_tasks_to_do;
@@ -53,6 +57,8 @@ pub const SCRIPTS: &[Script] = &[
     queued_usage_limit_notices::SCRIPT,
     threads_without_review_state::SCRIPT,
     drop_done_fold::SCRIPT,
+    general_comments_as_comments::SCRIPT,
+    update_summaries_as_comments::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.
@@ -126,7 +132,27 @@ mod tests {
             })
             .unwrap()
         };
+        let general = |hub: &Hub| {
+            hub.read(|read| {
+                let reviews = read.filter::<CodeReview>(general_comments_as_comments::GENERAL_THREADS, &[])?;
+                let summaries =
+                    read.count_where::<CodeReview>(update_summaries_as_comments::UPDATES_WITH_SUMMARIES, &[])?;
+                Ok((reviews.len(), general_comments_as_comments::comments_to_convert(&reviews), summaries))
+            })
+            .unwrap()
+        };
+        let comments = |hub: &Hub| {
+            let tasks = hub.read(ar_tasks::data::load).unwrap();
+            let events = tasks.review_records().flat_map(|review| &review.request.timeline);
+            events.filter(|event| matches!(event.what, ar_tasks::model::ReviewChange::Comment { .. })).count()
+        };
         println!("Before: {:?}", counts(&hub));
+        let (with_general, to_convert, summaries) = general(&hub);
+        println!(
+            "  general threads: {to_convert} to make comments, in {with_general} reviews with a thread on no file; \
+             {summaries} reviews with an update that says something; {} comments",
+            comments(&hub)
+        );
         for row in hub.read(|read| read.filter::<ReviewRow>(REVIEW_TASKS, &[])).unwrap() {
             let row = &row.0;
             let (status, deleted, parent) = (&row["status"], &row["deleted"], &row["parent"]);
@@ -139,6 +165,13 @@ mod tests {
         }
         let after = counts(&hub);
         println!("After: {after:?}");
+        let (with_general, to_convert, summaries) = general(&hub);
+        println!(
+            "  general threads: {to_convert} to make comments, in {with_general} reviews with a thread on no file; \
+             {summaries} reviews with an update that says something; {} comments",
+            comments(&hub)
+        );
+        assert_eq!((to_convert, summaries), (0, 0), "no general comment left as a thread, nor said in an update");
         assert_eq!((after[1].1, after[4].1, after[5].1), (0, 0, 0), "nothing left to convert");
         let tasks = hub.read(ar_tasks::data::load).unwrap();
         for review in tasks.review_records() {

@@ -21,7 +21,7 @@ shot added
 # The message on the whole is written at the end of the Overview, and
 # doesn't count as a comment to change something.
 click 102 61
-click 693 529
+click 693 480
 type Nearly there.
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Nearly there."%' => 1
 text Request changes · 1

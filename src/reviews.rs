@@ -6,10 +6,10 @@
 //! through [`Live`] queries and changed through review actions.
 //!
 //! The chats show a review as a card and its ticket shows it; it's read and
-//! answered on its own screen (`ui::review`). An answer, a reply in one of
-//! its threads or resolving one goes back to the workspace as a
-//! [`ReviewEvent`], which applies it to the tasks, from where it reaches
-//! the agent.
+//! answered on its own screen (`ui::review`). An answer, a comment on its
+//! conversation, a reply in one of its threads or resolving one goes back to
+//! the workspace as a [`ReviewEvent`], which applies it to the tasks, from
+//! where it reaches the agent.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -35,7 +35,13 @@ pub(crate) fn snapshot(pinned: Pinned) -> ReviewSnapshot {
         commits: pinned
             .commits
             .into_iter()
-            .map(|commit| ReviewCommit { id: commit.id, subject: commit.subject, time: commit.time })
+            .map(|commit| ReviewCommit {
+                id: commit.id,
+                subject: commit.subject,
+                time: commit.time,
+                author: commit.author,
+                email: commit.email,
+            })
             .collect(),
         at: now(),
     }
@@ -48,6 +54,8 @@ pub enum ReviewEvent {
     Answer { id: ReviewId, answer: ReviewAnswer },
     /// Said something in a thread, resolved it or opened it again.
     Comment { id: ReviewId, thread: u64, text: Option<String>, resolve: Option<bool> },
+    /// Commented on its conversation, at once.
+    Say { id: ReviewId, text: String },
     /// Asked someone else to review it too.
     AddReviewer { id: ReviewId, party: Party },
 }
@@ -308,6 +316,20 @@ impl Reviews {
         let comment = Some(draft.overall.trim().to_owned()).filter(|c| !c.is_empty());
         let answer = ReviewAnswer { verdict, comment, line_comments: draft.comments };
         cx.emit(ReviewEvent::Answer { id, answer });
+        cx.notify();
+    }
+
+    /// Posts what's written on the whole of review `id` as a comment on its
+    /// conversation, at once and without an answer, as on a pull request's.
+    pub fn post_overall(&mut self, id: ReviewId, cx: &mut Context<Self>) {
+        let Some(draft) = self.drafts.get_mut(&id) else { return };
+        let text = draft.overall.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        draft.overall.clear();
+        self.keep_draft(id, cx);
+        cx.emit(ReviewEvent::Say { id, text });
         cx.notify();
     }
 
