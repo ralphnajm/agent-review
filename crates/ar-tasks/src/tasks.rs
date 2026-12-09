@@ -212,6 +212,20 @@ pub enum Op {
         id: ReviewId,
         snapshot: ReviewSnapshot,
     },
+    /// The git connector pinned what review `id` shows, as its last request
+    /// asked (`NewReview::pin`): its snapshot is `snapshot` from now on, and
+    /// the threads whose lines changed are outdated (`texts` has the files
+    /// with threads on their lines as they are at its head). Threads after
+    /// `threads` (the last when it was asked) were started on the work as
+    /// it's pinned now, and stay as they are. `version` is what the request
+    /// compared, for its timeline event.
+    ReviewPinned {
+        id: ReviewId,
+        snapshot: ReviewSnapshot,
+        version: crate::model::ReviewVersion,
+        texts: Texts,
+        threads: u64,
+    },
     /// The agent of `thread` takes over review `id` from the thread that
     /// asked for it, which is gone: it hears its answer (the app, as a new
     /// thread merges its work).
@@ -288,6 +302,7 @@ impl Op {
             | Self::ReviewComment { .. }
             | Self::AddReviewer { .. }
             | Self::PinReview { .. }
+            | Self::ReviewPinned { .. }
             | Self::ReviewRequester { .. }
             | Self::ReviewMerged { .. }
             | Self::Answer { .. } => None,
@@ -322,6 +337,7 @@ impl Op {
             Self::ReviewComment { id, .. }
             | Self::AddReviewer { id, .. }
             | Self::PinReview { id, .. }
+            | Self::ReviewPinned { id, .. }
             | Self::ReviewRequester { id, .. }
             | Self::ReviewMerged { id, .. }
             | Self::Answer { id, .. } => Some(*id),
@@ -684,6 +700,9 @@ impl Run<'_> {
                 // What was pinned when it was asked for stays.
                 self.review_mut(id)?.request.snapshot.get_or_insert(snapshot);
                 Ok(())
+            }
+            Op::ReviewPinned { id, snapshot, version, texts, threads } => {
+                self.review_pinned(id, snapshot, version, &texts, threads)
             }
             Op::ReviewRequester { id, thread } => {
                 let review = self.review_mut(id)?;
@@ -1202,6 +1221,53 @@ impl Run<'_> {
         self.tell(id, ReviewNews::Updated);
         self.applied.review = Some(id);
         self.awaits_review(id);
+    }
+
+    /// What review `id` shows was pinned, after its request: the threads
+    /// follow the work to it, and the update it was asked with says which
+    /// files changed since what it showed before. A review merged by then
+    /// keeps what it showed.
+    fn review_pinned(
+        &mut self,
+        id: ReviewId,
+        snapshot: ReviewSnapshot,
+        version: crate::model::ReviewVersion,
+        texts: &Texts,
+        threads: u64,
+    ) -> Result<(), Refused> {
+        let review = self.review_mut(id)?;
+        let request = &mut review.request;
+        if request.merged.is_some() {
+            return Ok(());
+        }
+        let changed = request.snapshot.as_ref().map(|before| {
+            let changed = review_threads::changed_paths(&before.files, &snapshot.files);
+            // Threads started since the request were written on the work as it's pinned now.
+            for thread in request.threads.iter_mut().filter(|thread| thread.id <= threads) {
+                review_threads::follow(thread, &snapshot.files, texts, &changed);
+            }
+            changed
+        });
+        // The request this pin answers: what it compared, and for an update, what changed.
+        let asked = request
+            .timeline
+            .iter_mut()
+            .rev()
+            .find(|event| matches!(event.what, ReviewChange::Requested { .. } | ReviewChange::Updated { .. }));
+        match asked.map(|event| &mut event.what) {
+            Some(ReviewChange::Requested { version: asked }) => {
+                asked.get_or_insert(version);
+            }
+            Some(ReviewChange::Updated { changed: said, version: asked }) => {
+                asked.get_or_insert(version);
+                if said.is_empty() {
+                    *said = changed.unwrap_or_default();
+                }
+            }
+            _ => {}
+        }
+        request.snapshot = Some(snapshot);
+        Ok(())
     }
 
     /// The work of review `id` is in its base branch as one commit: the

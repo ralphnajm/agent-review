@@ -85,6 +85,15 @@ A pull uses `Tx::reconcile_remote_field` in the action that stores the remote va
 This retires the queued edit and records an `OverrideNote` if its value differs. Readers can
 query local connector status through `Reader::connector_states`.
 
+A request for the connector to read something is an entity the view writes as the app
+(`git_request`, `review_git_request`, `git_content_request`, `merge_claim`), which triggers
+the connector's worker; the connector's answer retires it in the same action that stores what
+it read. A view shows that a request is in flight ("Updating…") from the request itself and
+never waits on it. Where the line falls between hub.db and the cache: hub.db holds what views
+list and decide on (refs, commit and blob IDs, file stats, commits, merge state), the cache
+holds content addressed by its IDs (diffs, blobs), which never changes and is fetched again
+when it's gone.
+
 ## Workspace crates
 
 The dependencies column lists direct dependencies within this workspace.
@@ -147,7 +156,9 @@ commits since its base are a `git_state` entity per folder ([`ar_store::git_data
 written by the `git` connector on the sync engine ([`src/connectors.rs`](../src/connectors.rs)),
 which reads the folders the app asks for (`GitAction::Ask`, a `git_request`): as a folder
 opens and whenever its repository's files change (the watcher, on its own thread, once the
-first read named the git folder). The `Folder` model follows its folder's entity through a
+first read named the git folder; it watches the shared refs too, so a branch moved anywhere,
+checked out or not, reads again). The same connector reads reviews (see Reviews, Git through
+the connector). The `Folder` model follows its folder's entity through a
 `Live` query, so the changes panel, the header's and message box's branch chips and the
 commits list show what was read last at once, offline too.
 
@@ -328,27 +339,61 @@ review, as it does every ticket.
   with no recorded version have no IDs on their events. The latest `ReviewSnapshot` keeps file
   blob IDs and commits for the timeline and comment anchors. The app keeps that snapshot's head
   alive at `refs/agent-hub/reviews/<id>/head`. Viewed marks are by blob ID.
-- **Merging.** The review screen checks the live target and head commits with
+- **Git, through the connector.** The review screen, the ticket's Review row, hover cards and
+  the board read reviews from the local store only, and no review view or review or task tool
+  runs git: the `git` connector is the only caller
+  ([`ar_tasks::review_git`](../crates/ar-tasks/src/review_git.rs), run from
+  [`src/connectors.rs`](../src/connectors.rs)). What reviews need of git is a `review_git`
+  entity per review in hub.db: the head and base refs with their commits, the range shown
+  (the pinned merge-base and the head), how far the base is behind its remote, the changed files
+  with their stats and blob IDs, the commits, where the threads on lines are now when the branch
+  moved since the request, whether merging it would conflict (with the files), the commit that landed the work, and the last error. Big content
+  stays out of hub.db: diffs and blobs are fetched through the connector on demand, read-only,
+  and cached by commit or blob ID under the cache folder
+  ([`ar_store::git_content`](../crates/ar-store/src/git_content.rs): a view applies
+  `GitContentAction::Ask`, a `git_content_request`, and reads the cache when the request is
+  gone; kept 30 days). The connector reads a review when asked (`ReviewGitAction::Ask`, a
+  `review_git_request`: on `request_review`, and when the review screen opens), with a folder
+  whose repository changed (the watcher sees refs move in the main checkout and linked
+  worktrees alike), and every minute for every open or approved, unmerged review, writing
+  only what changed. While a review is on screen (`connectors::OnScreen`), the connector
+  also compares its branches' tips every 2 seconds, for moves no watcher sees (a repository
+  not open, or no inotify instances left); that writes nothing unless one moved. The first such pass fills the data of reviews from before. While a
+  request waits, the screen shows "Updating…" over what it read last, never an empty screen.
+  `request_review` records the request (with the folder and target to pin, `PinAsk`) and
+  answers at once with the review's id, saying the diff is being pinned; the connector pins
+  it (`ReviewGitAction::Pinned`, which applies `Op::ReviewPinned`: the snapshot, the request's
+  version, the threads started before the request followed to it, the files the update
+  changed), or tells the agent why it couldn't (`PinFailed`, a message to its thread). A new
+  review that names no target is refused with the repository's local branches, as the folder's
+  last read lists them (`GitState::branches`).
+- **Merging.** The git connector checks the live target and head commits with
   [`git merge-tree --write-tree`](https://git-scm.com/docs/git-merge-tree), using a temporary
-  object store. When either tip moves it checks again. The Overview lists conflicting files
+  object store, as it reads the review (`ReviewGit::conflicts`). When either tip moves it checks again. The Overview lists conflicting files
   and disables Merge while conflicts remain. Resolving them is the agent's job.
   Approving work on a branch of its own doesn't finish the ticket yet: the answer
   the agent gets (`sync::merge_instructions`) tells it to squash-merge the branch into its base
   as one commit (no merge commit, no push) and to report the commit with `review_answer`
-  (`verdict: "merged"`). The app checks that the commit is on the target and matches a squash of the head
-  branch (`report_merge` in [`src/ui/review/mod.rs`](../src/ui/review/mod.rs)) and applies
+  (`verdict: "merged"`). The app records the claim (`report_merge` in
+  [`src/ui/review/mod.rs`](../src/ui/review/mod.rs): a `merge_claim`); the git connector
+  checks that the commit is on the target and matches a squash of the head branch
+  (`review_git::check`) and writes what it found, and the app, following that data, applies
   `Op::ReviewMerged`: the review is over, the ticket done, and the timeline says "Merged as
-  <short id>: <subject>". When the branch doesn't apply, the agent doesn't merge: it rebases,
+  <short id>: <subject>". The tool call waits for that check without holding the UI (its
+  answer is parked, `WorkspaceView::merge_answers`) and answers with the outcome; past 8
+  seconds (the tool server waits 10) it says the check goes on, and a claim that doesn't hold
+  then reaches the agent as a message. When the branch doesn't apply, the agent doesn't merge: it rebases,
   commits and calls `request_review` again, which voids the approval, so the reviewer sees the
   resolution first. "Merge" on the review screen (`Verdict::Merge`) asks for
   the same without a review. A ticket has no Merge of its own: when the user tells its agent to skip the
   review, the agent merges where they say and finishes the ticket with `task_complete` (an outcome, or the
-  squash commit of its worktree branch for the app to verify, `report_work_merge`). When the thread that asked is gone, the app starts one in the
+  squash commit of its worktree branch, claimed and verified the same way, `report_work_merge`). When the thread that asked is gone, the app starts one in the
   repo for the ticket's agent to do the merge.
-- **Following the branch.** At startup and every minute the app looks at the open reviews
-  (`follow_review_branches`): when the current head is in its target branch, or a commit with
-  the same change is (`pinned::branch_landed`, by ancestry or patch ID), the review closes as merged with
-  that commit, whoever merged it.
+- **Following the branch.** Each read of a review by the git connector checks whether its
+  head is in its target branch, or a commit with the same change is (`pinned::branch_landed`,
+  by ancestry or patch ID), and stores that commit (`landed`). The app follows the
+  `review_git` data (`follow_review_git`, no poll of its own): a review whose work landed
+  closes as merged with that commit, whoever merged it.
 - **Reviewers and answers.** A review waits on its `reviewers` (`Reviewer`: a party, who
   added them and their note). The first comes from where the work came from, never from its
   author (`Run::first_reviewer`): the assignee of the ticket it's on, so a bot's worker's

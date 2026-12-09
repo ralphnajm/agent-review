@@ -6,7 +6,9 @@
 //! short session there, and a project's setup, from the agent's files.
 
 use std::cell::Cell;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use ar_agents::usage::{ResetRequest, UsageStatus};
@@ -19,11 +21,15 @@ use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, Sync
 use ar_data::usage::{APPLY_RESET, AgentUsage, UsageAction, UsageRefresh, key as usage_key};
 use ar_data::{Action, Effect, Entity as _};
 use ar_repo::worktree::NotRemoved;
-use ar_store::git_data::{self, GitAction, GitRequest};
+use ar_store::git_content::{self, ContentRequest, GitContentAction};
+use ar_store::git_data::{self, GitAction, GitRequest, GitState};
 use ar_store::mcp::{self as mcp_data, McpAction, McpServer, McpSignIn};
 use ar_store::processes;
 use ar_store::thread_data;
 use ar_store::worktree_sweep::{self, SweepRequest};
+use ar_tasks::CodeReview;
+use ar_tasks::ReviewId;
+use ar_tasks::review_git::{self, MergeClaim, ReviewGitAction, ReviewGitRequest};
 
 use crate::agents;
 use crate::clock::now;
@@ -360,7 +366,7 @@ fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents
 pub fn app_connectors() -> Vec<Box<dyn Connector>> {
     let profiles = ar_profiles::Profiles::new(ar_store::settings::cache_dir().join("profiles"));
     vec![
-        Box::new(GitConnector),
+        Box::new(GitConnector::new(git_content::cache_dir())),
         Box::new(ar_tasks::review_delivery::DeliveryConnector),
         Box::new(WorktreeConnector::default()),
         Box::new(crate::processes::ProcessConnector::new(crate::data::database().clone())),
@@ -368,10 +374,155 @@ pub fn app_connectors() -> Vec<Box<dyn Connector>> {
     ]
 }
 
-/// Git, as the sync engine's connector: it reads the folders the app asks
-/// for (`ar_store::git_data`), on the engine's thread, so the views never
-/// run git themselves.
-pub struct GitConnector;
+/// How often the reviews followed are read again with no change seen in their
+/// repositories (a branch moved where no folder of it is watched).
+const REVIEWS_EVERY: Duration = Duration::from_mins(1);
+
+/// How often the branches of a review on screen are checked, which shows
+/// their moves where watching their repository can't (it isn't open, or the
+/// system has no watches left).
+const ON_SCREEN_EVERY: Duration = Duration::from_secs(2);
+
+/// The reviews on screen, with how many screens show each.
+static ON_SCREEN: Mutex<BTreeMap<ReviewId, usize>> = Mutex::new(BTreeMap::new());
+
+/// Review `id` is on a screen until this is dropped: the git connector checks
+/// its branches every [`ON_SCREEN_EVERY`] meanwhile, reading it again only
+/// when one moved (two `rev-parse`s a check, and nothing written otherwise).
+pub struct OnScreen(ReviewId);
+
+impl OnScreen {
+    pub fn new(id: ReviewId) -> Self {
+        *ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_default() += 1;
+        Self(id)
+    }
+}
+
+impl Drop for OnScreen {
+    fn drop(&mut self) {
+        let mut shown = ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = shown.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                shown.remove(&self.0);
+            }
+        }
+    }
+}
+
+fn on_screen() -> Vec<ReviewId> {
+    ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
+}
+
+/// Git, as the sync engine's connector, and the only part of the app that
+/// reads git for what the views show: it reads the folders the app asks for
+/// (`ar_store::git_data`), the reviews' branches, pins and merge claims
+/// (`ar_tasks::review_git`) and the content of their diffs into a cache
+/// (`ar_store::git_content`), on the engine's thread, so the views never run
+/// git themselves.
+pub struct GitConnector {
+    /// Where the content of diffs and files is cached.
+    cache: PathBuf,
+    /// When it last read every followed review, in this run of the app.
+    reviews_read: Cell<Option<Instant>>,
+}
+
+impl GitConnector {
+    pub fn new(cache: PathBuf) -> Self {
+        Self { cache, reviews_read: Cell::new(None) }
+    }
+
+    /// The content the views asked for, read into the cache.
+    fn fetch_content(&self, ctx: &Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        let mut actions: Vec<Box<dyn Action>> = Vec::new();
+        for request in ctx.read(git_content::requests)? {
+            if ctx.is_stopping() {
+                break;
+            }
+            let failed = git_content::fetch(&self.cache, &request.root, &request.content).err().map(|err| {
+                tracing::warn!("Couldn't read {:?} from git: {err:#}", request.content);
+                format!("{err:#}")
+            });
+            actions.push(Box::new(GitContentAction::Fetched { content: request.content, failed }));
+        }
+        Ok(actions)
+    }
+
+    /// The reviews asked for (pinned, or read again), the merge claims
+    /// checked, and the followed reviews read again where their branches
+    /// moved: in a repository of `read` (folders just read, as their files
+    /// or refs changed), on screen, or any every minute.
+    fn reviews(&self, read: &[GitState], ctx: &Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        let started = now();
+        let (tasks, book) = ctx.read(|read| Ok((ar_tasks::data::load(read)?, review_git::book(read)?)))?;
+        let mut actions: Vec<Box<dyn Action>> = Vec::new();
+        let mut done = Vec::new();
+        for request in ctx.read(review_git::requests)? {
+            let Some(review) = tasks.review(request.review) else { continue };
+            if ctx.is_stopping() {
+                return Ok(actions);
+            }
+            done.push(review.id);
+            let asked_at = request.at;
+            actions.push(if let Some(asked) = &request.pin {
+                match review_git::pin(review, asked, &self.cache, started) {
+                    Ok(review_git::Pinned { git, snapshot, texts }) => {
+                        tracing::info!("Pinned review {}", review.id);
+                        let (git, snapshot) = (Box::new(git), Some(Box::new(snapshot)));
+                        Box::new(ReviewGitAction::Pinned { git, snapshot, texts, asked_at })
+                    }
+                    Err(error) => {
+                        tracing::info!("Couldn't pin review {}: {error}", review.id);
+                        Box::new(ReviewGitAction::PinFailed { review: review.id, error, asked_at })
+                    }
+                }
+            } else {
+                let git = review_git::read(review, book.get(review.id), &self.cache, started);
+                Box::new(ReviewGitAction::Read { git: Box::new(git), asked_at })
+            });
+        }
+        for claim in book.claims.iter().filter(|claim| claim.outcome.is_none()) {
+            let review = match &claim.of {
+                review_git::Claimed::Review { review } => tasks.review(*review),
+                review_git::Claimed::Work { .. } => None,
+            };
+            let outcome = review_git::check(claim, review);
+            tracing::info!("Checked the merge of {:?} as {}: {outcome:?}", claim.of, claim.commit);
+            actions.push(Box::new(ReviewGitAction::Checked { of: claim.of.clone(), at: claim.at, outcome }));
+        }
+        let all = self.reviews_read.get().is_none_or(|at| at.elapsed() + Duration::from_secs(1) >= REVIEWS_EVERY);
+        let moved = |review: &CodeReview| {
+            review.project.as_deref().is_some_and(|project| {
+                read.iter().any(|state| {
+                    [&state.info.root, &state.info.worktree_of]
+                        .into_iter()
+                        .flatten()
+                        .any(|folder| git_data::same_path(folder, project))
+                })
+            })
+        };
+        let shown = on_screen();
+        for review in review_git::followed(&tasks) {
+            if done.contains(&review.id) || !(all || moved(review) || shown.contains(&review.id)) {
+                continue;
+            }
+            if ctx.is_stopping() {
+                return Ok(actions);
+            }
+            let kept = book.get(review.id);
+            if kept.is_some_and(|kept| review_git::current(kept, review_git::tips(review).as_ref())) {
+                continue;
+            }
+            let git = review_git::read(review, kept, &self.cache, started);
+            actions.push(Box::new(ReviewGitAction::Read { git: Box::new(git), asked_at: started }));
+        }
+        if all {
+            self.reviews_read.set(Some(Instant::now()));
+            git_content::prune(&self.cache, git_content::KEEP);
+        }
+        Ok(actions)
+    }
+}
 
 impl Connector for GitConnector {
     fn name(&self) -> &str {
@@ -379,7 +530,21 @@ impl Connector for GitConnector {
     }
 
     fn schedule(&self) -> Schedule {
-        Schedule { interval: None, triggers: vec![Trigger::Change(GitRequest::KIND)], ..Schedule::default() }
+        Schedule {
+            interval: Some(REVIEWS_EVERY),
+            triggers: vec![
+                Trigger::Change(GitRequest::KIND),
+                Trigger::Change(ContentRequest::KIND),
+                Trigger::Change(ReviewGitRequest::KIND),
+                Trigger::Change(MergeClaim::KIND),
+            ],
+            ..Schedule::default()
+        }
+    }
+
+    /// Soon while a review is on screen, to follow its branches.
+    fn next_pull(&self, _: &Context<'_>) -> Option<Duration> {
+        (!on_screen().is_empty()).then_some(ON_SCREEN_EVERY)
     }
 
     /// Git is local: it's always there to ask.
@@ -391,13 +556,17 @@ impl Connector for GitConnector {
         let started = now();
         let requests = ctx.read(git_data::requests)?;
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
+        let mut read = Vec::new();
         for request in requests {
             if ctx.is_stopping() {
                 break;
             }
             let state = git_data::read_folder(&request.folder, started);
+            read.push(state.clone());
             actions.push(Box::new(GitAction::Read { state: Box::new(state), asked_at: started }));
         }
+        actions.extend(self.fetch_content(ctx)?);
+        actions.extend(self.reviews(&read, ctx)?);
         Ok(actions)
     }
 
@@ -555,6 +724,75 @@ mod tests {
         assert_eq!(commands, [("notes", true), ("tidy", true)]);
     }
 
+    /// The review views and the review and task tools read git only through
+    /// the store: no `git` process starts from them. The git connector here is
+    /// the only caller of what reads git for reviews.
+    #[test]
+    fn only_the_git_connector_reads_git_for_reviews() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut sources: Vec<PathBuf> =
+            std::fs::read_dir(root.join("src/ui/review")).unwrap().map(|entry| entry.unwrap().path()).collect();
+        sources.extend(
+            [
+                "src/reviews.rs",
+                "src/tasks.rs",
+                "src/ui/tasks.rs",
+                "src/ui/board.rs",
+                "src/ui/hover_card.rs",
+                "src/ui/task_detail.rs",
+                "src/ui/lightbox.rs",
+                "crates/ar-tasks/src/data.rs",
+                "crates/ar-tasks/src/review.rs",
+                "crates/ar-tasks/src/reviews.rs",
+                "crates/ar-tasks/src/review_delivery.rs",
+                "crates/ar-tasks/src/tasks.rs",
+            ]
+            .map(|path| root.join(path)),
+        );
+        let git = [
+            "Command::new",
+            "std::process",
+            "Repo::",
+            "WorkspaceInfo::of",
+            "Changes::of",
+            "pinned::pin",
+            "pinned::text",
+            "pinned::keep",
+            "pinned::changes",
+            "pinned::branch_landed",
+            "pinned::review_range",
+            "git_content::fetch",
+            "git_content::range",
+            "review_git::read(",
+            "review_git::pin(",
+            "review_git::check(",
+            "review_git::tips(",
+        ];
+        for path in &sources {
+            let text = std::fs::read_to_string(path).unwrap();
+            // Tests set up their repositories with git.
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            for call in git {
+                assert!(!code.contains(call), "{} calls {call}", path.display());
+            }
+        }
+        // Of the app, only this connector calls what reads git for reviews.
+        let mut stack = vec![root.join("src")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("src/connectors.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for call in ["review_git::read(", "review_git::pin(", "review_git::check(", "git_content::fetch("] {
+                        assert!(!text.contains(call), "{} calls {call}", path.display());
+                    }
+                }
+            }
+        }
+    }
+
     /// What a sweep would do with a copy of a real repository, its worktrees
     /// linked to the copy, given a copy of the app's database: it says, and
     /// removes nothing. `AR_SWEEP_REPO` is the copy, `AR_SWEEP_AS` the path of
@@ -565,7 +803,7 @@ mod tests {
     #[allow(clippy::print_stdout)]
     fn plans_a_sweep_of_a_copy() {
         use ar_store::worktree_sweep::{Reason, Verdict};
-        let var = |name: &str| std::path::PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+        let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
         let (repo, real) = (var("AR_SWEEP_REPO").canonicalize().unwrap(), var("AR_SWEEP_AS"));
         let hub = ar_data::Hub::open(&var("AR_SWEEP_DB")).unwrap();
         let (threads, tasks) = hub.read(|read| Ok((thread_data::all(read)?, ar_tasks::data::load(read)?))).unwrap();
@@ -574,7 +812,7 @@ mod tests {
             worktree_sweep::owners_among(&threads, |thread| settled(&tasks, thread), &real)
         };
         let planned = worktree_sweep::plan(&repo, owners, SystemTime::now());
-        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        let mut counts = BTreeMap::<String, usize>::new();
         let mut freed = 0;
         for planned in &planned {
             let owner = if planned.owners.is_empty() { "no thread" } else { "thread" };

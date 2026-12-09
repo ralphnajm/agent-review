@@ -134,6 +134,10 @@ impl Catalog {
     }
 }
 
+/// How long a tool call that claimed a merge waits for the git connector's
+/// check: less than the tool server waits for the app (10 s).
+const MERGE_ANSWER_WAIT: Duration = Duration::from_secs(8);
+
 pub struct WorkspaceView {
     /// The agents the user enabled.
     pub(super) agents: Vec<DetectedAgent>,
@@ -161,6 +165,13 @@ pub struct WorkspaceView {
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
     _review_feedback: Entity<Live<Vec<ar_tasks::review_delivery::Incoming>>>,
+    /// What the git connector found of the reviews' work, which merges follow.
+    review_git: Entity<Live<ar_tasks::review_git::Book>>,
+    /// The merge claim the tool call being answered made, if it made one.
+    pub(super) claimed: Option<ar_tasks::review_git::Claimed>,
+    /// The answers of tool calls that claimed a merge, waiting on the git
+    /// connector's check (for [`MERGE_ANSWER_WAIT`] at most).
+    pub(super) merge_answers: Vec<(ar_tasks::review_git::Claimed, async_channel::Sender<ipc::Response>)>,
     pub(super) settings: Settings,
     pub(super) window: gpui::AnyWindowHandle,
     /// The sidebar's state, kept with the UI state.
@@ -331,6 +342,12 @@ impl WorkspaceView {
             ar_tasks::review_delivery::incoming,
             cx,
         );
+        let review_git = Live::new(ar_tasks::review_git::KINDS, ar_tasks::review_git::book, cx);
+        cx.observe(&review_git, |this: &mut Self, book, cx| {
+            let book = book.read(cx).get().clone();
+            this.follow_review_git(&book, cx);
+        })
+        .detach();
         cx.observe(&review_feedback, |this: &mut Self, incoming, cx| {
             let incoming = incoming.read(cx).get().clone();
             this.receive_review_feedback(&incoming, cx);
@@ -364,6 +381,9 @@ impl WorkspaceView {
             upcoming_open: HashSet::new(),
             reviews,
             _review_feedback: review_feedback.clone(),
+            review_git,
+            claimed: None,
+            merge_answers: Vec::new(),
             settings,
             window: window.window_handle(),
             sidebar,
@@ -406,7 +426,9 @@ impl WorkspaceView {
         };
         this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
         this.tasks_changed(cx);
-        Self::follow_review_branches(cx);
+        // What the git connector found while the app was closed.
+        let book = this.review_git.read(cx).get().clone();
+        this.follow_review_git(&book, cx);
         // Who's who, for the faces the views show.
         look_up_operators(this.workspace.projects(), cx);
         this.ask_models(cx);
@@ -492,12 +514,15 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             while let Ok((request, answer)) = requests.recv().await {
                 let response = if let ipc::Request::Activate { project } = request {
-                    cx.update(|cx| Self::activate(&this, project, cx))
+                    Some(cx.update(|cx| Self::activate(&this, project, cx)))
                 } else {
-                    this.update(cx, |this, cx| this.answer(request, cx))
-                        .unwrap_or(ipc::Response::Error { message: "Agent Hub is closing".into() })
+                    this.update(cx, |this, cx| this.answer(request, &answer, cx))
+                        .unwrap_or(Some(ipc::Response::Error { message: "Agent Hub is closing".into() }))
                 };
-                let _ = answer.send(response).await;
+                // A merge claimed is answered once the git connector has checked it.
+                if let Some(response) = response {
+                    let _ = answer.send(response).await;
+                }
             }
         })
         .detach();
@@ -520,8 +545,26 @@ impl WorkspaceView {
         }
     }
 
-    fn answer(&mut self, request: ipc::Request, cx: &mut Context<Self>) -> ipc::Response {
-        match request {
+    /// What the app answers `request`, or none yet: a tool call that claimed
+    /// a merge is answered through `answer` once the git connector checked it.
+    fn answer(
+        &mut self,
+        request: ipc::Request,
+        answer: &async_channel::Sender<ipc::Response>,
+        cx: &mut Context<Self>,
+    ) -> Option<ipc::Response> {
+        if let ipc::Request::Task { thread, tool, arguments } = &request {
+            let result = self.task_tool(thread, tool, arguments, cx);
+            if let (Ok(checking), Some(of)) = (&result, self.claimed.take()) {
+                self.wait_for_merge_check(of, checking.clone(), answer.clone(), cx);
+                return None;
+            }
+            return Some(match result {
+                Ok(text) => ipc::Response::Text { text },
+                Err(message) => ipc::Response::Error { message },
+            });
+        }
+        Some(match request {
             ipc::Request::Workspace { thread } => match self.runners.get(&thread) {
                 Some(runner) => {
                     ipc::Response::Workspace { folder: runner.read(cx).folder().read(cx).path().to_path_buf() }
@@ -535,10 +578,6 @@ impl WorkspaceView {
                 }
                 None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
-            ipc::Request::Task { thread, tool, arguments } => match self.task_tool(&thread, &tool, &arguments, cx) {
-                Ok(text) => ipc::Response::Text { text },
-                Err(message) => ipc::Response::Error { message },
-            },
             ipc::Request::Reveal { thread, path, line } => match self.chats.get(&thread).cloned() {
                 Some(chat) => {
                     chat.update(cx, |chat, cx| chat.reveal(path, line, cx));
@@ -546,8 +585,33 @@ impl WorkspaceView {
                 }
                 None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
-            ipc::Request::Activate { .. } => ipc::Response::Done,
-        }
+            ipc::Request::Activate { .. } | ipc::Request::Task { .. } => ipc::Response::Done,
+        })
+    }
+
+    /// Answers a tool call that claimed `of` merged once the git connector
+    /// checked it (`follow_review_git`), or with `checking` (the agent hears
+    /// the outcome in a message then) if that takes longer than the tool
+    /// server waits.
+    fn wait_for_merge_check(
+        &mut self,
+        of: ar_tasks::review_git::Claimed,
+        checking: String,
+        answer: async_channel::Sender<ipc::Response>,
+        cx: &mut Context<Self>,
+    ) {
+        self.merge_answers.push((of.clone(), answer.clone()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MERGE_ANSWER_WAIT).await;
+            let _ = this.update(cx, |this, _| {
+                let waiting = this.merge_answers.iter().position(|(o, a)| *o == of && a.same_channel(&answer));
+                if let Some(index) = waiting {
+                    this.merge_answers.remove(index);
+                    let _ = answer.try_send(ipc::Response::Text { text: checking });
+                }
+            });
+        })
+        .detach();
     }
 
     /// Starts each agent briefly to learn its models, model and effort.

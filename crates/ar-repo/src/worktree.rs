@@ -416,7 +416,7 @@ fn hard_link(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
 }
 
 fn command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
+    let mut command = crate::git::git_command();
     command.arg("-C").arg(dir).arg("--no-optional-locks").args(args);
     command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
     command

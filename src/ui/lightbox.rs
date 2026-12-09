@@ -22,7 +22,13 @@ const TOOLBAR: Pixels = px(48.);
 enum Source {
     File(PathBuf),
     Memory(Arc<Image>),
-    Revision { root: Arc<Path>, commit: Arc<str>, path: PathBuf },
+    /// A version of a file in a repository, by its blob id: from the git
+    /// connector's cache, which it's read into when it isn't there yet.
+    Blob {
+        root: Arc<Path>,
+        blob: Arc<str>,
+        path: PathBuf,
+    },
 }
 
 /// A preview's name and source. Only on-disk files have system actions.
@@ -42,8 +48,8 @@ impl Picture {
         self
     }
 
-    pub fn revision(root: Arc<Path>, commit: Arc<str>, path: PathBuf) -> Self {
-        Self { name: name(&path), source: Source::Revision { root, commit, path } }
+    pub fn blob(root: Arc<Path>, blob: Arc<str>, path: PathBuf) -> Self {
+        Self { name: name(&path), source: Source::Blob { root, blob, path } }
     }
 
     pub fn memory(name: SharedString, image: Arc<Image>) -> Self {
@@ -61,15 +67,44 @@ impl Picture {
         let image = match self.source {
             Source::Memory(image) => image,
             Source::File(path) => encoded(&path, std::fs::read(&path).ok()?)?,
-            Source::Revision { root, commit, path } => {
-                let repo = ar_repo::git::Repo::discover(&root).ok()?;
-                let image = encoded(&path, repo.commit_bytes(&commit, path.to_str()?).ok()??)?;
+            Source::Blob { root, blob, path } => {
+                let image = encoded(&path, cached_blob(&root, &blob)?)?;
                 return Self::memory(self.name, image).load(svg);
             }
         };
         let render = image.to_image_data(svg).ok()?;
         Some(Loaded { image, render })
     }
+}
+
+/// How long a preview waits for the git connector to read a file version.
+const BLOB_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// File version `blob` of the repository at `root`, from the git connector's
+/// cache: asked of the connector and waited for (off the UI thread) when it
+/// isn't there yet.
+fn cached_blob(root: &Path, blob: &str) -> Option<Vec<u8>> {
+    use ar_store::git_content::{self, Content, GitContentAction};
+    let cache = git_content::cache_dir();
+    if let Some(bytes) = git_content::blob(&cache, blob) {
+        return Some(bytes);
+    }
+    let content = Content::Blob { blob: blob.to_owned() };
+    let hub = crate::data::database();
+    let ask = GitContentAction::Ask { root: root.to_path_buf(), content: content.clone() };
+    hub.apply(&ar_data::Actor::App, &ask).ok()?;
+    let until = std::time::Instant::now() + BLOB_WAIT;
+    while std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if let Some(bytes) = git_content::blob(&cache, blob) {
+            return Some(bytes);
+        }
+        let request = hub.read(|read| git_content::request(read, &content)).ok().flatten();
+        if request.is_none_or(|request| request.failed.is_some()) {
+            return git_content::blob(&cache, blob);
+        }
+    }
+    None
 }
 
 fn encoded(path: &Path, bytes: Vec<u8>) -> Option<Arc<Image>> {

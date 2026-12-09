@@ -79,7 +79,11 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
             "Agent Hub picks the agent of a task that names none as it starts; give the agent with task_assign instead"
                 .into(),
         )),
-        Role::Bot { .. } if matches!(op, Op::PinReview { .. } | Op::ReviewRequester { .. }) => Err(only_the_app()),
+        Role::Bot { .. }
+            if matches!(op, Op::PinReview { .. } | Op::ReviewPinned { .. } | Op::ReviewRequester { .. }) =>
+        {
+            Err(only_the_app())
+        }
         Role::Bot { .. } => Ok(op),
         Role::Agent { thread } => admit_agent(tasks, thread, op),
     }
@@ -127,7 +131,7 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         }
         Op::Create(new) => Ok(Op::Create(agents_task(tasks, thread, new))),
         Op::RequestReview { review, texts } => Ok(Op::RequestReview { review: agents_review(thread, review), texts }),
-        Op::PinReview { .. } | Op::ReviewRequester { .. } => Err(only_the_app()),
+        Op::PinReview { .. } | Op::ReviewPinned { .. } | Op::ReviewRequester { .. } => Err(only_the_app()),
         Op::Start { .. } => {
             Err(Refused::NotAllowed("Agents start a task by moving it into development, with task_update".into()))
         }

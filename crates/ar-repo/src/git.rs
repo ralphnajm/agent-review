@@ -25,6 +25,25 @@ pub(crate) const WHOLE_FILE: &str = "--unified=100000000";
 /// The fields `git show` prints for a commit, in the order [`parse_commit`] reads them.
 pub(crate) const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
 
+thread_local! {
+    /// How many `git` processes this thread made, for [`started_here`].
+    static STARTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A `git` command to run. Every git process the crate starts is made here,
+/// so [`started_here`] counts them.
+pub(crate) fn git_command() -> Command {
+    STARTED.with(|started| started.set(started.get() + 1));
+    Command::new("git")
+}
+
+/// How many `git` processes this thread has made so far: a test seam, for
+/// checking that code which must leave git to the git connector (the review
+/// views and tools) starts none.
+pub fn started_here() -> u64 {
+    STARTED.with(std::cell::Cell::get)
+}
+
 /// A commit, with its full message.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Commit {
@@ -74,7 +93,7 @@ pub struct Snapshot {
 /// folder, or for a linked worktree the checkout it belongs to. `None` outside
 /// a repository.
 pub fn main_checkout(path: &Path) -> Option<PathBuf> {
-    let output = Command::new("git")
+    let output = git_command()
         .arg("-C")
         .arg(path)
         .args(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"])
@@ -102,7 +121,7 @@ impl Repo {
         if let Ok(repo) = Self::discover(path) {
             return Ok(repo);
         }
-        let output = Command::new("git")
+        let output = git_command()
             .arg("-C")
             .arg(path)
             .args(["--no-optional-locks", "init"])
@@ -118,7 +137,7 @@ impl Repo {
     /// Finds the repository that contains `path`.
     pub fn discover(path: &Path) -> Result<Self> {
         let path = path.canonicalize().with_context(|| format!("{} does not exist", path.display()))?;
-        let output = Command::new("git")
+        let output = git_command()
             .arg("-C")
             .arg(&path)
             .args(["--no-optional-locks", "rev-parse", "--show-toplevel", "--absolute-git-dir"])
@@ -150,7 +169,7 @@ impl Repo {
     }
 
     pub(crate) fn command(&self) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = git_command();
         cmd.arg("-C")
             .arg(&self.root)
             // Never write to the index: that would wake our own file watcher.

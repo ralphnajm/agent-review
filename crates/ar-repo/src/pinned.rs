@@ -92,7 +92,7 @@ fn compare(repo: &Repo, branch: &str, target: Option<&str>) -> Result<Pinned> {
 }
 
 /// How far a review's base branch is behind the remote-tracking branch it follows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Behind {
     /// The remote-tracking branch, such as `origin/main`.
     pub upstream: String,
@@ -273,6 +273,19 @@ impl Repo {
     /// The files that differ between commits `base` and `head`, with their
     /// blob ids at `head` ([`DELETED`] for those it doesn't have), by path.
     pub fn blobs_between(&self, base: &str, head: &str) -> Result<Vec<(String, String)>> {
+        Ok(self.blob_pairs(base, head)?.into_iter().map(|(path, _, blob)| (path, blob)).collect())
+    }
+
+    /// The files that differ between commits `base` and `head` and were at
+    /// `base`, with their blob ids there, by path.
+    pub fn old_blobs_between(&self, base: &str, head: &str) -> Result<Vec<(String, String)>> {
+        Ok(self.blob_pairs(base, head)?.into_iter().filter_map(|(path, old, _)| Some((path, old?))).collect())
+    }
+
+    /// The files that differ between commits `base` and `head`, with their
+    /// blob ids at `base` (if they were there) and at `head` ([`DELETED`]
+    /// for those it doesn't have), by path.
+    fn blob_pairs(&self, base: &str, head: &str) -> Result<Vec<(String, Option<String>, String)>> {
         let output = self
             .command()
             .args(["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--end-of-options", base, head])
@@ -287,9 +300,10 @@ impl Repo {
         while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
             let meta = String::from_utf8_lossy(meta);
             let mut parts = meta.split_whitespace();
-            let (Some(blob), Some(status)) = (parts.nth(3), parts.next()) else { continue };
+            let (Some(old), Some(blob), Some(status)) = (parts.nth(2), parts.next(), parts.next()) else { continue };
             let blob = if status.starts_with('D') { DELETED.to_owned() } else { blob.to_owned() };
-            files.push((String::from_utf8_lossy(path).into_owned(), blob));
+            let old = (!status.starts_with('A')).then(|| old.to_owned());
+            files.push((String::from_utf8_lossy(path).into_owned(), old, blob));
         }
         files.sort();
         Ok(files)
@@ -314,6 +328,18 @@ impl Repo {
             bail!("git diff failed: {}", String::from_utf8_lossy(&output.stderr).trim());
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// The bytes of blob `id`.
+    pub fn blob(&self, id: &str) -> Result<Vec<u8>> {
+        if id.len() < 40 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            bail!("{id} isn't a blob id");
+        }
+        let output = self.command().args(["cat-file", "blob", id]).output().context("Could not run git")?;
+        if !output.status.success() {
+            bail!("There's no blob {id}: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(output.stdout)
     }
 
     /// Points the ref `name` at `commit`, making or moving it.

@@ -222,6 +222,7 @@ impl Action for TaskAction {
             Op::Create(_) => "task.create",
             Op::RequestReview { .. } => "task.request_review",
             Op::PinReview { .. } => "task.pin_review",
+            Op::ReviewPinned { .. } => "task.review_pinned",
             Op::ReviewRequester { .. } => "task.review_requester",
             Op::ReviewMerged { .. } => "task.review_merged",
             Op::WorkMerged { .. } => "task.work_merged",
@@ -270,6 +271,17 @@ pub(crate) fn run(
     if !acts_as(tx.actor(), role) {
         return Err(DataRefused::NotAllowed(format!("{:?} can't act on the tasks as {role:?}", tx.actor())));
     }
+    run_as(tx, role, op, thread_agent)
+}
+
+/// [`run`], for a role the transaction's actor was found to act as: the git
+/// connector pinning what a review shows (`crate::review_git`) acts as the app.
+pub(crate) fn run_as(
+    tx: &mut Tx<'_>,
+    role: &Role,
+    op: &Op,
+    thread_agent: Option<&crate::AgentSpec>,
+) -> Result<(Applied, Tasks), DataRefused> {
     // Nothing changes while the tasks from before aren't in.
     ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
     let mut tasks = load(&tx.read()).map_err(invalid)?;
@@ -285,6 +297,12 @@ pub(crate) fn run(
         })
         .map_err(refused)?;
     write(tx, &before, &tasks, &applied)?;
+    // What the review shows is the git connector's to pin, once it's recorded.
+    if let (Op::RequestReview { review: crate::NewReview { pin: Some(pin), .. }, .. }, Some(review)) =
+        (op, applied.review.and_then(|id| tasks.review(id)))
+    {
+        crate::review_git::ask_pin(tx, review, pin);
+    }
     crate::review_delivery::queue(tx, &tasks, &applied)?;
     crate::routing_history::follow_task(tx, &before, &tasks, &applied, op, thread_agent)?;
     Ok((applied, tasks))

@@ -1,0 +1,30 @@
+# A review follows its branch wherever it moves: the git connector reads the
+# new commit into the store and the open review shows it, with nothing asked
+# of the agent. Asking for the review answers at once; the pin comes after.
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more.","target":"main"}' "Agent Hub is pinning the diff of work"
+entity review id=r1 request.snapshot.branch=work
+click 26 105
+click 1166 19
+click 520 105
+text Open review
+click 700 131
+text Collapse README.md
+notext Collapse moved.txt
+shot before
+# The branch moves outside the checkout, which is back on main: a commit made
+# elsewhere, written straight to the branch.
+sh git -C "$PROJECT" checkout -q main
+sh cd "$PROJECT" && export GIT_INDEX_FILE="$(mktemp -u)" && git read-tree work && git update-index --add --cacheinfo "100644,$(printf 'Moved\n' | git hash-object -w --stdin),moved.txt" && git update-ref refs/heads/work "$(git -c user.name=Demo -c user.email=demo@example.com commit-tree -p work -m 'Add a note elsewhere' "$(git write-tree)")" && rm "$GIT_INDEX_FILE"
+within 15 text Collapse moved.txt
+text Collapse README.md
+# The store says where the branch is now; the snapshot still belongs to the request.
+sh python3 -c 'import os, sqlite3, sys; db = sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True); assert db.execute("SELECT json_extract(body, ?) FROM entities WHERE kind = ? AND id = ?", ("$.head.commit", "review_git", "r1")).fetchone() == (sys.argv[1],)' "$(git -C "$PROJECT" rev-parse work)"
+sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
+shot after

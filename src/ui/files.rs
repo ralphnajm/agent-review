@@ -127,9 +127,12 @@ impl Folder {
             && let (Some(root), Some(git_dir)) = (state.info.root.clone(), state.git_dir.clone())
         {
             let sender = self.changed.clone();
+            // The shared refs too, in the main checkout as in a linked worktree: a
+            // branch moved anywhere (a commit in another worktree, a fetch) is read
+            // again, and the reviews on it with it.
+            let common_dir = state.info.worktree_of.as_ref().map_or_else(|| git_dir.clone(), |main| main.join(".git"));
             let repo = Repo { root, git_dir, scope: None };
-            let common_dir = state.info.worktree_of.as_ref().map(|main| main.join(".git"));
-            self.watch = Some(watcher::watch(repo, common_dir, move || {
+            self.watch = Some(watcher::watch(repo, Some(common_dir), move || {
                 let _ = sender.try_send(());
             }));
         }

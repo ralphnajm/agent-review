@@ -4,8 +4,10 @@
 //! branch comparison at that point.
 //! The thread waits for the answer, which goes to the agent as its next
 //! message. Approving work on a branch of its own has the agent squash-merge
-//! it and report the commit; work found on its base branch closes its
-//! review by itself. The review is read and answered on its own screen
+//! it and report the commit, which the git connector checks; work it finds
+//! on its base branch closes its review by itself. Nothing here runs git:
+//! it records what's asked, and follows what the connector found
+//! (`ar_tasks::review_git`). The review is read and answered on its own screen
 //! ([`screen`]), reached from its ticket or the chat that asked for it.
 
 mod screen;
@@ -21,44 +23,22 @@ use gpui_component::{ActiveTheme as _, h_flex};
 pub use screen::{ReviewScreen, ScreenEvent};
 
 use super::workspace::WorkspaceView;
-use crate::reviews::{ReviewEvent, snapshot};
+use crate::reviews::ReviewEvent;
 use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_repo::files::WorkspaceInfo;
-use ar_repo::git::{Commit, Repo};
-use ar_repo::pinned;
-use ar_tasks::model::{ReviewItem, ReviewState, ReviewVersion};
+use ar_tasks::model::{ReviewItem, ReviewState};
+use ar_tasks::review_git::{self, ClaimOutcome, Claimed, MergeClaim, PinAsk, ReviewGitAction};
 use ar_tasks::review_threads::Texts;
 use ar_tasks::{Actor, CodeReview, NewReview, Op, Party, ReviewId, ReviewOn, ReviewRef, Role, TaskId, ThreadRef};
 
-/// How often open reviews are checked for work that reached its base branch.
-const MERGE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
-
-fn missing_review_target(repo: Option<&Repo>) -> String {
-    let branches = repo.and_then(|repo| repo.review_targets().ok()).unwrap_or_default();
+/// What `request_review` answers a new review that names no target, with
+/// the repository's local `branches` (its default first) to choose from.
+fn missing_review_target(branches: &[String]) -> String {
     let example = serde_json::json!({"target": branches.first().map_or("main", String::as_str)});
     let choices =
         if branches.is_empty() { String::new() } else { format!(" Local branches: {}.", branches.join(", ")) };
     format!("request_review requires target for a new review.{choices} Include {example} in the call.")
-}
-
-fn verified_merge(repo: &Repo, commit: &str, base: Option<&str>) -> Result<Commit, String> {
-    let found = repo.resolve(commit).and_then(|id| repo.commit(&id));
-    let found = found.map_err(|_| format!("There's no commit {commit} here: give the merged commit's id"))?;
-    if repo.resolve(&format!("{}^2", found.id)).is_ok() {
-        return Err(format!(
-            "{} is a merge commit. Merge the work as one commit with `git merge --squash`, then commit.",
-            found.short_id()
-        ));
-    }
-    if let Some(base) = base {
-        let local = repo.review_base_branch(Some(base)).map_err(|err| err.to_string())?;
-        if !repo.is_ancestor(&found.id, &format!("refs/heads/{local}")) {
-            return Err(format!("{} isn't on {local}. Squash-merge the work into {local}.", found.short_id()));
-        }
-    }
-    Ok(found)
 }
 
 impl WorkspaceView {
@@ -100,8 +80,10 @@ impl WorkspaceView {
 
     /// The agent of `caller` asks for a review of the work committed on its
     /// branch: its ticket's review (or its thread's, when it works on no
-    /// ticket) is opened, or updated when it has one open, pinned to the
-    /// branch's head. What the tool answers.
+    /// ticket) is opened, or updated when it has one open, and the git
+    /// connector pins the branch's head for it once that's recorded (see
+    /// `ar_tasks::review_git`), telling the agent if it can't. What the tool
+    /// answers, at once.
     pub(crate) fn request_review(
         &mut self,
         role: &Role,
@@ -111,70 +93,44 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let folder = self.thread_folder(caller, cx);
+        new.thread.get_or_insert_with(|| caller.clone());
         // A review from a thread that executes a task is on that task, else on the thread.
         let executed = self.tasks.tasks().executed_by(caller).map(|task| task.id);
-        new.thread.get_or_insert_with(|| caller.clone());
         let on = match new.ticket.or(executed) {
             Some(ticket) => ReviewOn::Ticket { ticket },
             None => ReviewOn::Thread { thread: caller.clone() },
         };
-        let info = WorkspaceInfo::of(&folder);
+        // An update keeps the branch it merges into; a new review names it. Older
+        // reviews without one follow the repository's default, as the connector reads it.
         let current = self.tasks.tasks().review_for_request(&on);
         let stored = current
             .and_then(|review| review.request.snapshot.as_ref())
             .and_then(|snapshot| snapshot.base_branch.as_deref());
-        // Older reviews without a branch pair can start following their local default.
-        let repo = || info.root.as_ref().and_then(|root| Repo::discover(root).ok());
-        let legacy_target = (current.is_some() && stored.or(target).is_none()).then(|| repo()?.main_branch()).flatten();
-        let target =
-            stored.or(target).or(legacy_target.as_deref()).ok_or_else(|| missing_review_target(repo().as_ref()))?;
-        let pinned = pinned::pin(&info, target).map_err(|err| err.to_string())?;
-        // The files with threads on their lines, as they are now, to tell which are outdated.
-        let mut texts = Texts::new();
-        if let Some(root) = &info.root {
-            let reviews = self.tasks.tasks().reviews().filter(|review| review.on == on);
-            let threads = reviews.flat_map(|review| &review.request.threads);
-            for path in threads
-                .filter(|thread| thread.lines().is_some_and(ar_tasks::model::LineRange::has_new_side))
-                .filter_map(|t| t.path.as_ref())
-            {
-                if !texts.contains_key(path)
-                    && let Some(text) = pinned::text(root, &pinned.head, path)
-                {
-                    texts.insert(path.clone(), text);
-                }
-            }
+        let target = stored.or(target);
+        // The folder as git was last read there.
+        let state = crate::data::hub(cx).read(|read| ar_store::git_data::state(read, &folder)).ok().flatten();
+        if current.is_none() && target.is_none() {
+            return Err(missing_review_target(state.as_ref().map_or(&[], |state| &state.branches)));
         }
-        let head = pinned.head.clone();
         for item in &mut new.request.items {
             if let ReviewItem::File { path, .. } = item {
                 *path = relative(&folder, path);
                 ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
             }
         }
-        new.version = Some(ReviewVersion {
-            target_tip: pinned.target_tip.clone(),
-            merge_base: pinned.base.clone(),
-            head: head.clone(),
-        });
-        new.request.snapshot = Some(snapshot(pinned));
-        let applied =
-            self.apply_task(role, Op::RequestReview { review: new, texts }, cx).map_err(|err| err.to_string())?;
+        new.pin = Some(PinAsk { folder: folder.clone(), target: target.map(str::to_owned), threads: 0 });
+        let op = Op::RequestReview { review: new, texts: Texts::new() };
+        let applied = self.apply_task(role, op, cx).map_err(|err| err.to_string())?;
         let id = applied.review.ok_or("The review wasn't made")?;
-        // Keep the snapshot commit available for the review history after a rebase or reset.
-        if let Some(root) = &info.root
-            && let Err(err) = pinned::keep(root, &pinned::head_ref(&id.to_string()), &head)
-        {
-            tracing::warn!("Couldn't keep the head of review {id}: {err:#}");
-        }
         let review = self.tasks.tasks().review(id).ok_or("The review wasn't made")?;
         let on = review.ticket().map_or_default(|ticket| format!(" on {ticket}"));
         let wait = "End your turn now: the answer comes as your next message.";
+        let branch = state.and_then(|state| state.info.branch).map_or_default(|branch| format!(" of {branch}"));
+        let pinning = format!(
+            "Agent Hub is pinning the diff{branch} at its last commit now; if it can't, you'll hear why in a message."
+        );
         if !applied.review_opened {
-            let short = head.get(..7).unwrap_or(&head);
-            return Ok(format!(
-                "Review {id}{on} is updated and waits for its reviewer again. Snapshot recorded at {short}. {wait}"
-            ));
+            return Ok(format!("Review {id}{on} is updated and waits for its reviewer again. {wait} {pinning}"));
         }
         let reviewers: Vec<String> = review
             .reviewers
@@ -185,13 +141,14 @@ impl WorkspaceView {
                 Party::Person { .. } => "the operator".to_owned(),
             })
             .collect();
-        Ok(format!("Review {id} is open for {}{on}. {wait}", reviewers.join(" and ")))
+        Ok(format!("Review {id} is open for {}{on}. {wait} {pinning}", reviewers.join(" and ")))
     }
 
     /// The agent of `caller` says the work of `review` is on its base branch
-    /// as `commit`: looked up in the repository (it's there, on the base
-    /// branch, and one commit rather than a merge), the review is over and
-    /// its ticket done. What the tool answers.
+    /// as `commit`: its claim is recorded, and the git connector checks it
+    /// (it's there, on the base branch, and squash-merges the work's branch);
+    /// then the review is over and its ticket done, or the agent hears why
+    /// not. What the tool answers, at once.
     pub(crate) fn report_merge(
         &mut self,
         role: &Role,
@@ -201,26 +158,32 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let review = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
-        let (id, ticket, request) = (review.id, review.ticket(), &review.request);
-        let folder = self.thread_folder(caller, cx);
-        let repo = Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
-        let branches = request.branches();
-        let found = verified_merge(&repo, commit, branches.map(|(_, target)| target))?;
-        if let Some((branch, target)) = branches {
-            let head = repo.resolve(&format!("refs/heads/{branch}")).map_err(|err| err.to_string())?;
-            if !repo.matches_squash(&found.id, &head) {
-                return Err(format!("{} doesn't squash-merge {branch} into {target}", found.short_id()));
-            }
+        let (id, request) = (review.id, &review.request);
+        if let Some(merged) = &request.merged {
+            return Err(format!("Review {id} is already merged as {}", merged.short_id()));
         }
-        let merged = Op::ReviewMerged { id, commit: found.id.clone(), subject: found.subject.clone() };
-        self.apply_task(role, merged, cx).map_err(|err| err.to_string())?;
-        let done = ticket.map_or_default(|ticket| format!(" {ticket} is done."));
-        Ok(format!("Review {id} is merged as {}: {}.{done}", found.short_id(), found.subject))
+        if !review.is_open() && !request.awaits_merge() {
+            return Err(format!("Review {id} is {}", review.state().label().to_lowercase()));
+        }
+        let commit = commit.trim();
+        if commit.is_empty() {
+            return Err("Say which commit it was merged as".into());
+        }
+        let into = request.branches().map_or_default(|(branch, target)| format!(" {branch} into {target}"));
+        let of = Claimed::Review { review: id };
+        self.claim_merge(role, caller, of, commit, cx)?;
+        Ok(format!(
+            "Agent Hub is checking that {commit} squash-merges{into}: review {id} closes as merged once it does, \
+             and you'll hear in a message if it doesn't."
+        ))
     }
 
-    /// The ticket's own thread reports the squash commit, as requested by Merge.
+    /// The ticket's own thread reports the squash commit of its worktree's
+    /// branch, as requested by Merge: the git connector checks it, then the
+    /// ticket is done, or the agent hears why not.
     pub(crate) fn report_work_merge(
         &mut self,
+        role: &Role,
         caller: &ThreadRef,
         id: TaskId,
         commit: &str,
@@ -229,82 +192,104 @@ impl WorkspaceView {
         if self.tasks.tasks().get(id).is_none_or(|task| task.threads.executing.as_ref() != Some(caller)) {
             return Err(format!("This conversation doesn't work on {id}"));
         }
-        let folder = self.thread_folder(caller, cx);
-        let info = WorkspaceInfo::of(&folder);
-        let base = info
-            .base_branch
-            .as_deref()
-            .filter(|base| info.worktree_of.is_some() && info.branch.as_deref().is_some_and(|branch| branch != *base))
-            .ok_or(format!(
-                "This conversation has no worktree branch for Agent Hub to verify: complete {id} with an outcome \
-                 saying where the work landed"
-            ))?;
-        let repo = Repo::discover(&folder).map_err(|err| format!("{err:#}"))?;
-        let found = verified_merge(&repo, commit, Some(base))?;
-        let short = repo.abbreviate(&found.id).map_err(|err| format!("{err:#}"))?;
-        if !repo.head().is_some_and(|head| repo.matches_squash(&found.id, &head)) {
-            return Err(format!(
-                "{short} doesn't squash-merge the worktree branch into {base}: if you merged it another way or \
-                 elsewhere, complete {id} with an outcome saying where it landed"
-            ));
-        }
-        let outcome = format!("Merged into {base} as {short}");
-        self.apply_task(&Role::App, Op::WorkMerged { id, outcome: outcome.clone() }, cx)
-            .map_err(|err| err.to_string())?;
-        Ok(outcome)
+        let commit = commit.trim();
+        self.claim_merge(role, caller, Claimed::Work { task: id }, commit, cx)?;
+        Ok(format!(
+            "Agent Hub is checking that {commit} squash-merges this worktree's branch: {id} is done once it does, \
+             and you'll hear in a message if it doesn't."
+        ))
     }
 
-    /// Follows reviews whose work reaches their target branch.
-    pub(crate) fn follow_review_branches(cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            loop {
-                if this.update(cx, Self::close_merged_reviews).is_err() {
-                    break;
-                }
-                cx.background_executor().timer(MERGE_CHECK).await;
+    /// Records `caller`'s word that it merged `of` as `commit`, for the git connector to check.
+    fn claim_merge(
+        &mut self,
+        role: &Role,
+        caller: &ThreadRef,
+        of: Claimed,
+        commit: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let claim = MergeClaim {
+            of,
+            commit: commit.to_owned(),
+            by: role.actor(),
+            thread: caller.clone(),
+            folder: self.thread_folder(caller, cx),
+            at: 0,
+            outcome: None,
+        };
+        let actor = ar_tasks::data::actor(role);
+        crate::data::hub(cx).apply(&actor, &ReviewGitAction::Claim(claim.clone())).map_err(|err| err.to_string())?;
+        // The tool answers once it's checked.
+        self.claimed = Some(claim.of);
+        Ok(())
+    }
+
+    /// The tool call waiting on the check of the claim `of`, to answer it.
+    fn merge_answer(&mut self, of: &Claimed) -> Option<async_channel::Sender<ar_tools::ipc::Response>> {
+        let index = self.merge_answers.iter().position(|(claimed, _)| claimed == of)?;
+        Some(self.merge_answers.remove(index).1)
+    }
+
+    /// Follows what the git connector found of the reviews' work (see
+    /// `ar_tasks::review_git`): a merge claim it checked is carried out, or its
+    /// agent hears why not; work it found on its base branch, whoever merged
+    /// it, closes its review as merged. No git here, and no polling: this
+    /// runs as the connector's data changes.
+    pub(crate) fn follow_review_git(&mut self, book: &review_git::Book, cx: &mut Context<Self>) {
+        let hub = crate::data::hub(cx);
+        for claim in book.claims.iter().filter(|claim| claim.outcome.is_some()) {
+            // Settled first: only one pass carries it out.
+            if hub.apply(&ar_data::Actor::App, &ReviewGitAction::Settled { of: claim.of.clone() }).is_err() {
+                continue;
             }
-        })
-        .detach();
-    }
-
-    /// Closes the reviews whose current work reached its target branch: the
-    /// review follows the branch, whoever merged it.
-    fn close_merged_reviews(&mut self, cx: &mut Context<Self>) {
-        let tasks = self.tasks.tasks();
-        let waiting: Vec<_> = tasks
-            .reviews()
-            .filter_map(|review| {
-                let request = Some(&review.request).filter(|request| request.merged.is_none())?;
-                let open = review.state().is_open();
-                let (branch, base_branch) = request.merges().filter(|_| open || request.awaits_merge())?;
-                let snapshot = request.snapshot.as_ref()?;
-                let root = review.project.clone()?;
-                Some((review.id, root, snapshot.base.clone(), branch.to_owned(), base_branch.to_owned()))
-            })
-            .collect();
-        if waiting.is_empty() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let landed = cx
-                .background_spawn(async move {
-                    let landed = waiting.into_iter().filter_map(|(id, root, base, branch, target)| {
-                        Some((id, pinned::branch_landed(&root, &branch, &target, &base)?))
-                    });
-                    landed.collect::<Vec<_>>()
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                for (id, commit) in landed {
-                    tracing::info!("The work of review {id} is on its base branch as {}", commit.id);
-                    let merged = Op::ReviewMerged { id, commit: commit.id, subject: commit.subject };
-                    if let Err(err) = this.apply_task(&Role::App, merged, cx) {
-                        tracing::warn!("Couldn't close the merged review {id}: {err}");
-                    }
+            let answer = self.merge_answer(&claim.of);
+            let answered = match (claim.outcome.clone(), &claim.of) {
+                (Some(ClaimOutcome::Verified { commit, short, subject, .. }), Claimed::Review { review }) => {
+                    tracing::info!("The merge of review {review} as {commit} is verified");
+                    let ticket = self.tasks.tasks().review(*review).and_then(CodeReview::ticket);
+                    let merged = Op::ReviewMerged { id: *review, commit, subject: subject.clone() };
+                    self.apply_task(&role_of(&claim.by), merged, cx).map_err(|err| err.to_string()).map(|_| {
+                        let done = ticket.map_or_default(|ticket| format!(" {ticket} is done."));
+                        format!("Review {review} is merged as {short}: {subject}.{done}")
+                    })
                 }
-            });
-        })
-        .detach();
+                (Some(ClaimOutcome::Verified { short, base, .. }), Claimed::Work { task }) => {
+                    let outcome = format!("Merged into {base} as {short}");
+                    let merged = Op::WorkMerged { id: *task, outcome: outcome.clone() };
+                    self.apply_task(&Role::App, merged, cx).map_err(|err| err.to_string()).map(|_| outcome)
+                }
+                (Some(ClaimOutcome::Rejected { message }), _) => Err(message),
+                (None, _) => continue,
+            };
+            match (answered, answer) {
+                (Ok(text), Some(answer)) => {
+                    let _ = answer.try_send(ar_tools::ipc::Response::Text { text });
+                }
+                (Err(message), Some(answer)) => {
+                    let _ = answer.try_send(ar_tools::ipc::Response::Error { message });
+                }
+                (Ok(_), None) => {}
+                // The call answered before the check: its agent hears in a message.
+                (Err(message), None) => match &claim.of {
+                    Claimed::Review { review } => {
+                        let text = format!("Agent Hub couldn't verify the merge of review {review}: {message}");
+                        self.deliver_review(&claim.thread, *review, text, cx);
+                    }
+                    Claimed::Work { task } => {
+                        let text = format!("Agent Hub couldn't verify the merge of {task}: {message}");
+                        self.deliver(&claim.thread, *task, text, cx);
+                    }
+                },
+            }
+        }
+        for (id, landed) in review_git::found_merges(self.tasks.tasks(), book) {
+            tracing::info!("The work of review {id} is on its base branch as {}", landed.commit);
+            let merged = Op::ReviewMerged { id, commit: landed.commit, subject: landed.subject };
+            if let Err(err) = self.apply_task(&Role::App, merged, cx) {
+                tracing::warn!("Couldn't close the merged review {id}: {err}");
+            }
+        }
     }
 
     /// The folder `thread` works in: its worktree, or its project's.
@@ -461,14 +446,18 @@ impl WorkspaceView {
             })
             .collect();
         let role = Role::Agent { thread: caller.clone() };
-        let target = Repo::discover(&self.thread_folder(&caller, cx)).ok().and_then(|repo| repo.main_branch());
+        // The repository's default branch, as the git connector last read the
+        // folder; `main` before its first read, as the app starts.
+        let folder = self.thread_folder(&caller, cx);
+        let state = crate::data::hub(cx).read(|read| ar_store::git_data::state(read, &folder)).ok().flatten();
+        let target = state.and_then(|state| state.branches.into_iter().next()).unwrap_or_else(|| "main".to_owned());
         let review = || NewReview {
             title: title.to_owned(),
             request: ReviewRequest { summary: summary.to_owned(), items: items.clone(), ..ReviewRequest::default() },
             ..NewReview::default()
         };
         if std::env::var("AR_TEST_FOLLOW_UP").is_ok_and(|value| value == "1") {
-            let Ok(text) = self.request_review(&role, &caller, review(), target.as_deref(), cx) else { return };
+            let Ok(text) = self.request_review(&role, &caller, review(), Some(&target), cx) else { return };
             let named = crate::reviews::review_id(&text).and_then(|name| self.tasks.tasks().review_named(name));
             let Some(first) = named.map(|review| review.id) else { return };
             Self::push_test_review(&runner, &text, cx);
@@ -501,7 +490,7 @@ impl WorkspaceView {
             };
             self.answer_review(&ReviewEvent::Answer { id: first, answer }, window, cx);
         }
-        match self.request_review(&role, &caller, review(), target.as_deref(), cx) {
+        match self.request_review(&role, &caller, review(), Some(&target), cx) {
             Ok(text) => {
                 Self::push_test_review(&runner, &text, cx);
                 if let Some(id) = crate::reviews::review_id(&text) {
@@ -614,6 +603,16 @@ pub(crate) fn facts(review: &CodeReview, now: i64) -> String {
 }
 
 /// `path` relative to `folder`, as agents may give it absolute or with `./`.
+/// The role an actor of the tasks acts in.
+fn role_of(actor: &Actor) -> Role {
+    match actor {
+        Actor::Operator => Role::Operator,
+        Actor::App => Role::App,
+        Actor::Bot { id } => Role::Bot { id: id.clone() },
+        Actor::Agent { thread } => Role::Agent { thread: thread.clone() },
+    }
+}
+
 fn relative(folder: &Path, path: &str) -> String {
     let path = Path::new(path.trim());
     let path = path.strip_prefix(folder).unwrap_or(path);

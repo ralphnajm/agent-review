@@ -25,6 +25,10 @@ pub struct GitState {
     /// The repository's git folder, for watching it; none outside a repository.
     #[serde(default)]
     pub git_dir: Option<PathBuf>,
+    /// The repository's local branches, its default first: what a review can
+    /// merge into.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<String>,
     /// Whether a linked worktree can be removed without losing anything, and
     /// where its work landed; none for a main checkout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,11 +362,12 @@ fn same(a: &GitState, b: &GitState) -> bool {
 pub fn read_folder(folder: &Path, now: i64) -> GitState {
     let info = WorkspaceInfo::of(folder);
     let changes = ar_repo::files::changes(&info).unwrap_or_default();
-    let git_dir =
-        info.root.as_deref().and_then(|root| ar_repo::git::Repo::discover(root).ok()).map(|repo| repo.git_dir);
+    let repo = info.root.as_deref().and_then(|root| ar_repo::git::Repo::discover(root).ok());
+    let branches = repo.as_ref().and_then(|repo| repo.review_targets().ok()).unwrap_or_default();
+    let git_dir = repo.map(|repo| repo.git_dir);
     // A linked worktree: whether it could go, for a done thread's Remove worktree.
     let removal = info.worktree_of.is_some().then(|| ar_repo::worktree::removal(folder));
-    GitState { folder: folder.to_path_buf(), info, changes, git_dir, removal, at: now }
+    GitState { folder: folder.to_path_buf(), info, changes, git_dir, branches, removal, at: now }
 }
 
 /// What follows a worktree's removal in the data layer: the threads that

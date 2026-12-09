@@ -330,7 +330,7 @@ impl WorkspaceView {
     }
 
     /// Sends `text` to the agent of `thread`, as soon as it can take it.
-    fn deliver(&mut self, thread: &ThreadRef, task: TaskId, text: String, cx: &mut Context<Self>) {
+    pub(super) fn deliver(&mut self, thread: &ThreadRef, task: TaskId, text: String, cx: &mut Context<Self>) {
         if let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) {
             let card = self.task_card(task, text.clone());
             runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Task, vec![card], cx));
@@ -377,7 +377,13 @@ impl WorkspaceView {
     /// Sends `text` about review `review` to the agent of `thread`, as soon
     /// as it can take it; to a new thread that merges its work, when that's
     /// what it waits for and `thread` is gone.
-    fn deliver_review(&mut self, thread: &ThreadRef, review: ReviewId, text: String, cx: &mut Context<Self>) {
+    pub(super) fn deliver_review(
+        &mut self,
+        thread: &ThreadRef,
+        review: ReviewId,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         let runner = self.load_runner(&thread.project, &thread.id, cx).or_else(|| self.merging_thread(review, cx));
         if let Some(runner) = runner {
             let card = self.review_card(review, text.clone());
@@ -701,7 +707,7 @@ impl WorkspaceView {
         match call {
             Call::Review { new, target } => self.request_review(&role, &caller, *new, target.as_deref(), cx),
             Call::ReviewMerged { review, commit } => self.report_merge(&role, &caller, review, &commit, cx),
-            Call::WorkMerged { id, commit } => self.report_work_merge(&caller, id, &commit, cx),
+            Call::WorkMerged { id, commit } => self.report_work_merge(&role, &caller, id, &commit, cx),
             _ => Err("The app couldn't carry out this call".into()),
         }
     }

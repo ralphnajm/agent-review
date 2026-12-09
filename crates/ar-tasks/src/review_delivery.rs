@@ -68,6 +68,15 @@ pub(crate) fn queue(tx: &mut Tx<'_>, tasks: &Tasks, applied: &Applied) -> Result
     Ok(())
 }
 
+/// Sends `text` about review `review` to the agent of `thread` at once, as
+/// the app's own word on it (such as why its diff couldn't be pinned).
+pub(crate) fn deliver(tx: &mut Tx<'_>, review: ReviewId, thread: ThreadRef, text: String) -> Result<(), Refused> {
+    let payload = serde_json::to_value(Feedback { review, thread, text, kind: Kind::Immediate })
+        .map_err(|err| Refused::Invalid(err.to_string()))?;
+    tx.effect(CONNECTOR, "review.feedback", payload);
+    Ok(())
+}
+
 struct Receive(Incoming);
 
 impl Action for Receive {

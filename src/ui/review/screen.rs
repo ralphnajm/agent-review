@@ -11,6 +11,7 @@
 //! Its reviewers, whom it
 //! waits on, head the Overview, where the operator can add another.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,7 @@ use gpui_component::{
 };
 
 use super::status_chip;
+use crate::data::Live;
 use crate::reviews::{Reviews, ViewStatus};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
@@ -49,25 +51,25 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::lightbox::{self, Picture};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
+use ar_data::Entity as _;
 use ar_repo::diff::FileDiff;
-use ar_repo::files::{BranchChanges, FileChange};
-use ar_repo::git::{Commit, Repo};
-use ar_repo::pinned;
+use ar_repo::files::FileChange;
+use ar_repo::pinned::{self, Behind};
+use ar_store::git_content::{Content, ContentRequest, GitContentAction};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::ReviewLayout;
 use ar_syntax::Language;
 use ar_tasks::model::{
-    Actor, CommentThread, LineComment, LineRange, ReviewChange, ReviewCommit, ReviewEvent, ReviewFile, ReviewItem,
-    ReviewRequest, ReviewSnapshot, Verdict,
+    Actor, CommentThread, LineComment, LineRange, ReviewChange, ReviewCommit, ReviewEvent, ReviewItem, ReviewRequest,
+    ReviewSnapshot, Verdict,
 };
+use ar_tasks::review_git::{ReviewGit, ReviewGitAction, ThreadPlace};
 use ar_tasks::{CodeReview, Party, ReviewId, TaskId, ThreadRef};
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
 /// How close below the top of the diff a file's header must be for the file to count as the one shown.
 const HEADER_SLACK: f32 = 48.;
-/// Check local refs for new commits while the review is displayed.
-const REF_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 /// The width of the Overview stream's left column, where its line runs: a
 /// face, or a small row's icon, centered on it.
 const GUTTER: f32 = 32.;
@@ -215,14 +217,21 @@ struct Composer {
     editing: Option<usize>,
 }
 
-/// What the work changed, as read last.
+/// What the work changed, as the git connector read it last, with its diff
+/// from the cache.
 #[derive(Default)]
 struct Loaded {
+    /// The diff's name in the cache: what's shown.
+    key: String,
     files: Vec<FileChange>,
+    /// Each file's version at the head (`DELETED` for a deleted one), and
+    /// at the base, where it was there.
     versions: HashMap<String, String>,
-    commits: Vec<Commit>,
-    range: Option<(String, String)>,
-    live_threads: HashMap<u64, CommentThread>,
+    old_versions: HashMap<String, String>,
+    /// How many commits it shows.
+    commits: usize,
+    /// Where the threads are in the work as it is now, when it moved since it was asked for.
+    places: HashMap<u64, ThreadPlace>,
     /// Each file's diff, by path: the lines a range across both sides is on.
     diffs: HashMap<String, FileDiff>,
 }
@@ -234,31 +243,27 @@ struct Lands {
     base: String,
     head: String,
     /// How far `base` is behind its remote-tracking branch, while the review follows the branches.
-    behind: Option<pinned::Behind>,
-    merge_check: Option<MergeCheck>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MergeCheck {
-    tips: (String, String),
+    behind: Option<Behind>,
+    /// The files merging it into `base` would conflict on, as the git connector last found.
     conflicts: Option<Vec<String>>,
 }
 
-impl MergeCheck {
-    fn read(repo: &Repo, head: &str, base: &str, previous: Option<Self>) -> Option<Self> {
-        let tips = repo.review_tips(head, base).ok()?;
-        if previous.as_ref().is_some_and(|check| check.tips == tips) {
-            return previous;
-        }
-        match repo.merge_conflicts(&tips.0, &tips.1) {
-            Ok(conflicts) => Some(Self { tips, conflicts }),
-            Err(err) => {
-                tracing::debug!("Couldn't check whether {head} conflicts with {base}: {err:#}");
-                None
-            }
-        }
+impl Lands {
+    /// Where the work `snapshot` pinned lands, as `git` (the connector's
+    /// last read, if any) has its branches now.
+    fn of(snapshot: &ReviewSnapshot, git: Option<&ReviewGit>) -> Option<Self> {
+        let head = snapshot.branch.clone()?;
+        let stored = snapshot.base_branch.clone()?;
+        let base = git.and_then(|git| git.base.as_ref()).map_or(stored, |tip| tip.branch.clone());
+        let behind = git.and_then(|git| git.behind.clone());
+        let conflicts = git.and_then(|git| git.conflicts.clone());
+        Some(Self { base, head, behind, conflicts })
     }
 }
+
+/// What the screen last loaded from: the review's snapshot, what the git
+/// connector read of it, and whether it's reading it again.
+type Seen = (Option<ReviewSnapshot>, Option<ReviewGit>, bool);
 
 /// A comment not sent yet, a thread or the comment box, under a line or a file's header.
 #[derive(Clone)]
@@ -328,13 +333,6 @@ pub fn thread_status(thread: &CommentThread) -> String {
         1 => "1 reply".to_owned(),
         replies => format!("{replies} replies"),
     }
-}
-
-/// Lines `first` to `last` of `text`, from 1.
-pub fn lines_of(text: &str, first: u32, last: u32) -> Option<String> {
-    let skip = first.checked_sub(1)? as usize;
-    let lines: Vec<&str> = text.lines().skip(skip).take((last.max(first) - first + 1) as usize).collect();
-    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// What happened to a review, as its timeline says it: the icon and the
@@ -480,7 +478,14 @@ pub struct ReviewScreen {
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
     requested: Option<ReviewSnapshot>,
-    following: bool,
+    /// What it loaded from last.
+    seen: Option<Seen>,
+    /// The diff asked of the git connector, by its name in the cache, until it's there.
+    waiting: Option<String>,
+    /// The diffs asked of the git connector, as they stand.
+    content: Entity<Live<Vec<ContentRequest>>>,
+    /// Has the git connector follow its branches while it's shown.
+    _on_screen: crate::connectors::OnScreen,
     /// Where the work lands, read with the branches; none without them.
     lands: Option<Lands>,
     copy: Entity<CopyFeedback>,
@@ -509,8 +514,6 @@ pub struct ReviewScreen {
     add_drag: Rc<AddDrag>,
     focus: FocusHandle,
     loading: Task<()>,
-    loading_refs: bool,
-    _ref_check: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -542,17 +545,20 @@ impl ReviewScreen {
             input.set_value(reviews.read(cx).summary(id).to_owned(), window, cx);
             input
         });
+        let content = Live::new(&[ContentRequest::KIND], ar_store::git_content::all_requests, cx);
         let subscriptions = vec![
             cx.observe(&reviews, |this, _, cx| {
-                let reviews = this.reviews.read(cx);
-                let request = reviews.request(this.id);
-                if request.and_then(|request| request.snapshot.as_ref()) != this.requested.as_ref()
-                    || this.following != request.is_some_and(follows_refs)
-                {
+                if Some(this.seen_now(cx)) != this.seen {
                     this.load(cx);
                 }
                 this.sync_viewed(cx);
                 cx.notify();
+            }),
+            // The diff it waits for came, or couldn't.
+            cx.observe(&content, |this, _, cx| {
+                if this.waiting.is_some() {
+                    this.load(cx);
+                }
             }),
             cx.subscribe_in(&diff, window, |this, _, event: &DiffEvent, window, cx| {
                 if let DiffEvent::SelectionEnded(range) = event {
@@ -610,7 +616,10 @@ impl ReviewScreen {
             mode,
             loaded: None,
             requested: None,
-            following: false,
+            seen: None,
+            waiting: None,
+            content,
+            _on_screen: crate::connectors::OnScreen::new(id),
             lands: None,
             copy: CopyFeedback::new(cx),
             viewed: HashSet::new(),
@@ -630,24 +639,10 @@ impl ReviewScreen {
             add_drag: Rc::default(),
             focus: cx.focus_handle(),
             loading: Task::ready(()),
-            loading_refs: false,
-            _ref_check: cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(REF_CHECK).await;
-                    if this
-                        .update(cx, |this, cx| {
-                            if this.following && !this.loading_refs {
-                                this.load(cx);
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }),
             _subscriptions: subscriptions,
         };
+        // What was read last shows at once; the git connector reads it again now.
+        crate::data::apply(ar_data::Actor::App, ReviewGitAction::Ask { review: id }, cx);
         this.load(cx);
         this
     }
@@ -684,148 +679,139 @@ impl ReviewScreen {
         }
     }
 
-    /// Reads the current branch comparison, or the changes that landed in a merged review.
+    /// What the screen would load from now: the review's snapshot, what the
+    /// git connector read of it, and whether it's reading it again.
+    fn seen_now(&self, cx: &App) -> Seen {
+        let reviews = self.reviews.read(cx);
+        let snapshot = reviews.request(self.id).and_then(|request| request.snapshot.clone());
+        (snapshot, reviews.git(self.id).cloned(), reviews.is_updating(self.id))
+    }
+
+    /// Whether the git connector is reading the review, or the diff to show, now.
+    fn updating(&self) -> bool {
+        self.seen.as_ref().is_some_and(|(_, _, updating)| *updating) || self.waiting.is_some()
+    }
+
+    /// Shows what the git connector last read of the review (the branches'
+    /// comparison as they are, or what landed of a merged review), or of the
+    /// one commit opened from the Overview, with its diff from the cache;
+    /// a diff the cache doesn't have yet is asked of the connector, and
+    /// shown once it's there. It never runs git.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let request = self.reviews.read(cx).request(self.id);
-        let next = request.and_then(|request| request.snapshot.clone());
+        let seen = self.seen_now(cx);
+        let (next, git, updating) = seen.clone();
         let request_changed = self.requested != next;
+        self.seen = Some(seen);
         self.requested = next;
-        self.following = request.is_some_and(follows_refs);
         self.look_up_authors(cx);
-        let request = self.reviews.read(cx).request(self.id);
         let Some(snapshot) = self.requested.clone() else {
-            self.loaded = Some(Ok(Loaded::default()));
+            // Nothing pinned: it's being pinned, or it shows no commits.
+            self.loaded = if updating { None } else { Some(Ok(Loaded::default())) };
             self.lands = None;
+            cx.notify();
             return;
         };
-        self.loading_refs = true;
-        let root = self.root.clone();
-        let following = self.following;
-        let commit = self.commit.as_ref().map(|commit| commit.id.clone());
-        let one_commit = commit.is_some();
-        let merged = request.and_then(|request| request.merged.as_ref()).map(|merged| merged.commit.clone());
-        let mut threads = request.map_or_else(Vec::new, |request| request.threads.clone());
-        let shown =
-            self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).and_then(|loaded| loaded.range.clone());
-        let branches = snapshot.branch.clone().zip(snapshot.base_branch.clone());
-        let previous_check = self.lands.as_ref().and_then(|lands| lands.merge_check.clone());
-        let work = cx.background_spawn(async move {
-            // The branch it merges into, by the rule the comparison and the merge follow.
-            let lands = branches.and_then(|(head, stored)| {
-                let repo = Repo::discover(&root).ok()?;
-                let base = repo.review_base_branch(Some(&stored)).unwrap_or(stored);
-                let behind = if following { repo.behind(&base) } else { None };
-                let merge_check = if following { MergeCheck::read(&repo, &head, &base, previous_check) } else { None };
-                Some(Lands { base, head, behind, merge_check })
-            });
-            let changes = async {
-                let repo = Repo::discover(&root)?;
-                let requested = (snapshot.base, snapshot.head);
-                let range = match (following, snapshot.branch, snapshot.base_branch, merged) {
-                    // One commit, opened from the Overview: what it changed on its own.
-                    _ if commit.is_some() => {
-                        let commit = commit.unwrap_or_default();
-                        (repo.parent_or_empty(&commit), commit)
-                    }
-                    (true, Some(branch), Some(target), _) => repo.review_range(&branch, &target)?,
-                    (_, _, _, Some(merged)) if repo.is_ancestor(&requested.1, &merged) => (requested.0.clone(), merged),
-                    (_, _, _, Some(merged)) => (repo.parent_or_empty(&merged), merged),
-                    _ => requested.clone(),
-                };
-                if !request_changed && shown.as_ref() == Some(&range) {
-                    return Ok::<_, anyhow::Error>(None);
+        self.lands = Lands::of(&snapshot, git.as_ref());
+        let one_commit = self.commit.as_ref().map(|commit| commit.id.clone());
+        let content = match (one_commit.clone(), git.as_ref().and_then(|git| git.range.as_ref())) {
+            (Some(commit), _) => Content::Commit { commit },
+            (None, Some(range)) => Content::Range { base: range.base.clone(), head: range.head.clone() },
+            // Not read yet: the connector was asked as the screen opened.
+            (None, None) => {
+                if !updating {
+                    self.loaded = Some(git.and_then(|git| git.error).map_or_else(|| Ok(Loaded::default()), Err));
                 }
-                let (base, head) = &range;
-                let changes = pinned::changes(&root, base, head)?;
-                let files: Vec<_> =
-                    repo.blobs_between(base, head)?.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect();
-                // A commit's lines aren't the work's: its threads stay as the work shows them.
-                let live_threads = if requested == range || one_commit {
-                    HashMap::new()
-                } else {
-                    let paths = ar_tasks::review_threads::changed_paths(&snapshot.files, &files);
-                    let texts = threads
-                        .iter()
-                        .filter_map(|thread| thread.path.as_ref())
-                        .collect::<HashSet<_>>()
-                        .into_iter()
-                        .filter_map(|path| pinned::text(&root, head, path).map(|text| (path.clone(), text)))
-                        .collect();
-                    for thread in &mut threads {
-                        ar_tasks::review_threads::follow(thread, &files, &texts, &paths);
-                    }
-                    threads.into_iter().map(|thread| (thread.id, thread)).collect()
-                };
-                let file_diffs: HashMap<String, FileDiff> = ar_repo::diff::parse(&changes.patch)
-                    .into_iter()
-                    .map(|diff| (diff.path().to_owned(), diff))
-                    .collect();
-                Ok(Some((changes, range, files, live_threads, file_diffs)))
+                cx.notify();
+                return;
             }
-            .await;
-            (lands, changes)
+        };
+        let Some(key) = content.key() else { return };
+        let places: HashMap<u64, ThreadPlace> =
+            git.as_ref().map_or_default(|git| git.threads.iter().map(|place| (place.id, place.clone())).collect());
+        let commits = git.as_ref().map_or(0, |git| git.commits.len());
+        // The diff shown already: what's said of it may still have changed.
+        if !request_changed
+            && let Some(Ok(loaded)) = &mut self.loaded
+            && loaded.key == key
+        {
+            if one_commit.is_none() {
+                loaded.places = places;
+                loaded.commits = commits;
+            }
+            cx.notify();
+            return;
+        }
+        let asked = self.content.read(cx).get().iter().find(|request| request.content == content).cloned();
+        let root = git.and_then(|git| git.root).unwrap_or_else(|| self.root.clone());
+        let cache = ar_store::git_content::cache_dir();
+        let wanted = content.clone();
+        let read = cx.background_spawn(async move {
+            let diff = ar_store::git_content::diff(&cache, &wanted)?;
+            let diffs: HashMap<String, FileDiff> =
+                ar_repo::diff::parse(&diff.patch).into_iter().map(|diff| (diff.path().to_owned(), diff)).collect();
+            Some((diff, diffs))
         });
         self.loading = cx.spawn(async move |this, cx| {
-            let (lands, result) = work.await;
+            let read = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.loading_refs = false;
-                if this.lands != lands {
-                    this.lands = lands;
-                    cx.notify();
-                }
-                match result {
-                    Ok(Some((
-                        BranchChanges { files, patch, commits, .. },
-                        range,
-                        versions,
-                        live_threads,
-                        file_diffs,
-                    ))) => {
-                        let mut parsed: HashMap<String, DiffFile> = DiffFile::parse(&patch)
-                            .unwrap_or_else(|err| {
-                                tracing::warn!("Couldn't read the review's diff: {err}");
-                                Vec::new()
-                            })
-                            .into_iter()
-                            .map(|file| (file.path().to_string(), file))
-                            .collect();
-                        let diffs = files.iter().filter_map(|file| parsed.remove(&file.path)).collect();
-                        let versions = versions.into_iter().map(|file| (file.path, file.blob)).collect();
-                        if this.selected.as_ref().is_none_or(|path| !files.iter().any(|file| file.path == *path)) {
-                            this.selected = files.first().map(|file| file.path.clone());
+                let Some((diff, diffs)) = read else {
+                    let failed = asked.and_then(|asked| asked.failed);
+                    match failed {
+                        Some(error) if this.waiting.as_deref() == Some(key.as_str()) => {
+                            this.waiting = None;
+                            this.loaded = Some(Err(error));
+                            this.viewed.clear();
                         }
-                        set_files(&this.diff, diffs, cx);
-                        let live_threads = if one_commit {
-                            this.loaded
-                                .take()
-                                .and_then(Result::ok)
-                                .map_or_else(HashMap::new, |loaded| loaded.live_threads)
-                        } else {
-                            live_threads
-                        };
-                        let range = Some(range);
-                        let diffs = file_diffs;
-                        this.loaded = Some(Ok(Loaded { files, versions, commits, range, live_threads, diffs }));
-                        this.sync_viewed(cx);
+                        // Not in the cache: the git connector reads it, and it's shown then.
+                        _ if this.waiting.as_deref() != Some(key.as_str()) => {
+                            this.waiting = Some(key);
+                            crate::data::apply(ar_data::Actor::App, GitContentAction::Ask { root, content }, cx);
+                        }
+                        _ => {}
                     }
-                    Ok(None) => return,
-                    Err(err) => {
-                        this.loaded = Some(Err(format!("{err:#}")));
-                        this.viewed.clear();
-                    }
+                    cx.notify();
+                    return;
+                };
+                this.waiting = None;
+                let files = diff.files();
+                let mut parsed: HashMap<String, DiffFile> = DiffFile::parse(&diff.patch)
+                    .unwrap_or_else(|err| {
+                        tracing::warn!("Couldn't read the review's diff: {err}");
+                        Vec::new()
+                    })
+                    .into_iter()
+                    .map(|file| (file.path().to_string(), file))
+                    .collect();
+                let shown = files.iter().filter_map(|file| parsed.remove(&file.path)).collect();
+                if this.selected.as_ref().is_none_or(|path| !files.iter().any(|file| file.path == *path)) {
+                    this.selected = files.first().map(|file| file.path.clone());
                 }
+                set_files(&this.diff, shown, cx);
+                // A commit's lines aren't the work's: its threads stay where the work has them.
+                let (places, commits) = if one_commit.is_some() {
+                    let loaded = this.loaded.take().and_then(Result::ok);
+                    (loaded.map_or_else(HashMap::new, |loaded| loaded.places), 1)
+                } else {
+                    (places, commits)
+                };
+                let versions = diff.blobs.into_iter().collect();
+                let old_versions = diff.old_blobs.into_iter().collect();
+                this.loaded = Some(Ok(Loaded { key, files, versions, old_versions, commits, places, diffs }));
+                this.sync_viewed(cx);
                 cx.notify();
             });
         });
     }
 
-    fn live_thread<'a>(&'a self, thread: &'a CommentThread) -> &'a CommentThread {
-        self.loaded
+    /// `thread` where the work as it is now has it.
+    fn live_thread<'a>(&self, thread: &'a CommentThread) -> Cow<'a, CommentThread> {
+        let place = self
+            .loaded
             .as_ref()
             .and_then(|loaded| loaded.as_ref().ok())
-            .and_then(|loaded| loaded.live_threads.get(&thread.id))
-            .filter(|_| !thread.outdated)
-            .unwrap_or(thread)
+            .and_then(|loaded| loaded.places.get(&thread.id))
+            .filter(|_| !thread.outdated);
+        place.map_or(Cow::Borrowed(thread), |place| Cow::Owned(place.applied(thread)))
     }
 
     fn file_version(&self, path: &str) -> Option<&str> {
@@ -960,10 +946,16 @@ impl ReviewScreen {
             let diff = self.file_diff(&target.path)?;
             return diff.excerpt((lines.start_old_side, lines.start_line), (lines.old_side, lines.line));
         }
-        let (base, head) = self.loaded.as_ref()?.as_ref().ok()?.range.as_ref()?;
-        let commit = if lines.old_side { base } else { head };
-        let text = pinned::text(&self.root, commit, &target.path)?;
-        lines_of(&text, lines.start_line, lines.line)
+        // The diff has each file whole: its lines on either side are there.
+        let diff = self.file_diff(&target.path)?;
+        let [old, new] = diff.sides::<&str>(None);
+        let side = if lines.old_side { old } else { new };
+        let text: Vec<&str> = side
+            .into_iter()
+            .filter(|(number, _)| (lines.start_line..=lines.line).contains(number))
+            .map(|(_, text)| text)
+            .collect();
+        (!text.is_empty()).then(|| text.join("\n"))
     }
 
     fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1031,7 +1023,7 @@ impl ReviewScreen {
         else {
             return;
         };
-        let Some(target) = Target::of_thread(self.live_thread(&thread)) else { return };
+        let Some(target) = Target::of_thread(&self.live_thread(&thread)) else { return };
         self.show_all_changes(cx);
         // Folded, it opens.
         if thread.is_settled() {
@@ -1318,7 +1310,7 @@ impl ReviewScreen {
 
     fn conflicts(&self) -> Option<(String, &[String])> {
         let lands = self.lands.as_ref()?;
-        let files = lands.merge_check.as_ref()?.conflicts.as_deref()?;
+        let files = lands.conflicts.as_deref()?;
         Some((format!("This branch has conflicts with {}", lands.base), files))
     }
 
@@ -1360,11 +1352,7 @@ impl ReviewScreen {
         let open = self.open(cx);
         let pending = reviews.pending(self.id);
         let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some())
-            && self
-                .loaded
-                .as_ref()
-                .and_then(|loaded| loaded.as_ref().ok())
-                .is_some_and(|loaded| !loaded.commits.is_empty());
+            && self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).is_some_and(|loaded| loaded.commits > 0);
         let busy = self.composer.is_some() || self.reply.is_some();
         let conflict_reason = self.conflicts().map(|(reason, _)| SharedString::from(reason));
         let task = reviews.get(self.id).cloned();
@@ -1449,6 +1437,19 @@ impl ReviewScreen {
             .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
             .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
             .when(additions + deletions > 0, |this| this.child(line_counts(additions, deletions, cx)))
+            // The git connector is reading the review again: what shows is what it read last.
+            .when(self.updating() && self.loaded.is_some(), |this| {
+                this.child(
+                    div()
+                        .id("review-updating")
+                        .role(gpui::Role::Status)
+                        .aria_label("Updating…")
+                        .px_2()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child("Updating…"),
+                )
+            })
             .child(div().flex_1())
             .when(self.tab == ScreenTab::Files, |this| {
                 this.child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx)).child(mode(
@@ -1643,7 +1644,7 @@ impl ReviewScreen {
         let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
         for thread in threads {
             let current = self.live_thread(thread);
-            let Some(target) = Target::of_thread(current) else { continue };
+            let Some(target) = Target::of_thread(&current) else { continue };
             // An outdated one says the lines it was on.
             let said = if current.outdated { thread.place() } else { target.place() };
             place(format!("thread-{}", thread.id), &target, Note::Thread(self.thread_card(thread, said, cx)));
@@ -1674,17 +1675,15 @@ impl ReviewScreen {
     /// Images at the revisions the diff shows, including the base for a deletion.
     fn image_gallery(&self) -> Vec<(String, Picture)> {
         let Some(Ok(loaded)) = &self.loaded else { return Vec::new() };
-        let Some((base, head)) = &loaded.range else { return Vec::new() };
         let root: Arc<Path> = self.root.clone().into();
-        let base: Arc<str> = base.as_str().into();
-        let head: Arc<str> = head.as_str().into();
         loaded
             .files
             .iter()
             .filter(|file| crate::ui::attachments::is_image(Path::new(&file.path)))
-            .map(|file| {
-                let revision = if self.file_version(&file.path) == Some(pinned::DELETED) { &base } else { &head };
-                (file.path.clone(), Picture::revision(root.clone(), revision.clone(), PathBuf::from(&file.path)))
+            .filter_map(|file| {
+                let head = loaded.versions.get(&file.path).filter(|blob| *blob != pinned::DELETED);
+                let blob: Arc<str> = head.or_else(|| loaded.old_versions.get(&file.path))?.as_str().into();
+                Some((file.path.clone(), Picture::blob(root.clone(), blob, PathBuf::from(&file.path))))
             })
             .collect()
     }
@@ -1711,7 +1710,7 @@ impl ReviewScreen {
     fn render_files(&self, viewed: &HashSet<String>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         match &self.loaded {
-            None => return centered("Reading the changes…", cx),
+            None => return centered("Updating…", cx),
             Some(Err(err)) => {
                 return v_flex()
                     .size_full()
@@ -1723,7 +1722,7 @@ impl ReviewScreen {
                     .child(div().text_color(theme.muted_foreground).child(SharedString::from(err.clone())))
                     .into_any_element();
             }
-            Some(Ok(loaded)) if loaded.commits.is_empty() => {
+            Some(Ok(loaded)) if loaded.commits == 0 => {
                 let (title, hint) = ("No commits yet", "Reviews show committed changes only.");
                 return div()
                     .id("review-no-commits")
@@ -2500,11 +2499,6 @@ impl Render for ReviewScreen {
     }
 }
 
-fn follows_refs(request: &ReviewRequest) -> bool {
-    request.merged.is_none()
-        && request.snapshot.as_ref().is_some_and(|snapshot| snapshot.branch.is_some() && snapshot.base_branch.is_some())
-}
-
 fn set_files(diff: &Entity<DiffState>, files: Vec<DiffFile>, cx: &mut App) {
     let files: Vec<DiffFile> = files.into_iter().map(crate::ui::diff_view::with_language).collect();
     diff.update(cx, |diff, cx| diff.set_files(files, cx));
@@ -3115,15 +3109,6 @@ mod tests {
         assert_eq!(Target::of_thread(&thread(None, false)).unwrap().place(), "the file");
         // One on the review as a whole is on no file.
         assert_eq!(Target::of_thread(&CommentThread { path: None, ..thread(None, false) }), None);
-    }
-
-    #[test]
-    fn a_comment_keeps_the_lines_it_is_on() {
-        let text = "one\ntwo\nthree\n";
-        assert_eq!(lines_of(text, 2, 3).as_deref(), Some("two\nthree"));
-        assert_eq!(lines_of(text, 3, 3).as_deref(), Some("three"));
-        assert_eq!(lines_of(text, 4, 6), None);
-        assert_eq!(lines_of(text, 0, 1), None);
     }
 
     #[test]

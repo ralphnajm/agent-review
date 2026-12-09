@@ -254,6 +254,10 @@ pub struct NewReview {
     pub ticket: Option<TaskId>,
     /// The thread that asks for it.
     pub thread: Option<ThreadRef>,
+    /// What the git connector pins for it once it's recorded: the committed
+    /// work of the branch checked out in a folder. None for a review that
+    /// keeps the snapshot it comes with (in `request`), or shows none.
+    pub pin: Option<crate::review_git::PinAsk>,
     /// What it shows: summary, items, choices and the snapshot of the work.
     pub request: ReviewRequest,
     /// The comparison recorded for this request, supplied by the app.

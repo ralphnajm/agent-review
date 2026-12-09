@@ -9,7 +9,8 @@
 //! answered on its own screen (`ui::review`). An answer, a comment on its
 //! conversation, a reply in one of its threads or resolving one goes back to
 //! the workspace as a [`ReviewEvent`], which applies it to the tasks, from
-//! where it reaches the agent.
+//! where it reaches the agent. What the git connector read of each review's
+//! work (`ar_tasks::review_git`) is here too, for the views.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,36 +19,11 @@ use gpui::{Context, Entity, EventEmitter};
 use crate::clock::now;
 use crate::data::{self, Live};
 use ar_data::{Actor, Entity as _};
-use ar_repo::pinned::Pinned;
 use ar_store::reviewed::{Mark, Marks, project_key};
-use ar_tasks::model::{
-    LineComment, ReviewAnswer, ReviewCommit, ReviewFile, ReviewReply, ReviewRequest, ReviewSnapshot, Verdict,
-};
+use ar_tasks::model::{LineComment, ReviewAnswer, ReviewFile, ReviewReply, ReviewRequest, Verdict};
+use ar_tasks::review_git::{self, ReviewGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
 use ar_tasks::{CodeReview, Party, ReviewId, ReviewOn, ReviewRef, TaskId, Tasks};
-
-/// What a pinned branch shows, as a review keeps it.
-pub(crate) fn snapshot(pinned: Pinned) -> ReviewSnapshot {
-    ReviewSnapshot {
-        base: pinned.base,
-        head: pinned.head,
-        branch: pinned.branch,
-        base_branch: pinned.base_branch,
-        files: pinned.files.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect(),
-        commits: pinned
-            .commits
-            .into_iter()
-            .map(|commit| ReviewCommit {
-                id: commit.id,
-                subject: commit.subject,
-                time: commit.time,
-                author: commit.author,
-                email: commit.email,
-            })
-            .collect(),
-        at: now(),
-    }
-}
 
 /// What the operator did on a review.
 #[derive(Debug, Clone)]
@@ -119,6 +95,9 @@ pub struct Reviews {
     /// Operator drafts, loaded from the data layer and saved by review actions.
     drafts: HashMap<ReviewId, Draft>,
     _marks: Entity<Live<Vec<ReviewedMark>>>,
+    /// What the git connector read of each review's work, and which it's reading now.
+    git: review_git::Book,
+    _git: Entity<Live<review_git::Book>>,
 }
 
 impl Reviews {
@@ -133,13 +112,31 @@ impl Reviews {
             cx.notify();
         })
         .detach();
+        let git = Live::new(review_git::KINDS, review_git::book, cx);
+        cx.observe(&git, |this: &mut Self, git, cx| {
+            this.git = git.read(cx).get().clone();
+            cx.notify();
+        })
+        .detach();
         Self {
             reviews: BTreeMap::new(),
             aliases: HashMap::new(),
             marks: by_project(marks.read(cx).get()),
             drafts: by_review(&drafts),
             _marks: marks,
+            git: git.read(cx).get().clone(),
+            _git: git,
         }
+    }
+
+    /// What the git connector last read of review `id`'s work.
+    pub fn git(&self, id: ReviewId) -> Option<&ReviewGit> {
+        self.git.get(id)
+    }
+
+    /// Whether the git connector is reading (or pinning) review `id` now.
+    pub fn is_updating(&self, id: ReviewId) -> bool {
+        self.git.is_updating(id)
     }
 
     /// Takes the reviews from `tasks` again, after they changed.
@@ -502,6 +499,45 @@ mod tests {
         assert_eq!(sent[0].replies[0].thread, 3);
         // Draft deletion belongs to the commit that records the answer.
         assert_eq!(hub.read(ar_tasks::reviews::drafts).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_views_read_what_the_git_connector_stored() {
+        use ar_repo::changes::ChangeKind;
+        use ar_repo::files::FileChange;
+        use ar_tasks::review_git::{ChangedPath, ReviewGitAction};
+        use gpui::{AppContext as _, TestAppContext};
+        use std::sync::Arc;
+
+        let cx = TestAppContext::single();
+        let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
+        let reviews = cx.update(|cx| {
+            data::use_hub(hub.clone(), cx);
+            cx.new(Reviews::new)
+        });
+        let id = ReviewId(2);
+        let started = ar_repo::git::started_here();
+        // Opening a review asks for a read: it shows as updating, and nothing waits on git.
+        hub.apply(&Actor::App, &ReviewGitAction::Ask { review: id }).unwrap();
+        cx.run_until_parked();
+        reviews.read_with(&cx, |reviews, _| {
+            assert!(reviews.is_updating(id));
+            assert!(reviews.git(id).is_none());
+        });
+        // The connector stores what it read; the views take it from there.
+        let mut git = ReviewGit::new(id, 1);
+        let change = FileChange { path: "a.rs".into(), kind: ChangeKind::Modified, additions: 2, deletions: 1 };
+        git.files = vec![ChangedPath { change, blob: "b".repeat(40) }];
+        let connector = Actor::Connector { name: ar_store::git_data::CONNECTOR.into() };
+        hub.apply(&connector, &ReviewGitAction::Read { git: Box::new(git), asked_at: i64::MAX }).unwrap();
+        cx.run_until_parked();
+        reviews.read_with(&cx, |reviews, _| {
+            assert!(!reviews.is_updating(id));
+            let read = reviews.git(id).unwrap();
+            assert_eq!(read.changes()[0].additions, 2);
+            assert_eq!(read.versions()["a.rs"], "b".repeat(40));
+        });
+        assert_eq!(ar_repo::git::started_here(), started, "the views start no git");
     }
 
     #[test]

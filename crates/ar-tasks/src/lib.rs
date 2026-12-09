@@ -37,6 +37,7 @@ pub mod permissions;
 pub mod query;
 pub mod review;
 pub mod review_delivery;
+pub mod review_git;
 pub mod review_threads;
 pub mod reviews;
 pub mod routing;

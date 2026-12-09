@@ -6,6 +6,7 @@
 pub mod automations;
 pub mod bots;
 pub mod durable;
+pub mod git_content;
 pub mod git_data;
 pub mod instance;
 pub mod links;

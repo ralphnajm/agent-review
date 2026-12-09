@@ -41,7 +41,7 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
                 {
                     tracing::warn!("Couldn't retain the snapshot for review {}: {err:#}", review.id);
                 }
-                let op = Op::PinReview { id: review.id, snapshot: crate::reviews::snapshot(pinned) };
+                let op = Op::PinReview { id: review.id, snapshot: snapshot(pinned) };
                 run.apply(&TaskAction::new(Role::App, op))?;
                 pinned_reviews += 1;
             }
@@ -50,4 +50,28 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
         }
     }
     Ok(pinned_reviews)
+}
+
+/// What a pinned branch shows, as a review keeps it.
+fn snapshot(pinned: pinned::Pinned) -> ar_tasks::model::ReviewSnapshot {
+    use ar_tasks::model::{ReviewCommit, ReviewFile, ReviewSnapshot};
+    ReviewSnapshot {
+        base: pinned.base,
+        head: pinned.head,
+        branch: pinned.branch,
+        base_branch: pinned.base_branch,
+        files: pinned.files.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect(),
+        commits: pinned
+            .commits
+            .into_iter()
+            .map(|commit| ReviewCommit {
+                id: commit.id,
+                subject: commit.subject,
+                time: commit.time,
+                author: commit.author,
+                email: commit.email,
+            })
+            .collect(),
+        at: crate::clock::now(),
+    }
 }
