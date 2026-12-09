@@ -86,6 +86,7 @@ same on Linux, macOS and Windows.
 
 
 ### Removed
+- The ticket button in a code review’s toolbar. The ticket at the start of the title still opens it and shows its card.
 - Tickets have no Merge button: merge from the code review, or tell the agent to merge without one.
 - Default model, Default effort, and Extra instructions from Settings › Agents. New chats use the agent’s own model and effort unless you pick them in the message box.
 - Mark done from a bot’s home conversation, which stays open for ongoing work.

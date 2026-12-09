@@ -81,13 +81,20 @@ notext Ticket t2 Write the card tests · To do
 move 490 411                  # the thread row
 text Thread Show the links · Idle
 shot page-thread
-# The review screen’s tab row links its thread and ticket.
+# The review screen’s tab row links its thread, and its breadcrumb its ticket.
 click 640 131                 # Review row
 text Filter files
-move 1052 62                   # its thread
+move 1091 62                   # its thread
 text Thread Show the links · Idle
 shot review-thread
-move 1084 62                   # its ticket
+move 428 19                    # its ticket, in the breadcrumb
 text Ticket t1 Check the greeting · In review
 notext Thread Show the links · Idle
 shot review-ticket
+move 1000 600
+notext Ticket t1 Check the greeting · In review
+text Filter files
+click 428 19                  # the breadcrumb's ticket opens it
+text Leave a comment…
+notext Filter files
+shot review-ticket-opened

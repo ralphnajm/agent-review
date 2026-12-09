@@ -1130,15 +1130,6 @@ impl ReviewScreen {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))));
                 hover_link("review-thread-card", target, button)
             }))
-            .children(self.ticket.map(|ticket| {
-                let button = Button::new("review-open-ticket")
-                    .icon(icon(IconName::SquareKanban, IconSize::Md))
-                    .ghost()
-                    .small()
-                    .accessibility_label(format!("Open {ticket}"))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenTask(ticket))));
-                hover_link("review-ticket-card", Link::Ticket(ticket), button)
-            }))
             .when(open, |this| {
                 this.when(pending == 0 && merges, |this| {
                     this.child(
