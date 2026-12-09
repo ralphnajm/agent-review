@@ -693,6 +693,8 @@ reads and writes one JSON-RPC message per line over stdio.
 | `review_comment` | Comments on a review's conversation (no thread or path), replies in one of its threads, resolves it or opens it again, or starts a thread on a file, a line or a range of lines (`start_line`/`start_side` to `line`/`side`, as GitHub's API has them; a range can run from removed lines to added ones). Any bot or conversation agent can use it. Separate reviewer comments are batched before delivery. |
 | `review_answer` | A reviewer bot submits the round in one call with its verdict, comments and optional summary. Bots also use it to relay the user's review feedback from chat. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
 | `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every repo and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
+| `thread_stop` | Stops the turn another thread's agent is in, as the user's Stop does (`ThreadRunner::stop_for`): the turn ends, its running tools are killed, and the thread's line says who stopped it and why ("Stopped by Hubie: pausing all work"). What waits stays held, as after Stop, until a message from another thread or the user. Open to every thread the caller can reach. |
+| `task_pause`, `task_resume` | Pause a ticket's work: stop its executing thread's turn and hold the thread, whatever is sent to it or however the ticket moves, until it's resumed (or the time given, `until` or `minutes`); resuming tells its agent to carry on where it left off when the pause cut off a turn, then sends what waited. The pause is the thread's `Pause`, the same one a usage limit sets, with `by` saying who paused it and why (see [Usage limits](#usage-limits)). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
 | `thread_answer`, `thread_permit`, `thread_plan` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), allow or deny a tool (with a reason it gets as a message), approve its plan or have it keep planning (with a note). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
@@ -1019,6 +1021,14 @@ different setup gets the agent's name added. Every server shown is noted in `mcp
 server that shows up in an agent's file and isn't there is offered as a row to import or leave.
 
 ## Usage limits
+
+A thread has one notion of paused, saved with it (`ThreadMeta::paused`, an
+[`ar_store::threads::Pause`](../crates/ar-store/src/threads.rs)) and acted on by its runner: its
+agent's usage limit pauses it, or someone does (`task_pause`, `Pause::by` naming them and why).
+Either way its turn stops, what's sent to it waits, it shows as Paused (the ticket's card too),
+and it goes on when the pause ends. A usage limit's pause ends when the limit resets, as below;
+someone's pause only when it's resumed (`task_resume`, the thread's Resume, or the user's own
+message) or its `until` comes, and a usage limit doesn't replace it.
 
 Each adapter reads its agent's plan usage from the CLI, never from a web page, as
 agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:

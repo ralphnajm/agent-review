@@ -621,6 +621,7 @@ impl WorkspaceView {
                     .gap_3()
                     .child(title)
                     .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .children(self.paused_mark(&task, cx))
                     .children(self.waiting_mark(&task, cx))
                     .children(review)
                     .child(purpose),

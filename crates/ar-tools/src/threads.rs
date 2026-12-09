@@ -17,10 +17,11 @@ use ar_agents::{AgentKind, Answer, PermissionRequest};
 use ar_store::links::WatchEvent;
 
 /// The thread tools, which every role has.
-pub const TOOLS: [&str; 8] = [
+pub const TOOLS: [&str; 9] = [
     "thread_list",
     "thread_read",
     "thread_send",
+    "thread_stop",
     "thread_watch",
     "thread_answer",
     "thread_permit",
@@ -45,6 +46,9 @@ pub enum Call {
     Read { thread: Option<String>, read: crate::conversation::Read },
     /// A message to `thread`; its reply comes back when `reply`.
     Send { thread: String, message: String, reply: bool },
+    /// Stops the turn `thread`'s agent is in, as the user's Stop does;
+    /// `reason` says why, on the thread's line.
+    Stop { thread: String, reason: Option<String> },
     /// Tell the caller when `thread` does one of `events`, or stop telling it.
     Watch { thread: String, events: Vec<WatchEvent>, stop: bool },
     /// Decides `request`, which `thread`'s agent waits on, with a word for
@@ -98,6 +102,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             message: text("message").context("message is missing")?.to_owned(),
             reply: arguments.get("reply").and_then(Value::as_bool).unwrap_or(true),
         },
+        "thread_stop" => Call::Stop { thread: thread()?, reason: text("reason").map(str::to_owned) },
         "thread_watch" => {
             let stop = arguments.get("stop").and_then(Value::as_bool).unwrap_or(false);
             let events = match arguments.get("events") {
@@ -248,7 +253,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "thread_send",
-            "description": "Sends a message to another thread's agent, which it gets as its next message (after the turn it's in, if any), marked as from your thread. Bots take it with their next batch of updates. Its reply comes back to you by itself as a message once it finishes that turn: end your turn instead of waiting. A thread its usage limit paused goes on with it once the agent's usage says the limit is gone; until then the answer says when it resets. Use it to talk to other agents (to hand over work, ask, or answer), not task comments, which are for the user.",
+            "description": "Sends a message to another thread's agent, which it gets as its next message (after the turn it's in, if any), marked as from your thread. Bots take it with their next batch of updates. Its reply comes back to you by itself as a message once it finishes that turn: end your turn instead of waiting. A thread its usage limit paused goes on with it once the agent's usage says the limit is gone; until then the answer says when it resets. Use it to talk to other agents (to hand over work, ask, or answer), not task comments, which are for the user; to stop or pause another thread's work, use thread_stop or task_pause, since a message waits for its turn to end.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -257,6 +262,18 @@ pub fn definitions() -> Vec<Value> {
                     "reply": { "type": "boolean", "description": "Whether its reply comes back to you; true by default." },
                 },
                 "required": ["thread", "message"],
+            },
+        }),
+        json!({
+            "name": "thread_stop",
+            "description": "Stops another thread's agent now, in the middle of its turn, as the user's Stop does: its turn ends and the tools it's running (commands, tests, builds) are killed. The thread shows \"Stopped by <you>: <reason>\". Nothing is lost: its folder, worktree, commits and conversation stay, and a message (thread_send) has it go on. Use it when the user asks you to stop work, rather than a message, which only reaches a thread after its turn ends. To keep a ticket's work stopped until it's resumed, use task_pause instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread": thread,
+                    "reason": text("Why, in a few words, for the thread's line and its user, such as \"pausing all work\"."),
+                },
+                "required": ["thread"],
             },
         }),
         json!({
@@ -380,6 +397,15 @@ mod tests {
         );
         assert!(parse("thread_send", &json!({"thread": "b"})).is_err());
         assert!(parse("thread_send", &json!({})).unwrap_err().to_string().contains("thread_list"));
+        assert_eq!(
+            parse("thread_stop", &json!({"thread": "b", "reason": " pausing all work "})).unwrap(),
+            Call::Stop { thread: "b".into(), reason: Some("pausing all work".into()) }
+        );
+        assert_eq!(
+            parse("thread_stop", &json!({"thread": "b"})).unwrap(),
+            Call::Stop { thread: "b".into(), reason: None }
+        );
+        assert!(parse("thread_stop", &json!({})).is_err());
         let Call::Watch { events, stop, .. } = parse("thread_watch", &json!({"thread": "b"})).unwrap() else {
             panic!("a watch")
         };

@@ -71,6 +71,8 @@ const AGENT_TOOLS: &[&str] = &[
     "task_attach",
     "task_delete",
     "task_restore",
+    "task_pause",
+    "task_resume",
     "request_review",
     "review_list",
     "review_get",
@@ -80,6 +82,7 @@ const AGENT_TOOLS: &[&str] = &[
     "thread_list",
     "thread_read",
     "thread_send",
+    "thread_stop",
     "thread_watch",
     "thread_answer",
     "thread_permit",
@@ -102,6 +105,8 @@ const BOT_TOOLS: &[&str] = &[
     "task_attach",
     "task_delete",
     "task_restore",
+    "task_pause",
+    "task_resume",
     "task_assign",
     "request_review",
     "review_list",
@@ -117,6 +122,7 @@ const BOT_TOOLS: &[&str] = &[
     "thread_list",
     "thread_read",
     "thread_send",
+    "thread_stop",
     "thread_watch",
     "thread_answer",
     "thread_permit",
@@ -195,6 +201,17 @@ pub enum Call {
     WorkMerged {
         id: TaskId,
         commit: String,
+    },
+    /// Pause the work on a task: stop its thread's turn and hold the thread
+    /// until it's resumed, or until `until` (Unix seconds), saying why.
+    Pause {
+        id: Option<TaskId>,
+        reason: Option<String>,
+        until: Option<i64>,
+    },
+    /// Resume the work on a task that was paused.
+    Resume {
+        id: Option<TaskId>,
     },
 }
 
@@ -356,7 +373,14 @@ pub fn carry_out(
     folder: &Path,
     call: Call,
 ) -> std::result::Result<std::result::Result<String, String>, Box<Call>> {
-    if matches!(call, Call::Review { .. } | Call::ReviewMerged { .. } | Call::WorkMerged { .. }) {
+    if matches!(
+        call,
+        Call::Review { .. }
+            | Call::ReviewMerged { .. }
+            | Call::WorkMerged { .. }
+            | Call::Pause { .. }
+            | Call::Resume { .. }
+    ) {
         return Err(Box::new(call));
     }
     Ok(answer(base, role, caller, folder, call))
@@ -479,6 +503,7 @@ fn answer(
         Call::Review { .. } | Call::ReviewMerged { .. } | Call::WorkMerged { .. } => {
             Err("Only the app opens reviews and verifies merges".into())
         }
+        Call::Pause { .. } | Call::Resume { .. } => Err("Only the app pauses and resumes work".into()),
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), &filter)),
         Call::ReviewGet(name) => Ok(full_review(review_named(base.tasks(), name)?)),
         Call::ReviewComment { review, thread, text, resolve, path, lines } => {
@@ -716,6 +741,10 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             let text = args.text("text").context("text is missing")?.to_owned();
             Call::Change { id, changes: vec![Change::Comment(text)] }
         }
+        "task_pause" => {
+            Call::Pause { id, reason: args.text("reason").map(str::to_owned), until: pause_until(arguments, now())? }
+        }
+        "task_resume" => Call::Resume { id },
         "task_add_file" => Call::AddFile {
             id,
             path: PathBuf::from(args.text("path").context("path is missing")?),
@@ -878,6 +907,44 @@ fn review_items(items: Option<&Value>) -> Result<Vec<ReviewItem>> {
             })
         })
         .collect()
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+/// When a pause ends, as `task_pause` gives it at `now` (Unix seconds): `until`, a
+/// time (RFC 3339, or a local date and time such as 2026-12-10T18:00), or
+/// `minutes` from now; `None` for a pause until it's resumed.
+fn pause_until(arguments: &Value, now: i64) -> Result<Option<i64>> {
+    let args = Args(arguments);
+    let until = args.text("until");
+    let minutes = arguments.get("minutes");
+    match (until, minutes) {
+        (Some(_), Some(_)) => bail!("Give until or minutes, not both"),
+        (None, None | Some(Value::Null)) => Ok(None),
+        (None, Some(minutes)) => {
+            let minutes =
+                minutes.as_u64().filter(|minutes| *minutes > 0).context("minutes is a whole number, such as 90")?;
+            Ok(Some(now.saturating_add(i64::try_from(minutes.saturating_mul(60)).unwrap_or(i64::MAX))))
+        }
+        (Some(text), _) => {
+            let at = text
+                .parse::<jiff::Timestamp>()
+                .or_else(|_| {
+                    let local: jiff::civil::DateTime = text.parse()?;
+                    local.to_zoned_datetime(jiff::tz::TimeZone::system()).map(|zoned| zoned.timestamp())
+                })
+                .map(jiff::Timestamp::as_second)
+                .with_context(|| {
+                    format!("until is a time such as 2026-12-10T18:00 (local) or 2026-12-10T17:00:00Z, not {text}")
+                })?;
+            if at <= now {
+                bail!("until is past: give a later time, or leave it out to pause until task_resume");
+            }
+            Ok(Some(at))
+        }
+    }
 }
 
 /// The arguments of a call.
@@ -1552,6 +1619,27 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         },
     }));
     tools.push(json!({
+        "name": "task_pause",
+        "description": "Pauses the work on a task: its thread's agent is stopped now, mid-turn, its running tools killed (as thread_stop does), and it doesn't go on, whatever is sent to it or however the task moves, until task_resume, the user's Resume, or the time you give. The task stays in its status; its card shows it paused. Nothing is lost: the worktree, commits and conversation stay. Use it when the user asks to pause or hold work (\"pause everything\"), rather than a message, which only reaches a thread after its turn ends. A usage limit's pause gives way to it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": id(own),
+                "reason": id("Why, in a few words, for the thread's line and the task's card, such as \"pausing all work\"."),
+                "until": id("When it goes on by itself: a time such as 2026-12-10T18:00 (local) or with its offset. Left out (with minutes), it waits for task_resume."),
+                "minutes": { "type": "integer", "minimum": 1, "description": "Or how many minutes from now it goes on by itself." },
+            },
+        },
+    }));
+    tools.push(json!({
+        "name": "task_resume",
+        "description": "Resumes the work on a task paused with task_pause: its thread's agent is told to carry on where it left off (when the pause cut off its turn), then gets what was sent to it meanwhile. Use it once the reason for the pause is gone, or when the user asks to go on.",
+        "inputSchema": {
+            "type": "object",
+            "properties": { "id": id(own) },
+        },
+    }));
+    tools.push(json!({
         "name": "request_review",
         "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the review's id while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. Call again to ask the reviewers to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee (a bot's ticket goes to the bot, which decides whether the operator should look too), or, without a ticket, whoever started this thread. You don't pick the reviewer and can't add reviewers to your own review. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
         "inputSchema": {
@@ -1819,6 +1907,23 @@ mod tests {
     #[allow(clippy::needless_pass_by_value)]
     fn call(base: &mut HubTasks, role: &Role, caller: &ThreadRef, tool: &str, args: Value) -> Result<String, String> {
         carry_out(base, role, caller, &caller.project, parse(tool, &args).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn pausing_a_tasks_work_reads_why_and_until_when() {
+        let pause = parse("task_pause", &json!({"id": "t4", "reason": " pausing all work "})).unwrap();
+        assert_eq!(pause, Call::Pause { id: Some(TaskId(4)), reason: Some("pausing all work".into()), until: None });
+        assert_eq!(parse("task_resume", &json!({})).unwrap(), Call::Resume { id: None });
+        assert_eq!(pause_until(&json!({"minutes": 90}), 1_000).unwrap(), Some(1_000 + 90 * 60));
+        assert_eq!(
+            pause_until(&json!({"until": "2100-01-01T00:00:00Z"}), 1_000).unwrap(),
+            Some(jiff::Timestamp::from_second(4_102_444_800).unwrap().as_second())
+        );
+        // A local time is the machine's.
+        assert!(pause_until(&json!({"until": "2100-01-01T18:00"}), 1_000).unwrap().is_some());
+        assert!(pause_until(&json!({"until": "2000-01-01T00:00:00Z"}), 1_000_000_000_000).is_err());
+        assert!(pause_until(&json!({"until": "soon"}), 0).is_err());
+        assert!(pause_until(&json!({"until": "2100-01-01T00:00:00Z", "minutes": 5}), 0).is_err());
     }
 
     #[test]

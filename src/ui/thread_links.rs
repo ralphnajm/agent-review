@@ -75,6 +75,7 @@ impl WorkspaceView {
                 Ok(self.thread_messages(&target, &read, false, cx))
             }
             Call::Send { thread, message, reply } => self.send_to_thread(caller, &thread, &message, reply, cx),
+            Call::Stop { thread, reason } => self.stop_thread(caller, &thread, reason.as_deref(), cx),
             Call::Decide { thread, request, decision, note } => {
                 self.decide_request(caller, &thread, &request, &decision, note.as_deref(), cx)
             }
@@ -264,6 +265,46 @@ impl WorkspaceView {
         })
     }
 
+    /// Stops the turn thread `id` is in for the agent of `caller`, as the
+    /// user's Stop does, with a line saying who stopped it and why.
+    fn stop_thread(
+        &mut self,
+        caller: &ThreadRef,
+        id: &str,
+        reason: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let target = self.reachable_thread(caller, id)?;
+        let name = self.caller_name(caller);
+        // A thread that isn't loaded runs no turn.
+        let stopped = self
+            .runners
+            .get(&target.id)
+            .cloned()
+            .is_some_and(|runner| runner.update(cx, |runner, cx| runner.stop_for(&name, reason, cx)));
+        if !stopped {
+            return Ok(format!("Thread {id} isn't in a turn: there's nothing to stop."));
+        }
+        tracing::info!(thread = %target.id, by = %caller.id, "Stopped by another thread");
+        Ok(format!(
+            "Stopped thread {id}: its turn ended and its running tools were killed. Its folder, commits and \
+             conversation stay, and what was sent to it waits. A message (thread_send) has it go on; to keep its \
+             ticket's work from going on until it's resumed, use task_pause instead."
+        ))
+    }
+
+    /// Who the agent of `caller` is, by name, for the lines of a thread it
+    /// stops or pauses: its bot's name, or its thread's title.
+    pub(super) fn caller_name(&self, caller: &ThreadRef) -> String {
+        if let Some(bot) = self.bot_of_thread(&caller.id) {
+            return bot.name.clone();
+        }
+        match self.workspace.thread(&caller.project, &caller.id) {
+            Some(meta) if !meta.title.trim().is_empty() => meta.title.trim().to_owned(),
+            _ => format!("thread {}", caller.id),
+        }
+    }
+
     pub(super) fn deliver_thread_message(
         &self,
         from: &ThreadRef,
@@ -282,6 +323,10 @@ impl WorkspaceView {
                 runner.queue_bot_notice(notice, cx);
             } else {
                 runner.deliver_cards(text, Origin::Thread, vec![card], cx);
+            }
+            // A turn another thread (or the user) stopped goes on with a message from another thread.
+            if go_on == crate::runner::GoOn::NotPaused {
+                runner.release_stopped(cx);
             }
             go_on
         })

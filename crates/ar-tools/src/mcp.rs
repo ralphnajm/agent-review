@@ -63,6 +63,8 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_complete" => shown("Completed a task", None),
         "task_attach" => shown("Linked a task", None),
         "task_assign" => shown("Assigned a task", None),
+        "task_pause" => shown("Paused a task's work", None),
+        "task_resume" => shown("Resumed a task's work", None),
         "task_start" => shown("Started a task", None),
         "automation_create" => shown("Made an automation", None),
         "automation_list" => shown("Listed the automations", None),
@@ -75,6 +77,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         }
         "thread_read" => shown("Looked back in the conversation", None),
         "thread_send" => shown("Messaged another thread", None),
+        "thread_stop" => shown("Stopped another thread", None),
         "thread_watch" => shown("Watched another thread", None),
         "thread_answer" => shown("Answered another thread", None),
         "thread_permit" => shown("Decided another thread's tool", None),

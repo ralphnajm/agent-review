@@ -689,9 +689,15 @@ impl Transcript {
     /// Ends the turn the user stopped: whatever the agent reports for it is
     /// replaced by a notice, and what was still running is interrupted.
     pub fn stopped(&mut self) -> usize {
+        self.stopped_with("Stopped".into())
+    }
+
+    /// Ends a stopped turn as [`Self::stopped`] does, with `notice` saying
+    /// who stopped it, such as "Stopped by Hubie: pausing all work".
+    pub fn stopped_with(&mut self, notice: String) -> usize {
         self.busy = false;
         self.interrupt();
-        self.push(Item::Notice { text: "Stopped".into() })
+        self.push(Item::Notice { text: notice })
     }
 
     /// Where the tool call waiting on request `id` is, and the request, if one still waits on it.

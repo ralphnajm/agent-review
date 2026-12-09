@@ -133,25 +133,32 @@ impl ChatView {
     /// The usage limit that holds the thread, while one does: until when its
     /// agent is out, and the ways to go on now: with another agent that has
     /// room (named when there's one, else the picker), or trying the same again.
+    /// Someone's pause says who paused it and why, with Resume.
     pub(super) fn render_paused(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let thread = self.thread(cx);
-        let pause = thread.pause()?;
+        let pause = thread.pause()?.clone();
         let agent = thread.agent_kind().map_or("The agent", |kind| kind.name());
         let theme = cx.theme().clone();
         let now = crate::clock::now();
         // When the limit resets: as the pause has it, or as the agent's usage said since.
         let until = pause.until.or_else(|| {
-            let (book, kind) = (crate::usage::UsageBook::global(cx)?, thread.agent_kind()?);
+            let (book, kind) =
+                (crate::usage::UsageBook::global(cx).filter(|_| pause.is_limit())?, thread.agent_kind()?);
             book.read(cx).status(kind)?.limited_until(now)
         });
-        let when: SharedString = match until {
-            Some(until) => format!(
+        let when: SharedString = match (&pause.by, until) {
+            (Some(by), until) => {
+                let why = by.reason.as_ref().map_or_default(|reason| format!(": {reason}"));
+                let until = until.map_or_default(|until| format!(" · until {}", crate::usage::clock_time(until, now)));
+                format!("by {}{why}{until}", by.name).into()
+            }
+            (None, Some(until)) => format!(
                 "{agent} is out until {} (in {})",
                 crate::usage::clock_time(until, now),
                 crate::usage::span(until - now)
             )
             .into(),
-            None => format!("{agent} is out until its usage limit resets").into(),
+            (None, None) => format!("{agent} is out until its usage limit resets").into(),
         };
         // Another agent that takes work now, with the model it would start with.
         let other = crate::ui::continue_with::suggested(thread.agent_kind(), cx);
@@ -162,7 +169,7 @@ impl ChatView {
             }
             None => "Continue with…".into(),
         };
-        let continue_with = self.workspace.clone().map(|workspace| {
+        let continue_with = self.workspace.clone().filter(|_| pause.is_limit()).map(|workspace| {
             let thread = ar_tasks::ThreadRef { project: self.cwd.clone(), id: self.id.clone() };
             Button::new("continue-with")
                 .icon(icon(IconName::CornerDownRight, IconSize::Sm))
@@ -200,7 +207,7 @@ impl ChatView {
                 .child(
                     Button::new("resume-now")
                         .icon(icon(IconName::Play, IconSize::Sm))
-                        .label("Resume now")
+                        .label(if pause.is_limit() { "Resume now" } else { "Resume" })
                         .ghost()
                         .small()
                         .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::resume))),

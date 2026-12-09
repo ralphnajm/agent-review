@@ -300,7 +300,12 @@ impl WorkspaceView {
             ),
             Doing::Other(state) => {
                 let (glyph, color, word) = state_mark(state, cx);
-                (icon(glyph, IconSize::Sm).text_color(color).into_any_element(), word.into(), color)
+                let meta = self.workspace.thread(&row.thread.project, &row.thread.id);
+                let word: SharedString = match self.thread_pause(meta, &row.thread.id, cx) {
+                    Some(pause) if state == ThreadState::Paused => pause.label().into(),
+                    _ => word.into(),
+                };
+                (icon(glyph, IconSize::Sm).text_color(color).into_any_element(), word, color)
             }
         };
         let (bot, thread) = (bot.to_owned(), row.thread);

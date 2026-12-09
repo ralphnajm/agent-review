@@ -639,6 +639,13 @@ pub fn bot_prompt(
          or ambiguous.",
     );
     text.push_str(
+        "\n\nWhen the user asks you to stop or pause work, do it with the tools, not messages: a message reaches a \
+         thread only after its current turn ends, which can be a long time. thread_stop ends a thread's turn now \
+         (its running commands too); pausing a ticket's work stops its thread and keeps it stopped until you \
+         resume it, or until the time you give. Nothing is lost either way: worktrees, commits and conversations \
+         stay. Give a short reason, which the thread shows.",
+    );
+    text.push_str(
         "\n\nYou hear about tasks assigned to you and work ready for your review. \
          Watch other tasks only when you need to act on their updates.",
     );
@@ -753,6 +760,7 @@ mod tests {
         assert!(prompt.contains("use thread_read without a thread"));
         assert!(prompt.contains("Watch other tasks only when you need to act"));
         assert!(prompt.contains("give it agent any and leave the model and effort out"));
+        assert!(prompt.contains("stop or pause work, do it with the tools, not messages"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
         // A session that gets the handoff as its first message doesn't get it twice.

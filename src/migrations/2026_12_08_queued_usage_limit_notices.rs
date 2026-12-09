@@ -163,7 +163,7 @@ mod tests {
                     "id": id, "agent": AgentKind::Codex, "title": id, "created": 1, "updated": 2,
                 }))
                 .unwrap();
-                meta.paused = (id == "a").then_some(Pause { since: 2, until: None, interrupted: true });
+                meta.paused = (id == "a").then_some(Pause::limit(2, None, true));
                 tx.put(&StoredThread { project_key: "project".into(), meta });
             }
             let card = |text| MessageCard { title: String::new(), text, source: None };

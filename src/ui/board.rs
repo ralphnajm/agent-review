@@ -1161,6 +1161,34 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// Marks an open task whose work is paused, quietly: "Paused" (until
+    /// when, if it says), who paused it and why in its tooltip. A usage
+    /// limit's pause shows the same way.
+    pub(super) fn paused_mark(&self, task: &Task, cx: &App) -> Option<AnyElement> {
+        let thread = task.threads.executing.as_ref().filter(|_| task.is_open())?;
+        let meta = self.workspace.thread(&thread.project, &thread.id);
+        let pause = self.thread_pause(meta, &thread.id, cx)?;
+        let now = now();
+        let until = pause.until.filter(|until| *until > now);
+        let word = until.map_or_else(
+            || SharedString::from("Paused"),
+            |until| format!("Paused until {}", crate::usage::clock_time(until, now)).into(),
+        );
+        let tip = SharedString::from(pause.label());
+        Some(
+            h_flex()
+                .id(SharedString::from(format!("paused-{}", task.id)))
+                .flex_none()
+                .gap_1()
+                .text(Text::Xs, cx)
+                .text_color(cx.theme().muted_foreground)
+                .child(icon(IconName::CirclePause, IconSize::Sm))
+                .child(word)
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element(),
+        )
+    }
+
     fn blockers_mark(&self, id: TaskId, cx: &App) -> Option<AnyElement> {
         let tasks = self.tasks.tasks();
         let blockers = tasks.open_blockers(id);
@@ -1238,6 +1266,7 @@ impl WorkspaceView {
                     .child(SharedString::from(id.to_string()))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .children(self.paused_mark(task, cx))
                     .children(
                         priority_icon(task.priority, cx)
                             .map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
@@ -1350,6 +1379,7 @@ impl WorkspaceView {
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .children(self.paused_mark(task, cx))
                     .children(self.blockers_mark(id, cx))
                     .children(self.waiting_mark(task, cx)),
             )

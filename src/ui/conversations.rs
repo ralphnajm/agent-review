@@ -33,7 +33,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::worktree::Removal;
 use ar_store::bots::Bot;
-use ar_store::threads::{Participant, Participants, ThreadMeta, ThreadState, relative_time};
+use ar_store::threads::{Participant, Participants, Pause, ThreadMeta, ThreadState, relative_time};
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{TaskId, Tasks, ThreadRef};
 
@@ -320,7 +320,7 @@ impl WorkspaceView {
         if let Some(runner) = self.runners.get(&thread.id) {
             return runner.read(cx).state();
         }
-        let since = thread.paused.map_or(i64::MIN, |pause| pause.since);
+        let since = thread.paused.as_ref().map_or(i64::MIN, |pause| pause.since);
         let now = now();
         let limited = crate::usage::UsageBook::global(cx).and_then(|book| {
             let book = book.read(cx);
@@ -387,12 +387,21 @@ impl WorkspaceView {
         }
     }
 
+    /// What holds thread `id`, if something does: its agent's usage limit, or
+    /// someone's pause, as its runner has it when it's loaded, else as saved.
+    pub(crate) fn thread_pause(&self, meta: Option<&ThreadMeta>, id: &str, cx: &App) -> Option<Pause> {
+        match self.runners.get(id) {
+            Some(runner) => runner.read(cx).pause().cloned(),
+            None => meta.and_then(|meta| meta.paused.clone()),
+        }
+    }
+
     /// When the usage limit holding thread `id` lets it go on, if one does and says when.
     pub(super) fn paused_until(&self, meta: Option<&ThreadMeta>, id: &str, cx: &App) -> Option<i64> {
         // A loaded thread's pause is its runner's, which ends it; the saved one may be past.
         let pause = match self.runners.get(id) {
             Some(runner) => runner.read(cx).pause(),
-            None => meta.and_then(|meta| meta.paused),
+            None => meta.and_then(|meta| meta.paused.as_ref()),
         };
         pause.and_then(|pause| pause.until).filter(|until| *until > now())
     }
@@ -771,10 +780,15 @@ impl WorkspaceView {
             .into_any_element()
         } else {
             let (glyph, color, label) = state_mark(state, cx);
+            // Who paused it, or its agent's usage limit.
+            let label: SharedString = match self.thread_pause(Some(thread), &thread.id, cx) {
+                Some(pause) if state == ThreadState::Paused => pause.label().into(),
+                _ => label.into(),
+            };
             div()
                 .id("thread-state")
                 .flex_none()
-                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                 .child(icon(glyph, IconSize::Sm).text_color(color))
                 .into_any_element()
         };

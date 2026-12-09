@@ -708,8 +708,83 @@ impl WorkspaceView {
             Call::Review { new, target } => self.request_review(&role, &caller, *new, target.as_deref(), cx),
             Call::ReviewMerged { review, commit } => self.report_merge(&role, &caller, review, &commit, cx),
             Call::WorkMerged { id, commit } => self.report_work_merge(&role, &caller, id, &commit, cx),
+            Call::Pause { id, reason, until } => self.pause_task(&caller, id, reason, until, cx),
+            Call::Resume { id } => self.resume_task(&caller, id, cx),
             _ => Err("The app couldn't carry out this call".into()),
         }
+    }
+
+    /// The thread working on task `id` (the caller's own when `None`), loaded.
+    fn task_worker(
+        &mut self,
+        caller: &ThreadRef,
+        id: Option<TaskId>,
+        cx: &mut Context<Self>,
+    ) -> Result<(TaskId, ThreadRef, Entity<ThreadRunner>), String> {
+        let tasks = self.tasks.tasks();
+        let task = match id {
+            Some(id) => tasks.get(id).ok_or(format!("There's no task {id}"))?,
+            None => tasks.executed_by(caller).ok_or("This conversation works on no task: give the task's id")?,
+        };
+        let id = task.id;
+        let thread = task.threads.executing.clone().ok_or(format!(
+            "No thread works on task {id}: there's no work to pause or resume. To keep it from starting, leave it \
+             in todo or backlog."
+        ))?;
+        let runner = self
+            .load_runner(&thread.project, &thread.id, cx)
+            .ok_or(format!("Task {id}'s thread {} isn't there", thread.id))?;
+        Ok((id, thread, runner))
+    }
+
+    /// Pauses the work on task `id` for the agent of `caller`: its thread
+    /// stops, and holds until it's resumed or `until` comes.
+    fn pause_task(
+        &mut self,
+        caller: &ThreadRef,
+        id: Option<TaskId>,
+        reason: Option<String>,
+        until: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let (id, thread, runner) = self.task_worker(caller, id, cx)?;
+        if thread == *caller {
+            return Err("That's your own task: end your turn instead of pausing it".into());
+        }
+        let by = ar_store::threads::PausedBy { name: self.caller_name(caller), reason };
+        runner.update(cx, |runner, cx| runner.pause_for(by, until, cx));
+        tracing::info!(task = %id, thread = %thread.id, by = %caller.id, ?until, "Paused a task's work");
+        let at = now();
+        let until = until.map_or_else(
+            || "until task_resume (or the user's Resume)".to_owned(),
+            |until| {
+                format!(
+                    "until {} local time (in {}), or task_resume",
+                    clock_time(until, at),
+                    crate::usage::span(until - at)
+                )
+            },
+        );
+        Ok(format!(
+            "Paused task {id}: its thread {} was stopped and waits {until}. What's sent to it waits too. Its \
+             folder, commits and conversation stay.",
+            thread.id
+        ))
+    }
+
+    /// Resumes the paused work on task `id` for the agent of `caller`.
+    fn resume_task(
+        &mut self,
+        caller: &ThreadRef,
+        id: Option<TaskId>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let (id, thread, runner) = self.task_worker(caller, id, cx)?;
+        if !runner.update(cx, ThreadRunner::resume_pause) {
+            return Ok(format!("Task {id}'s work isn't paused."));
+        }
+        tracing::info!(task = %id, thread = %thread.id, by = %caller.id, "Resumed a task's work");
+        Ok(format!("Resumed task {id}: its thread {} carries on where it left off.", thread.id))
     }
 
     /// Has the thread working on task `id`, moved into development, go on

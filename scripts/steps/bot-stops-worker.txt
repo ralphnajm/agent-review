@@ -1,0 +1,55 @@
+# A bot stops its worker mid-turn with thread_stop, as the user's Stop does:
+# the slow turn ends before its last step and the worker's conversation says
+# "Stopped by Hubie: pausing all work". A message from the bot has it go on.
+# Then the bot pauses the ticket's work with task_pause: the worker stops and
+# stays paused, whatever is sent to it or however its ticket moves, until
+# task_resume, which tells its agent to carry on where it left off.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+click 25 65
+text Search conversations
+click 140 135
+text Message Claude Code
+click 835 444
+type hello hubie
+key Return
+item OK: hello hubie
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Review the index\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task t1: Review the index" state=running
+item slowly: step 1.
+# The worker's conversation, under the bot.
+click 345 128
+click 185 158
+sh python3 scripts/mcp-call.py "hello hubie" thread_stop '{"thread": "@Task t1: Review the index", "reason": "pausing all work"}' "Stopped thread"
+item {"type":"notice","text":"Stopped by Hubie: pausing all work"}
+entity thread "title=Task t1: Review the index" state=idle
+# The slow turn streams 39 steps; stopped, it never got to the last.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%step 39.%' => 0
+# Nothing is running to stop now.
+sh python3 scripts/mcp-call.py "hello hubie" thread_stop '{"thread": "@Task t1: Review the index"}' "isn't in a turn"
+shot stopped
+
+# A message from the bot has the stopped worker go on.
+sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task t1: Review the index", "message": "Go on slowly.", "reply": false}' "Sent to thread"
+entity thread "title=Task t1: Review the index" state=running
+# Pausing the ticket's work stops it again, and holds it.
+sh python3 scripts/mcp-call.py "hello hubie" task_pause '{"id": "t1", "reason": "pausing all work"}' "Paused task t1"
+entity thread "title=Task t1: Review the index" state=paused
+sql SELECT json_extract(body, '$.paused.by.name') || ': ' || json_extract(body, '$.paused.by.reason') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Review the index' => Hubie: pausing all work
+# Messages and moving its ticket into development don't start it: they wait.
+sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task t1: Review the index", "message": "Are you there?", "reply": false}' "It's paused (Paused by Hubie: pausing all work)"
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}' "task_resume"
+# Nothing to observe: a turn that wrongly started would show within this time.
+wait 1500
+entity thread "title=Task t1: Review the index" state=paused
+noitem Are you there?
+shot paused
+# The ticket's card shows the pause, quietly.
+click 25 105
+text Search tasks
+shot board
+# Resumed, it carries on where it left off, then gets what waited.
+sh python3 scripts/mcp-call.py "hello hubie" task_resume '{"id": "t1"}' "Resumed task t1"
+within 20 item OK: Your work was paused before you finished
+within 20 item Are you there?
+sql SELECT json_extract(body, '$.paused') IS NULL FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Review the index' => 1

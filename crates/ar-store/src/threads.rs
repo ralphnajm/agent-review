@@ -124,22 +124,60 @@ impl Participants {
     }
 }
 
-/// A thread paused by its agent's usage limit: it goes on by itself once the
-/// limit resets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A paused thread: its agent's usage limit stopped it, and it goes on by
+/// itself once the limit resets; or someone paused it (`by`: a bot, an agent
+/// or the user, pausing a ticket's work), and it waits until it's resumed or
+/// its `until` comes. Either way what's sent to it waits meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pause {
-    /// When the limit stopped it, in Unix seconds.
+    /// When it paused, in Unix seconds.
     pub since: i64,
-    /// When the limit resets, if the agent said; else the app checks the agent's usage.
+    /// When it goes on: the limit's reset, if the agent said (else the app
+    /// checks the agent's usage); for someone's pause, the time they gave,
+    /// if any (else when it's resumed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
-    /// The limit cut off a turn. Older versions only saved pauses after failed turns.
+    /// The pause cut off a turn. Older versions only saved pauses after failed turns.
     #[serde(default = "paused_turn")]
     pub interrupted: bool,
+    /// Who paused it and why, when someone did rather than its agent's usage limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<PausedBy>,
+}
+
+/// Who paused a thread, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PausedBy {
+    /// Their name as the thread shows it, such as a bot's.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 fn paused_turn() -> bool {
     true
+}
+
+impl Pause {
+    /// A pause of its agent's usage limit.
+    pub fn limit(since: i64, until: Option<i64>, interrupted: bool) -> Self {
+        Self { since, until, interrupted, by: None }
+    }
+
+    /// Whether its agent's usage limit holds it, rather than someone.
+    pub fn is_limit(&self) -> bool {
+        self.by.is_none()
+    }
+
+    /// What holds it, in a few words: "Paused by Hubie: pausing all work",
+    /// or "Paused: usage limit".
+    pub fn label(&self) -> String {
+        match &self.by {
+            None => "Paused: usage limit".to_owned(),
+            Some(PausedBy { name, reason: Some(reason) }) => format!("Paused by {name}: {reason}"),
+            Some(PausedBy { name, reason: None }) => format!("Paused by {name}"),
+        }
+    }
 }
 
 impl ThreadMeta {
@@ -150,14 +188,16 @@ impl ThreadMeta {
     /// Where the saved thread stands at `now`, when no runner follows it: a
     /// usage pause holds only while its agent's limit does. `limited` is what
     /// a read of the agent's usage since the pause says, if there's one; else
-    /// the pause holds until its reset time, when it said one.
+    /// the pause holds until its reset time, when it said one. Someone's
+    /// pause holds until its time, if it has one, whatever the usage says.
     pub fn state_now(&self, limited: Option<bool>, now: i64) -> ThreadState {
         if self.state != ThreadState::Paused {
             return self.state;
         }
-        let held = match (limited, self.paused) {
+        let held = match (limited, &self.paused) {
+            (_, Some(pause)) if !pause.is_limit() => pause.until.is_none_or(|until| until > now),
             (Some(limited), _) => limited,
-            (None, Some(Pause { until: Some(until), .. })) => until > now,
+            (None, Some(Pause { until: Some(until), .. })) => *until > now,
             (None, _) => true,
         };
         if held { ThreadState::Paused } else { ThreadState::Idle }
@@ -546,7 +586,7 @@ mod tests {
     fn a_saved_pause_holds_only_while_the_agents_limit_does() {
         let paused = ThreadMeta {
             state: ThreadState::Paused,
-            paused: Some(Pause { since: 100, until: Some(1_000), interrupted: true }),
+            paused: Some(Pause::limit(100, Some(1_000), true)),
             ..meta("p", 100)
         };
         // No read of the agent's usage since: until its reset time.
@@ -556,12 +596,29 @@ mod tests {
         assert_eq!(paused.state_now(Some(false), 500), ThreadState::Idle);
         assert_eq!(paused.state_now(Some(true), 2_000), ThreadState::Paused);
         // A pause with no reset time holds until the usage says otherwise.
-        let open = ThreadMeta { paused: Some(Pause { since: 100, until: None, interrupted: true }), ..paused.clone() };
+        let open = ThreadMeta { paused: Some(Pause::limit(100, None, true)), ..paused.clone() };
         assert_eq!(open.state_now(None, 9_999), ThreadState::Paused);
         assert_eq!(open.state_now(Some(false), 9_999), ThreadState::Idle);
         // Other states are as saved.
         let running = ThreadMeta { state: ThreadState::Running, ..paused };
         assert_eq!(running.state_now(Some(true), 500), ThreadState::Running);
+    }
+
+    #[test]
+    fn someones_pause_holds_until_resumed_or_its_time_whatever_the_usage() {
+        let by = PausedBy { name: "Hubie".into(), reason: Some("pausing all work".into()) };
+        let pause = Pause { since: 100, until: None, interrupted: true, by: Some(by) };
+        assert_eq!(pause.label(), "Paused by Hubie: pausing all work");
+        let paused = ThreadMeta { state: ThreadState::Paused, paused: Some(pause.clone()), ..meta("p", 100) };
+        assert_eq!(paused.state_now(Some(false), 9_999), ThreadState::Paused);
+        assert_eq!(paused.state_now(None, 9_999), ThreadState::Paused);
+        let timed = ThreadMeta { paused: Some(Pause { until: Some(1_000), ..pause }), ..paused };
+        assert_eq!(timed.state_now(Some(true), 999), ThreadState::Paused);
+        assert_eq!(timed.state_now(Some(true), 1_000), ThreadState::Idle);
+        // Saved, and read back by older records' rules: a usage pause has no `by`.
+        let saved: Pause = serde_json::from_str(r#"{"since":5,"interrupted":false}"#).unwrap();
+        assert!(saved.is_limit());
+        assert_eq!(saved.label(), "Paused: usage limit");
     }
 
     #[test]
