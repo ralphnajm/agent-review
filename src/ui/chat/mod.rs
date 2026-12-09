@@ -3,6 +3,7 @@
 //! shows in the middle; sending it moves the box down.
 
 mod attached;
+mod cards;
 mod composer;
 mod export;
 mod find;
@@ -103,6 +104,10 @@ pub struct ChatView {
     /// The items the user opened or closed, against how they start (see
     /// [`ChatView::is_open`]), such as a tool call's card.
     toggled: std::collections::HashSet<usize>,
+    /// The actions the operator took on cards in the agent's messages (see
+    /// `cards`), which show as done; those the tasks or the conversation say
+    /// are done show so without being here.
+    taken_actions: std::collections::HashSet<String>,
     /// The runs of reads and searches the user opened, by their first item.
     unfolded: std::collections::HashSet<usize>,
     /// The turns whose work the user opened, by the place in the whole
@@ -290,6 +295,7 @@ impl ChatView {
             mention_dismissed: None,
             history_at: None,
             toggled: std::collections::HashSet::new(),
+            taken_actions: std::collections::HashSet::new(),
             unfolded: std::collections::HashSet::new(),
             worked_open,
             busy,

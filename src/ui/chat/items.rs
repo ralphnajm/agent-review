@@ -18,7 +18,7 @@ use gpui::{
     Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::text::{SelectionFormat, TextView};
+use gpui_component::text::{MarkdownExtensions, SelectionFormat, TextView};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_component::{Disableable as _, Sizable as _};
 
@@ -196,6 +196,13 @@ pub(super) fn render_agent(
         TextView::new,
     );
     let feedback = chat.copy_feedback.clone();
+    // Its widget blocks show as cards.
+    let markdown = if text.contains(ar_tasks::widgets::LANGUAGE) {
+        let cards = super::cards::CardsPlugin { view: view.clone(), index, message: text.into() };
+        markdown.markdown_extensions(MarkdownExtensions::default().parser_revision(1).plugin(cards))
+    } else {
+        markdown
+    };
     let markdown = chat_links(markdown, view)
         .selectable(true)
         .selection_format(SelectionFormat::Plain)

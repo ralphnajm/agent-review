@@ -121,6 +121,15 @@ Small fixes the user asks you to merge directly can skip review.
 Squash-merge into the base once the review is approved or the user tells you to merge.
 Push only when told to.";
 
+/// How agents show tickets and reviews as cards in their messages
+/// ([`ar_tasks::widgets`]), with one short example.
+const CARDS_GUIDANCE: &str = r#"## Cards in your messages
+To show tickets and reviews as cards the user can act on (a status, say), put a fenced block with the language agent-hub-cards in your message, holding JSON. The app reads each ticket's title and status and each review's state live: give only what it doesn't know, such as facts (a label and a value, such as a preview's URL; one without a value is left out) and a note, and up to 3 actions an item.
+An action's "do" is open (its ticket or review, or a "url" or "thread"), start or continue (a ticket), approve or request_changes (a review), or reply (a "message" the user sends you by clicking it). Actions on an item act on its ticket or review.
+```agent-hub-cards
+{"kind": "work-items", "items": [{"ticket": "t154", "review": "r12", "facts": [{"label": "Preview", "value": "https://t154.example.com"}], "actions": [{"do": "approve"}]}, {"ticket": "t160", "note": "not deployed", "actions": [{"do": "start"}]}], "actions": [{"do": "reply", "label": "Start the rest", "message": "Start t157 and t159"}]}
+```"#;
+
 /// What the app adds to every session's system prompt: context only (where
 /// the agent works and the app's conventions), never the tools, which
 /// describe themselves. Each agent keeps its own prompt.
@@ -149,6 +158,9 @@ pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
         text.push_str(REPO_GUIDANCE);
         text.push('\n');
     }
+    text.push('\n');
+    text.push_str(CARDS_GUIDANCE);
+    text.push('\n');
     let _ = write!(
         text,
         "\nYour scratch pad, private to this conversation and outside the repository, for notes, drafts and \
@@ -790,6 +802,15 @@ mod tests {
     }
 
     #[test]
+    fn the_cards_example_is_a_widget() {
+        let blocks = ar_tasks::widgets::blocks(CARDS_GUIDANCE);
+        assert_eq!(blocks.len(), 1);
+        let block = ar_tasks::widgets::parse(blocks[0].1);
+        assert!(matches!(block, ar_tasks::widgets::Block::Widget(_)), "{block:?}");
+        assert!(CARDS_GUIDANCE.lines().count() <= 8);
+    }
+
+    #[test]
     fn tells_every_session_where_it_works() {
         let info = WorkspaceInfo {
             folder: PathBuf::from("/p/app-fix"),
@@ -802,8 +823,10 @@ mod tests {
         assert!(prompt.contains("You work in /p/app-fix, a git worktree of /p/app, on the branch fix."), "{prompt}");
         assert!(prompt.contains("its own target/), and don't create other worktrees."), "{prompt}");
         assert!(prompt.contains("changes not committed yet, against this folder's HEAD"), "{prompt}");
-        // Context only: the tools describe themselves.
-        assert!(!prompt.contains("reveal_file") && !prompt.contains(SERVER_NAME), "{prompt}");
+        // Context only: the tools describe themselves (the cards' language only shares the server's name).
+        let without_cards = prompt.replace(ar_tasks::widgets::LANGUAGE, "");
+        assert!(!prompt.contains("reveal_file") && !without_cards.contains(SERVER_NAME), "{prompt}");
+        assert!(prompt.contains(CARDS_GUIDANCE), "{prompt}");
         assert!(prompt.contains("scratch pad") && prompt.contains("/data/t1.scratch"), "{prompt}");
         assert!(prompt.contains(REPO_GUIDANCE), "{prompt}");
         assert!(REPO_GUIDANCE.lines().count() <= 12);

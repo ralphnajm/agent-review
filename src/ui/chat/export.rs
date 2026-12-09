@@ -35,7 +35,8 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
             }
             Item::Agent { text, .. } => {
                 out.push_str("\n## The agent\n\n");
-                out.push_str(text.trim());
+                // Its cards, as the text they stand for.
+                out.push_str(ar_tasks::widgets::replace_blocks(text, None).trim());
                 out.push('\n');
             }
             Item::Tool(tool) => {
@@ -78,8 +79,19 @@ mod tests {
     use ar_store::threads::ThreadState;
 
     #[test]
-    fn writes_a_thread_as_markdown() {
-        let meta = ThreadMeta {
+    fn writes_cards_as_their_text() {
+        let mut meta = meta();
+        meta.branch = None;
+        let block = r#"{"kind": "work-items", "items": [{"ticket": "t1", "note": "not deployed"}]}"#;
+        let items = vec![Item::Agent { text: format!("Status:\n\n```agent-hub-cards\n{block}\n```\n"), at: None }];
+        assert_eq!(
+            thread_markdown(&meta, &items),
+            "# Fix the login\n\nA conversation with Claude Code.\n\n## The agent\n\nStatus:\n\n- t1 · not deployed\n"
+        );
+    }
+
+    fn meta() -> ThreadMeta {
+        ThreadMeta {
             id: "t1".into(),
             agent: AgentKind::Claude,
             title: "Fix the login".into(),
@@ -98,7 +110,12 @@ mod tests {
             resume_on_start: false,
             paused: None,
             participants: ar_store::threads::Participants::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn writes_a_thread_as_markdown() {
+        let meta = meta();
         let items = vec![
             Item::User {
                 text: "Fix the login ".into(),

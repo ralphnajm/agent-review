@@ -23,6 +23,7 @@
 //! - [`routing`]: the agent a task starts with, picked from its kind of work.
 //! - [`routing_history`]: each pick and how the work turned out.
 //! - [`learning`]: better picks learned from that, on top of the presets.
+//! - [`widgets`]: cards in agents' messages, bound to the tickets and reviews they name.
 
 pub mod data;
 pub mod files;
@@ -45,6 +46,7 @@ pub mod routing_history;
 pub mod sync;
 pub mod tasks;
 pub mod trash;
+pub mod widgets;
 
 #[cfg(test)]
 mod data_tests;

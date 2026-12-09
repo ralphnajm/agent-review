@@ -453,6 +453,10 @@ process. Shutdown closes agent input and then stops remaining process groups on 
 or process trees on Windows. Crash recovery checks recorded PIDs against their
 programs on Linux before reaping them.
 
+An agent's message can carry cards: a fenced `agent-hub-cards` block the chat draws as a widget,
+bound to the tickets and reviews it names when it's drawn. The format, and how its actions go
+through the app's own operations, are in [Cards in messages](message-cards.md).
+
 ### A bot's fresh sessions
 
 A bot's thread is one conversation over many sessions. When its session's context exceeds 150,000 tokens
