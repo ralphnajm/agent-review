@@ -1,6 +1,6 @@
 //! The Conversations list: the bots first, then the operator's chats across
-//! every repo, most recent first, with the done ones in a group at the end.
-//! One search filters both, and finds the threads tasks run in too.
+//! every repo, most recent first. Search also finds the threads tasks run in
+//! and links to matching chats in History.
 
 use std::{
     cell::{Cell, RefCell},
@@ -72,8 +72,8 @@ enum Row {
     /// The new chat being written, not sent yet.
     Draft,
     Chat(ChatAt),
-    /// The Done group's header, with how many chats are in it.
-    Done(usize),
+    /// Matching chats in History.
+    History(usize),
     /// Nothing matches the search.
     Empty,
 }
@@ -91,9 +91,8 @@ impl Row {
         match self {
             Self::Chat(_) => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
             Self::Heading(_) => px(30.),
-            Self::Bot(_) | Self::Draft | Self::Empty => px(36.),
+            Self::Bot(_) | Self::Draft | Self::Empty | Self::History(_) => px(36.),
             Self::Worker { .. } => px(32.),
-            Self::Done(_) => px(44.),
         }
     }
 }
@@ -121,7 +120,8 @@ struct Listing<'a> {
     searching: bool,
     /// Whether a new chat is being written, shown at the top of the chats.
     draft: bool,
-    done_open: bool,
+    history_matches: usize,
+    history_pending: bool,
     expanded: &'a BTreeSet<SidebarGroup>,
 }
 
@@ -135,8 +135,7 @@ fn sort_chats(chats: Vec<ChatKey>) -> (Vec<ChatKey>, Vec<ChatKey>) {
 }
 
 /// The list's rows: the bots, each with its task threads while it's opened
-/// (or when searching), then the chats and the Done group, open while
-/// searching. Bots and chats left out by a search leave no rows.
+/// (or when searching), then the chats and a link to any History results.
 fn list_rows(bots: Vec<BotKey>, chats: Vec<ChatKey>, listing: &Listing<'_>) -> Vec<Row> {
     let mut rows = Vec::new();
     let bots: Vec<_> = bots.into_iter().filter(|bot| bot.matches || !bot.workers.is_empty()).collect();
@@ -154,7 +153,7 @@ fn list_rows(bots: Vec<BotKey>, chats: Vec<ChatKey>, listing: &Listing<'_>) -> V
             }));
         }
     }
-    let (active, done) = sort_chats(chats);
+    let (active, _) = sort_chats(chats);
     let draft = listing.draft && !listing.searching;
     if !listing.searching || !active.is_empty() {
         rows.push(Row::Heading("Chats"));
@@ -163,13 +162,11 @@ fn list_rows(bots: Vec<BotKey>, chats: Vec<ChatKey>, listing: &Listing<'_>) -> V
         rows.push(Row::Draft);
     }
     rows.extend(active.into_iter().map(|chat| Row::Chat(chat.at)));
-    if listing.searching && rows.is_empty() && done.is_empty() {
-        rows.push(Row::Empty);
-    }
-    if !listing.searching || !done.is_empty() {
-        rows.push(Row::Done(done.len()));
-        if listing.done_open || listing.searching {
-            rows.extend(done.into_iter().map(|chat| Row::Chat(chat.at)));
+    if listing.searching {
+        if listing.history_matches > 0 {
+            rows.push(Row::History(listing.history_matches));
+        } else if rows.is_empty() && !listing.history_pending {
+            rows.push(Row::Empty);
         }
     }
     rows
@@ -260,7 +257,7 @@ fn add_worktree_action(
 }
 
 impl WorkspaceView {
-    fn confirm_chat_delete(&self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_chat_delete(&self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_delete_chat(&thread) {
             return;
         }
@@ -359,12 +356,20 @@ impl WorkspaceView {
         keys
     }
 
-    /// The operator's chats as the list shows them (done ones last, if
-    /// shown), by project and id: for the keys that step through them.
+    /// The active chats in sidebar order, for the keys that step through them.
     pub(super) fn chat_order(&self, cx: &App) -> Vec<(PathBuf, String)> {
-        let (active, done) = sort_chats(self.chat_keys("", cx));
-        let done = if self.sidebar.done_open { done } else { Vec::new() };
-        active.into_iter().chain(done).map(|chat| (chat.at.project, chat.id)).collect()
+        let (active, _) = sort_chats(self.chat_keys("", cx));
+        active.into_iter().map(|chat| (chat.at.project, chat.id)).collect()
+    }
+
+    pub(super) fn done_conversations(&self, cx: &App) -> Vec<(ThreadRef, String)> {
+        let (_, done) = sort_chats(self.chat_keys("", cx));
+        done.into_iter()
+            .filter_map(|chat| {
+                let title = self.workspace.threads(&chat.at.project).get(chat.at.index)?.title.clone();
+                Some((ThreadRef { project: chat.at.project, id: chat.id }, title))
+            })
+            .collect()
     }
 
     /// What a bot says it's at, in its row's tooltip and for the search:
@@ -537,8 +542,9 @@ impl WorkspaceView {
         let query = self.sidebar_query();
         let listing = Listing {
             searching: !query.is_empty(),
-            draft: !self.bot_side() && self.new_chat_place(cx).is_some(),
-            done_open: self.sidebar.done_open,
+            draft: !self.sidebar.history_open && !self.bot_side() && self.new_chat_place(cx).is_some(),
+            history_matches: self.history.sidebar_matches(),
+            history_pending: self.history.sidebar_pending(),
             expanded: &self.sidebar.expanded,
         };
         let rows = list_rows(self.bot_keys(&query, cx), self.chat_keys(&query, cx), &listing);
@@ -578,7 +584,7 @@ impl WorkspaceView {
                 };
                 self.render_chat_row(&at.project, thread, cx)
             }
-            Row::Done(count) => self.render_done(*count, cx),
+            Row::History(count) => Self::render_history_matches(*count, cx).into_any_element(),
             Row::Empty => div()
                 .px_3()
                 .py_2()
@@ -597,7 +603,8 @@ impl WorkspaceView {
         let group = SidebarGroup::Bot(bot.id.clone());
         let open = self.group_open(&group);
         let settings_open = self.bot_settings.as_ref().is_some_and(|settings| settings.bot() == bot.id);
-        let selected = self.bot_side()
+        let selected = !self.sidebar.history_open
+            && self.bot_side()
             && self.open_bot_id.as_deref() == Some(bot.id.as_str())
             && (self.open_worker.is_none() || settings_open);
         let (bot_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
@@ -684,7 +691,10 @@ impl WorkspaceView {
         let Some(task) = self.tasks.tasks().get(task) else { return div().into_any_element() };
         let name =
             self.workspace.thread(&thread.project, &thread.id).map_or(task.title.clone(), |meta| meta.title.clone());
-        let selected = self.bot_side() && self.bot_settings.is_none() && self.open_worker.as_ref() == Some(thread);
+        let selected = !self.sidebar.history_open
+            && self.bot_side()
+            && self.bot_settings.is_none()
+            && self.open_worker.as_ref() == Some(thread);
         let unread = self.thread_unread_for_user(&thread.project, &thread.id, cx);
         let asks = self.worker_asks(thread, &name, cx);
         let (glyph, color) = status_icon(task.status, cx);
@@ -739,46 +749,13 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_done(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let searching = !self.sidebar_query().is_empty();
-        let open = self.sidebar.done_open || searching;
-        let header = h_flex()
-            .id("done-threads")
-            .mx_1()
-            .px_2()
-            .h_8()
-            .gap_2()
-            .rounded_md()
-            .tab_index(0)
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !searching {
-                    this.sidebar.done_open = !this.sidebar.done_open;
-                    this.save_settings();
-                    cx.notify();
-                }
-            }))
-            .child(icon(chevron(open), IconSize::Sm).text_color(theme.muted_foreground))
-            .child(icon(IconName::Archive, IconSize::Sm).text_color(theme.muted_foreground))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Done"))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(count.to_string())),
-            );
-        v_flex().mt_2().pt_1().border_t_1().border_color(theme.sidebar_border).child(header).into_any_element()
-    }
-
     fn render_chat_row(&self, project: &Path, thread: &ThreadMeta, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let state = self.thread_state(thread, cx);
         let runner = self.runners.get(&thread.id);
         let activity = runner.and_then(|runner| runner.read(cx).activity());
-        let selected = !self.bot_side()
+        let selected = !self.sidebar.history_open
+            && !self.bot_side()
             && self.workspace.active() == Some(project)
             && self.open.get(project).is_some_and(|open| *open == thread.id);
         let project = project.to_path_buf();
@@ -1153,7 +1130,7 @@ mod tests {
                     let chat = chats.iter().find(|chat| chat.at == *at).unwrap();
                     format!("chat:{}", chat.id)
                 }
-                Row::Done(count) => format!("done:{count}"),
+                Row::History(count) => format!("history:{count}"),
                 Row::Empty => "empty".into(),
             })
             .collect()
@@ -1169,28 +1146,16 @@ mod tests {
             chat("/work/app", 2, "app-done", 20, true),
         ];
         let expanded = BTreeSet::new();
-        let mut listing = Listing { searching: false, draft: false, done_open: false, expanded: &expanded };
+        let mut listing =
+            Listing { searching: false, draft: false, history_matches: 0, history_pending: false, expanded: &expanded };
         let rows = list_rows(Vec::new(), chats.clone(), &listing);
-        // No bots: no Bots heading. The Done group is closed, with its count.
-        assert_eq!(names(&rows, &chats), ["h:Chats", "chat:app-new", "chat:site", "chat:app-old", "done:2"]);
+        assert_eq!(names(&rows, &chats), ["h:Chats", "chat:app-new", "chat:site", "chat:app-old"]);
 
-        // Opened, the most recently finished first; a new chat being written leads.
-        listing.done_open = true;
         listing.draft = true;
         let rows = list_rows(Vec::new(), chats.clone(), &listing);
-        assert_eq!(
-            names(&rows, &chats),
-            [
-                "h:Chats",
-                "draft",
-                "chat:app-new",
-                "chat:site",
-                "chat:app-old",
-                "done:2",
-                "chat:site-done",
-                "chat:app-done"
-            ]
-        );
+        assert_eq!(names(&rows, &chats), ["h:Chats", "draft", "chat:app-new", "chat:site", "chat:app-old"]);
+        let (_, done) = sort_chats(chats);
+        assert_eq!(done.iter().map(|chat| chat.id.as_str()).collect::<Vec<_>>(), ["site-done", "app-done"]);
     }
 
     #[test]
@@ -1198,17 +1163,16 @@ mod tests {
         let chats = vec![chat("/work/app", 0, "mine", 5, false)];
         let bots = vec![bot("scout", true, &["t9"]), bot("keeper", true, &[])];
         let mut expanded = BTreeSet::new();
-        let listing = Listing { searching: false, draft: false, done_open: false, expanded: &expanded };
+        let listing =
+            Listing { searching: false, draft: false, history_matches: 0, history_pending: false, expanded: &expanded };
         let rows = list_rows(bots.clone(), chats.clone(), &listing);
-        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "bot:keeper", "h:Chats", "chat:mine", "done:0"]);
+        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "bot:keeper", "h:Chats", "chat:mine"]);
 
         expanded.insert(SidebarGroup::Bot("scout".into()));
-        let listing = Listing { searching: false, draft: false, done_open: false, expanded: &expanded };
+        let listing =
+            Listing { searching: false, draft: false, history_matches: 0, history_pending: false, expanded: &expanded };
         let rows = list_rows(bots, chats.clone(), &listing);
-        assert_eq!(
-            names(&rows, &chats),
-            ["h:Bots", "bot:scout", "worker:t9", "bot:keeper", "h:Chats", "chat:mine", "done:0"]
-        );
+        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "worker:t9", "bot:keeper", "h:Chats", "chat:mine"]);
     }
 
     #[test]
@@ -1241,22 +1205,21 @@ mod tests {
     #[test]
     fn a_search_shows_what_matches_in_both_sections_opened() {
         let expanded = BTreeSet::new();
-        let listing = Listing { searching: true, draft: true, done_open: false, expanded: &expanded };
-        // A bot left out but for a matching task thread, which shows under it; done chats show.
+        let listing =
+            Listing { searching: true, draft: true, history_matches: 1, history_pending: false, expanded: &expanded };
+        // A bot left out but for a matching task thread, which shows under it.
         let bots = vec![bot("scout", false, &["t9"]), bot("keeper", false, &[])];
         let chats = vec![chat("/work/app", 0, "match", 5, false), chat("/work/site", 0, "old-match", 2, true)];
         let rows = list_rows(bots, chats.clone(), &listing);
-        assert_eq!(
-            names(&rows, &chats),
-            ["h:Bots", "bot:scout", "worker:t9", "h:Chats", "chat:match", "done:1", "chat:old-match"]
-        );
+        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "worker:t9", "h:Chats", "chat:match", "history:1"]);
 
         // Only done chats match: no Chats heading, no draft.
         let chats = vec![chat("/work/site", 0, "old-match", 2, true)];
         let rows = list_rows(Vec::new(), chats.clone(), &listing);
-        assert_eq!(names(&rows, &chats), ["done:1", "chat:old-match"]);
+        assert_eq!(names(&rows, &chats), ["history:1"]);
 
         // Nothing matches.
+        let listing = Listing { history_matches: 0, ..listing };
         let rows = list_rows(vec![bot("keeper", false, &[])], Vec::new(), &listing);
         assert_eq!(names(&rows, &[]), ["empty"]);
     }

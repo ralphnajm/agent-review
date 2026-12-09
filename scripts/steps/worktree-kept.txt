@@ -11,7 +11,7 @@ sql SELECT json_extract(body, '$.kept.uncommitted') FROM entities WHERE kind = '
 sh test -f "$PROJECT/.claude/worktrees/notes/draft.txt"
 text Open folder
 shot kept
-click 1160 746                # Remove
+click 1160 805                # Remove
 text Remove this worktree?
 text Its 1 uncommitted change will be lost. Its branch and commits stay.
 shot confirm
@@ -20,5 +20,5 @@ within 10 sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = '
 sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' AND state = 'done' AND json_extract(payload, '$.force') => 1
 sh test ! -d "$PROJECT/.claude/worktrees/notes" && git -C "$PROJECT" rev-parse --verify -q worktree-notes
 notext Worktree kept: 1 uncommitted change
-text Show files: demo · main
+text Reopen
 shot removed

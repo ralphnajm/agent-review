@@ -25,6 +25,7 @@ mod action;
 pub mod catalog;
 pub mod data_migrations;
 mod entity;
+pub mod history;
 mod hub;
 pub mod import;
 mod legacy;

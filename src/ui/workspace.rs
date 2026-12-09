@@ -162,6 +162,7 @@ pub struct WorkspaceView {
     pub(super) window: gpui::AnyWindowHandle,
     /// The sidebar's state, kept with the UI state.
     pub(super) sidebar: SidebarState,
+    pub(super) history: super::conversation_history::History,
     pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
     pub(super) sidebar_scroll: BTreeMap<Rail, ScrollHandle>,
     pub(super) catalog: Entity<Catalog>,
@@ -308,6 +309,7 @@ impl WorkspaceView {
         }
         let sidebar = places::store().read(|state| state.sidebar.clone());
         let sidebar_search = sidebar::search_inputs(&sidebar, window, cx);
+        let history = super::conversation_history::History::new(&sidebar.history_query, window, cx);
         // The agents' usage, from disk at once, then read again in the background.
         UsageBook::init(enabled_agents.clone(), cx);
         let status_bar = cx.new(StatusBar::new);
@@ -334,6 +336,7 @@ impl WorkspaceView {
             settings,
             window: window.window_handle(),
             sidebar,
+            history,
             sidebar_search,
             sidebar_scroll: sidebar::scroll_handles(),
             catalog,
@@ -426,6 +429,9 @@ impl WorkspaceView {
             if let Some(page) = this.app_settings.clone() {
                 page.update(cx, |page, cx| page.test_hook(&tab, window, cx));
             }
+        }
+        if this.rail() == Rail::Conversations && this.sidebar.history_open {
+            this.focus_history(window, cx);
         }
         this.resume_waiting(cx);
         this.resume_interrupted(cx);
@@ -1379,14 +1385,16 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_history(cx);
         self.clear_visible_unread(cx);
         self.note_places(cx);
         let theme = cx.theme().clone();
         let app_settings = self.app_settings.clone();
         let section = self.rail();
         let tasks = section == Rail::Tasks;
-        let bots = section == Rail::Conversations && self.bot_side();
-        let threads = section == Rail::Conversations && !bots;
+        let history = section == Rail::Conversations && self.sidebar.history_open;
+        let bots = section == Rail::Conversations && !history && self.bot_side();
+        let threads = section == Rail::Conversations && !history && !bots;
         let settings = if threads { self.shown_settings(cx) } else { None };
         let chat = if threads && settings.is_none() { self.active_chat().cloned() } else { None };
         let review = self.review_screen.clone().filter(|_| section != Rail::Settings);
@@ -1401,6 +1409,7 @@ impl Render for WorkspaceView {
                     .and_then(|id| self.render_task_page_header(id, cx))
                     .unwrap_or_else(|| self.render_tasks_header(cx)),
             ),
+            _ if history => Some(Self::render_history_header(cx)),
             _ if bots => Some(self.render_bots_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
             None => chat.as_ref().map(|chat| chat.update(cx, ChatView::render_header)),
@@ -1418,6 +1427,7 @@ impl Render for WorkspaceView {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
             _ if tasks => self.render_tasks_main(window, cx),
+            _ if history => self.render_history(cx),
             _ if bots => h_flex()
                 .flex_1()
                 .min_w_0()
@@ -1453,7 +1463,9 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
-                if let Some(chat) = this.active_chat().cloned() {
+                if this.sidebar.history_open {
+                    this.focus_history(window, cx);
+                } else if let Some(chat) = this.active_chat().cloned() {
                     chat.update(cx, |chat, cx| chat.focus_input(window, cx));
                 }
             }))
@@ -1520,6 +1532,11 @@ impl Render for WorkspaceView {
                 let key = event.keystroke.key.as_str();
                 let modifiers = event.keystroke.modifiers;
                 let find_key = key == "f" && modifiers == (gpui::Modifiers { control: true, ..Default::default() });
+                if find_key && history {
+                    cx.stop_propagation();
+                    this.focus_history(window, cx);
+                    return;
+                }
                 if find_key && let Some(chat) = this.visible_chat().cloned() {
                     cx.stop_propagation();
                     chat.update(cx, |chat, cx| chat.open_find(window, cx));

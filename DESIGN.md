@@ -190,7 +190,9 @@ lines show plain.
   its avatar, name, an orb while it works and a "Needs you" badge; its task threads fold under it,
   closed by default. A chat row is its state mark (an orb while running), title, the repo (and
   the branch or worktree when it isn't the default) in muted 12px, and its time. No grouping by
-  repo; done chats fold into a **Done** group at the end. Secondary actions live in context menus.
+  repo. **History** is pinned below the list and opens the full history page. Its rows show the
+  conversation title, repo, agent, date and a one-line message excerpt. Secondary actions on
+  active chats live in context menus.
 - **Questions** take the message box's place while the agent waits on them (Raised, radius 10,
   a warning edge): the question's header and progress dots, the question, then its options as
   rows (number key, radio or checkbox, label, muted description; selected rows in the accent at

@@ -460,8 +460,8 @@ pub struct SidebarState {
     pub searches: BTreeMap<SidebarSection, String>,
     /// The groups opened; they start closed.
     pub expanded: BTreeSet<SidebarGroup>,
-    /// Whether the done threads are listed.
-    pub done_open: bool,
+    pub history_open: bool,
+    pub history_query: String,
     /// The bot's task thread open in its place: its project and id.
     pub bot_worker: Option<(PathBuf, String)>,
 }
@@ -473,7 +473,8 @@ impl Default for SidebarState {
             visible: true,
             searches: BTreeMap::new(),
             expanded: BTreeSet::new(),
-            done_open: false,
+            history_open: false,
+            history_query: String::new(),
             bot_worker: None,
         }
     }
@@ -860,7 +861,8 @@ mod tests {
             visible: false,
             searches: [(SidebarSection::Tasks, "export".into())].into(),
             expanded: [SidebarGroup::Bot("scout".into())].into(),
-            done_open: true,
+            history_open: true,
+            history_query: "export".into(),
             bot_worker: Some((project, "t1".into())),
         };
         let store = open(&path);
@@ -1092,7 +1094,7 @@ mod tests {
         assert_eq!(state.sidebar.section, SidebarSection::Conversations);
         assert_eq!(state.sidebar.searches.get(&SidebarSection::Conversations).map(String::as_str), Some("export"));
         assert_eq!(state.sidebar.searches.get(&SidebarSection::Tasks).map(String::as_str), Some("board"));
-        assert!(state.sidebar.expanded.is_empty() && state.sidebar.done_open);
+        assert!(state.sidebar.expanded.is_empty() && !state.sidebar.history_open);
         assert_eq!(
             (state.bot.as_deref(), state.bot_settings_open, state.sidebar.bot_worker.clone()),
             (None, false, None)

@@ -10,6 +10,7 @@ mod bot_settings;
 mod bots;
 mod chat;
 mod continue_with;
+mod conversation_history;
 mod conversations;
 mod copy_button;
 mod data_error;

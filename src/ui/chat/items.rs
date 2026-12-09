@@ -97,7 +97,7 @@ fn hover_edit(
 ) -> Option<impl IntoElement + use<>> {
     let chat = view.read(cx);
     let items = &chat.transcript(cx).items;
-    if items.iter().rposition(|item| matches!(item, Item::User { .. })) != Some(index) {
+    if chat.thread(cx).is_done() || items.iter().rposition(|item| matches!(item, Item::User { .. })) != Some(index) {
         return None;
     }
     let can_edit = chat.box_is_empty(cx);
@@ -121,7 +121,7 @@ impl ChatView {
     /// agent's conversation; for a message the agent's conversation can't go
     /// back before, it only stops the turn it started if that still runs.
     fn edit_last(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if !self.box_is_empty(cx) {
+        if self.thread(cx).is_done() || !self.box_is_empty(cx) {
             return;
         }
         let items = &self.transcript(cx).items;
@@ -143,9 +143,10 @@ impl ChatView {
 /// Retry, on the failed or stopped turn that ends the thread: sends the
 /// user's last message again.
 fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Button> {
-    let transcript = view.read(cx).transcript(cx);
+    let thread = view.read(cx).thread(cx);
+    let transcript = &thread.transcript;
     // A thread a usage limit paused goes on by itself, or with the banner's Resume now.
-    if transcript.busy || index + 1 != transcript.items.len() || view.read(cx).runner.read(cx).pause().is_some() {
+    if thread.is_done() || transcript.busy || index + 1 != transcript.items.len() || thread.pause().is_some() {
         return None;
     }
     let view = view.clone();

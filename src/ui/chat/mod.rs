@@ -560,7 +560,7 @@ impl ChatView {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        !self.box_is_empty(cx) && !self.agents.is_empty() && self.agent_enabled(cx)
+        !self.thread(cx).is_done() && !self.box_is_empty(cx) && !self.agents.is_empty() && self.agent_enabled(cx)
     }
 
     /// Whether the thread's agent is on; one the user turned off keeps its threads readable but takes no messages.
@@ -690,7 +690,11 @@ impl Render for ChatView {
         let theme = cx.theme().clone();
         // The agent's questions show in the message box's place while they wait.
         self.sync_questionnaire(window, cx);
-        if std::mem::take(&mut self.refocus_input) && self.find.is_none() && !self.focus_questionnaire(window, cx) {
+        if std::mem::take(&mut self.refocus_input)
+            && self.find.is_none()
+            && !self.thread(cx).is_done()
+            && !self.focus_questionnaire(window, cx)
+        {
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
         // A file opened from the viewer shows in the conversation's place; the
@@ -700,7 +704,7 @@ impl Render for ChatView {
             if self.file_open { self.panel.update(cx, |panel, cx| panel.render_file(pill, window, cx)) } else { None };
         let body = if let Some(file) = file {
             file
-        } else if self.agents.is_empty() {
+        } else if self.agents.is_empty() && !self.thread(cx).is_done() {
             v_flex()
                 .flex_1()
                 .items_center()

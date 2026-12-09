@@ -111,7 +111,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn visible_chat(&self) -> Option<&gpui::Entity<super::chat::ChatView>> {
-        if self.rail() != Rail::Conversations {
+        if self.rail() != Rail::Conversations || self.sidebar.history_open {
             return None;
         }
         if !self.bot_side() {

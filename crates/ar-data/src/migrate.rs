@@ -98,6 +98,47 @@ pub const STEPS: &[&str] = &[
          '$.value.claude.model', '$.value.claude.effort', '$.value.claude.instructions',
          '$.value.codex.model', '$.value.codex.effort', '$.value.codex.instructions')
      WHERE kind = 'settings' AND id = 'agent_defaults';",
+    // 8: index the user and agent messages in transcripts. Keep their rowids
+    // and transcript positions; the text itself stays in sequences.
+    "CREATE TABLE history_messages (
+        rowid INTEGER PRIMARY KEY,
+        owner TEXT NOT NULL,
+        idx INTEGER NOT NULL,
+        UNIQUE (owner, idx)
+    );
+    CREATE VIRTUAL TABLE history_text USING fts5(
+        text, content='', contentless_delete=1,
+        tokenize='unicode61 remove_diacritics 0', prefix='1 2 3', detail=none
+    );
+    CREATE TRIGGER history_message_added AFTER INSERT ON history_messages BEGIN
+        INSERT INTO history_text(rowid, text)
+        SELECT new.rowid, json_extract(body, '$.text') FROM sequences
+        WHERE kind = 'transcript_item' AND owner = new.owner AND idx = new.idx;
+    END;
+    CREATE TRIGGER history_message_removed AFTER DELETE ON history_messages BEGIN
+        DELETE FROM history_text WHERE rowid = old.rowid;
+    END;
+    INSERT INTO history_messages(owner, idx)
+        SELECT owner, idx FROM sequences
+        WHERE kind = 'transcript_item' AND json_extract(body, '$.type') IN ('user', 'agent')
+            AND json_extract(body, '$.text') <> '';
+    CREATE TRIGGER history_sequence_added AFTER INSERT ON sequences
+    WHEN new.kind = 'transcript_item' BEGIN
+        INSERT INTO history_messages(owner, idx)
+        SELECT new.owner, new.idx
+        WHERE json_extract(new.body, '$.type') IN ('user', 'agent') AND json_extract(new.body, '$.text') <> '';
+    END;
+    CREATE TRIGGER history_sequence_updated AFTER UPDATE OF body ON sequences
+    WHEN new.kind = 'transcript_item' BEGIN
+        DELETE FROM history_messages WHERE owner = old.owner AND idx = old.idx;
+        INSERT INTO history_messages(owner, idx)
+        SELECT new.owner, new.idx
+        WHERE json_extract(new.body, '$.type') IN ('user', 'agent') AND json_extract(new.body, '$.text') <> '';
+    END;
+    CREATE TRIGGER history_sequence_removed AFTER DELETE ON sequences
+    WHEN old.kind = 'transcript_item' BEGIN
+        DELETE FROM history_messages WHERE owner = old.owner AND idx = old.idx;
+    END;",
 ];
 
 /// Marks a step that can't run in a transaction, such as one that vacuums.

@@ -21,12 +21,14 @@ sh test ! -d "$PROJECT/.claude/worktrees/fix" && git -C "$PROJECT" rev-parse --v
 sql SELECT json_extract(body, '$.workspace') IS NULL FROM entities WHERE kind = 'thread' => 1
 # The repo's summary no longer counts it.
 sql SELECT json_array_length(body, '$.worktrees') FROM entities WHERE kind = 'worktree_summary' => 0
-text Show files: demo · main
+text Reopen
 log Removed a worktree
 shot removed
-# Sending a message reopens it: the worktree is made again from its branch
-# before the agent runs.
-click 835 795
+# Reopen the conversation, then send a message. The agent gets the worktree
+# back on its branch before it runs.
+click 1154 843
+entity thread state=idle
+text Message Claude Code
 type go on
 key Return
 entity thread state=idle

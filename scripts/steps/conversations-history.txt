@@ -1,0 +1,54 @@
+# History stays at the bottom of Conversations and restores its own search.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Release notes" "" done "The release includes a zirconium marker."
+entity thread "title=Release notes" state=done
+notext Release notes
+text History, 1
+shot sidebar
+click 130 848
+text Conversation history
+text Release notes
+shot history
+
+# Opening History focuses its search. Match the title, then a word only in the reply.
+type absent
+text No matching conversations
+key ctrl+a
+type RELEASE NOTES
+text Release notes
+key ctrl+a
+type zircon
+text The release includes a zirconium marker.
+shot message-match
+sql SELECT json_extract(body, '$.value.history_open') || ':' || json_extract(body, '$.value.history_query') FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' => 1:zircon
+restart
+text Conversation history
+text The release includes a zirconium marker.
+type absent
+text No matching conversations
+key ctrl+a
+type zircon
+text The release includes a zirconium marker.
+
+# The result opens the transcript, with Reopen in place of its message box.
+click 542 119
+sql SELECT json_extract(body, '$.value[1]') FROM entities WHERE kind = 'ui_state' AND id = 'chat' => 19e0000000a-1-0
+text Reopen
+notext Conversation history
+notext Send
+shot read-only
+
+# Sidebar search links to the same query. Reopen from the result.
+click 147 62
+type ZIRCON
+text 1 in history
+notext Release notes
+click 144 106
+text Conversation history
+text The release includes a zirconium marker.
+sql SELECT json_extract(body, '$.value.history_query') FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' => ZIRCON
+click 1100 133
+entity thread "title=Release notes" state=idle
+notext Conversation history
+click 130 848
+text No conversations in history
+shot empty

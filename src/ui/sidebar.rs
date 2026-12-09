@@ -96,6 +96,7 @@ impl WorkspaceView {
 
     pub(super) fn show_rail(&mut self, rail: Rail, cx: &mut Context<Self>) {
         self.sidebar.section = rail;
+        self.sidebar.history_open = false;
         if rail != Rail::Settings {
             self.app_settings = None;
             self.app_settings_events = None;
@@ -322,5 +323,6 @@ impl WorkspaceView {
                     })
                     .child(body),
             )
+            .when(section == Rail::Conversations, |sidebar| sidebar.child(self.render_history_link(cx)))
     }
 }

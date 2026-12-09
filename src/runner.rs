@@ -671,6 +671,16 @@ impl ThreadRunner {
         cx.notify();
     }
 
+    /// Reopens an archived thread without sending a message or starting its agent.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        if self.finished_at.take().is_some() {
+            self.worktree_removal = None;
+            self.folder_watch = None;
+            cx.emit(SaveThread);
+            cx.notify();
+        }
+    }
+
     /// Whether the done thread's worktree can go: its work committed, and
     /// merged or pushed, as the git connector last read its folder; read again now.
     fn check_worktree(&mut self, cx: &mut Context<Self>) {

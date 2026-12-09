@@ -330,16 +330,55 @@ impl ChatView {
     /// The message box: the attachments, the text, and its toolbar.
     pub(super) fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let thread = self.thread(cx);
+        let landed = thread.removable_worktree().map(|landed| match landed {
+            Landed::Merged(base) => format!("Remove worktree (merged into {base})"),
+            Landed::Pushed => "Remove worktree (pushed)".to_owned(),
+        });
+        let remove_worktree = landed.map(|tooltip| {
+            Button::new("remove-worktree")
+                .icon(icon(IconName::FolderX, IconSize::Md))
+                .ghost()
+                .accessibility_label(tooltip.clone())
+                .tooltip(tooltip)
+                .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::remove_worktree)))
+        });
+        if thread.is_done() {
+            return v_flex()
+                .w_full()
+                .max_w(px(COLUMN))
+                .mx_auto()
+                .px_4()
+                .pb_3()
+                .gap_2()
+                .children(self.render_kept_worktree(cx))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.muted)
+                        .text(Text::Sm, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(icon(IconName::Archive, IconSize::Sm))
+                        .child(div().flex_1().child("Done"))
+                        .children(remove_worktree)
+                        .child(Button::new("reopen-conversation").ghost().small().label("Reopen").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.runner.update(cx, ThreadRunner::reopen);
+                                this.focus_input(window, cx);
+                            }),
+                        )),
+                )
+                .into_any_element();
+        }
         // The agent's questions take the message box's place while they wait,
         // and what shows above it steps aside; both come back as they were.
         let questionnaire = self.render_questionnaire(window, cx);
         let answering = questionnaire.is_some();
         let thread = self.thread(cx);
         let can_mark_done = thread.can_mark_done() && !thread.transcript.items.is_empty();
-        let landed = thread.removable_worktree().map(|landed| match landed {
-            Landed::Merged(base) => format!("Remove worktree (merged into {base})"),
-            Landed::Pushed => "Remove worktree (pushed)".to_owned(),
-        });
         let mark_done = can_mark_done.then(|| {
             Button::new("mark-done")
                 .icon(icon(IconName::CircleCheck, IconSize::Md))
@@ -347,13 +386,6 @@ impl ChatView {
                 .accessibility_label("Mark done")
                 .tooltip("Mark done")
                 .on_click(cx.listener(|this, _, _, cx| this.mark_done(cx)))
-        });
-        let remove_worktree = landed.map(|tooltip| {
-            Button::new("remove-worktree")
-                .icon(icon(IconName::FolderX, IconSize::Md))
-                .ghost()
-                .tooltip(tooltip)
-                .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::remove_worktree)))
         });
         let toolbar = h_flex()
             .flex_wrap()
@@ -438,21 +470,6 @@ impl ChatView {
             .children(self.render_plan(cx))
             .children(self.render_paused(cx))
             .when(!answering, |composer| composer.children(self.render_waiting(cx)).children(self.render_mention(cx)))
-            .when(!answering && self.thread(cx).is_done(), |composer| {
-                composer.child(
-                    h_flex()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(theme.muted)
-                        .text(Text::Sm, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(icon(IconName::Archive, IconSize::Sm))
-                        .child("Done. Send a message to reopen."),
-                )
-            })
-            .when(!answering, |composer| composer.children(self.render_kept_worktree(cx)))
             .children(questionnaire)
             .when(!answering, |composer| composer.children(self.render_voice_problem(cx)))
             .when(!answering, |composer| {
@@ -500,6 +517,7 @@ impl ChatView {
                         .child(toolbar),
                 )
             })
+            .into_any_element()
     }
 }
 

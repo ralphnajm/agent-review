@@ -98,6 +98,9 @@ impl ChatView {
 
     /// Puts the cursor in the message box.
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread(cx).is_done() {
+            return;
+        }
         // While the agent's questions wait, they're in its place.
         if self.focus_questionnaire(window, cx) {
             return;
