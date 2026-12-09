@@ -10,6 +10,7 @@ mod keyring;
 mod logging;
 mod mcp;
 mod migrations;
+mod processes;
 mod projects;
 mod reviews;
 mod runner;

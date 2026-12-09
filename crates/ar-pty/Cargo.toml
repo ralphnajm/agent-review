@@ -1,0 +1,19 @@
+[package]
+name = "ar-pty"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Long-running commands in a pseudo-terminal: their process groups, logs and stopping, and reading their output"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+portable-pty = "0.9.0"
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

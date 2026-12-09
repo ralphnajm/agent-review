@@ -48,6 +48,7 @@ use crate::runner::{ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner}
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::processes::{LogEvent, ProcessLog, ProcessesSection, SectionEvent};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::transcript::Transcript;
@@ -78,6 +79,10 @@ pub struct ChatView {
     /// The folder the thread works in, followed by its file viewer.
     folder: Entity<Folder>,
     panel: Entity<FilesPanel>,
+    /// The thread's processes, under its files in the panel (all of it, for a bot's thread).
+    processes: Entity<ProcessesSection>,
+    /// The process whose log shows in the conversation's place, if one does.
+    log: Option<(Entity<ProcessLog>, Subscription)>,
     show_panel: bool,
     /// Whether a file shows in the conversation's place, and how many of the
     /// agent's messages there were when it opened, to tell how many came since.
@@ -242,12 +247,18 @@ impl ChatView {
             if open != this.file_open {
                 this.file_open = open;
                 if open {
+                    this.log = None;
                     this.seen_messages = this.agent_messages(cx);
                 } else {
                     this.refocus_input = true;
                 }
             }
             cx.notify();
+        }));
+        let in_column = runner.read(cx).bot.is_some();
+        let processes = cx.new(|cx| ProcessesSection::new(id.clone(), in_column, cx));
+        subscriptions.push(cx.subscribe_in(&processes, window, |this, _, SectionEvent::Open(process), window, cx| {
+            this.open_log(process.clone(), window, cx);
         }));
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
@@ -267,6 +278,8 @@ impl ChatView {
             cwd,
             folder,
             panel,
+            processes,
+            log: None,
             show_panel: false,
             file_open: false,
             seen_messages: 0,
@@ -702,7 +715,9 @@ impl Render for ChatView {
         let pill = if self.file_open { self.render_chat_pill(window, cx) } else { None };
         let file =
             if self.file_open { self.panel.update(cx, |panel, cx| panel.render_file(pill, window, cx)) } else { None };
-        let body = if let Some(file) = file {
+        let body = if let Some((log, _)) = &self.log {
+            log.clone().into_any_element()
+        } else if let Some(file) = file {
             file
         } else if self.agents.is_empty() && !self.thread(cx).is_done() {
             v_flex()
@@ -752,7 +767,7 @@ impl Render for ChatView {
                 .into_any_element()
         };
 
-        // A bot's own thread has no project, so no files beside it.
+        // A bot's own thread has no project, so no files beside it (its processes are in its column).
         let split = (self.show_panel && self.runner.read(cx).bot.is_none()).then(|| {
             use crate::ui::resize_handle::{Split, workspace_width};
             use ar_store::ui_state::Pane;
@@ -766,17 +781,42 @@ impl Render for ChatView {
                 .min_h_0()
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(body))
                 .when_some(split, |row, split| {
-                    row.child(div().w(split.width).flex_none().h_full().child(self.panel.clone())).child(split.handle(
-                        window,
-                        cx,
-                        Some(Self::hide_panel),
-                    ))
+                    let column = v_flex()
+                        .w(split.width)
+                        .flex_none()
+                        .h_full()
+                        .child(div().flex_1().min_h_0().child(self.panel.clone()))
+                        .child(self.processes.clone());
+                    row.child(column).child(split.handle(window, cx, Some(Self::hide_panel)))
                 }),
         )
     }
 }
 
 impl ChatView {
+    /// The thread's processes, for a bot's column to list.
+    pub fn processes(&self) -> &Entity<ProcessesSection> {
+        &self.processes
+    }
+
+    /// Shows process `id`'s log in the conversation's place, closing a file shown there.
+    fn open_log(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.log.as_ref().is_some_and(|(log, _)| log.read(cx).id() == id) {
+            return;
+        }
+        if self.file_open {
+            self.panel.update(cx, FilesPanel::close);
+        }
+        let log = cx.new(|cx| ProcessLog::new(id, window, cx));
+        let closed = cx.subscribe(&log, |this, _, LogEvent::Close, cx| {
+            this.log = None;
+            this.refocus_input = true;
+            cx.notify();
+        });
+        self.log = Some((log, closed));
+        cx.notify();
+    }
+
     /// Whether the item at `index` is open: as it starts (`opens`), unless
     /// the user toggled it.
     pub(super) fn is_open(&self, index: usize, opens: bool) -> bool {

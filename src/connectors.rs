@@ -21,6 +21,7 @@ use ar_data::{Action, Effect, Entity as _};
 use ar_repo::worktree::NotRemoved;
 use ar_store::git_data::{self, GitAction, GitRequest};
 use ar_store::mcp::{self as mcp_data, McpAction, McpServer, McpSignIn};
+use ar_store::processes;
 use ar_store::thread_data;
 use ar_store::worktree_sweep::{self, SweepRequest};
 
@@ -354,12 +355,14 @@ fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents
 }
 
 /// The app's own connectors, beside the agents': git, the sweep of the
-/// agents' worktrees, and the people the views show (`ar_profiles`).
+/// agents' worktrees, the processes agents start (`crate::processes`), and
+/// the people the views show (`ar_profiles`).
 pub fn app_connectors() -> Vec<Box<dyn Connector>> {
     let profiles = ar_profiles::Profiles::new(ar_store::settings::cache_dir().join("profiles"));
     vec![
         Box::new(GitConnector),
         Box::new(WorktreeConnector::default()),
+        Box::new(crate::processes::ProcessConnector::new(crate::data::database().clone())),
         Box::new(ar_profiles::data::ProfileConnector::new(profiles)),
     ]
 }
@@ -410,6 +413,12 @@ impl Connector for GitConnector {
         // The thread's ticket may have been settled since the app asked.
         if request.auto && !request.settled {
             request.settled = ctx.read(|read| Ok(settled(&ar_tasks::data::load(read)?, &request.thread)))?;
+        }
+        // A server its thread ran there, stopped with it, keeps it busy until it has ended.
+        let stopping = ctx.read(|read| processes::live_in(read, &request.folder))?;
+        if stopping.iter().any(|process| process.status == processes::Status::Stopping) {
+            let message = "Waiting for the processes in it to stop".to_owned();
+            return Ok(Outcome::RetryAfter { delay: Duration::from_secs(2), message });
         }
         let folder = request.folder.display().to_string();
         let result = if ctx.read(|read| git_data::still_wanted(read, &request))? {

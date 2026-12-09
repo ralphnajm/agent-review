@@ -621,6 +621,11 @@ class Session:
             return self.reply(["I", "am", "in", self.cwd + "."], 0.01)
         if "whichservers" in lowered:
             return self.reply(self.which_servers().split(), 0.01)
+        if "serveit" in lowered:
+            # A small server, started through Agent Hub's process_start as an agent would.
+            started = self.call_tool("process_start", {
+                "command": "python3 -u -m http.server 0 --bind 127.0.0.1", "name": "web"})
+            return self.reply(started.split(), 0.01)
         if "whoami" in lowered:
             return self.reply(f"I am {self.bot}.".split() if self.bot else ["I", "am", "nobody's", "bot."], 0.01)
         if text.startswith("Agent Hub restarted while you were working.") and self.resumed:

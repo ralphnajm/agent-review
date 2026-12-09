@@ -4,6 +4,7 @@
 pub mod conversation;
 pub mod ipc;
 pub mod mcp;
+pub mod processes;
 pub mod tasks;
 pub mod threads;
 pub mod usage;

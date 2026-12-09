@@ -935,6 +935,11 @@ impl WorkspaceView {
         let chat = cx.new(|cx| ChatView::new(runner, window, cx));
         let workspace = cx.weak_entity();
         chat.update(cx, |chat, _| chat.set_workspace(workspace));
+        // A bot's processes show in the column beside its thread, which comes and goes with them.
+        if self.runners.get(id).is_some_and(|runner| runner.read(cx).bot.is_some()) {
+            let processes = chat.read(cx).processes().read(cx).live().clone();
+            cx.observe(&processes, |_, _, cx| cx.notify()).detach();
+        }
         self.chats.insert(id.to_owned(), chat.clone());
         Some(chat)
     }

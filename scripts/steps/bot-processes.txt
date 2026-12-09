@@ -1,0 +1,21 @@
+# A bot's thread lists the processes it started in the column beside it, as
+# its Upcoming does its automations: a bot with no automations gets the column
+# once it starts one, and its row stops it.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+click 25 65
+text Search conversations
+click 150 128
+notext Processes (1)
+shot empty
+click 835 444
+type serveit
+key Return
+within 15 entity process id=p1 thread=19d0000000a-1-0 status=running by=bot:watcher
+text Processes (1)
+text web
+shot column
+click 1272 106               # the row's Stop
+within 10 entity process id=p1 status=exited
+text Restart web
+shot stopped

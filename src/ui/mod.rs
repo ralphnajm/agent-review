@@ -29,6 +29,8 @@ mod notifications;
 #[allow(dead_code)]
 mod orb;
 mod places;
+mod process_tools;
+pub(crate) mod processes;
 mod project_settings;
 mod repo_init;
 mod requests;
@@ -213,6 +215,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         supervisor::record_in(record);
         cx.on_app_quit(|_| {
             crate::data::recover_running(crate::data::database());
+            crate::processes::quit(crate::data::database());
             supervisor::shutdown_all(crate::runner::SHUTDOWN_GRACE);
             if let Err(err) = places::store().flush() {
                 tracing::error!("Could not save where the app was left: {err}");

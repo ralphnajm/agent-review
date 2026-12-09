@@ -179,10 +179,14 @@ pub fn done_with(state: crate::threads::ThreadState, settled: bool) -> bool {
 
 /// Whether the app's removal `request` is still wanted as the connector
 /// comes to it: its thread, if it's still there, still done with it, and no
-/// other thread working in the folder. The user's are always.
+/// other thread working in the folder nor a process running there. The
+/// user's are always.
 pub fn still_wanted(read: &Reader<'_>, request: &RemoveWorktree) -> Result<bool, Error> {
     if !request.auto {
         return Ok(true);
+    }
+    if !crate::processes::live_in(read, &request.folder)?.is_empty() {
+        return Ok(false);
     }
     let thread = read.get::<crate::thread_data::StoredThread>(&request.thread)?;
     if thread.is_some_and(|thread| !done_with(thread.meta.state, request.settled)) {

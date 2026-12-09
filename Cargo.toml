@@ -20,6 +20,7 @@ ar-codex = { path = "crates/ar-codex" }
 ar-data = { path = "crates/ar-data" }
 ar-orbs = { path = "crates/ar-orbs" }
 ar-profiles = { path = "crates/ar-profiles" }
+ar-pty = { path = "crates/ar-pty" }
 ar-repo = { path = "crates/ar-repo" }
 ar-routing = { path = "crates/ar-routing" }
 ar-store = { path = "crates/ar-store" }

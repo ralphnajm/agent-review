@@ -548,6 +548,11 @@ impl WorkspaceView {
         if tool.starts_with("thread_") {
             return self.thread_tool(&caller, tool, arguments, cx);
         }
+        // Processes it starts are the app's to run.
+        if tool.starts_with("process_") {
+            let folder = runner.read(cx).folder().read(cx).path().to_path_buf();
+            return Self::process_tool(thread, &folder, &role, tool, arguments, cx);
+        }
         // A bot's automations have tools of their own.
         if tool.starts_with("automation_") {
             let bot = self.bot_of_thread(thread).cloned().ok_or("Only bots have automations")?;

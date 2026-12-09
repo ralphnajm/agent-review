@@ -35,7 +35,8 @@ impl WorkspaceView {
         upcoming(mine, now(), &TimeZone::system())
     }
 
-    /// The bot's own thread, with its Upcoming beside it when it has automations to come.
+    /// The bot's own thread, with its Upcoming beside it when it has
+    /// automations to come, and the processes its thread started under it.
     pub(super) fn render_bot_thread(
         &self,
         bot: &Bot,
@@ -44,8 +45,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let list = self.upcoming_of(&bot.id, cx);
+        let processes = chat.read(cx).processes().clone();
+        let has_processes = !processes.read(cx).is_empty(cx);
         let thread = div().flex_1().min_w_0().h_full().child(chat);
-        if list.is_empty() {
+        if list.is_empty() && !has_processes {
             return thread.into_any_element();
         }
         let theme = cx.theme().clone();
@@ -70,19 +73,24 @@ impl WorkspaceView {
                     .border_color(theme.border)
                     .bg(theme.background)
                     .overflow_y_scrollbar()
-                    .child(
-                        h_flex()
-                            .id("upcoming-heading")
-                            .role(gpui::Role::Heading)
-                            .aria_label("Upcoming")
-                            .h_8()
-                            .px_2()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text(Text::Sm, cx)
-                            .text_color(theme.muted_foreground)
-                            .child("Upcoming"),
-                    )
-                    .children(rows),
+                    .when(!list.is_empty(), |column| {
+                        column.child(
+                            h_flex()
+                                .id("upcoming-heading")
+                                .role(gpui::Role::Heading)
+                                .aria_label("Upcoming")
+                                .h_8()
+                                .px_2()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text(Text::Sm, cx)
+                                .text_color(theme.muted_foreground)
+                                .child("Upcoming"),
+                        )
+                    })
+                    .children(rows)
+                    .when(has_processes, |column| {
+                        column.child(div().when(!list.is_empty(), gpui::Styled::pt_3).child(processes))
+                    }),
             )
             .child(split.handle(window, cx, None))
             .into_any_element()

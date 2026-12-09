@@ -82,6 +82,10 @@ const AGENT_TOOLS: &[&str] = &[
     "thread_permit",
     "thread_plan",
     "thread_continue_with",
+    "process_start",
+    "process_list",
+    "process_logs",
+    "process_stop",
     "task_assign",
 ];
 const BOT_TOOLS: &[&str] = &[
@@ -115,6 +119,10 @@ const BOT_TOOLS: &[&str] = &[
     "thread_permit",
     "thread_plan",
     "thread_continue_with",
+    "process_start",
+    "process_list",
+    "process_logs",
+    "process_stop",
 ];
 
 /// A task tool's call, read; `None` ids mean the caller's own task.
@@ -1589,6 +1597,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         },
     }));
     tools.extend(crate::threads::definitions());
+    tools.extend(crate::processes::definitions());
     tools.push(json!({
         "name": "task_assign",
         "description": "Changes the assignee or the agent working for them. Omit a field to keep its current value. A task with a kind gets its agent, model and effort from Agent Hub when it starts; Use it to give the task another party, or an agent, model or effort only for a specific reason: what you give wins over Agent Hub's pick.",

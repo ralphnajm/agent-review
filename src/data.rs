@@ -85,6 +85,8 @@ pub fn open() -> Result<(), Error> {
     }
     // After a crash the running threads are still marked as running.
     recover_running(&hub);
+    // No process outlives the app: those a run left were stopped with it.
+    crate::processes::recover(&hub);
     prune(&hub);
     // And once a day while the app runs.
     let daily = hub.clone();

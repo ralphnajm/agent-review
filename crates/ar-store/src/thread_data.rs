@@ -23,6 +23,7 @@ use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, SeqItem, Tx};
 use ar_repo::hash;
 
 use crate::durable;
+use crate::processes::Stopped;
 use crate::threads::{self, Draft, Participants, ThreadMeta, ThreadState, ThreadStore};
 
 /// What marks the threads imported.
@@ -218,8 +219,13 @@ impl Action for ThreadAction {
             }
             Self::Save { project, meta } => {
                 let stored = StoredThread { project_key: project_key(project), meta: meta.clone() };
-                if get::<StoredThread>(tx, &meta.id)?.as_ref() != Some(&stored) {
+                let kept = get::<StoredThread>(tx, &meta.id)?;
+                if kept.as_ref() != Some(&stored) {
+                    let was_done = kept.is_some_and(|kept| kept.meta.state == ThreadState::Done);
                     tx.put(&stored);
+                    if meta.state == ThreadState::Done && !was_done {
+                        stop_processes(tx, &meta.id, &Stopped::ThreadDone)?;
+                    }
                 }
             }
             Self::Delete { project, id, worktree } => {
@@ -232,24 +238,33 @@ impl Action for ThreadAction {
                 tx.delete::<StoredQueue>(id);
                 tx.truncate::<Item>(id, 0);
                 tx.delete::<crate::git_data::WorktreeRemoval>(id);
+                stop_processes(tx, id, &Stopped::ThreadDeleted)?;
                 if let Some(folder) = worktree {
                     crate::git_data::remove_deleted_chat_worktree(tx, id, folder)?;
                 }
             }
             Self::Rename { id, title } => change(tx, id, |meta| meta.title.clone_from(title))?,
-            Self::SetState { id, state, at } => change(tx, id, |meta| {
-                meta.state = *state;
-                meta.resume_on_start = false;
-                meta.updated = *at;
-            })?,
-            Self::MarkDone { id, at } => change(tx, id, |meta| {
-                if meta.state != ThreadState::Done {
-                    meta.state = ThreadState::Done;
+            Self::SetState { id, state, at } => {
+                change(tx, id, |meta| {
+                    meta.state = *state;
                     meta.resume_on_start = false;
                     meta.updated = *at;
-                    meta.finished_at = Some(*at);
+                })?;
+                if *state == ThreadState::Done {
+                    stop_processes(tx, id, &Stopped::ThreadDone)?;
                 }
-            })?,
+            }
+            Self::MarkDone { id, at } => {
+                change(tx, id, |meta| {
+                    if meta.state != ThreadState::Done {
+                        meta.state = ThreadState::Done;
+                        meta.resume_on_start = false;
+                        meta.updated = *at;
+                        meta.finished_at = Some(*at);
+                    }
+                })?;
+                stop_processes(tx, id, &Stopped::ThreadDone)?;
+            }
             Self::Attach { id, workspace, branch } => change(tx, id, |meta| {
                 meta.workspace.clone_from(workspace);
                 meta.branch.clone_from(branch);
@@ -363,6 +378,12 @@ fn put_queue(tx: &mut Tx<'_>, queue: &StoredQueue) {
 
 fn get<T: Entity>(tx: &Tx<'_>, id: &str) -> Result<Option<T>, Refused> {
     tx.read().get::<T>(id).map_err(invalid)
+}
+
+/// Stops thread `id`'s processes, as it's done or deleted: what it started
+/// to run beyond its turns ends with it.
+fn stop_processes(tx: &mut Tx<'_>, id: &str, why: &Stopped) -> Result<(), Refused> {
+    crate::processes::stop_thread(tx, id, why)
 }
 
 /// Changes the record of thread `id` with `change`.

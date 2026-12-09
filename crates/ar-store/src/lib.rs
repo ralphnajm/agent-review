@@ -11,6 +11,7 @@ pub mod instance;
 pub mod links;
 pub mod mcp;
 pub mod policy;
+pub mod processes;
 pub mod reviewed;
 pub mod settings;
 pub mod thread_data;
