@@ -23,6 +23,7 @@ in the window, from its top left, in pixels:
     click 120 40              left button; `rclick` right, `dclick` double
     drag 100 200 300 200      press, move, release
     scroll 600 400 3          wheel down 3 notches (negative: up)
+    hscroll 600 400 3         wheel right 3 notches (negative: left)
     key ctrl+f                one or more chords: `key Return`, `key shift+Tab Escape`
     type hello world          the rest of the line, as typed (US layout)
     shot after-click          a screenshot now, as OUT/NAME-after-click.png
@@ -571,6 +572,10 @@ def run(steps, window, out, name):
                 move(*args[:2])
                 notches = int(args[2])
                 press(5 if notches > 0 else 4, abs(notches))
+            elif verb == "hscroll":
+                move(*args[:2])
+                notches = int(args[2])
+                press(7 if notches > 0 else 6, abs(notches))
             elif verb == "key":
                 for each in args:
                     chord(each)

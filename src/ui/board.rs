@@ -1444,16 +1444,21 @@ impl WorkspaceView {
     }
 }
 
-/// Marks a ticket with its open review `review`: an eye and where it
-/// stands, which open the review. Only one that waits on the operator stands
-/// out; one whose author is at work on requested changes is quiet.
+/// Marks a ticket with its open review `review`: the review's state as its
+/// icon and its id, which open the review. Only one that waits on the
+/// operator stands out; one whose author is at work on requested changes is
+/// quiet. The state's words are in the tooltip.
 fn review_mark(review: &CodeReview, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let color = if review.awaits_operator() { theme.primary } else { theme.muted_foreground };
-    let label = review.state().label();
+    let (glyph, glyph_color) = crate::ui::review::state_icon(review, cx);
+    let words = crate::ui::review::state_words(review);
     let review = review.id;
+    let label = SharedString::from(format!("Review {review} · {words} · Open the review"));
     h_flex()
         .id(SharedString::from(format!("review-mark-{review}")))
+        .role(gpui::Role::Link)
+        .aria_label(label.clone())
         .flex_none()
         .gap_1()
         .px_1()
@@ -1461,13 +1466,13 @@ fn review_mark(review: &CodeReview, cx: &mut Context<WorkspaceView>) -> impl Int
         .text(Text::Xs, cx)
         .text_color(color)
         .hover(|style| style.bg(color.opacity(0.14)))
-        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Open the review").build(window, cx))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.open_review(review, window, cx);
         }))
-        .child(icon(IconName::Eye, IconSize::Sm))
-        .child(SharedString::from(label))
+        .child(icon(glyph, IconSize::Sm).text_color(glyph_color))
+        .child(SharedString::from(review.to_string()))
 }
 
 /// Marks a task whose agent stopped without completing it.
