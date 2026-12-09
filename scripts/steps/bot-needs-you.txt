@@ -17,7 +17,7 @@ item OK: hello watcher
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Probe the fixture\", \"purpose\": \"Ask permission to run a tool.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 log Asked the bot what its thread asks
-item A thread working for you waits on you.
+within 28 item A thread working for you waits on you.
 item Noted.
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t1%') AND body LIKE '%"asking":%' => 1
 # A task of the bot's, handed in: it waits on the bot, its assignee.
@@ -28,7 +28,7 @@ entity task "title=Handed in" status=in_review assignee.type=bot assignee.id=wat
 sh python3 scripts/mcp-call.py "Task t1: Probe the fixture" request_review '{"title": "Look at the run", "summary": "Ran it."}' "for the bot watcher on t1"
 entity task "title=Probe the fixture" status=in_review assignee.type=bot assignee.id=watcher
 # The bot hears of both, and is done with them.
-item t1 (Probe the fixture) is in review
+within 28 item t1: in development → in review
 entity thread "title=hello watcher" state=idle
 # Away from the bot, in a chat of the user's own.
 click 350 60

@@ -35,7 +35,7 @@ within 18 text Show more
 text t1 · Check the index
 notext 1 update waiting
 entity task "title=Check the index" status=in_development idle=true
-sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'thread' AND json_extract(body, '$.text') LIKE 'Reply from thread %**Checked:**%The full report is in the worker thread.%' AND json_extract(body, '$.cards[0].title') = 't1 · Check the index' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'thread' AND json_extract(body, '$.text') LIKE '%Reply from thread %**Checked:**%The full report is in the worker thread.%' AND json_extract(body, '$.cards[0].title') = 't1 · Check the index' => 1
 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%stopped without completing it%' => 0
 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle

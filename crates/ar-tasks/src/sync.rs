@@ -61,6 +61,10 @@ pub enum Effect {
     AnswerComment { task: TaskId, thread: ThreadRef, text: String },
     /// Tell `to` (the agent of a thread, or a bot) about a task.
     Notify { task: TaskId, to: Actor, text: String },
+    /// A bot's pending status update, with its path through the batch.
+    BotStatus { task: TaskId, id: String, from: Status, to: Status },
+    /// A bot's pending comment notice.
+    BotComment { task: TaskId, id: String, text: String },
     /// Tell a watcher about a usage pause, if it still holds when delivered.
     NotifyPause { task: TaskId, thread: ThreadRef, to: Actor, since: i64 },
     /// Tell the operator, who watches the task, what changed on it.
@@ -196,8 +200,12 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                         effects.push(Effect::MarkThreadDone(thread));
                     }
                 }
-                if let Some(text) = status_notice(task, *to) {
-                    tell(&mut effects, task.id, recipients(), &text, &Notice::Status(*to));
+                for recipient in recipients() {
+                    if let Actor::Bot { id } = recipient {
+                        effects.push(Effect::BotStatus { task: task.id, id, from: *from, to: *to });
+                    } else if let Some(text) = status_notice(task, *to) {
+                        tell(&mut effects, task.id, [recipient], &text, &Notice::Status(*to));
+                    }
                 }
             }
             // Comments are between people and agents: the operator's reach the agents on
@@ -378,10 +386,17 @@ fn status_notice(task: &Task, status: Status) -> Option<String> {
 
 /// Tells each of `recipients` about `task`: the operator what `notice` says,
 /// the others `text`.
-fn tell(effects: &mut Vec<Effect>, task: TaskId, recipients: Vec<Actor>, text: &str, notice: &Notice) {
+fn tell(
+    effects: &mut Vec<Effect>,
+    task: TaskId,
+    recipients: impl IntoIterator<Item = Actor>,
+    text: &str,
+    notice: &Notice,
+) {
     for to in recipients {
         effects.push(match to {
             Actor::Operator => Effect::NotifyOperator { task, notice: notice.clone() },
+            Actor::Bot { id } if *notice == Notice::Comment => Effect::BotComment { task, id, text: text.to_owned() },
             to => Effect::Notify { task, to, text: text.to_owned() },
         });
     }
@@ -591,7 +606,11 @@ mod tests {
         let applied = tasks.apply(&Role::Operator, comment, 2).unwrap();
         assert_eq!(
             effects(&tasks, &applied),
-            [Effect::Notify { task, to: bot.actor(), text: "Comment on t1 from the operator: Needs access".into() }]
+            [Effect::BotComment {
+                task,
+                id: "planner".into(),
+                text: "Comment on t1 from the operator: Needs access".into()
+            }]
         );
         tasks.apply(&bot, Op::SetWatch { id: task, watch: false }, 3).unwrap();
         let comment = Op::Comment { id: task, text: "Access granted".into() };
@@ -603,7 +622,11 @@ mod tests {
         let applied = tasks.apply(&Role::Operator, comment, 7).unwrap();
         assert_eq!(
             effects(&tasks, &applied),
-            [Effect::Notify { task, to: bot.actor(), text: "Comment on t1 from the operator: Access granted".into() }]
+            [Effect::BotComment {
+                task,
+                id: "planner".into(),
+                text: "Comment on t1 from the operator: Access granted".into()
+            }]
         );
     }
 
@@ -623,8 +646,8 @@ mod tests {
             effects(&tasks, &comment),
             [
                 Effect::Deliver { task: child, thread: thread("worker"), text: text.clone() },
-                Effect::Notify { task: child, to: Actor::Bot { id: "reviewer".into() }, text: text.clone() },
-                Effect::Notify { task: child, to: Actor::Bot { id: "planner".into() }, text: text.clone() },
+                Effect::BotComment { task: child, id: "reviewer".into(), text: text.clone() },
+                Effect::BotComment { task: child, id: "planner".into(), text: text.clone() },
                 Effect::Notify { task: child, to: lead.actor(), text },
             ]
         );
@@ -636,8 +659,18 @@ mod tests {
             effects(&tasks, &completed),
             [
                 Effect::NotifyOperator { task: child, notice: Notice::Status(Status::InReview) },
-                Effect::Notify { task: child, to: Actor::Bot { id: "reviewer".into() }, text: text.clone() },
-                Effect::Notify { task: child, to: Actor::Bot { id: "planner".into() }, text: text.clone() },
+                Effect::BotStatus {
+                    task: child,
+                    id: "reviewer".into(),
+                    from: Status::InDevelopment,
+                    to: Status::InReview
+                },
+                Effect::BotStatus {
+                    task: child,
+                    id: "planner".into(),
+                    from: Status::InDevelopment,
+                    to: Status::InReview
+                },
                 Effect::Notify { task: child, to: lead.actor(), text },
             ]
         );
@@ -797,10 +830,11 @@ mod tests {
         let id = started(&mut tasks, &bot, new("Index"), "a");
         let effects = follow(&mut tasks, &thread("a"), &ThreadEvent::MarkedDone);
         assert_eq!(tasks.get(id).unwrap().status, Status::Done);
-        assert!(effects.contains(&Effect::Notify {
+        assert!(effects.contains(&Effect::BotStatus {
             task: id,
-            to: Actor::Bot { id: "planner".into() },
-            text: "t1 (Index) is done".into()
+            id: "planner".into(),
+            from: Status::InDevelopment,
+            to: Status::Done
         }));
         // Done, it no longer drives anything.
         assert_eq!(follow(&mut tasks, &thread("a"), &ThreadEvent::Running), []);
@@ -823,16 +857,16 @@ mod tests {
                 to: Actor::Bot { id: bot.into() },
                 text: format!("t1 (Index) {text}"),
             };
-            for (status, comment, text) in [(Status::InReview, None, "is in review"), (Status::Done, None, "is done")] {
+            for status in [Status::InReview, Status::Done] {
                 let mut changed = tasks.clone();
                 let role = if status == Status::Done { &Role::Operator } else { &agent };
-                let applied = changed.apply(role, Op::SetStatus { id, status, comment }, 3).unwrap();
+                let applied = changed.apply(role, Op::SetStatus { id, status, comment: None }, 3).unwrap();
                 assert_eq!(
                     effects(&changed, &applied)
                         .into_iter()
-                        .filter(|effect| matches!(effect, Effect::Notify { .. }))
+                        .filter(|effect| matches!(effect, Effect::BotStatus { .. }))
                         .collect::<Vec<_>>(),
-                    [notice(text)]
+                    [Effect::BotStatus { task: id, id: bot.into(), from: Status::InDevelopment, to: status }]
                 );
             }
             let event = ThreadEvent::Failed { error: "Overloaded".into() };
@@ -924,8 +958,7 @@ mod tests {
         let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
         let hubie = Party::Bot { id: "hubie".into() };
         tasks.apply(&Role::Operator, Op::SetWatcher { id, party: hubie, watch: true }, 3).unwrap();
-        let to_hubie =
-            |text: &str| Effect::Notify { task: id, to: Actor::Bot { id: "hubie".into() }, text: text.into() };
+        let to_hubie = |text: &str| Effect::BotComment { task: id, id: "hubie".into(), text: text.into() };
         // The agent's comment reaches both watchers: the operator and the bot.
         let agent = Role::Agent { thread: thread("a") };
         let applied = tasks.apply(&agent, Op::Comment { id, text: "Halfway".into() }, 4).unwrap();
@@ -940,7 +973,15 @@ mod tests {
         let applied = tasks.apply(&agent, Op::Complete { id, outcome: "Fixed".into() }, 6).unwrap();
         let effects = effects_of(&tasks, &applied);
         assert!(effects.contains(&Effect::NotifyOperator { task: id, notice: Notice::Status(Status::InReview) }));
-        assert!(effects.contains(&to_hubie("t1 (Fix) is in review: Fixed")), "{effects:?}");
+        assert!(
+            effects.contains(&Effect::BotStatus {
+                task: id,
+                id: "hubie".into(),
+                from: Status::InDevelopment,
+                to: Status::InReview
+            }),
+            "{effects:?}"
+        );
     }
 
     #[test]
@@ -982,10 +1023,11 @@ mod tests {
         assert_eq!(tasks.get(next).unwrap().status, Status::ToDo);
         // Its work waits on the bot, which hears, and moves the next one on itself.
         assert_eq!(tasks.get(first).unwrap().status, Status::InReview);
-        assert!(effects.contains(&Effect::Notify {
+        assert!(effects.contains(&Effect::BotStatus {
             task: first,
-            to: Actor::Bot { id: "planner".into() },
-            text: "t1 (Schema) is in review: Ok".into()
+            id: "planner".into(),
+            from: Status::InDevelopment,
+            to: Status::InReview
         }));
         let develop = Op::SetStatus { id: next, status: Status::InDevelopment, comment: None };
         assert_eq!(effects_of(&tasks, &tasks.clone().apply(&bot, develop, 5).unwrap()), [Effect::Start(next)]);

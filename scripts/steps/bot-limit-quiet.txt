@@ -34,7 +34,7 @@ sh python3 scripts/mcp-call.py "Task t1: Index the docs" task_complete '{"outcom
 sh python3 scripts/mcp-call.py "Task t2: Fix the build" task_complete '{"outcome": "Fixed"}'
 entity task "title=Index the docs" status=in_review
 entity task "title=Fix the build" status=in_review
-within 10 sql SELECT sum(json_array_length(value, '$.cards')) FROM entities AS queue, json_each(queue.body, '$.items') WHERE queue.kind = 'thread_queue' AND queue.id = '19d0000000a-1-0' => 2
+sql SELECT json_array_length(body, '$.notices.entries') FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' => 2
 # Nothing reached the agent: no notice in the conversation, one error, no queue row.
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' => 0
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'error' => 1

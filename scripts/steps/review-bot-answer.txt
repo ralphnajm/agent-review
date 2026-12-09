@@ -15,7 +15,7 @@ sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review r1 is open for the bot watcher on t1"
 entity review id=r1 on.ticket=t1 reviewers.0.party.type=bot reviewers.0.party.id=watcher
 noentity review id=r1 reviewers.1.party.id=operator
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%Review r1 (Check the demo) is ready for you.%' => 1
+within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Review r1 (Check the demo) is ready for you.%' => 1
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review r1 on t1 is updated"
 entity review id=r1 reviewers.0.party.id=watcher
 sh python3 scripts/mcp-call.py "Watcher chat" review_answer '{"review":"r1","verdict":"approve"}' "Review r1: approved"

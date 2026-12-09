@@ -15,7 +15,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check 
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Check the index" status=in_development idle=true
 sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS project JOIN json_each(project.value) AS unread JOIN entities AS worker ON worker.id = unread.value WHERE ui.kind = 'ui_state' AND ui.id = 'unread_threads' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task t1: Check the index' => 0
-item The agent on t1 (Check the index) stopped without completing it
+within 28 item The agent on t1 (Check the index) stopped without completing it
 entity thread "title=hello watcher" state=idle
 click 345 128
 move 835 444

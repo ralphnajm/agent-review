@@ -10,7 +10,7 @@ use gpui::Context;
 
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use ar_agents::delivery::{MessageCard, MessageSource, Origin, PauseNotice};
+use ar_agents::delivery::{BotNotice, MessageCard, MessageSource, NoticeKind, Origin, PauseNotice};
 use ar_agents::transcript::Item;
 use ar_store::bots::Bot;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
@@ -92,10 +92,7 @@ impl WorkspaceView {
                 let names: Vec<&str> = events.iter().map(|event| event.name()).collect();
                 let watch = Watch { watcher: link(caller), watched: link(&target), events, reply: false, since: now() };
                 self.links.put(watch).map_err(|err| err.to_string())?;
-                Ok(format!(
-                    "Watching thread {thread} for {}: each comes to you as a message, until it's marked done.",
-                    names.join(", ")
-                ))
+                Ok(format!("Watching thread {thread} for {} until it's marked done.", names.join(", ")))
             }
         }
     }
@@ -253,11 +250,7 @@ impl WorkspaceView {
         }
         let card = self.thread_card(caller, message.to_owned());
         // A thread its agent's usage limit paused goes on with it, if the limit is gone.
-        let go_on = runner.update(cx, |runner, cx| {
-            let go_on = runner.go_on_if_free(cx);
-            runner.deliver_cards(text, Origin::Thread, vec![card], cx);
-            go_on
-        });
+        let go_on = self.deliver_thread_message(caller, &target, &runner, text, card, cx);
         let sent = if reply {
             format!(
                 "Sent to thread {id}. Its reply comes to you as a message when it finishes its turn: end your turn now."
@@ -269,6 +262,91 @@ impl WorkspaceView {
             Some(pause) => format!("{sent} {pause}"),
             None => sent,
         })
+    }
+
+    pub(super) fn deliver_thread_message(
+        &self,
+        from: &ThreadRef,
+        to: &ThreadRef,
+        runner: &gpui::Entity<crate::runner::ThreadRunner>,
+        text: String,
+        card: MessageCard,
+        cx: &mut Context<Self>,
+    ) -> crate::runner::GoOn {
+        let group = self.notice_group(from);
+        let bot = self.bot_of_thread(&to.id).is_some();
+        runner.update(cx, |runner, cx| {
+            let go_on = runner.go_on_if_free(cx);
+            if bot {
+                let notice = BotNotice { group, origin: Origin::Thread, card, kind: NoticeKind::Message(text) };
+                runner.queue_bot_notice(notice, cx);
+            } else {
+                runner.deliver_cards(text, Origin::Thread, vec![card], cx);
+            }
+            go_on
+        })
+    }
+
+    fn worker_ticket(&self, thread: &ThreadRef) -> Option<&ar_tasks::Task> {
+        let tasks = self.tasks.tasks();
+        tasks.executed_by(thread).or_else(|| {
+            tasks.all().filter(|task| task.threads.executing.as_ref() == Some(thread)).max_by_key(|task| task.updated)
+        })
+    }
+
+    pub(super) fn notice_group(&self, thread: &ThreadRef) -> String {
+        self.worker_ticket(thread).map_or_else(|| thread.id.clone(), |task| task.id.to_string())
+    }
+
+    /// The latest instruction in the worker's conversation came from this bot.
+    pub(super) fn last_bot_stop(&self, worker: &ThreadRef, bot_thread: &str, cx: &Context<Self>) -> bool {
+        let Some(runner) = self.runners.get(&worker.id) else { return false };
+        let last = runner.read(cx).transcript.items.iter().rev().find(|item| matches!(item, Item::User { .. }));
+        matches!(last, Some(Item::User { origin: Origin::Thread, cards, .. })
+            if cards.iter().any(|card| card.source.as_ref().is_some_and(|source| source.thread == bot_thread)
+                && stop_instruction(&card.text)))
+    }
+
+    pub(super) fn worker_completed(&self, thread: &ThreadRef, cx: &Context<Self>) -> bool {
+        use ar_tasks::history::{Cause, Change};
+
+        let Some(task) = self.worker_ticket(thread) else { return false };
+        let Some(runner) = self.runners.get(&thread.id) else { return false };
+        let started = runner
+            .read(cx)
+            .transcript
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                Item::User { at, .. } => Some(*at),
+                _ => None,
+            })
+            .flatten()
+            .unwrap_or_else(now);
+        self.tasks.history(task.id).iter().rev().take_while(|entry| entry.at >= started.saturating_sub(20)).any(
+            |entry| {
+                matches!(entry.change, Change::Status { cause: Some(Cause::Completed), .. })
+                    && matches!(&entry.actor, ar_tasks::Actor::Agent { thread: by } if by == thread)
+            },
+        )
+    }
+
+    fn tells_bot_about_turn(&self, thread: &ThreadRef, id: &str, cx: &Context<Self>) -> bool {
+        let Some(task) = self.worker_ticket(thread) else { return true };
+        let party = ar_tasks::Assignee::Bot { id: id.to_owned() };
+        (task.is_open() && task.assignee == party)
+            || (task.is_open()
+                && self
+                    .tasks
+                    .tasks()
+                    .all()
+                    .any(|other| other.is_open() && other.assignee == party && other.blocked_by.contains(&task.id)))
+            || self.worker_completed(thread, cx)
+            || self
+                .runners
+                .get(&thread.id)
+                .is_some_and(|runner| runner.read(cx).transcript.requests().any(|request| request.prompt.is_some()))
     }
 
     /// Tells the threads watching `thread` what `event` was, and ends the
@@ -318,6 +396,14 @@ impl WorkspaceView {
         let shortened_body = said.map(shortened);
         let mut replied_to = Vec::new();
         for watch in fire {
+            let bot = self.bot_of_thread(&watch.watcher.id);
+            if event == WatchEvent::TurnEnd
+                && !watch.reply
+                && bot.is_some_and(|bot| !self.tells_bot_about_turn(thread, &bot.id, cx))
+            {
+                continue;
+            }
+            let bot = bot.cloned();
             // Two threads watching each other would wake each other without end.
             if let Err(why) = self.link_guard.admit(&thread.id, &watch.watcher.id, now()) {
                 tracing::warn!("Stopped thread {} watching {}: {why}", watch.watcher.id, thread.id);
@@ -337,7 +423,8 @@ impl WorkspaceView {
                             label: name.clone(),
                             card,
                         };
-                        runner.update(cx, |runner, cx| runner.queue_pause_notice(notice, cx));
+                        runner
+                            .update(cx, |runner, cx| runner.queue_pause_notice(self.notice_group(thread), notice, cx));
                         continue;
                     }
                     let text = notice(&name, event, watch.reply, body);
@@ -346,7 +433,17 @@ impl WorkspaceView {
                         _ => notice("This thread", event, watch.reply, body),
                     };
                     let card = self.thread_card(thread, display);
-                    runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Thread, vec![card], cx));
+                    if let Some(bot) = bot {
+                        let group = self.notice_group(thread);
+                        let kind = if event == WatchEvent::Question {
+                            NoticeKind::Request { text, pending: None }
+                        } else {
+                            NoticeKind::Message(text)
+                        };
+                        self.queue_bot_notice(&bot.id, BotNotice { group, origin: Origin::Thread, card, kind }, cx);
+                    } else {
+                        runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Thread, vec![card], cx));
+                    }
                     if watch.reply && event == WatchEvent::TurnEnd && body.is_some() {
                         replied_to.push(to.id);
                     }
@@ -395,6 +492,40 @@ impl WorkspaceView {
             _ => format!("thread {}", thread.id),
         }
     }
+}
+
+/// Recognizes direct requests to end or suspend work in a bot's last message.
+fn stop_instruction(text: &str) -> bool {
+    text.split(['.', '!', '?', '\n']).any(|sentence| {
+        let sentence = sentence.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '*' | '>'));
+        let sentence = sentence.to_ascii_lowercase();
+        let sentence = sentence.strip_prefix("please ").unwrap_or(&sentence);
+        let directives = [
+            "stop",
+            "stop work",
+            "stop here",
+            "stop now",
+            "stop for",
+            "stop on",
+            "pause",
+            "pause work",
+            "pause here",
+            "pause now",
+            "pause for",
+            "pause on",
+            "stand down",
+            "hold off",
+            "end your turn",
+            "do not continue",
+            "don't continue",
+        ];
+        directives.iter().any(|directive| {
+            sentence == *directive
+                || sentence.strip_prefix(directive).is_some_and(|rest| {
+                    rest.starts_with([',', ':']) || (directive.contains(' ') && rest.starts_with(' '))
+                })
+        })
+    })
 }
 
 /// What a watcher is told about `event` in the thread `name`: a reply to its

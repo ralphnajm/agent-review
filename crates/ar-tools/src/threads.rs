@@ -248,7 +248,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "thread_send",
-            "description": "Sends a message to another thread's agent, which it gets as its next message (after the turn it's in, if any), marked as from your thread. Its reply comes back to you by itself as a message once it finishes that turn: end your turn instead of waiting. A thread its usage limit paused goes on with it once the agent's usage says the limit is gone; until then the answer says when it resets. Use it to talk to other agents (to hand over work, ask, or answer), not task comments, which are for the user.",
+            "description": "Sends a message to another thread's agent, which it gets as its next message (after the turn it's in, if any), marked as from your thread. Bots take it with their next batch of updates. Its reply comes back to you by itself as a message once it finishes that turn: end your turn instead of waiting. A thread its usage limit paused goes on with it once the agent's usage says the limit is gone; until then the answer says when it resets. Use it to talk to other agents (to hand over work, ask, or answer), not task comments, which are for the user.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -261,7 +261,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "thread_watch",
-            "description": "Watches another thread: you get a message when it does one of the events, even while you're idle, until it's marked done or you stop. Events: turn_end (its agent finished a turn, with what it said), question (it asks the user something), error (its turn failed or stopped), paused (its usage limit paused it), done (marked done). Use it to follow work you handed over without checking on it.",
+            "description": "Watches another thread: you get a message when it does one of the events, even while you're idle, until it's marked done or you stop. Events: turn_end (its agent finished a turn, with what it said), question (it asks the user something), error (its turn failed or stopped), paused (its usage limit paused it), done (marked done). A bot gets batched updates and only hears routine turn endings for tickets it waits on. Use it to follow work you handed over without checking on it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

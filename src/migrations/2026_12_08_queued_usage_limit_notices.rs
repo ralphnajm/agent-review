@@ -189,6 +189,7 @@ mod tests {
                 thread: "bot".into(),
                 items: vec![message],
                 held: true,
+                notices: None,
             });
             Ok(())
         }

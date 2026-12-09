@@ -21,7 +21,10 @@ use crate::reviews::Reviews;
 use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
 use ar_agents::decision::{Decision, Reply};
-use ar_agents::delivery::{Delivery, MessageCard, Origin, PauseNotice, Queued, Steering, Step};
+use ar_agents::delivery::{
+    BotNotice, Delivery, MessageCard, NoticeBatch, NoticeKind, Origin, PauseNotice, Queued, Steering, Step,
+    WorkerRequest,
+};
 use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
@@ -199,6 +202,8 @@ pub struct ThreadRunner {
     /// clock: one long timer would run late after the machine slept.
     resume_timer: Option<Task<()>>,
     pause_notices: Vec<PauseNotice>,
+    notice_timer: Option<Task<()>>,
+    saved_notices: Option<NoticeBatch>,
     /// Follows the agent's usage while the thread is paused: a fresh read
     /// saying the limit is gone lets it go on at once.
     usage_watch: Option<gpui::Subscription>,
@@ -365,7 +370,7 @@ impl ThreadRunner {
             tracing::error!("Could not read the thread's waiting messages: {err}");
             thread_data::StoredQueue::default()
         });
-        let held = stored.held && !stored.items.is_empty();
+        let held = stored.held && (!stored.items.is_empty() || stored.notices.is_some());
         let saved_queue = (stored.items.clone(), held);
         let pending = stored.items;
         let pause = meta
@@ -384,6 +389,9 @@ impl ThreadRunner {
             && meta.as_ref().is_some_and(|meta| !matches!(meta.state, ThreadState::Done | ThreadState::Failed));
         let mut delivery = Delivery::restore(pending);
         delivery.set_pause_renderer(render_pause_notices);
+        delivery.set_request_filter(worker_request_waits);
+        let saved_notices = stored.notices.filter(|_| thread.bot.is_some());
+        delivery.restore_notices(saved_notices.clone());
         // A chat with no repo has its sessions in a folder of its own.
         let session_folder = meta
             .as_ref()
@@ -441,6 +449,8 @@ impl ThreadRunner {
             pause,
             resume_timer: None,
             pause_notices: Vec::new(),
+            notice_timer: None,
+            saved_notices,
             usage_watch: None,
             resume_after: 0,
             next_usage_read: 0,
@@ -468,6 +478,7 @@ impl ThreadRunner {
             let steps = this.delivery.release();
             this.run(steps, cx);
         }
+        this.arm_notice_timer(cx);
         this
     }
 
@@ -1519,9 +1530,66 @@ impl ThreadRunner {
         self.check_pause(cx);
     }
 
+    pub fn has_bot_status(&self, group: &str) -> bool {
+        self.delivery.notices().is_some_and(|batch| batch.has_status(group))
+    }
+
+    pub fn queue_bot_notice(&mut self, notice: BotNotice, cx: &mut Context<Self>) {
+        self.delivery.queue_notice(message_id, notice_clock(), notice);
+        self.save_queue();
+        self.arm_notice_timer(cx);
+    }
+
+    fn arm_notice_timer(&mut self, cx: &mut Context<Self>) {
+        self.notice_timer = self.delivery.notices().map(|batch| {
+            let millis = u64::try_from(batch.deadline().saturating_sub(notice_clock())).unwrap_or(0);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(millis)).await;
+                let _ = this.update(cx, Self::wake_notices);
+            })
+        });
+    }
+
+    fn wake_notices(&mut self, cx: &mut Context<Self>) {
+        self.notice_timer = None;
+        if self.bot.as_ref().is_some_and(|bot| bot.store.get(&bot.id).is_none()) {
+            self.delivery.restore_notices(None);
+            self.save_notices();
+            return;
+        }
+        let now = notice_clock();
+        if self.delivery.notices().is_some_and(|batch| now < batch.deadline()) {
+            self.arm_notice_timer(cx);
+            return;
+        }
+        let steps = self.delivery.wake_notices(now);
+        self.run(steps, cx);
+        self.check_pause(cx);
+    }
+
+    fn save_notices(&mut self) {
+        let notices = self.delivery.pending_notices();
+        if notices == self.saved_notices {
+            return;
+        }
+        let action =
+            ThreadAction::SaveNotices { project: self.cwd.clone(), thread: self.id.clone(), notices: notices.clone() };
+        match crate::data::database().apply(&ar_data::Actor::App, &action) {
+            Ok(_) => self.saved_notices = notices,
+            Err(err) => tracing::error!("Could not save the bot's waiting notices: {err}"),
+        }
+    }
+
     /// Collect near-simultaneous pauses even when the recipient is idle. After
     /// this window, Delivery holds them until it can send a turn.
-    pub fn queue_pause_notice(&mut self, notice: PauseNotice, cx: &mut Context<Self>) {
+    pub fn queue_pause_notice(&mut self, group: String, notice: PauseNotice, cx: &mut Context<Self>) {
+        if self.bot.is_some() {
+            self.queue_bot_notice(
+                BotNotice { group, origin: notice.origin, card: notice.card.clone(), kind: NoticeKind::Pause(notice) },
+                cx,
+            );
+            return;
+        }
         let first = self.pause_notices.is_empty();
         self.pause_notices.push(notice);
         if first {
@@ -1588,19 +1656,24 @@ impl ThreadRunner {
                         // the user's own message stays in the message box.
                         self.delivery.ended();
                         let _ = self.delivery.stopped();
-                        if let Some(Step::Send(mut message)) = steps.pop_front()
-                            && message.origin != Origin::User
-                        {
-                            if !message.pauses.is_empty() {
-                                message.text.clear();
-                                message.cards.clear();
+                        if let Some(Step::Send(message)) = steps.pop_front() {
+                            let original = self.delivery.original_message(&message).cloned();
+                            self.delivery.finish_notices(false);
+                            if let Some(mut message) = original.filter(|message| message.origin != Origin::User) {
+                                if !message.pauses.is_empty() {
+                                    message.text.clear();
+                                    message.cards.clear();
+                                }
+                                self.delivery.wait_first(message);
                             }
-                            self.delivery.wait_first(message);
                         }
                         break;
                     }
                 }
-                Step::Send(message) => self.send_now(message, cx),
+                Step::Send(message) => {
+                    let sent = self.send_now(message, cx);
+                    self.delivery.finish_notices(sent);
+                }
                 Step::Steer(message) => {
                     let files = message.attachments.iter().cloned().map(Attachment::Path);
                     let attachments: Vec<Attachment> =
@@ -1645,15 +1718,15 @@ impl ThreadRunner {
         cx.emit(SaveThread);
     }
 
-    fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) {
+    fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) -> bool {
         self.follow_permission_mode();
-        let Some(session) = &self.session else { return };
+        let Some(session) = &self.session else { return false };
         self.restart_message = None;
         self.finished_at = None;
         self.interrupted = false;
         self.handoff_put_off = message.origin == Origin::Handoff;
         if message.origin == Origin::User {
-            self.last_sent = Some(message.clone());
+            self.last_sent = self.delivery.original_message(&message).cloned();
         }
         let files = message.attachments.iter().cloned().map(Attachment::Path);
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
@@ -1676,6 +1749,7 @@ impl ThreadRunner {
             };
             self.transcript.push_user(text, labels, message.images, message.origin, message.cards);
         }
+        let accepted = sent.is_ok();
         match sent {
             Ok(()) => {
                 if message.origin != Origin::Handoff {
@@ -1692,12 +1766,14 @@ impl ThreadRunner {
         }
         self.changed(changed, cx);
         cx.emit(SaveThread);
+        accepted
     }
 
     /// Keeps the waiting messages with the thread, and whether they're held,
     /// so a restart doesn't lose them: what changed since the last save, as
     /// thread actions.
     pub fn save_queue(&mut self) {
+        self.save_notices();
         let pending: Vec<&Queued> = self.delivery.pending().collect();
         let held = self.delivery.is_paused();
         let (saved, was_held) = &self.saved_queue;
@@ -1999,10 +2075,10 @@ impl ThreadRunner {
             }
             let more_waiting = self.delivery.is_busy()
                 || (self.rollover_check.is_some()
-                    && self
-                        .delivery
-                        .pending()
-                        .any(|message| message.pauses.is_empty() || render_pause_notices(message.clone()).is_some()));
+                    && (self.delivery.has_ready_notices()
+                        || self.delivery.pending().any(|message| {
+                            message.pauses.is_empty() || render_pause_notices(message.clone()).is_some()
+                        })));
             cx.emit(ThreadEvent::TurnEnded {
                 last_reply: self.last_reply(),
                 more_waiting,
@@ -2639,6 +2715,24 @@ impl ThreadRunner {
     }
 }
 
+/// A submitted decision or a restarted session makes the old request unanswerable.
+fn worker_request_waits(request: &WorkerRequest) -> bool {
+    crate::data::database()
+        .read(|read| {
+            let Some(thread) = read.get::<thread_data::StoredThread>(&request.thread)? else { return Ok(false) };
+            if thread.meta.resume_on_start {
+                return Ok(false);
+            }
+            let items = thread_data::transcript(read, &request.thread, request.index..request.index + 1)?;
+            Ok(matches!(items.first(), Some(Item::Tool(tool))
+                if matches!(&tool.status, ToolStatus::Asking(ask) if ask.id == request.id)))
+        })
+        .unwrap_or_else(|err| {
+            tracing::error!("Could not check the worker's waiting request: {err}");
+            true
+        })
+}
+
 /// Resolves pauses from the local thread records, which also cover source
 /// threads that have not been opened since a restart.
 fn render_pause_notices(mut message: Queued) -> Option<Queued> {
@@ -2709,13 +2803,17 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
     Some(message)
 }
 
-/// The previous process owned its outstanding requests. Ask the resumed
-/// session to issue fresh requests so decisions go through the normal live
-/// CLI, policy and bot routing again.
+fn notice_clock() -> i64 {
+    i64::try_from(now_millis()).unwrap_or(i64::MAX)
+}
+
 fn running_event(origin: Origin) -> ThreadEvent {
     if origin == Origin::Thread { ThreadEvent::Corresponding } else { ThreadEvent::Running }
 }
 
+/// The previous process owned its outstanding requests. Ask the resumed
+/// session to issue fresh requests so decisions go through the normal live
+/// CLI, policy and bot routing again.
 fn restart_message(items: &[Item], has_session: bool) -> String {
     let mut message = RESTART_MESSAGE.to_owned();
     let turn = items.iter().rposition(|item| matches!(item, Item::User { .. }));

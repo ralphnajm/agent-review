@@ -5,7 +5,6 @@
 //! workspace's thread runners.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use gpui::{Context, Entity};
 
@@ -13,7 +12,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
 use crate::runner::{ThreadInit, ThreadRunner};
 use crate::tasks::TaskError;
-use ar_agents::delivery::{MessageCard, Origin, PauseNotice};
+use ar_agents::delivery::{BotNotice, MessageCard, NoticeKind, Origin, PauseNotice};
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
 use ar_tasks::{Actor, Applied, FileStore, Op, ReviewId, Role, Status, TaskId, ThreadRef, participants::task_party};
@@ -108,9 +107,15 @@ impl WorkspaceView {
         };
         let event = if answering { &ThreadEvent::Corresponding } else { event };
         let replied_to = self.fire_watches(thread, event, cx);
-        let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, |recipient| match recipient {
-            Actor::Bot { id } => self.bots.iter().any(|bot| bot.id == *id && replied_to.contains(&bot.thread)),
-            _ => false,
+        let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, |recipient| {
+            self.worker_completed(thread, cx)
+                || match recipient {
+                    Actor::Bot { id } => self.bots.iter().any(|bot| {
+                        bot.id == *id
+                            && (replied_to.contains(&bot.thread) || self.last_bot_stop(thread, &bot.thread, cx))
+                    }),
+                    _ => false,
+                }
         });
         for op in sync::on_thread(self.tasks.tasks(), thread, event) {
             match self.tasks.apply(&Role::App, op) {
@@ -189,10 +194,53 @@ impl WorkspaceView {
                         self.deliver(&thread, task, text, cx);
                     }
                 }
-                Effect::Notify { task, to: Actor::Bot { id }, text } => {
-                    let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                Effect::Notify { task, to: Actor::Bot { id }, text }
+                | Effect::Stalled { task, to: Actor::Bot { id }, text, .. } => {
                     let card = self.task_card(task, text.clone());
-                    self.queue_bot_notice(&id, text, card, cx);
+                    self.queue_bot_notice(
+                        &id,
+                        BotNotice {
+                            group: task.to_string(),
+                            origin: Origin::Task,
+                            card,
+                            kind: NoticeKind::Message(text),
+                        },
+                        cx,
+                    );
+                }
+                Effect::BotComment { task, id, text } => {
+                    let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                    let card = self.task_card(task, text);
+                    self.queue_bot_notice(
+                        &id,
+                        BotNotice { group: task.to_string(), origin: Origin::Task, card, kind: NoticeKind::Comment },
+                        cx,
+                    );
+                }
+                Effect::BotStatus { task, id, from, to } => {
+                    let group = task.to_string();
+                    // Routine status changes only update a batch that already had news for this ticket.
+                    if !matches!(to, Status::InReview | Status::Done | Status::Cancelled)
+                        && !self
+                            .bots
+                            .iter()
+                            .find(|bot| bot.id == id)
+                            .and_then(|bot| self.runners.get(&bot.thread))
+                            .is_some_and(|runner| runner.read(cx).has_bot_status(&group))
+                    {
+                        continue;
+                    }
+                    let card = self.task_card(task, String::new());
+                    let outcome = matches!(to, Status::InReview | Status::Done)
+                        .then(|| self.tasks.tasks().get(task).and_then(|task| task.outcome.clone()))
+                        .flatten()
+                        .map(|text| ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task)));
+                    let path = vec![from.label().to_lowercase(), to.label().to_lowercase()];
+                    self.queue_bot_notice(
+                        &id,
+                        BotNotice { group, origin: Origin::Task, card, kind: NoticeKind::Status { path, outcome } },
+                        cx,
+                    );
                 }
                 Effect::Notify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
                 Effect::ReviewDeliver { review, thread, text } => self.deliver_review(&thread, review, text, cx),
@@ -203,7 +251,17 @@ impl WorkspaceView {
                 }
                 Effect::ReviewNotify { review, to: Actor::Bot { id }, text } => {
                     let card = self.review_card(review, text.clone());
-                    self.queue_bot_notice(&id, text, card, cx);
+                    let group = self
+                        .tasks
+                        .tasks()
+                        .review(review)
+                        .and_then(ar_tasks::CodeReview::ticket)
+                        .map_or_else(|| review.to_string(), |task| task.to_string());
+                    self.queue_bot_notice(
+                        &id,
+                        BotNotice { group, origin: Origin::Task, card, kind: NoticeKind::Message(text) },
+                        cx,
+                    );
                 }
                 Effect::NotifyPause { task, thread, to, since } => {
                     let runner = match to {
@@ -223,7 +281,7 @@ impl WorkspaceView {
                             .get(task)
                             .map_or_else(|| task.to_string(), |task| format!("{} ({})", task.id, task.title));
                         let notice = PauseNotice { origin: Origin::Task, thread: thread.id, since, label, card };
-                        runner.update(cx, |runner, cx| runner.queue_pause_notice(notice, cx));
+                        runner.update(cx, |runner, cx| runner.queue_pause_notice(task.to_string(), notice, cx));
                     }
                 }
                 // An agent's reply in a review's thread, or someone else's comment on its
@@ -231,14 +289,7 @@ impl WorkspaceView {
                 // notification that opens the review.
                 Effect::ReviewNotify { review, to: Actor::Operator, text } => self.notify_review(review, text, cx),
                 Effect::ReviewNotify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
-                Effect::Stalled { task, thread, to, text } => {
-                    if let Actor::Bot { id } = to {
-                        let card = self.task_card(task, text.clone());
-                        self.queue_bot_notice(&id, text, card, cx);
-                    } else {
-                        self.notify_stalled(&thread, cx);
-                    }
-                }
+                Effect::Stalled { thread, .. } => self.notify_stalled(&thread, cx),
                 // A task the operator watches moved, or someone commented on it: a
                 // notification, unless it waits on them now and so had its own.
                 Effect::NotifyOperator { task, notice: Notice::Status(status) } => {
@@ -266,35 +317,10 @@ impl WorkspaceView {
         participants.is_some_and(|participants| self.user_chats().contains(&thread.id, participants))
     }
 
-    /// The first notice opens a two-second window for this bot. Send what
-    /// accumulated in that window together, even if more notices keep coming.
-    fn queue_bot_notice(&mut self, id: &str, text: String, card: MessageCard, cx: &mut Context<Self>) {
-        if !self.bots.iter().any(|bot| bot.id == id) {
-            tracing::info!("For the missing bot {id}: {text}");
-            return;
-        }
-        let notices = self.bot_notices.entry(id.to_owned()).or_default();
-        let first = notices.is_empty();
-        notices.push((text, card));
-        if first {
-            let id = id.to_owned();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                let _ = this.update(cx, |this, cx| this.deliver_bot_notices(&id, cx));
-            })
-            .detach();
-        }
-    }
-
-    fn deliver_bot_notices(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(notices) = self.bot_notices.remove(id) else { return };
-        let (prompts, cards): (Vec<_>, Vec<_>) = notices.into_iter().unzip();
-        let text = prompts.join("\n\n");
+    pub(super) fn queue_bot_notice(&mut self, id: &str, notice: BotNotice, cx: &mut Context<Self>) {
         if let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() {
             let runner = self.bot_runner(&bot, cx);
-            runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Task, cards, cx));
-        } else {
-            tracing::info!("For the missing bot {id}: {text}");
+            runner.update(cx, |runner, cx| runner.queue_bot_notice(notice, cx));
         }
     }
 

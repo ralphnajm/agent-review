@@ -30,6 +30,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::Event;
 
+mod notices;
+pub use notices::{BotNotice, NoticeBatch, NoticeKind, WorkerRequest};
+
 /// A message for a thread's agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
@@ -180,6 +183,20 @@ enum Recall {
 struct Sent {
     message: Queued,
     recall: Option<Recall>,
+    notices: Option<SteeredNotices>,
+}
+
+#[derive(Debug, Clone)]
+struct SteeredNotices {
+    batch: NoticeBatch,
+    combined: Queued,
+}
+
+#[derive(Debug)]
+struct SendingNotices {
+    batch: NoticeBatch,
+    /// The user or review message before the batch was appended.
+    original: Option<Queued>,
 }
 
 /// A thread's messages on their way to its agent.
@@ -199,6 +216,10 @@ pub struct Delivery {
     /// The caller has the session for a turn of its own: nothing is sent until it gives it back.
     reserved: bool,
     prepare_pauses: Option<fn(Queued) -> Option<Queued>>,
+    request_waits: Option<fn(&WorkerRequest) -> bool>,
+    notices: Option<NoticeBatch>,
+    notices_ready: bool,
+    sending_notices: Option<SendingNotices>,
 }
 
 impl Default for Delivery {
@@ -212,6 +233,10 @@ impl Default for Delivery {
             refused: false,
             reserved: false,
             prepare_pauses: None,
+            request_waits: None,
+            notices: None,
+            notices_ready: false,
+            sending_notices: None,
         }
     }
 }
@@ -231,6 +256,71 @@ impl Delivery {
     /// Renders pause batches at the point of sending, or drops a batch that is no longer relevant.
     pub fn set_pause_renderer(&mut self, render: fn(Queued) -> Option<Queued>) {
         self.prepare_pauses = Some(render);
+    }
+
+    pub fn set_request_filter(&mut self, waits: fn(&WorkerRequest) -> bool) {
+        self.request_waits = Some(waits);
+    }
+
+    pub fn restore_notices(&mut self, batch: Option<NoticeBatch>) {
+        self.notices = batch;
+    }
+
+    pub fn notices(&self) -> Option<&NoticeBatch> {
+        self.notices.as_ref()
+    }
+
+    /// Includes notices an adapter may still give back to the delivery.
+    pub fn pending_notices(&self) -> Option<NoticeBatch> {
+        let mut pending = None;
+        for batch in self
+            .sent
+            .iter()
+            .filter_map(|sent| sent.notices.as_ref().map(|notices| &notices.batch))
+            .chain(self.notices.iter())
+        {
+            append_notices(&mut pending, batch.clone());
+        }
+        pending
+    }
+
+    /// Whether a batch has something to send after the current reservation.
+    pub fn has_ready_notices(&self) -> bool {
+        self.notices_ready
+            && self
+                .notices
+                .as_ref()
+                .is_some_and(|batch| batch.render(self.prepare_pauses, self.request_waits).is_some())
+    }
+
+    pub fn queue_notice(&mut self, id: impl FnOnce() -> String, at: i64, notice: BotNotice) {
+        if let Some(batch) = &mut self.notices {
+            batch.push(at, notice);
+        } else {
+            self.notices = Some(NoticeBatch::new(id(), at, notice));
+        }
+    }
+
+    pub fn wake_notices(&mut self, now: i64) -> Vec<Step> {
+        if self.notices.as_ref().is_some_and(|batch| now >= batch.deadline()) {
+            self.notices_ready = true;
+        }
+        self.flush()
+    }
+
+    /// The message before notices were added, for retry and draft recovery.
+    pub fn original_message<'a>(&'a self, message: &'a Queued) -> Option<&'a Queued> {
+        self.sending_notices.as_ref().map_or(Some(message), |sending| sending.original.as_ref())
+    }
+
+    /// Keep a batch waiting if the session couldn't take the turn.
+    pub fn finish_notices(&mut self, sent: bool) {
+        if let Some(sending) = self.sending_notices.take()
+            && !sent
+        {
+            self.notices = Some(sending.batch);
+            self.notices_ready = true;
+        }
     }
 
     /// How the session's agent takes messages during a turn, once it has started.
@@ -284,6 +374,9 @@ impl Delivery {
             Event::TurnFinished { error } => {
                 self.refused = false;
                 self.session = if self.sent.is_empty() { Session::Idle } else { Session::Carried };
+                if error.is_none() && !self.paused && self.notices.is_some() {
+                    self.notices_ready = true;
+                }
                 if error.is_some() {
                     self.paused = true;
                     steps.extend(self.recall_where(|_| true, Recall::Hold));
@@ -310,6 +403,7 @@ impl Delivery {
         self.refused = false;
         self.reserved = false;
         for sent in std::mem::take(&mut self.sent).into_iter().rev() {
+            self.return_steered_notices(sent.notices);
             if sent.recall != Some(Recall::Drop) {
                 self.put_back(sent.message);
             }
@@ -333,7 +427,7 @@ impl Delivery {
     /// Whether a message delivered now would go at once, in a turn of its
     /// own: no turn runs, and nothing waits, is held or keeps the session.
     pub fn is_free(&self) -> bool {
-        self.is_between_turns() && self.queue.is_empty() && !self.reserved
+        self.is_between_turns() && self.queue.is_empty() && self.notices.is_none() && !self.reserved
     }
 
     /// Whether delivery is between turns and unpaused, regardless of queued
@@ -436,7 +530,10 @@ impl Delivery {
 
     /// Whether messages wait for a release.
     pub fn is_paused(&self) -> bool {
-        self.paused && (!self.queue.is_empty() || self.sent.iter().any(|sent| sent.recall == Some(Recall::Hold)))
+        self.paused
+            && (!self.queue.is_empty()
+                || self.notices.is_some()
+                || self.sent.iter().any(|sent| sent.recall == Some(Recall::Hold)))
     }
 
     /// Whether a turn runs, or may start for messages sent into the last one.
@@ -482,14 +579,15 @@ impl Delivery {
     /// The agent took the message `id`, sent into the turn, in, or gave it back.
     fn answered(&mut self, id: &str, taken: bool) -> Vec<Step> {
         let Some(index) = self.sent.iter().position(|sent| sent.message.id == id) else { return Vec::new() };
-        let Sent { message, recall } = self.sent.remove(index);
+        let Sent { message, recall, notices } = self.sent.remove(index);
         if taken {
             // Taken in after the turn finished: the agent works on it in a turn of its own.
             if self.session == Session::Carried {
                 self.session = Session::Busy;
             }
-            return vec![Step::Taken(message)];
+            return vec![Step::Taken(notices.map_or(message, |notices| notices.combined))];
         }
+        self.return_steered_notices(notices);
         match recall {
             Some(Recall::Drop) => {}
             Some(Recall::Merge | Recall::Hold) => self.put_back(message),
@@ -526,8 +624,17 @@ impl Delivery {
             // an adapter that may hold a steered message until its next point.
             while self.queue.front().is_some_and(|next| next.pauses.is_empty()) {
                 let next = self.queue.pop_front().expect("checked the head of the queue");
-                steps.push(Step::Steer(next.clone()));
-                self.sent.push(Sent { message: next, recall: None });
+                let notices = if next.origin.is_user() {
+                    self.render_notices().map(|(batch, rendered)| SteeredNotices {
+                        batch,
+                        combined: with_notices(next.clone(), rendered),
+                    })
+                } else {
+                    None
+                };
+                let prompt = notices.as_ref().map_or_else(|| next.clone(), |notices| notices.combined.clone());
+                steps.push(Step::Steer(prompt));
+                self.sent.push(Sent { message: next, recall: None, notices });
             }
         }
         steps
@@ -536,6 +643,13 @@ impl Delivery {
     fn next_turn(&mut self) -> Option<Queued> {
         while let Some(mut next) = self.queue.pop_front() {
             if next.pauses.is_empty() {
+                if next.origin.is_user()
+                    && let Some((batch, rendered)) = self.render_notices()
+                {
+                    let combined = with_notices(next.clone(), rendered);
+                    self.sending_notices = Some(SendingNotices { batch, original: Some(next) });
+                    return Some(combined);
+                }
                 return Some(next);
             }
             // The recipient is ready for its next pause notice. Fold in any others
@@ -551,8 +665,49 @@ impl Delivery {
                 return Some(message);
             }
         }
+        if self.notices_ready
+            && let Some((batch, message)) = self.render_notices()
+        {
+            self.sending_notices = Some(SendingNotices { batch, original: None });
+            return Some(message);
+        }
         None
     }
+
+    fn render_notices(&mut self) -> Option<(NoticeBatch, Queued)> {
+        self.notices_ready = false;
+        let batch = self.notices.take()?;
+        let message = batch.render(self.prepare_pauses, self.request_waits)?;
+        Some((batch, message))
+    }
+
+    fn return_steered_notices(&mut self, notices: Option<SteeredNotices>) {
+        if let Some(notices) = notices {
+            let later = self.notices.replace(notices.batch);
+            if let Some(later) = later {
+                append_notices(&mut self.notices, later);
+            }
+            // If the adapter gave the message back at the turn boundary, it can go now.
+            self.notices_ready |= self.session == Session::Carried;
+        }
+    }
+}
+
+fn append_notices(pending: &mut Option<NoticeBatch>, later: NoticeBatch) {
+    if let Some(earlier) = pending {
+        earlier.append(later);
+    } else {
+        *pending = Some(later);
+    }
+}
+
+fn with_notices(mut message: Queued, notices: Queued) -> Queued {
+    if !message.text.is_empty() {
+        message.text.push_str("\n\n");
+    }
+    message.text.push_str(&notices.text);
+    message.cards.extend(notices.cards);
+    message
 }
 
 #[cfg(test)]

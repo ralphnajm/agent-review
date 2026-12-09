@@ -589,7 +589,7 @@ class Session:
             return self.replay("spend-limit")
         if text.startswith(CONTINUATION):
             return self.reply(carried_on(text).split(), 0.01)
-        if text.startswith("Reply from thread ") and "**Checked:** the index is ready." in text:
+        if "Reply from thread " in text and "**Checked:** the index is ready." in text:
             return self.reply(["Noted."], 0.01)
         merge = re.search(r"Squash-merge (\S+) into (\S+) as one commit", text)
         review = re.search(r'review_answer with review "(\w+)"', text)
@@ -604,7 +604,7 @@ class Session:
                 "\n\nThe full report is in the worker thread.",
             ], 0.01)
         # What a bot's worker asks it: noted, unless the bot is to bring it to the user.
-        if text.startswith(FORWARDED):
+        if FORWARDED in text:
             return self.replay("question") if "escalate" in lowered else self.reply(["Noted."], 0.01)
         if text.startswith(HANDOFF_REQUEST):
             if self.handoff_fails:

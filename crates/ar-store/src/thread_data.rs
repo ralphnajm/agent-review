@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use ar_agents::delivery::Queued;
+use ar_agents::delivery::{NoticeBatch, Queued};
 use ar_agents::transcript::Item;
 use ar_data::usage::Imported;
 use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, SeqItem, Tx};
@@ -78,6 +78,8 @@ pub struct StoredQueue {
     pub items: Vec<Queued>,
     #[serde(default)]
     pub held: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notices: Option<NoticeBatch>,
 }
 
 impl Entity for StoredQueue {
@@ -172,6 +174,12 @@ pub enum ThreadAction {
         thread: String,
         message: Queued,
     },
+    /// The bot notices still collecting in the thread's delivery queue.
+    SaveNotices {
+        project: PathBuf,
+        thread: String,
+        notices: Option<NoticeBatch>,
+    },
     /// A waiting message taken out: sent, or taken back.
     Dequeue {
         thread: String,
@@ -200,6 +208,7 @@ impl Action for ThreadAction {
             Self::FillParticipants { .. } => "thread.fill_participants",
             Self::SaveDraft { .. } => "thread.save_draft",
             Self::Enqueue { .. } => "thread.enqueue",
+            Self::SaveNotices { .. } => "thread.save_notices",
             Self::Dequeue { .. } => "thread.dequeue",
             Self::Hold { .. } => "thread.hold",
             Self::Release { .. } => "thread.release",
@@ -318,6 +327,15 @@ impl Action for ThreadAction {
                 queue.items.push(message.clone());
                 tx.put(&queue);
             }
+            Self::SaveNotices { project, thread, notices } => {
+                let mut queue = get::<StoredQueue>(tx, thread)?.unwrap_or_else(|| StoredQueue {
+                    project_key: project_key(project),
+                    thread: thread.clone(),
+                    ..StoredQueue::default()
+                });
+                queue.notices.clone_from(notices);
+                put_queue(tx, &queue);
+            }
             Self::Dequeue { thread, message } => {
                 if let Some(mut queue) = get::<StoredQueue>(tx, thread)? {
                     queue.items.retain(|queued| queued.id != *message);
@@ -369,7 +387,7 @@ fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
 
 /// Keeps `queue`, or forgets it once nothing waits and it isn't held.
 fn put_queue(tx: &mut Tx<'_>, queue: &StoredQueue) {
-    if queue.items.is_empty() && !queue.held {
+    if queue.items.is_empty() && !queue.held && queue.notices.is_none() {
         tx.delete::<StoredQueue>(&queue.thread);
     } else {
         tx.put(queue);
@@ -785,6 +803,7 @@ impl Action for Import {
                     thread: thread.clone(),
                     items: items.clone(),
                     held: false,
+                    notices: None,
                 };
                 tx.put(&queue);
             }

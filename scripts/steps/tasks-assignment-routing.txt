@@ -11,7 +11,7 @@ item OK: hello watcher
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Choose a colour\", \"purpose\": \"Ask a question.\", \"project\": \"$PROJECT\", \"assignee\": \"bot:watcher\", \"agent\": \"claude\", \"model\": \"opus\"}"
 entity task "title=Choose a colour" assignee.type=bot assignee.id=watcher agent.kind=claude agent.model=opus
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
-item A thread working for you waits on you.
+within 28 item A thread working for you waits on you.
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Choose a colour' => [{"bot":"watcher"}]
 nolog Desktop notification
 sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t1", "assignee": "operator"}'

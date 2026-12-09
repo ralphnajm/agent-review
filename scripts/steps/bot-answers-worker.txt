@@ -16,7 +16,10 @@ item OK: hello watcher
 # The bot starts a task; its worker's question comes to the bot, which it wakes.
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Pick a colour\", \"purpose\": \"Ask a question.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
-item A thread working for you waits on you.
+log Asked the bot what its thread asks
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices.urgent') IS NOT NULL => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'worker' => 0
+within 28 item A thread working for you waits on you.
 item Noted.
 log Asked the bot what its thread asks
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Pick a colour' => [{"bot":"watcher"}]
@@ -49,12 +52,12 @@ sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thre
 # Answered once: again is refused.
 sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task t1: Pick a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 2>&1 | grep -q "doesn't wait any more"
 # Wait for the worker's stop notice before bringing the bot another question.
-item The agent on t1 (Pick a colour) stopped without completing it
+within 28 item The agent on t1 (Pick a colour) stopped without completing it
 entity thread "title=hello watcher" state=idle
 # A question the bot can't decide: it asks the user in its own thread, which notifies.
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Escalate a colour\", \"purpose\": \"Ask a question.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
-log Desktop notification: hello watcher: The agent has a question
+within 28 log Desktop notification: hello watcher: The agent has a question
 click 25 65
 text Search conversations
 click 140 135

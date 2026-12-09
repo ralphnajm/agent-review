@@ -27,4 +27,5 @@ sh python3 scripts/mcp-call.py "my own thread" task_update '{"id": "t1", "status
 entity task "title=Check access" status=cancelled assignee.type=person assignee.id=operator agent.kind=claude
 # Nothing to wait for: this checks that no notice reaches the deleted bot's thread.
 wait 2200
-noitem t1 (Check access) was cancelled
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 0
+noitem t1: to do → cancelled

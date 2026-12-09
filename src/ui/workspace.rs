@@ -202,8 +202,6 @@ pub struct WorkspaceView {
     pub(super) bot_store: BotStore,
     /// Every bot, by name.
     pub(super) bots: Vec<Bot>,
-    /// Task notices collected for each bot before delivery to its home thread.
-    pub(super) bot_notices: HashMap<String, Vec<(String, ar_agents::delivery::MessageCard)>>,
     /// Threads whose agent was sent the operator's comment on its task in
     /// review: the turn it starts answers it, and leaves the task in review.
     pub(super) answering_comments: HashSet<String>,
@@ -361,7 +359,6 @@ impl WorkspaceView {
             board: Board::default(),
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
             bots: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()).list(),
-            bot_notices: HashMap::new(),
             answering_comments: HashSet::new(),
             deleted_bots: Vec::new(),
             bot_focus: cx.focus_handle(),
@@ -946,8 +943,10 @@ impl WorkspaceView {
 
     /// Resumes the threads that have messages waiting for their agents from before the app stopped.
     fn resume_waiting(&mut self, cx: &mut Context<Self>) {
-        for project in self.workspace.chat_projects().map(Path::to_path_buf).collect::<Vec<_>>() {
-            let hub = data::database();
+        let homes = self.bots.iter().map(|bot| self.bot_store.home(&bot.id));
+        let projects = self.workspace.chat_projects().map(Path::to_path_buf).chain(homes).collect::<Vec<_>>();
+        let hub = data::database();
+        for project in projects {
             let waiting: Vec<String> = self
                 .workspace
                 .threads(&project)
@@ -960,12 +959,23 @@ impl WorkspaceView {
                         && (thread.paused.is_some()
                             || hub
                                 .read(|read| thread_data::queue(read, &thread.id))
-                                .is_ok_and(|queue| !queue.held && !queue.items.is_empty()))
+                                .is_ok_and(|queue| !queue.held && (!queue.items.is_empty() || queue.notices.is_some())))
                 })
                 .map(|thread| thread.id.clone())
                 .collect();
             for id in waiting {
                 self.load_runner(&project, &id, cx);
+            }
+        }
+        // A bot can have a persisted batch before its first turn creates a thread record.
+        for bot in self.bots.clone() {
+            if self.workspace.thread(&self.bot_store.home(&bot.id), &bot.thread).is_none()
+                && self.agents.iter().any(|agent| agent.kind == bot.agent)
+                && hub
+                    .read(|read| thread_data::queue(read, &bot.thread))
+                    .is_ok_and(|queue| !queue.held && queue.notices.is_some())
+            {
+                self.bot_runner(&bot, cx);
             }
         }
     }

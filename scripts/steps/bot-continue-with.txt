@@ -23,7 +23,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status
 entity task "title=Keep the notes" agent.kind=codex
 within 20 entity thread "title=Task t1: Keep the notes" agent=codex state=paused
 # The bot hears of the pause, and how to go on sooner.
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 't1 (Keep the notes) is paused: Codex''s usage limit is reached.%thread_continue_with%usage_status%' => 1
+within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%t1 (Keep the notes) is paused: Codex''s usage limit is reached.%thread_continue_with%usage_status%' => 1
 # Not a thread the work isn't for.
 sh python3 scripts/mcp-call.py "plain chat" thread_continue_with '{"thread": "@Task t1: Keep the notes", "agent": "claude"}' 2>&1 | grep -q "doesn't work for you"
 entity thread "title=Task t1: Keep the notes" agent=codex state=paused

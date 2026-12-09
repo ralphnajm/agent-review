@@ -764,7 +764,15 @@ replies a thread waits for, are `thread_watch` entities in `hub.db`
 `links::fired` decides which a thread's event fires and which end (a reply once
 given, everything about a thread marked done). The app hears the events where it
 follows threads (`follow_thread`, and `thread_prompt` for a question), and delivers
-each notice as a message, which starts the watcher's turn if it's idle.
+notices through the thread's delivery queue. A bot's ticket notices, thread messages
+and worker requests share a batch saved with that queue in `hub.db`. An idle bot
+gets one message after 20 seconds of quiet, capped at two minutes from its first
+notice or 20 seconds from its first outstanding worker request. A running bot
+takes the batch after its turn, with the user's next message if one is waiting.
+A user's message to an idle bot takes the batch along immediately. The message
+groups updates by ticket or thread, combining a ticket's status path and removing
+repeated comments. A worker's explicit reply still reaches the thread that asked.
+Routine turn-end watches wake a bot only when it waits on the worker's ticket.
 `links::Guard` caps the messages and notices one thread sends another (8 per 10
 minutes, 40 per hour from one thread), so two agents can't wake each other without
 end; a watch past it ends.

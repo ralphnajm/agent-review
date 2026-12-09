@@ -26,12 +26,18 @@ changed 1035 350 250 20       # its row joins yours
 shot picker
 key Escape
 shot watching
-# The bot watching hears the operator's comment.
+# The operator's comment is the bot's first pending notice. It wakes the bot
+# even if the app restarts before the bot has a conversation.
 click 695 388                 # the comment box, under "added Watcher as a watcher"
 type Please double-check the access list
 key ctrl+Return
-within 15 item OK: Comment on t1 from the operator: Please double-check the access list
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => 0
+restart
+within 28 item Comment on t1 from the operator: Please double-check the access list
 # Taking yourself off leaves the bot.
+text Leave a comment…
+mark
 click 1078 327                # You
 changed 1015 417 110 25       # under Add watchers…, a row lower
 click 1061 496                # You, in the picker

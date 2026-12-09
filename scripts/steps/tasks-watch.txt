@@ -27,7 +27,7 @@ sql SELECT json_extract(body, '$.watchers[0].id') FROM entities WHERE kind = 'ta
 sh python3 scripts/mcp-call.py "a personal chat" task_update '{"id": "t2", "status": "cancelled"}'
 # Wait for the positive case before checking that the cancellation didn't
 # write to the personal chat or start a turn.
-within 15 item OK: t2 (Check access) was cancelled
+within 28 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%t2: % → cancelled%' => 1
 entity thread "title=a personal chat" state=idle
 notext t1 was cancelled
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'a personal chat') AND json_extract(body, '$.type') IN ('user', 'agent') => 2
@@ -35,6 +35,6 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "watch"
 entity task "title=Check access" watchers=[]
 sh python3 scripts/mcp-call.py "a personal chat" task_update '{"id": "t2", "status": "done"}'
 entity task "title=Check access" status=done
-# Let the bot's notice batching window elapse to verify there is no delivery.
-wait 2300
-noitem t2 (Check access) is done
+# After unwatching, the later status never enters the bot's delivery queue.
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%"group":"t2"%' => 0
+noitem t2: cancelled → done

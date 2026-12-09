@@ -18,19 +18,19 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"First 
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Second worker\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Third worker\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}"
 sh python3 scripts/mcp-call.py "plain chat" thread_send '{"thread": "bot:watcher", "message": "Work slowly as the cache fills.", "reply": false}'
-entity thread id=19d0000000a-1-0 state=running
+within 28 entity thread id=19d0000000a-1-0 state=running
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task t1: First worker" agent=codex state=paused
-sql SELECT count(*) FROM entities, json_each(body, '$.items') AS item WHERE kind = 'thread_queue' AND entities.id = '19d0000000a-1-0' AND json_extract(item.value, '$.pauses[0].label') = 't1 (First worker)' => 1
+sql SELECT count(*) FROM entities, json_each(body, '$.notices.entries') AS item WHERE kind = 'thread_queue' AND entities.id = '19d0000000a-1-0' AND json_extract(item.value, '$.kind.Pause.label') = 't1 (First worker)' => 1
 sh python3 scripts/mcp-call.py "hello watcher" thread_continue_with '{"thread": "@Task t1: First worker", "agent": "claude"}' "goes on with Claude"
 entity thread "title=Task t1: First worker" agent=claude state=idle
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}' && python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 entity thread "title=Task t2: Second worker" state=paused
 entity thread "title=Task t3: Third worker" state=paused
-sql SELECT count(*) FROM entities, json_each(body, '$.items') AS item, json_each(item.value, '$.pauses') AS notice WHERE kind = 'thread_queue' AND entities.id = '19d0000000a-1-0' AND json_extract(notice.value, '$.label') IN ('t2 (Second worker)', 't3 (Third worker)') => 2
-within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%are paused%usage limit%' AND json_extract(body, '$.text') LIKE '%Second worker%' AND json_extract(body, '$.text') LIKE '%Third worker%' => 1
-sql SELECT (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session') < (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%are paused%usage limit%') => 1
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%First worker%paused%' => 0
+sql SELECT count(*) FROM entities, json_each(body, '$.notices.entries') AS notice WHERE kind = 'thread_queue' AND entities.id = '19d0000000a-1-0' AND json_extract(notice.value, '$.kind.Pause.label') IN ('t2 (Second worker)', 't3 (Third worker)') => 2
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Second worker) is paused%usage limit%Third worker) is paused%usage limit%' => 1
+sql SELECT (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session') < (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Second worker) is paused%Third worker) is paused%') => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%t1 (First worker) is paused%' => 0
 # A thread explicitly watching for pauses receives the same current-state notice.
 sh python3 scripts/mcp-call.py "plain chat" thread_watch '{"thread": "@Task t1: First worker", "events": ["paused"]}' "Watching thread"
 sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread": "@Task t1: First worker", "message": "Hit the limit.", "reply": false}'
