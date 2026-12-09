@@ -10,6 +10,13 @@
 //! an agent's configuration can't say that (or a working folder), the server
 //! is started through the app's launcher ([`launcher_args`], run by
 //! `agent-hub --mcp-env`), which sets it up and becomes the server.
+//!
+//! A session isn't given the user's servers themselves but one server of the
+//! app's, the gateway ([`gateway`], run by `agent-hub --mcp-gateway`), which
+//! has them behind it: the agent sees its two tools, one to search the
+//! servers' tools and one to call a tool, however many servers there are. A
+//! call through it is shown, asked about and allowed as the tool it reaches
+//! ([`proxied`]).
 
 use std::path::{Path, PathBuf};
 
@@ -21,6 +28,16 @@ use crate::config::Scope;
 pub const VARIABLE_PREFIX: &str = "AGENT_HUB_MCP_SECRET_";
 /// The launcher's first argument (`agent-hub --mcp-env …`).
 pub const LAUNCHER_FLAG: &str = "--mcp-env";
+/// The name agents know the gateway by, which no other server takes.
+pub const GATEWAY: &str = "gateway";
+/// The gateway's first argument (`agent-hub --mcp-gateway <servers>`).
+pub const GATEWAY_FLAG: &str = "--mcp-gateway";
+/// The gateway's tool that searches the tools of the servers behind it.
+pub const GATEWAY_SEARCH: &str = "tool_search";
+/// The gateway's tool that calls a tool of a server behind it.
+pub const GATEWAY_CALL: &str = "tool_call";
+/// The start of the variables the gateway's own process gets the secrets in.
+pub const GATEWAY_VARIABLE_PREFIX: &str = "AGENT_HUB_GATEWAY_SECRET_";
 
 /// A value that's never shown: its debug output hides it, and it isn't serialized.
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -107,28 +124,49 @@ pub struct Plan {
     pub env: Vec<(String, Secret)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Planned {
     pub name: String,
+    #[serde(default)]
     pub trusted: bool,
     pub transport: PlannedTransport,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum PlannedTransport {
     /// `env`: each variable the server gets, and the variable of the agent's process that holds its value.
-    Stdio { command: String, args: Vec<String>, env: Vec<(String, String)>, cwd: Option<PathBuf> },
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: Vec<(String, String)>,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+    },
     /// `headers`: each header, and the variable of the agent's process that holds its value.
-    Remote { kind: RemoteKind, url: String, headers: Vec<(String, String)> },
+    Remote {
+        #[serde(default)]
+        kind: RemoteKind,
+        url: String,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
+    },
 }
 
 impl Plan {
     /// Plans `servers`: their secret values (with the `${VARIABLE}`s in them
     /// filled in by `lookup`, as [`expand`] does) go to numbered variables.
     pub fn new(servers: &[Server], lookup: &dyn Fn(&str) -> Option<String>) -> Self {
+        Self::named(servers, VARIABLE_PREFIX, lookup)
+    }
+
+    /// [`Plan::new`], with variables that start with `prefix`.
+    fn named(servers: &[Server], prefix: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Self {
         let mut plan = Self::default();
         let variable = |value: &Secret, env: &mut Vec<(String, Secret)>| {
-            let name = format!("{VARIABLE_PREFIX}{}", env.len());
+            let name = format!("{prefix}{}", env.len());
             env.push((name.clone(), Secret::new(expand(value.expose(), lookup))));
             name
         };
@@ -158,6 +196,77 @@ impl Plan {
     pub fn from_env(servers: &[Server]) -> Self {
         Self::new(servers, &|name| std::env::var(name).ok())
     }
+}
+
+/// The gateway as a session's server: `program` (the app) run again with
+/// `behind`, the servers it reaches for the session, in its arguments. Their
+/// secret values aren't there: each is a variable of the gateway's own
+/// process, which whoever starts it sets ([`Plan`], once more). The
+/// `${VARIABLE}`s of their commands, arguments, folders and URLs are filled in
+/// by `lookup` here, since the gateway may start with fewer variables.
+pub fn gateway(program: &Path, behind: &[Server], lookup: &dyn Fn(&str) -> Option<String>) -> Server {
+    let mut plan = Plan::named(behind, GATEWAY_VARIABLE_PREFIX, lookup);
+    for server in &mut plan.servers {
+        match &mut server.transport {
+            PlannedTransport::Stdio { command, args, cwd, .. } => {
+                *command = expand(command, lookup);
+                for arg in args {
+                    *arg = expand(arg, lookup);
+                }
+                if let Some(folder) = cwd {
+                    *folder = PathBuf::from(expand(&folder.to_string_lossy(), lookup));
+                }
+            }
+            PlannedTransport::Remote { url, .. } => *url = expand(url, lookup),
+        }
+    }
+    let servers = serde_json::json!({ "servers": plan.servers }).to_string();
+    Server {
+        name: GATEWAY.to_owned(),
+        transport: Transport::Stdio {
+            command: program.display().to_string(),
+            args: vec![GATEWAY_FLAG.to_owned(), servers],
+            env: plan.env,
+            cwd: None,
+        },
+        trusted: false,
+    }
+}
+
+/// The servers behind a gateway, read back from its argument ([`gateway`]).
+pub fn gateway_servers(argument: &str) -> Result<Vec<Planned>, String> {
+    #[derive(Deserialize)]
+    struct Given {
+        servers: Vec<Planned>,
+    }
+    serde_json::from_str::<Given>(argument)
+        .map(|given| given.servers)
+        .map_err(|err| format!("Can't read the gateway's servers: {err}"))
+}
+
+/// The tool a call through the gateway reaches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proxied {
+    pub server: String,
+    pub tool: String,
+    /// What the tool is called with.
+    pub arguments: serde_json::Value,
+}
+
+/// What a call of `tool` on the server `server` with `input` reaches, when
+/// it's the gateway's [`GATEWAY_CALL`]: the server and tool it names. An
+/// adapter shows the call, asks about it and takes the rules for it under
+/// that tool's own name, as if the agent had the server itself.
+pub fn proxied(server: &str, tool: &str, input: &serde_json::Value) -> Option<Proxied> {
+    if server != GATEWAY || tool != GATEWAY_CALL {
+        return None;
+    }
+    let named = |key: &str| input.get(key).and_then(serde_json::Value::as_str).filter(|name| !name.is_empty());
+    Some(Proxied {
+        server: named("server")?.to_owned(),
+        tool: named("tool")?.to_owned(),
+        arguments: input.get("arguments").cloned().unwrap_or_else(|| serde_json::json!({})),
+    })
 }
 
 /// `text` with each `${VARIABLE}` replaced by what `lookup` says it holds, and
@@ -368,6 +477,66 @@ mod tests {
         );
         let shown = format!("{:?} {:?}", plan.servers, servers());
         assert!(!shown.contains("k-123") && !shown.contains("s-456"), "{shown}");
+    }
+
+    #[test]
+    fn the_gateway_carries_its_servers_without_their_values() {
+        let gateway = gateway(Path::new("/usr/bin/agent-hub"), &servers(), &lookup);
+        assert_eq!((gateway.name.as_str(), gateway.trusted), (GATEWAY, false));
+        let Transport::Stdio { command, args, env, cwd } = &gateway.transport else { panic!() };
+        assert_eq!((command.as_str(), args[0].as_str(), cwd), ("/usr/bin/agent-hub", GATEWAY_FLAG, &None));
+        assert!(!args[1].contains("k-123") && !args[1].contains("s-456") && !args[1].contains("from-env"), "{args:?}");
+        // The values are its own process's variables, which the agent's plan passes on.
+        let values: Vec<(&str, &str)> = env.iter().map(|(name, value)| (name.as_str(), value.expose())).collect();
+        assert_eq!(
+            values,
+            [
+                ("AGENT_HUB_GATEWAY_SECRET_0", "k-123"),
+                ("AGENT_HUB_GATEWAY_SECRET_1", "from-env"),
+                ("AGENT_HUB_GATEWAY_SECRET_2", "Bearer s-456")
+            ]
+        );
+        let behind = gateway_servers(&args[1]).unwrap();
+        assert_eq!(behind.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), ["docs", "search"]);
+        let PlannedTransport::Stdio { env, cwd, .. } = &behind[0].transport else { panic!() };
+        assert_eq!(env[0], ("API_KEY".to_owned(), "AGENT_HUB_GATEWAY_SECRET_0".to_owned()));
+        assert_eq!(cwd.as_deref(), Some(Path::new("/work")));
+        assert!(gateway_servers("{}").is_err());
+    }
+
+    #[test]
+    fn a_variable_in_a_command_is_filled_in_for_the_gateway() {
+        let server = Server {
+            name: "local".into(),
+            transport: Transport::Stdio {
+                command: "${HOME_TOKEN}/bin/serve".into(),
+                args: vec!["--root=${MISSING:-.}".into()],
+                env: Vec::new(),
+                cwd: None,
+            },
+            trusted: false,
+        };
+        let gateway = gateway(Path::new("agent-hub"), &[server], &lookup);
+        let Transport::Stdio { args, .. } = &gateway.transport else { panic!() };
+        let PlannedTransport::Stdio { command, args, .. } = &gateway_servers(&args[1]).unwrap()[0].transport else {
+            panic!()
+        };
+        assert_eq!((command.as_str(), args[0].as_str()), ("from-env/bin/serve", "--root=."));
+    }
+
+    #[test]
+    fn a_call_through_the_gateway_is_the_tool_it_reaches() {
+        let input = serde_json::json!({"server": "mail", "tool": "send_draft", "arguments": {"id": 4}});
+        assert_eq!(
+            proxied(GATEWAY, GATEWAY_CALL, &input),
+            Some(Proxied { server: "mail".into(), tool: "send_draft".into(), arguments: serde_json::json!({"id": 4}) })
+        );
+        let bare = serde_json::json!({"server": "mail", "tool": "list"});
+        assert_eq!(proxied(GATEWAY, GATEWAY_CALL, &bare).unwrap().arguments, serde_json::json!({}));
+        // A search, another server's tool of that name, or a call that names nothing, is itself.
+        assert_eq!(proxied(GATEWAY, GATEWAY_SEARCH, &input), None);
+        assert_eq!(proxied("mail", GATEWAY_CALL, &input), None);
+        assert_eq!(proxied(GATEWAY, GATEWAY_CALL, &serde_json::json!({"tool": "send_draft"})), None);
     }
 
     #[test]

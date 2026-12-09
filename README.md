@@ -66,7 +66,9 @@ agents get guidance to work on their own branches and keep them current before r
   the replies back by themselves, and watch other threads to hear when they finish, ask
   something or fail.
 - **MCP servers.** Keep one list of MCP servers for every agent, for every repo, one repo
-  or one bot; each session gets the ones that apply, with secrets in the system keyring.
+  or one bot; each session reaches the ones that apply through one gateway (a tool to search
+  their tools, a tool to call one), so adding servers doesn't grow what every session
+  starts with. Secrets are in the system keyring.
 - **Repo settings.** Inspect the agent's configuration for a repo and manage the
   repo's MCP servers.
 - **Settings.** Ctrl+, (⌘, on macOS) opens the app's settings: theme and text size, the

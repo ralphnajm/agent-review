@@ -61,8 +61,15 @@ Each user message plays a recorded turn picked by a word in it:
                        servers of --mcp-config, whether its account's connectors are
                        loaded (on, off), and the servers of its own files it loaded,
                        then for each given one with environment variables or headers
-                       "<server>: <NAME>=<value>, …", the values as its process has them
-    anything else      the reply "OK: <the message>"
+                       "<server>: <NAME>=<value>, …", the values as its process has them;
+                       given Agent Hub's gateway, "Behind the gateway: <names>." too
+    findtool <query>   searches the user's MCP servers through Agent Hub's gateway
+                       (`tool_search`, which it starts as Claude Code would): the reply
+                       "Found: <server>.<tool>, …. <server> says: <its instructions>"
+    calltool <server> <tool> <text>   calls that tool with `{"text": <text>}` through
+                       the gateway (`tool_call`), asking permission first as Claude Code
+                       does, for `mcp__gateway__tool_call`: the reply "Called: <answer>"
+    anything else     the reply "OK: <the message>"
 
 Asked to continue a turn cut short by its usage limit, it replies "Back at it."
 
@@ -285,6 +292,83 @@ class Session:
                 return "".join(part.get("text", "") for part in answer.get("result", {}).get("content", []))
         return done.stderr.strip() or "No answer."
 
+    def gateway(self):
+        """The gateway Agent Hub gave the session (the user's MCP servers are behind it), if any."""
+        return next((server for server in self.servers.values() if "--mcp-gateway" in server.get("args", [])), None)
+
+    def through_gateway(self, tool, arguments):
+        """Calls `tool` of the gateway, started as Claude Code starts a server (the variables its
+        configuration names filled in from the session's own); its answer's text."""
+        server = self.gateway()
+        if server is None:
+            return "Agent Hub gave no gateway."
+
+        def value(text):
+            return re.sub(r"\$\{(\w+)\}", lambda found: os.environ.get(found.group(1), ""), text)
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
+        ]
+        env = {**os.environ, **{name: value(text) for name, text in server.get("env", {}).items()}}
+        done = subprocess.run([server["command"], *server["args"]], capture_output=True, text=True, timeout=60,
+                              input="".join(json.dumps(request) + "\n" for request in requests), env=env)
+        for line in done.stdout.splitlines():
+            answer = json.loads(line) if line.strip() else {}
+            if answer.get("id") == 2:
+                return "".join(part.get("text", "") for part in answer.get("result", {}).get("content", []))
+        return done.stderr.strip() or "No answer."
+
+    def tool_use(self, tool_id, name, arguments):
+        self.emit({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": tool_id, "name": name, "input": arguments}]},
+            "parent_tool_use_id": None, "session_id": self.id, "uuid": str(uuid.uuid4())})
+
+    def tool_result(self, tool_id, text):
+        self.emit({"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": tool_id, "type": "tool_result", "content": text, "is_error": False}]},
+            "parent_tool_use_id": None, "session_id": self.id, "uuid": str(uuid.uuid4())})
+
+    def find_tool(self, query):
+        """Searches the user's MCP servers through the gateway, which Claude Code doesn't ask
+        about (the app allows it at launch); the reply says what was found."""
+        tool_id = f"toolu_search_{uuid.uuid4().hex[:8]}"
+        self.tool_use(tool_id, "mcp__gateway__tool_search", {"query": query})
+        answer = self.through_gateway("tool_search", {"query": query})
+        self.tool_result(tool_id, answer)
+        try:
+            found = json.loads(answer)
+        except ValueError:
+            return self.reply(answer.split(), 0.01)
+        names = [f"{server['server']}.{tool['tool']}" for server in found.get("servers", []) for tool in server["tools"]]
+        said = "Found: " + (", ".join(names) or "nothing") + "."
+        for server in found.get("servers", []):
+            if server.get("instructions"):
+                said += f" {server['server']} says: {server['instructions']}"
+        for server in found.get("unavailable", []):
+            said += f" {server['server']} is unavailable."
+        return self.reply(said.split(), 0.01)
+
+    def call_through(self, server, tool, arguments):
+        """Calls a tool of one of the user's MCP servers through the gateway, asking first as
+        Claude Code does: about the gateway's own tool, suggesting a rule for the whole of it."""
+        tool_id = f"toolu_call_{uuid.uuid4().hex[:8]}"
+        given = {"server": server, "tool": tool, "arguments": arguments}
+        self.tool_use(tool_id, "mcp__gateway__tool_call", given)
+        request = {"type": "control_request", "request_id": str(uuid.uuid4()), "request": {
+            "subtype": "can_use_tool", "tool_name": "mcp__gateway__tool_call", "input": given, "tool_use_id": tool_id,
+            "permission_suggestions": [{"type": "addRules", "behavior": "allow", "destination": "localSettings",
+                                        "rules": [{"toolName": "mcp__gateway__tool_call"}]}]}}
+        self.emit(request)
+        answer = self.wait_for(request["request_id"])
+        if answer is None:
+            return self.end()
+        decision = answer.get("response", {}).get("response", {})
+        if decision.get("behavior") == "deny":
+            return self.denied(request)
+        said = self.through_gateway("tool_call", decision.get("updatedInput", {}))
+        self.tool_result(tool_id, said)
+        return self.reply(("Called: " + said).split(), 0.01)
+
     def squash(self, branch, base, review, ticket):
         """Merges `branch` into `base` as one commit and reports it."""
         folder = self.cwd
@@ -316,6 +400,10 @@ class Session:
         said = "Servers: " + ", ".join(sorted(self.servers))
         said += "; connectors: " + ("off" if self.strict else "on")
         said += "; own: " + (", ".join(self.own_servers()) or "none") + "."
+        gateway = self.gateway()
+        if gateway:
+            behind = json.loads(gateway["args"][gateway["args"].index("--mcp-gateway") + 1])["servers"]
+            said += " Behind the gateway: " + ", ".join(server["name"] for server in behind) + "."
         for name in sorted(self.servers):
             values = {**self.servers[name].get("env", {}), **self.servers[name].get("headers", {})}
             if values:
@@ -624,6 +712,12 @@ class Session:
             return self.reply(["I", "am", "in", self.cwd + "."], 0.01)
         if "whichservers" in lowered:
             return self.reply(self.which_servers().split(), 0.01)
+        found = re.search(r"findtool (.+)", text)
+        if found:
+            return self.find_tool(found.group(1).strip())
+        called = re.search(r"calltool (\S+) (\S+) (.+)", text)
+        if called:
+            return self.call_through(called.group(1), called.group(2), {"text": called.group(3).strip()})
         if "serveit" in lowered:
             # A small server, started through Agent Hub's process_start as an agent would.
             started = self.call_tool("process_start", {

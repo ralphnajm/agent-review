@@ -185,6 +185,10 @@ pub struct Claude {
     /// The work the agent started that hasn't ended, by task id: subagents,
     /// and commands it runs in the background, which outlast its turn.
     running: HashSet<String>,
+    /// The calls through the app's gateway the user is asked about, by
+    /// request: each one's input as Claude Code sent it, which the answer
+    /// gives back (the request shows the tool it reaches instead).
+    through_gateway: HashMap<String, Value>,
     /// The file the session's MCP servers were written to, if they were
     /// ([`mcp::config`]); they're passed as an argument otherwise.
     mcp_config: Option<PathBuf>,
@@ -319,7 +323,11 @@ impl Protocol for Claude {
     }
 
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String> {
-        let input: Value = serde_json::from_str(&request.input).unwrap_or_else(|_| json!({}));
+        // A call through the gateway goes on as Claude Code made it, not as it was shown.
+        let input: Value = self
+            .through_gateway
+            .remove(&request.id)
+            .unwrap_or_else(|| serde_json::from_str(&request.input).unwrap_or_else(|_| json!({})));
         let decision = if allow {
             json!({"behavior": "allow", "updatedInput": input})
         } else {
@@ -516,6 +524,16 @@ impl Protocol for Claude {
             }
             Message::ControlRequest(asked) => match asked.request {
                 Request::CanUseTool { tool_name, input, tool_use_id, permission_suggestions } => {
+                    // A call through the app's gateway is asked about as the tool it
+                    // reaches, and allowed from then on as that tool alone: Claude
+                    // Code's own rule would allow every call through the gateway.
+                    let (tool_name, input, permission_suggestions) = match through_gateway(&tool_name, &input) {
+                        Some((reached, arguments)) => {
+                            self.through_gateway.insert(asked.request_id.clone(), input);
+                            (reached, arguments, Vec::new())
+                        }
+                        None => (tool_name, input, permission_suggestions),
+                    };
                     decoded.events.push(Event::PermissionRequest(PermissionRequest {
                         id: asked.request_id,
                         tool_call_id: tool_use_id,
@@ -1113,10 +1131,23 @@ fn plan(input: &Value) -> Vec<PlanStep> {
         .collect()
 }
 
+/// The tool a call of `name` with `input` reaches when it goes through the
+/// app's gateway (`ar_agents::mcp::proxied`), under the name Claude Code
+/// would give it had it the server itself, and what it's called with.
+fn through_gateway(name: &str, input: &Value) -> Option<(String, Value)> {
+    let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+    let reached = ar_agents::mcp::proxied(server, tool, input)?;
+    Some((format!("mcp__{}__{}", mcp_tool_server(&reached.server), reached.tool), reached.arguments))
+}
+
 /// What Claude Code's tool `name` does.
 /// A call of the tool `name`: an MCP server's tool (`mcp__<server>__<tool>`)
 /// shows its own name, with the server's beside it.
 fn tool_call(id: String, name: String, input: &Value) -> ToolCall {
+    // A call through the app's gateway is the call of the tool it reaches.
+    if let Some((name, arguments)) = through_gateway(&name, input) {
+        return tool_call(id, name, &arguments);
+    }
     let (label, server) = match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
         Some((server, tool)) => (tool.to_owned(), Some(server.to_owned())),
         None => (name.clone(), None),
@@ -1878,6 +1909,39 @@ mod tests {
         assert_eq!(allow["response"]["response"], json!({"behavior": "allow", "updatedInput": {"command": "ls"}}));
         let deny: Value = serde_json::from_str(&Claude::default().answer(request, false)[0]).unwrap();
         assert_eq!(deny["response"]["response"]["behavior"], "deny");
+    }
+
+    #[test]
+    fn a_call_through_the_gateway_is_shown_asked_and_allowed_as_the_tool_it_reaches() {
+        let input = json!({"server": "mail box", "tool": "send_draft", "arguments": {"id": "d4"}});
+        let call = tool_call("t".into(), "mcp__gateway__tool_call".into(), &input);
+        assert_eq!(call.name, "mcp__mail_box__send_draft");
+        assert_eq!((call.label.as_str(), call.server.as_deref()), ("send_draft", Some("mail_box")));
+        assert_eq!(call.input, json!({"id": "d4"}).to_string());
+        // A search is the gateway's own.
+        let search = tool_call("s".into(), "mcp__gateway__tool_search".into(), &json!({"query": "draft"}));
+        assert_eq!((search.label.as_str(), search.server.as_deref()), ("tool_search", Some("gateway")));
+
+        // Claude Code suggests allowing the gateway's tool as a whole, which isn't taken.
+        let line = json!({"type": "control_request", "request_id": "req-1", "request": {
+            "subtype": "can_use_tool", "tool_name": "mcp__gateway__tool_call", "tool_use_id": "toolu_1", "input": input,
+            "permission_suggestions": [{"type": "addRules", "behavior": "allow", "destination": "localSettings",
+                "rules": [{"toolName": "mcp__gateway__tool_call"}]}]
+        }});
+        let mut claude = Claude::default();
+        let decoded = claude.decode(&line.to_string());
+        let [Event::PermissionRequest(request)] = decoded.events.as_slice() else { panic!("{decoded:?}") };
+        assert_eq!(request.tool, "mcp__mail_box__send_draft");
+        assert_eq!(request.input, json!({"id": "d4"}).to_string());
+        let always = request.always.as_deref().unwrap();
+        assert_eq!(always, &AllowRule { tool: "mcp__mail_box__send_draft".into(), content: None });
+        // The rule allows that tool's next call, and no other tool's through the gateway.
+        assert!(claude.allows(always, request));
+        let other = PermissionRequest { tool: "mcp__mail_box__delete_message".into(), ..request.clone() };
+        assert!(!claude.allows(always, &other));
+        // The answer gives Claude Code its own call back.
+        let allow: Value = serde_json::from_str(&claude.answer(request, true)[0]).unwrap();
+        assert_eq!(allow["response"]["response"], json!({"behavior": "allow", "updatedInput": input}));
     }
 
     #[test]

@@ -103,18 +103,66 @@ pub fn found() -> Vec<Own> {
 }
 
 /// Gives `options` those of `servers` (the app's list) that a session in
-/// `project` gets (the bot `bot`'s own session, if it's one), after the
-/// servers it has, and has the agent leave out the ones of its own files. Any thread.
+/// `project` gets (the bot `bot`'s own session, if it's one), themselves,
+/// after the servers it has, and has the agent leave out the ones of its
+/// own files: for the short sessions that say how each server is doing and
+/// sign in to one. Any thread.
 pub fn for_session(options: &mut StartOptions, servers: &[McpServer], project: &Path, bot: Option<&str>) {
-    {
-        let state = state();
-        for server in store::applying(servers, project, bot) {
+    options.mcp_servers.extend(launched(servers, project, bot).into_iter().map(|(_, server)| server));
+    only_the_apps(options);
+}
+
+/// Gives `options` the app's gateway with the servers of `hub`'s list that a
+/// session of `agent` in `project` gets behind it (the bot `bot`'s own
+/// session, if it's one), and allows its search: what a thread works with.
+/// The agent sees the gateway's two tools, however many servers there are
+/// (`ar_tools::gateway`).
+///
+/// A server the user signed in to through `agent` is given itself: the agent
+/// keeps that sign-in, and the gateway has none of its own.
+pub fn for_thread(options: &mut StartOptions, hub: &Hub, agent: AgentKind, project: &Path, bot: Option<&str>) {
+    let signed_in = hub.read(store::sign_ins).unwrap_or_default();
+    let with_agent = |id: &str| {
+        signed_in.iter().any(|sign_in| {
+            sign_in.server == id && sign_in.agent == agent && sign_in.status == store::SignInStatus::Done
+        })
+    };
+    let program = std::env::current_exe().ok();
+    let mut behind = Vec::new();
+    for (id, server) in launched(&servers(hub), project, bot) {
+        if store::reserved(&server.name) {
+            tracing::warn!(server = %server.name, "An MCP server has the name of one of the app's own: left out");
+        } else if program.is_none() || with_agent(&id) {
+            options.mcp_servers.push(server);
+        } else {
+            behind.push(server);
+        }
+    }
+    if let Some(program) = program.filter(|_| !behind.is_empty()) {
+        options.mcp_servers.push(ar_agents::mcp::gateway(&program, &behind, &|name| std::env::var(name).ok()));
+        // Looking is free; a call is asked about as the tool it reaches.
+        options.allowed_tools.push(format!("mcp__{}__{}", ar_agents::mcp::GATEWAY, ar_agents::mcp::GATEWAY_SEARCH));
+    }
+    only_the_apps(options);
+}
+
+/// Those of `servers` a session in `project` gets (`store::applying`), each
+/// by its id and with its values.
+fn launched(servers: &[McpServer], project: &Path, bot: Option<&str>) -> Vec<(String, ar_agents::mcp::Server)> {
+    let state = state();
+    store::applying(servers, project, bot)
+        .into_iter()
+        .map(|server| {
             if state.kept == Kept::Unread && !server.transport.secret_names().is_empty() {
                 tracing::warn!(server = %server.name, "The keyring hasn't answered: an MCP server starts without its values");
             }
-            options.mcp_servers.push(server.launch(&state.secrets));
-        }
-    }
+            (server.id.clone(), server.launch(&state.secrets))
+        })
+        .collect()
+}
+
+/// Has the agent load only the servers `options` names, not those of its own files.
+fn only_the_apps(options: &mut StartOptions) {
     options.without_own_mcp = true;
     options.mcp_launcher = std::env::current_exe().ok();
     options.runtime_dir = Some(runtime_dir());
@@ -278,7 +326,7 @@ pub fn candidates(projects: Vec<PathBuf>, cx: &mut App) -> Task<Vec<Candidate>> 
         read_own(&projects)
             .into_iter()
             .filter(|own| keys.insert(own.key()))
-            .filter(|own| own.found.name != store::RESERVED)
+            .filter(|own| !store::reserved(&own.found.name))
             .map(|own| Candidate { listed: store::listed(&own, &existing), own })
             .collect()
     })

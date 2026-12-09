@@ -1,7 +1,9 @@
 //! The tools the app gives each agent session: an MCP server
-//! (`agent-hub --mcp-tools`), and how it reaches the running app.
+//! (`agent-hub --mcp-tools`), and how it reaches the running app; and the
+//! gateway to the user's own MCP servers (`agent-hub --mcp-gateway`).
 
 pub mod conversation;
+pub mod gateway;
 pub mod ipc;
 pub mod mcp;
 pub mod processes;

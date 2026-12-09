@@ -1969,9 +1969,9 @@ impl ThreadRunner {
             ..StartOptions::default()
         };
         // The user's MCP servers for where the thread works (a bot's own, for its thread),
-        // as they are now: a change reaches a thread at its next session.
+        // as they are now, behind the app's gateway: a change reaches a thread at its next session.
         let bot = self.bot.as_ref().map(|bot| bot.id.as_str());
-        crate::mcp::for_session(&mut options, &crate::mcp::servers(&crate::data::hub(cx)), &self.cwd, bot);
+        crate::mcp::for_thread(&mut options, &crate::data::hub(cx), agent.kind, &self.cwd, bot);
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));
             self.changed(changed, cx);

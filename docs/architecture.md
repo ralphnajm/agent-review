@@ -95,7 +95,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
-| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-routing`, `ar-store`, `ar-tasks` |
+| [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-routing`, `ar-store`, `ar-tasks` |
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), and the local address a server shows (`url`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
@@ -105,7 +105,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: neither agent CLI offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-routing`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-routing`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -809,8 +809,97 @@ every repo, of the repo the thread works in, and, for a bot's own thread, the bo
 one name the closest scope wins (bot, then repo, then every repo), and it's given only if it's on,
 so a repo can replace or turn off one of every repo's. A bot's task threads run in a repo and get
 that repo's servers, not the bot's. The runner works this out each time it starts or resumes a
-session (`src/mcp.rs::for_session`), so a change reaches new sessions and a thread's next resume;
-running sessions are left alone.
+session (`src/mcp.rs::for_thread`), so a change reaches new sessions and a thread's next resume;
+running sessions are left alone. The settings show each server's scope as a chip on its row.
+
+### The gateway
+
+A thread's session isn't given those servers themselves. It gets two servers, whatever their
+number: the app's own tools (`agent-hub`, see [App MCP tools and IPC](#app-mcp-tools-and-ipc)),
+which stay first-class, and the **gateway** (`gateway`), the app run again as
+`agent-hub --mcp-gateway <servers>` ([`ar_tools::gateway`](../crates/ar-tools/src/gateway/mod.rs)),
+with the session's servers behind it. The agent sees two tools and one line of instructions that
+names the servers:
+
+| Tool | What it does |
+| --- | --- |
+| `tool_search` (`query`, `server`, `limit`) | Finds tools across the session's servers by the words of their names, their server's name and their descriptions (a tool's exact name, or `server.tool`, comes first). Returns the best five (up to 20) with their input schemas, grouped by server **with that server's instructions**, the names of further matches, and the servers that couldn't be reached with why. Without a query, or when nothing matches, it lists every tool by name with a line of description. Read-only: it runs without asking. |
+| `tool_call` (`server`, `tool`, `arguments`) | Calls that tool and returns the server's answer as it is (its content, `isError`, structured content). |
+
+Why: each server a session is given directly costs every session, used or not. Claude Code defers
+tool definitions but lists every tool's name and injects each server's instructions; in real
+sessions these were about 19,000 characters of deferred tool names and up to 12,000 of instructions,
+re-read on every call. Behind the gateway a server adds its name to one line.
+
+**How others do it** (the pattern is the standard one, not the app's invention):
+
+- *Anthropic's tool search tool* and *Claude Code's deferred tools*: tool definitions are marked
+  `defer_loading` and left out of the context; the model calls a search tool (a regex or a BM25
+  variant, over the tools' names, descriptions and argument names and descriptions, five results
+  unless asked) and the matching definitions are loaded. Claude Code does this for MCP tools by
+  itself, but still lists every deferred tool's name and every server's instructions up front.
+- *MCP gateways and proxies*: one MCP endpoint in front of many servers, which owns their
+  configuration and secrets. MetaMCP and mcp-proxy merge the servers' tools into one list
+  (MetaMCP in namespaces, with middleware that can filter tools out; searching them is on its
+  roadmap), which saves configuration but not context. Docker's MCP gateway goes further with its
+  dynamic tools: a handful of fixed tools (`mcp-find`, `mcp-add`, `mcp-exec`…) with which the agent
+  finds a server, adds it and calls its tools during the conversation, and an experimental code
+  mode. That is the shape here: fixed tools to find and to call, whatever is behind them.
+- *Code mode* (Cloudflare's, and Codex's `exec`): tools become an API the model scripts against in
+  a sandbox, discovering them from code. Cheapest when a task chains many calls, but it needs a
+  sandboxed runtime inside the agent; a gateway can't add it from outside.
+- *Codex* (0.172): defers by itself. Its tools run from code mode, MCP tools are "deferred nested
+  tools" found by filtering `ALL_TOOLS`, and a server costs a session about 50 tokens. The gateway
+  changes little for it; it gets the same two tools so both agents work alike.
+
+Search-then-call over plain MCP is the one of these that works for every agent the same way.
+
+**Measured** (the first call of a real session in an empty folder with the app's own tools; each
+server a stand-in with 12 tools and a paragraph of instructions, `scripts/fake-mcp.py --extra 10`;
+input tokens, cached or not):
+
+| | No servers | 1 server | 10 servers |
+| --- | --- | --- | --- |
+| Claude Code 2.1.339, given directly (before) | 26,808 | 27,176 | 30,184 |
+| Claude Code 2.1.339, through the gateway | 26,808 | 26,915 | 26,946 |
+| Codex 0.172.0, given directly (before) | 21,764 | 21,828 | 22,247 |
+| Codex 0.172.0, through the gateway | 21,764 | 21,798 | 21,820 |
+
+A server cost a Claude Code session about 340 tokens on every call (more with longer instructions
+or more tools); behind the gateway it costs 3. The gateway itself costs about 110.
+
+**How it runs.** `src/mcp.rs::for_thread` builds the gateway's server with
+[`ar_agents::mcp::gateway`](../crates/ar-agents/src/mcp.rs): the servers go in its argument as
+JSON, with the `${VARIABLE}`s of their commands, arguments, folders and URLs filled in from the
+app's environment, and with each secret value named by a variable of the gateway's own process
+(`AGENT_HUB_GATEWAY_SECRET_<n>`). Those are the gateway server's environment, so they reach it the
+way any server's values do (below): the agent's configuration names them, the agent's process
+holds them. The gateway is the agents' process's child, like any stdio server, and ends with it.
+
+It starts nothing as the session starts. A server is started (a program, with its variables under
+their own names and without the gateway's) or reached (streamable HTTP, or the older server-sent
+events, through `curl` with the headers in its configuration on standard input) the first time a
+search or a call needs it ([`gateway::client`](../crates/ar-tools/src/gateway/client.rs)), the ones
+a search needs side by side, each with 30 seconds to answer; then it stays up for the session. One
+that fails is in the search's answer as unavailable and is tried again after 30 seconds; a link
+that breaks during a call is made again at the next use. Calls run on threads of their own, one at
+a time per server.
+
+**Permissions.** A call through the gateway is the call of the tool it reaches, everywhere the app
+sees it. Each adapter turns `tool_call` with `{server, tool, arguments}` into that tool under the
+name it would have had directly (`mcp__<server>__<tool>`, [`ar_agents::mcp::proxied`](../crates/ar-agents/src/mcp.rs)):
+the conversation shows the tool with its server and its own arguments, the permission card asks
+about it, and "Always allow" saves a rule for that tool alone, which rules saved before the gateway
+still match. Claude Code asks with `can_use_tool` about `mcp__gateway__tool_call` and suggests a
+rule for the whole of it, which isn't taken; its answer gets the input it sent back. Codex asks
+with an MCP elicitation about the gateway's tool. `tool_search` runs without asking: allowed at
+launch for Claude Code, annotated read-only and accepted by the adapter for Codex.
+
+**What stays direct.** A remote server the user signed in to through an agent (below) is given to
+that agent's sessions itself: the agent keeps that sign-in, and the gateway has none of its own (a
+server that answers it 401 is reported as needing a header or a sign-in). The short sessions that
+say how each server is doing, and the ones that sign in, are also given the servers themselves
+(`src/mcp.rs::for_session`); they send no message, so they cost no tokens.
 
 **Secret values.** The values of environment variables and headers are all treated as secrets.
 `hub.db` holds only their names; the values are one item in the system keyring (the Secret Service

@@ -29,6 +29,12 @@ use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 
 /// The name of the app's own tool server, which no other server takes.
 pub const RESERVED: &str = "agent-hub";
+
+/// Whether `name` is one of the app's own servers': its tools', or the
+/// gateway's the user's servers are behind ([`ar_agents::mcp::gateway`]).
+pub fn reserved(name: &str) -> bool {
+    name == RESERVED || name == ar_agents::mcp::GATEWAY
+}
 /// The kind of the effect that signs in to a server, for an agent's connector.
 pub const SIGN_IN: &str = "mcp_sign_in";
 /// The kinds a view of the servers follows.
@@ -419,8 +425,8 @@ pub fn validate(server: &McpServer, others: &[McpServer]) -> Result<(), String> 
     if !valid_name(&server.name) {
         return Err("A server's name takes letters, digits, - and _.".into());
     }
-    if server.name == RESERVED {
-        return Err(format!("{RESERVED} is the name of the app's own tools."));
+    if reserved(&server.name) {
+        return Err(format!("{} is the name of the app's own tools.", server.name));
     }
     match &server.transport {
         Transport::Stdio { command, .. } if command.trim().is_empty() => {
@@ -547,7 +553,7 @@ pub fn plan_import(
         }
         imports.seen.push(key);
         let name = safe_name(&own.found.name);
-        if name.is_empty() || name == RESERVED {
+        if name.is_empty() || reserved(&name) {
             continue;
         }
         let scope = own.scope();
@@ -743,7 +749,9 @@ mod tests {
         let others = [server.clone()];
         assert!(validate(&named("docs"), &others).unwrap_err().contains("already"));
         assert!(validate(&named("my docs"), &others).is_err());
+        // The names of the app's own servers: its tools' and the gateway's.
         assert!(validate(&named("agent-hub"), &others).is_err());
+        assert!(validate(&named("gateway"), &others).unwrap_err().contains("gateway is the name"));
         assert!(validate(&named("docs_2"), &others).is_ok());
         // The same name in another scope is another server; saving it again changes it.
         assert!(validate(&McpServer { scope: repo("/a"), ..named("docs") }, &others).is_ok());

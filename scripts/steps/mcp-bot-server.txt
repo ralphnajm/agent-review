@@ -31,7 +31,7 @@ text Message Claude Code
 click 835 444
 type whichservers
 key Return
-item Servers: agent-hub, memo; connectors: off; own: none.
+item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: memo.
 # A repo's thread hasn't.
 click 350 60
 text New bot

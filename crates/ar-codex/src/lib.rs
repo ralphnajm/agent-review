@@ -648,15 +648,18 @@ impl Codex {
                 summary: changes.iter().map(|change| change.path.as_str()).collect::<Vec<_>>().join(", "),
                 input: json!({ "changes": changes }).to_string(),
             },
-            wire::Item::McpToolCall { id, server, tool, arguments, .. } => ToolCall {
-                id: id.clone(),
-                name: format!("mcp__{server}__{tool}"),
-                label: tool.clone(),
-                server: Some(server.clone()),
-                kind: ToolKind::Other,
-                summary: first_line(&compact(arguments)),
-                input: arguments.to_string(),
-            },
+            wire::Item::McpToolCall { id, server, tool, arguments, .. } => {
+                let (server, tool, arguments) = reached(server, tool, arguments);
+                ToolCall {
+                    id: id.clone(),
+                    name: format!("mcp__{server}__{tool}"),
+                    label: tool,
+                    server: Some(server),
+                    kind: ToolKind::Other,
+                    summary: first_line(&compact(&arguments)),
+                    input: arguments.to_string(),
+                }
+            }
             wire::Item::WebSearch { id, query } => ToolCall {
                 id: id.clone(),
                 name: "WebSearch".into(),
@@ -718,17 +721,19 @@ impl Codex {
                     decoded.replies.push(answer_line(&id, &json!({"action": "decline"})));
                     return;
                 }
-                let name = format!("mcp__{}__{}", asked.server_name, asked.meta.tool_name);
+                // Looking through the app's gateway is free; only a call is asked about.
+                if asked.server_name == ar_agents::mcp::GATEWAY
+                    && asked.meta.tool_name == ar_agents::mcp::GATEWAY_SEARCH
+                {
+                    decoded.replies.push(answer_line(&id, &json!({"action": "accept"})));
+                    return;
+                }
+                // A call through it is asked about, and allowed, as the tool it reaches.
+                let (server, tool, arguments) =
+                    reached(&asked.server_name, &asked.meta.tool_name, &asked.meta.tool_params);
+                let name = format!("mcp__{server}__{tool}");
                 let always = Some(AllowRule { tool: name.clone(), content: None });
-                (
-                    name,
-                    ToolKind::Other,
-                    first_line(&compact(&asked.meta.tool_params)),
-                    asked.meta.tool_params.to_string(),
-                    None,
-                    always,
-                    true,
-                )
+                (name, ToolKind::Other, first_line(&compact(&arguments)), arguments.to_string(), None, always, true)
             }
             _ => {
                 decoded.replies.push(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Not supported by Agent Hub"}}).to_string());
@@ -986,6 +991,17 @@ fn unwrap_shell(command: &str) -> String {
     command.to_owned()
 }
 
+/// The server, tool and arguments a call of `tool` on `server` is of: those
+/// it reaches when it goes through the app's gateway
+/// (`ar_agents::mcp::proxied`), the server under the name Codex would know
+/// it by, or else its own.
+fn reached(server: &str, tool: &str, arguments: &Value) -> (String, String, Value) {
+    match ar_agents::mcp::proxied(server, tool, arguments) {
+        Some(reached) => (config::server_name(&reached.server), reached.tool, reached.arguments),
+        None => (server.to_owned(), tool.to_owned(), arguments.clone()),
+    }
+}
+
 fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     if line.chars().count() > 200 || text.lines().nth(1).is_some() {
@@ -1100,6 +1116,51 @@ mod tests {
         assert_eq!(reviewer(Some(PermissionMode::Auto)), json!("auto_review"));
         assert_eq!(reviewer(Some(PermissionMode::FullAccess)), json!("user"));
         assert_eq!(reviewer(None), Value::Null);
+    }
+
+    #[test]
+    fn a_call_through_the_gateway_is_shown_asked_and_allowed_as_the_tool_it_reaches() {
+        let mut codex = Codex::default();
+        let arguments = json!({"server": "mail box", "tool": "send_draft", "arguments": {"id": "d4"}});
+        let item = wire::Item::McpToolCall {
+            id: "call-1".into(),
+            server: "gateway".into(),
+            tool: "tool_call".into(),
+            arguments: arguments.clone(),
+            status: "inProgress".into(),
+            result: Value::Null,
+            error: Value::Null,
+        };
+        let Some(Event::ToolCall(call)) = codex.call(&item) else { panic!() };
+        assert_eq!(call.name, "mcp__mail_box__send_draft");
+        assert_eq!((call.label.as_str(), call.server.as_deref()), ("send_draft", Some("mail_box")));
+        assert_eq!(call.input, json!({"id": "d4"}).to_string());
+
+        let elicitation = |tool: &str, params: &Value| {
+            json!({"serverName": "gateway", "message": "Allow?", "_meta": {
+                "codex_approval_kind": "mcp_tool_call", "tool_name": tool, "tool_params": params
+            }})
+        };
+        let mut decoded = Decoded::default();
+        codex.asked(json!(7), "mcpServer/elicitation/request", elicitation("tool_call", &arguments), &mut decoded);
+        let [Event::PermissionRequest(request)] = decoded.events.as_slice() else { panic!("{decoded:?}") };
+        assert_eq!(request.tool, "mcp__mail_box__send_draft");
+        assert_eq!(request.input, json!({"id": "d4"}).to_string());
+        let always = request.always.as_deref().unwrap();
+        assert_eq!(always, &AllowRule { tool: "mcp__mail_box__send_draft".into(), content: None });
+        assert!(codex.allows(always, request));
+        let other = PermissionRequest { tool: "mcp__mail_box__delete_message".into(), ..request.clone() };
+        assert!(!codex.allows(always, &other));
+        let accept: Value = serde_json::from_str(&codex.answer(request, true)[0]).unwrap();
+        assert_eq!(accept, json!({"jsonrpc": "2.0", "id": 7, "result": {"action": "accept"}}));
+
+        // A search isn't asked about: it's accepted as it comes.
+        let mut decoded = Decoded::default();
+        let search = elicitation("tool_search", &json!({"query": "draft"}));
+        codex.asked(json!(8), "mcpServer/elicitation/request", search, &mut decoded);
+        assert_eq!(decoded.events, [] as [Event; 0]);
+        let accepted: Value = serde_json::from_str(&decoded.replies[0]).unwrap();
+        assert_eq!(accepted["result"], json!({"action": "accept"}));
     }
 
     #[test]

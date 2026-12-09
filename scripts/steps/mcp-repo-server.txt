@@ -39,7 +39,7 @@ text Choose workspace: demo · main
 click 835 444
 type whichservers
 key Return
-item Servers: agent-hub, docs; connectors: off; own: none. docs: TOKEN=s3cret-value.
+item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: docs. gateway: AGENT_HUB_GATEWAY_SECRET_0=s3cret-value.
 # What the agent was given names the variable that holds the value, not the value.
 sh grep -q 'AGENT_HUB_MCP_SECRET_' "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json
 sh ! grep -r -q s3cret-value "$XDG_RUNTIME_DIR/agent-hub"

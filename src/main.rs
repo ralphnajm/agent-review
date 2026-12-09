@@ -39,6 +39,18 @@ fn main() -> ExitCode {
             }
         };
     }
+    // `agent-hub --mcp-gateway <servers>` is the one server a session gets in place of the
+    // user's MCP servers, which are behind it (`ar_tools::gateway`); no window.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == ar_agents::mcp::GATEWAY_FLAG) {
+        let servers = std::env::args_os().nth(2).map_or_default(|arg| arg.to_string_lossy().into_owned());
+        return match ar_tools::gateway::serve(&servers, config::VERSION) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("agent-hub: {err:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // `agent-hub --mcp-env …` starts an MCP server for a session, with the values the
     // agent's configuration only names (see `ar_agents::mcp`); it becomes the server.
     if std::env::args_os().nth(1).is_some_and(|arg| arg == ar_agents::mcp::LAUNCHER_FLAG) {

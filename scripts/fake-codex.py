@@ -18,8 +18,15 @@ message:
                     the thread's settings (`config.mcp_servers`): those on, then those
                     turned off, as Codex's own are; then for each with environment
                     variables or headers "<server>: <NAME>=<value>, …", the values as
-                    its process has them
-    limit           the turn fails at the plan's usage limit (`usageLimitExceeded`),
+                    its process has them; given Agent Hub's gateway, "Behind the
+                    gateway: <names>." too
+    findtool <query>   searches the user's MCP servers through Agent Hub's gateway
+                    (`tool_search`, started as the thread's settings say): the reply
+                    "Found: <server>.<tool>, …. <server> says: <its instructions>"
+    calltool <server> <tool> <text>   calls that tool with `{"text": <text>}` through
+                    the gateway (`tool_call`), asking first as Codex does, with an
+                    elicitation about the gateway's own tool: the reply "Called: <answer>"
+    limit          the turn fails at the plan's usage limit (`usageLimitExceeded`),
                     after an `account/rateLimits/updated` saying the 5-hour window
                     is used up for an hour; `account/rateLimits/read` says the same
                     from then on, in every session, until that hour is over
@@ -45,6 +52,7 @@ import os
 from pathlib import Path
 import re
 import select
+import subprocess
 import sys
 import time
 import uuid
@@ -84,6 +92,10 @@ def which_servers(servers):
     on = sorted(name for name, server in servers.items() if server.get("enabled", True))
     off = sorted(name for name, server in servers.items() if not server.get("enabled", True))
     said = "Servers: " + ", ".join(on) + "; off: " + (", ".join(off) or "none") + "."
+    gateway = servers.get("gateway", {}).get("args", [])
+    if "--mcp-gateway" in gateway:
+        behind = json.loads(gateway[gateway.index("--mcp-gateway") + 1])["servers"]
+        said += " Behind the gateway: " + ", ".join(server["name"] for server in behind) + "."
     for name in on:
         server = servers[name]
         values = dict(server.get("env_http_headers", {}))
@@ -233,6 +245,71 @@ class Server:
         self.emit({"id": request["id"], "result": result})
         return method == "turn/interrupt"
 
+    def through_gateway(self, tool, arguments):
+        """Calls `tool` of Agent Hub's gateway (the user's MCP servers are behind it), started as
+        the thread's settings say; its answer's text."""
+        server = self.servers.get("gateway")
+        if server is None:
+            return "Agent Hub gave no gateway."
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
+        ]
+        done = subprocess.run([server["command"], *server["args"]], capture_output=True, text=True, timeout=60,
+                              input="".join(json.dumps(request) + "\n" for request in requests))
+        for line in done.stdout.splitlines():
+            answer = json.loads(line) if line.strip() else {}
+            if answer.get("id") == 2:
+                return "".join(part.get("text", "") for part in answer.get("result", {}).get("content", []))
+        return done.stderr.strip() or "No answer."
+
+    def tool_item(self, item, tool, arguments, answer=None):
+        """An MCP tool call of the gateway's, started or (with its `answer`) completed."""
+        return {"item": {"type": "mcpToolCall", "id": item, "server": "gateway", "tool": tool, "arguments": arguments,
+                         "status": "inProgress" if answer is None else "completed", "error": None,
+                         "result": answer and {"content": [{"type": "text", "text": answer}]}}}
+
+    def find_tool(self, query):
+        """Searches the user's MCP servers through the gateway; says what was found."""
+        item, arguments = "call_" + uuid.uuid4().hex, {"query": query}
+        self.notify("item/started", self.tool_item(item, "tool_search", arguments))
+        answer = self.through_gateway("tool_search", arguments)
+        self.notify("item/completed", self.tool_item(item, "tool_search", arguments, answer))
+        try:
+            found = json.loads(answer)
+        except ValueError:
+            return answer
+        names = [f"{server['server']}.{tool['tool']}" for server in found.get("servers", []) for tool in server["tools"]]
+        said = "Found: " + (", ".join(names) or "nothing") + "."
+        for server in found.get("servers", []):
+            if server.get("instructions"):
+                said += f" {server['server']} says: {server['instructions']}"
+        return said
+
+    def call_through(self, server, tool, arguments):
+        """Calls a tool of one of the user's MCP servers through the gateway, asking first as
+        Codex does: about the gateway's own tool."""
+        item, given = "call_" + uuid.uuid4().hex, {"server": server, "tool": tool, "arguments": arguments}
+        self.notify("item/started", self.tool_item(item, "tool_call", given))
+        asked = "ask_" + uuid.uuid4().hex
+        self.emit({"id": asked, "method": "mcpServer/elicitation/request", "params": {
+            "threadId": self.thread, "serverName": "gateway", "mode": "form",
+            "message": "Allow the gateway MCP server to run tool \"tool_call\"?",
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "tool_call", "tool_params": given}}})
+        while True:
+            line = self.read_line(3600)
+            if line is None:
+                continue
+            if line.get("id") == asked and "method" not in line:
+                break
+            self.answer(line)
+        if (line.get("result") or {}).get("action") != "accept":
+            self.notify("item/completed", self.tool_item(item, "tool_call", given, "The user declined."))
+            return "Understood, I won't run it."
+        answer = self.through_gateway("tool_call", given)
+        self.notify("item/completed", self.tool_item(item, "tool_call", given, answer))
+        return "Called: " + answer
+
     def interrupted(self, pause):
         """Waits `pause` seconds, answering what the app sends meanwhile; True if it asked to stop."""
         deadline = time.time() + pause
@@ -268,6 +345,12 @@ class Server:
                 "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None})
         elif "whichservers" in lowered:
             words, pause = which_servers(self.servers).split(), 0.01
+        elif re.search(r"findtool (.+)", text):
+            query = re.search(r"findtool (.+)", text).group(1).strip()
+            words, pause = self.find_tool(query).split(), 0.01
+        elif re.search(r"calltool (\S+) (\S+) (.+)", text):
+            server, tool, given = re.search(r"calltool (\S+) (\S+) (.+)", text).groups()
+            words, pause = self.call_through(server, tool, {"text": given.strip()}).split(), 0.01
         elif "slow" in lowered:
             words, pause = ["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4
         else:

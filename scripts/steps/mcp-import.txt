@@ -67,7 +67,7 @@ text Message Claude Code
 click 835 444
 type whichservers again
 key Return
-item Servers: agent-hub, notes, tracker; connectors: off; own: none. notes: NOTES_KEY=user-key-1. tracker: Authorization=Bearer codex-key-2.
+item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: notes, tracker. gateway: AGENT_HUB_GATEWAY_SECRET_0=user-key-1, AGENT_HUB_GATEWAY_SECRET_1=Bearer codex-key-2.
 # The next start brings in nothing either.
 restart
 text Message Claude Code

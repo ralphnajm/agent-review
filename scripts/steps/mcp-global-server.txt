@@ -40,7 +40,7 @@ text Message Claude Code
 click 835 444
 type whichservers
 key Return
-item Servers: agent-hub, issues; connectors: off; own: none. issues: Authorization=Bearer tok-123.
+item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: issues. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer tok-123.
 sh ! grep -r -q tok-123 "$XDG_RUNTIME_DIR/agent-hub"
 sh cmp "$HOME/.claude.json" "$XDG/claude-own"
 # A server only Codex's own file names, from now on.
@@ -58,6 +58,6 @@ key Escape
 click 835 444
 type whichservers too
 key Return
-item Servers: agent-hub, issues; off: stray. issues: Authorization=Bearer tok-123.
+item Servers: agent-hub, gateway; off: stray. Behind the gateway: issues. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer tok-123.
 sh test "$(cat "$HOME/.codex/config.toml")" = "$(printf '[mcp_servers.stray]\ncommand = "stray-mcp"\n')"
 nolog tok-123

@@ -1,0 +1,95 @@
+# A session doesn't get the user's MCP servers themselves but Agent Hub's
+# gateway, with the servers behind it: two tools (tool_search, tool_call)
+# however many servers there are. A Claude Code and a Codex session each find
+# a tool of a server added in Settings, with its server's instructions, and
+# call it. The call is asked about as the server's own tool ("notes:
+# add_note"), not as the gateway's, and Always allow saves a rule for that
+# tool alone, which the other agent's session follows too.
+# The server is scripts/fake-mcp.py, started by the gateway with the value of
+# its variable; both stand-in agents run the gateway as they were given it
+# (`findtool`, `calltool`).
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+scroll 800 500 30             # the MCP servers, under the agents
+mark
+click 1142 665                # Add
+changed 500 693 600 40
+type notes
+key Tab
+type python3 ${HOME}/fake-mcp.py
+scroll 800 500 30
+click 557 706                 # Variable
+type NOTES_TOKEN
+key Tab
+type tok-1
+scroll 800 500 30
+shot form
+click 1137 706                # Add
+entity mcp_server name=notes scope.kind=global transport.type=stdio transport.env.0=NOTES_TOKEN enabled=true
+sh ! grep -a -q tok-1 "$HUB"
+# A Claude Code session gets the gateway in the server's place, and finds its tool through it.
+click 25 66                   # Conversations
+text Message Claude Code
+click 835 444
+type whichservers
+key Return
+item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: notes. gateway: AGENT_HUB_GATEWAY_SECRET_0=tok-1.
+click 835 795
+type findtool add a note
+key Return
+item Found: notes.add_note, notes.list_notes. notes says: notes keeps the user's notes. Add a note only when the user asks for one.
+# Calling it asks about the server's own tool, not the gateway's.
+click 835 795
+type calltool notes add_note buy milk
+key Return
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' AND body LIKE '%"tool":"mcp__notes__add_note"%' => 1
+shot card
+click 597 661                 # Always allow: a rule for that tool, none for the gateway
+item Called: Noted in notes: buy milk. Token: tok-1.
+sql SELECT count(*) FROM entities WHERE kind = 'policy' AND body LIKE '%"tool":"mcp__notes__add_note"%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'policy' AND body LIKE '%mcp__gateway%' => 0
+# Its next call runs without asking.
+click 835 795
+type calltool notes add_note eggs
+key Return
+item Called: Noted in notes: eggs. Token: tok-1.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' => 0
+# A Codex session has the gateway too, and finds the server's other tool.
+click 350 60
+text New bot
+click 296 93
+mark
+click 1085 484                # the agent, from the message box's picker
+changed 830 180 320 280
+click 1010 202
+text Message Codex
+key Escape
+click 835 444
+type whichservers too
+key Return
+item Servers: agent-hub, gateway; off: none. Behind the gateway: notes. gateway: AGENT_HUB_GATEWAY_SECRET_0=tok-1.
+click 835 795
+type findtool list
+key Return
+item Found: notes.list_notes. notes says: notes keeps the user's notes. Add a note only when the user asks for one.
+# Codex asks about the gateway's tool; the card is the server's own tool's.
+click 835 795
+type calltool notes list_notes all
+key Return
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' AND body LIKE '%"tool":"mcp__notes__list_notes"%' => 1
+shot codex-card
+click 511 661                 # Allow
+item Called: No notes.
+# The rule saved from the Claude Code session holds here: the other tool runs without asking.
+click 835 795
+type calltool notes add_note from codex
+key Return
+item Called: Noted in notes: from codex. Token: tok-1.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' => 0
+shot done
+# The value reached the server through the gateway, and is in no file or log on the way.
+sh ! grep -r -q tok-1 "$XDG_RUNTIME_DIR/agent-hub"
+nolog tok-1
