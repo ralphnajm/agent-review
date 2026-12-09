@@ -6,6 +6,8 @@
 click 25 65
 text Search conversations
 click 140 135
+# The home page has a message box too: wait for the bot's thread.
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444
 type hello watcher

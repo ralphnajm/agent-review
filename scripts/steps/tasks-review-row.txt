@@ -12,8 +12,11 @@ sh python3 scripts/mcp-call.py "review the demo" task_update '{"id":"t1","purpos
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Names the demo now."}' "Review CR-1 is open for the operator on AH-1"
 entity task id=t1 status=in_review
 click 26 105
+text Search tasks
 click 1166 19
+sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
 entity review id=r1 on.ticket=t1
+textmatch Review CR-1 · .*
 click 520 105
 # Waiting on you: said in the muted words, with no chip or call to action.
 textcount 1 Open review

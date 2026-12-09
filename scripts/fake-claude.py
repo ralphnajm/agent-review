@@ -56,7 +56,8 @@ Each user message plays a recorded turn picked by a word in it:
                        its folder and reports the commit with Agent Hub's
                        review_answer tool: the reply "Merged as <commit>. <the
                        tool's answer>", or "Couldn't merge: <why>" (it doesn't
-                       merge a branch with `conflict` in its name)
+                       merge a branch with `conflict` in its name; with `late` in
+                       it, it reports only once the app has seen the merge itself)
     whichservers       the reply "Servers: <names>; connectors: on; own: none.": the
                        servers of --mcp-config, whether its account's connectors are
                        loaded (on, off), and the servers of its own files it loaded,
@@ -103,6 +104,7 @@ import os
 from pathlib import Path
 import re
 import select
+import sqlite3
 import subprocess
 import sys
 import time
@@ -398,10 +400,26 @@ class Session:
             commit = git("rev-parse", "HEAD")
         except subprocess.CalledProcessError as err:
             return f"Couldn't merge: {err.stderr.strip()}"
+        if review and "late" in branch:
+            # Says so only once Agent Hub has seen the merge on its own and closed the review.
+            self.until_merged(review)
         if review:
             answer = self.call_tool("review_answer", {"review": review, "verdict": "merged", "commit": commit})
             return f"Merged as {commit[:7]}. {answer}"
         return self.call_tool("task_complete", {"id": ticket, "commit": commit})
+
+    def until_merged(self, review):
+        """Waits (up to 30 s) for the app's data to have `review` merged."""
+        hub = Path(os.environ["XDG_DATA_HOME"]) / "agent-hub" / "hub.db"
+        stored = "r" + re.sub(r"\D", "", review)  # CR-3 is r3 in the store
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            with sqlite3.connect(f"file:{hub}?mode=ro", uri=True) as db:
+                merged = db.execute("SELECT json_extract(body, '$.request.merged') FROM entities "
+                                    "WHERE kind = 'review' AND id = ?", (stored,)).fetchone()
+            if merged and merged[0]:
+                return
+            time.sleep(0.1)
 
     def which_servers(self):
         """The servers it was given and their values, as its process has them."""

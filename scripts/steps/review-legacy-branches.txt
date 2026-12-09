@@ -17,7 +17,10 @@ nolog Could not migrate data
 sh test "$(ls "$XDG"/data/agent-hub/hub.db.v*.bak | wc -l)" -eq 1
 sql SELECT json_extract(body, '$.request.snapshot.base') = json_extract(body, '$.request.snapshot.head') FROM entities WHERE kind = 'review' AND id = 'r1' => 0
 click 26 105
+text Search tasks
 click 1166 19
+sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
+textmatch Review CR-1 · .*
 click 520 105
 text Open review
 click 700 131

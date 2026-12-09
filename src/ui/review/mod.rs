@@ -160,6 +160,12 @@ impl WorkspaceView {
         let review = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
         let (id, request) = (review.id, &review.request);
         if let Some(merged) = &request.merged {
+            // Agent Hub can see the commit on the base branch, and close the review
+            // as merged, before its agent says it merged it.
+            let claimed = commit.trim();
+            if claimed.len() >= 7 && merged.commit.starts_with(claimed) {
+                return Ok(merged_answer(id, merged.short_id(), &merged.subject, review.ticket()));
+            }
             return Err(format!("Review {id} is already merged as {}", merged.short_id()));
         }
         if !review.is_open() && !request.awaits_merge() {
@@ -249,10 +255,9 @@ impl WorkspaceView {
                     tracing::info!("The merge of review {review} as {commit} is verified");
                     let ticket = self.tasks.tasks().review(*review).and_then(CodeReview::ticket);
                     let merged = Op::ReviewMerged { id: *review, commit, subject: subject.clone() };
-                    self.apply_task(&role_of(&claim.by), merged, cx).map_err(|err| err.to_string()).map(|_| {
-                        let done = ticket.map_or_default(|ticket| format!(" {ticket} is done."));
-                        format!("Review {review} is merged as {short}: {subject}.{done}")
-                    })
+                    self.apply_task(&role_of(&claim.by), merged, cx)
+                        .map_err(|err| err.to_string())
+                        .map(|_| merged_answer(*review, &short, &subject, ticket))
                 }
                 (Some(ClaimOutcome::Verified { short, base, .. }), Claimed::Work { task }) => {
                     let outcome = format!("Merged into {base} as {short}");
@@ -600,6 +605,12 @@ pub(crate) fn facts(review: &CodeReview, now: i64) -> String {
     let updated = request.last_activity().unwrap_or(review.created);
     facts.push(format!("updated {}", ar_store::threads::relative_time(now, updated)));
     facts.join(" · ")
+}
+
+/// What an agent hears once its merge of `review` is in.
+fn merged_answer(review: ReviewId, short: &str, subject: &str, ticket: Option<TaskId>) -> String {
+    let done = ticket.map_or_default(|ticket| format!(" {ticket} is done."));
+    format!("Review {review} is merged as {short}: {subject}.{done}")
 }
 
 /// `path` relative to `folder`, as agents may give it absolute or with `./`.

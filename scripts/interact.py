@@ -21,6 +21,8 @@ in the window, from its top left, in pixels:
     disabled name             wait for a disabled accessible button with this name
     move 120 40
     click 120 40              left button; `rclick` right, `dclick` double
+    click Release check       ... in the middle of the one visible accessible node with that
+                              name, once there is one (where a layout may move it)
     drag 100 200 300 200      press, move, release
     scroll 600 400 3          wheel down 3 notches (negative: up)
     hscroll 600 400 3         wheel right 3 notches (negative: left)
@@ -32,13 +34,18 @@ in the window, from its top left, in pixels:
                               `UTF8_STRING` for text), for a later paste; $PROJECT works
     drop X Y PATH...          drags the files from outside onto that point and drops them
 
-Condition checks poll for up to 5 seconds by default.
+Condition checks poll for up to 5 seconds by default, longer in proportion (up to
+four times) while the machine's load is above its CPU count.
 Prefix a step with `within SECONDS` for a longer wait, e.g. `within 30 item Done.`.
 `unchanged`, `nofile` and `nolog` are checked once.
 
 Other checks (the app saves in the background):
 
-    mark                      remembers the window as it is now
+    settled [X Y W H]         waits for the window (or a region of it) to stop changing: work
+                              the app finishes in the background (a diff's highlighting, a
+                              list filling in) shows before a click or a comparison
+    mark                      remembers the window once it has settled (or as it is after
+                              the wait, when something keeps moving, such as a spinner)
     changed X Y W H           fails unless that region changed since `mark`
     unchanged X Y W H         fails if it did
     restored X Y W H          waits for the region to match the mark again
@@ -78,6 +85,9 @@ import time
 
 POLL_TIMEOUT = 5.0
 POLL_INTERVAL = 0.1
+# Two grabs this far apart that match mean the window has settled: longer than a frame
+# under load, shorter than half a caret blink.
+SETTLE_GAP = 0.25
 
 x11 = c.CDLL("libX11.so.6")
 xtst = c.CDLL("libXtst.so.6")
@@ -364,7 +374,20 @@ ENV = {**os.environ, "XDG": XDG, "HUB": os.path.join(XDG, "data/agent-hub/hub.db
 
 
 def grab(window):
-    """The window's pixels as (width, height, 8-bit RGB rows), as the X server has them now."""
+    """The window's pixels as (width, height, 8-bit RGB rows), as the X server has them now,
+    once it shows something: under load the server can hand back a frame of one color (black)
+    while the app presents, and the app never paints its window all one color."""
+    deadline = time.monotonic() + stretched(POLL_TIMEOUT)
+    while True:
+        grabbed = grab_once(window)
+        pixels = grabbed[2]
+        if pixels[:3] * (len(pixels) // 3) != pixels or time.monotonic() >= deadline:
+            return grabbed
+        time.sleep(0.1)
+
+
+def grab_once(window):
+    """The window's pixels as the X server has them now."""
     data = subprocess.run(["timeout", "30", "import", "-window", hex(window), "-depth", "8", "ppm:-"],
                           check=True, capture_output=True).stdout
     # A binary PPM: P6, width, height, maxval, each after whitespace, then the pixels.
@@ -387,9 +410,38 @@ def cut(grabbed, x, y, width, height):
     return b"".join(pixels[((y + row) * full + x) * 3:((y + row) * full + x + width) * 3] for row in range(height))
 
 
+def settled_grab(window, region=None, seconds=POLL_TIMEOUT):
+    """The window once two grabs a moment apart show the same (in `region`, if given), and
+    whether they did before `seconds` were up; else the last grab. A caret stops blinking
+    within seconds of the last key."""
+    deadline = time.monotonic() + seconds
+    def part(grabbed):
+        return cut(grabbed, *region) if region else grabbed
+    last = grab(window)
+    while True:
+        time.sleep(SETTLE_GAP)
+        now = grab(window)
+        if part(now) == part(last):
+            return now, True
+        if time.monotonic() >= deadline:
+            return now, False
+        last = now
+
+
+def stretched(seconds):
+    """`seconds`, longer in proportion when more is running than the machine has CPUs for
+    (as when several suites run at once), up to four times: the app is slower then, not
+    wrong. A condition that holds still passes as soon as it's seen."""
+    try:
+        busy = os.getloadavg()[0] / (os.cpu_count() or 1)
+    except OSError:
+        busy = 1
+    return seconds * min(4.0, max(1.0, busy))
+
+
 def eventually(check, seconds=POLL_TIMEOUT):
     """Retries `check` (which returns an error or None) until it passes or the time is up."""
-    deadline = time.monotonic() + seconds
+    deadline = time.monotonic() + stretched(seconds)
     while True:
         error = check()
         remaining = deadline - time.monotonic()
@@ -398,8 +450,8 @@ def eventually(check, seconds=POLL_TIMEOUT):
         time.sleep(min(POLL_INTERVAL, remaining))
 
 
-def accessible_labels(button_enabled=None):
-    """Names of visible nodes, optionally restricted to buttons in the given state."""
+def accessible_nodes(button_enabled=None):
+    """Visible nodes with names, optionally restricted to buttons in the given state."""
     import pyatspi
 
     pid = int(os.environ["AR_UI_PID"])
@@ -409,7 +461,7 @@ def accessible_labels(button_enabled=None):
     if not apps:
         return None
 
-    names = []
+    nodes = []
     pending = list(apps)
     while pending:
         node = pending.pop()
@@ -421,11 +473,38 @@ def accessible_labels(button_enabled=None):
             and state.contains(pyatspi.STATE_ENABLED) == button_enabled
         )
         if matches_button and state.contains(pyatspi.STATE_SHOWING) and node.name:
-            names.append(node.name)
+            nodes.append(node)
         # A node can go away while we walk the tree. pyatspi reports -1
         # children for stale nodes, which range() treats as empty.
         pending.extend(node.getChildAtIndex(index) for index in range(node.childCount))
-    return names
+    return nodes
+
+
+def accessible_labels(button_enabled=None):
+    """Names of visible nodes, optionally restricted to buttons in the given state."""
+    nodes = accessible_nodes(button_enabled)
+    return None if nodes is None else [node.name for node in nodes]
+
+
+def center_of(name):
+    """The center of the one visible node named `name`, in the window, or why there's none."""
+    import pyatspi
+    from gi.repository import GLib
+
+    try:
+        nodes = accessible_nodes()
+        if nodes is None:
+            return "the app's accessibility tree isn't available"
+        named = [node for node in nodes if node.name == name]
+        if len(named) != 1:
+            return f"{len(named)} visible nodes are named {name!r}"
+        x, y, width, height = named[0].queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+    except GLib.Error as err:
+        # Views can be replaced while traversing the accessibility tree.
+        return str(err)
+    if width <= 0 or height <= 0:
+        return f"{name!r} has no size yet"
+    return x + width // 2, y + height // 2
 
 
 def query(sql):
@@ -560,6 +639,18 @@ def run(steps, window, out, name):
             elif verb == "move":
                 move(*args[:2])
             elif verb in ("click", "rclick", "dclick"):
+                if args and not args[0].lstrip("-").isdigit():
+                    # By name: the middle of the one visible node with it, once there is one.
+                    found = []
+                    def check():
+                        at = center_of(rest)
+                        if isinstance(at, str):
+                            return at
+                        found[:] = at
+                        return None
+                    if error := eventually(check, timeout):
+                        raise AssertionError(error)
+                    args = found
                 move(*args[:2])
                 press(3 if verb == "rclick" else 1, 2 if verb == "dclick" else 1)
             elif verb == "drag":
@@ -607,8 +698,11 @@ def run(steps, window, out, name):
                 move(*args[:2])
                 drop_files(window, [expand(path) for path in args[2:]])
             elif verb == "mark":
-                settle(0.3)
-                marked["window"] = grab(window)
+                marked["window"], _ = settled_grab(window, seconds=timeout)
+            elif verb == "settled":
+                region = tuple(map(int, args[:4])) if args else None
+                if not settled_grab(window, region, stretched(timeout))[1]:
+                    raise AssertionError("the window kept changing")
             elif verb in ("changed", "unchanged", "restored"):
                 x, y, width, height = map(int, args[:4])
                 if "window" not in marked:
@@ -621,6 +715,10 @@ def run(steps, window, out, name):
                     return "the region didn't change" if verb == "changed" else "the region changed"
                 error = eventually(check, 0 if verb == "unchanged" else timeout)
                 if error:
+                    # The window as marked, to compare with NAME-failed.png.
+                    full_width, full_height, pixels = marked["window"]
+                    with open(f"{out}/{name}-marked.ppm", "wb") as image:
+                        image.write(b"P6 %d %d 255\n" % (full_width, full_height) + pixels)
                     raise AssertionError(error)
             elif verb == "sql":
                 sql, _, expected = rest.partition("=>")
@@ -680,7 +778,22 @@ def run(steps, window, out, name):
                 raise ValueError(f"unknown step {verb!r}")
             settle()
         except Exception as err:  # noqa: BLE001 - every failure stops the run the same way
+            write_names(f"{out}/{name}-failed.txt")
             sys.exit(f"{source}:{number}: {original}: {err}")
+
+
+def write_names(path):
+    """The accessible names showing when a step failed, one a line, for telling why."""
+    if not os.environ.get("AT_SPI_BUS_ADDRESS"):
+        # This run has no accessibility bus (its steps check no text): AT-SPI would abort.
+        return
+    try:
+        names = accessible_labels()
+    except Exception:  # noqa: BLE001 - a diagnostic only
+        return
+    if names is not None:
+        with open(path, "w", encoding="utf-8") as listing:
+            listing.writelines(f"{name}\n" for name in names)
 
 
 if __name__ == "__main__":

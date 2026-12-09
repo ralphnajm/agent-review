@@ -14,7 +14,10 @@ sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main
 entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=work
 sh test "$(git -C "$PROJECT" rev-list --count origin/main..main)" = 1
 click 26 105
+text Search tasks
 click 1166 19
+sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
+textmatch Review CR-1 · .*
 click 520 105
 text Open review
 click 700 131                 # Review row

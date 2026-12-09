@@ -8,6 +8,7 @@
 click 25 65
 text Search conversations
 click 140 135
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444
 type hello watcher
@@ -35,12 +36,15 @@ click 350 60
 text New chat
 click 296 92
 text Message Claude Code
+# The chat has a message box too: wait for it to be what's shown, then for the bot's.
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 # Nothing to wait for: this checks the pill doesn't come.
 wait 500
 notext Needs you
 shot quiet
 # The bot asks the user a question in its own thread: its row says so.
 click 140 135
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 795                 # The message box, below the conversation
 type which colour, a question
@@ -49,6 +53,8 @@ text Your own answer
 click 350 60
 text New chat
 click 296 92
+# A bot's thread has a message box too: wait for the chat to be what's shown.
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 text Needs you
 notext Your own answer
 shot asks

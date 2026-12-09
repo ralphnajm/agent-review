@@ -93,7 +93,16 @@ compositor=""
 app=""
 window_pid=""
 cleanup() {
-    [ -n "${window_pid:-$app}" ] && kill "${window_pid:-$app}" 2> /dev/null || true
+    local pid=${window_pid:-$app}
+    if [ -n "$pid" ] && kill "$pid" 2> /dev/null; then
+        # Gone before this returns: quitting, the app still writes its data and stops
+        # its agents, and the next run of the same checks clears that folder.
+        for _ in $(seq 100); do
+            kill -0 "$pid" 2> /dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$pid" 2> /dev/null || true
+    fi
     [ -n "$compositor" ] && kill "$compositor" 2> /dev/null || true
     [ -n "$registry" ] && kill "$registry" 2> /dev/null || true
     [ -n "$a11y" ] && kill "$a11y" 2> /dev/null || true
@@ -167,7 +176,7 @@ else
     auth=$(ls -t "$run"/.mutter-Xwaylandauth.* | head -1)
 fi
 x() { env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" "$@"; }
-if [ -n "${INPUT:-}" ] && grep -qE '^[[:space:]]*(within [^ ]+ )?(text|notext) ' "$INPUT"; then
+if [ -n "${INPUT:-}" ] && grep -qE '^[[:space:]]*(within [^ ]+ )?((text|notext|textcount|textmatch|enabled|disabled) |[rd]?click [^-0-9 ])' "$INPUT"; then
     # Register AT-SPI on this run's bus before GPUI creates its window.
     launcher=$(sed -n 's/^Exec=//p' /usr/share/dbus-1/services/org.a11y.Bus.service)
     ATSPI_DBUS_IMPLEMENTATION=dbus-daemon x "$launcher" --launch-immediately > "$run/a11y.log" 2>&1 &

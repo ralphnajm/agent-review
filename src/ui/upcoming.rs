@@ -197,6 +197,8 @@ impl WorkspaceView {
                     .id(("upcoming-when", index))
                     .role(gpui::Role::Label)
                     .aria_value(when.clone())
+                    // One line, as the name: a long day's words ("Tomorrow") mustn't move the rows.
+                    .truncate()
                     .pl_6()
                     .text(Text::Xs, cx)
                     .text_color(if item.missed { theme.warning } else { theme.muted_foreground })

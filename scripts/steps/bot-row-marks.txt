@@ -6,6 +6,7 @@ text Search conversations
 shot start
 # Asker asks the user a question in its own thread.
 click 140 128
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => asker
 text Message Claude Code
 click 835 444
 type which colour, a question
@@ -13,18 +14,21 @@ key Return
 text Your own answer
 # Busy works: a turn of 24 s, long enough for the rest.
 click 140 164
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => busy
 click 835 444
 type keep busy
 key Return
 entity thread "title=keep busy" state=running
 # Held is paused by its usage limit, for an hour.
 click 140 200
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => held
 click 835 444
 type hit the limit
 key Return
 entity thread "title=hit the limit" state=paused
 # Away from them all, in Quiet, which has nothing going on.
 click 140 236
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => quiet
 text Message Claude Code
 # One mark each, no count: the pill, the orb, the paused icon, nothing.
 text Needs you

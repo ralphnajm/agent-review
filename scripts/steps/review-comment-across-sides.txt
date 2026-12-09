@@ -5,13 +5,13 @@
 # setup: printf 'fn main() {\n    let name = "you";\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
 text Submit review
-text Filter files
+# The toolbar's buttons move left once the files are in and it counts them.
+text 0 / 1 viewed
 click 934 61                  # Unified
 textcount 1 fn main() {
-# The diff viewer prepares its highlights off the UI thread, and a click on a
-# line number while they arrive is lost (gpui-component); nothing tells when
-# they're in.
-wait 1000
+# The diff viewer prepares its highlights off the UI thread and redraws when
+# they're in; a click on a line number before then is lost (gpui-component).
+settled
 move 600 700
 mark
 # From the removed L2 to the added R3, over R2.

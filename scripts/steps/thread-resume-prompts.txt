@@ -9,6 +9,7 @@ item 6f6e2c70-12ab-452e-a7ef-967586b38e3b
 click 25 65
 text Search conversations
 click 140 135
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444
 type hello watcher

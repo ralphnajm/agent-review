@@ -9,15 +9,20 @@ sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check th
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"A small change"}' "Review CR-1 is open for the operator on AH-1"
 click 26 105
+text Search tasks
 click 1166 19
+sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
 entity review id=r1 on.ticket=t1
+textmatch Review CR-1 · .*
 click 520 105
 text Open review
 click 700 131
 text Submit review
-# The diff viewer prepares its highlights in the background. Until they
-# arrive it drops clicks on line numbers, and there's no observable signal.
-wait 1000
+# The diff viewer prepares its highlights off the UI thread and redraws when
+# they're in; a click on a line number before then is lost (gpui-component).
+text 0 / 2 viewed
+text More about the demo.
+settled
 click 847 173
 text Start review
 type Say what the checks cover.

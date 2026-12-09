@@ -19,10 +19,10 @@ within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND 
 sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' => Sent, late
 notext Standup notes
 # A row opens to show what it sends.
-click 1100 159
+click Release check
 text Check the release notes and tag 1.4
 shot upcoming
-click 1100 159
+click Release check
 notext Check the release notes and tag 1.4
 # Pausing the loop moves it below, muted; resuming brings it back.
 move 1100 100

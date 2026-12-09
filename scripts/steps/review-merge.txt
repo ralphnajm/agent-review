@@ -17,7 +17,9 @@ sh git -C "$PROJECT" diff -- README.md | grep -q '^+Not committed yet.'
 sh scripts/commit-work.sh "$PROJECT" "Say even more"
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review CR-1 on AH-1 is updated"
 click 26 105
+text Search tasks
 click 1166 19
+sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
 entity review id=r1 on.ticket=t1
 text Search tasks
 click 520 105

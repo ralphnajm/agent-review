@@ -9,6 +9,8 @@
 #
 #   scripts/check-ui.sh [steps file...]
 #   JOBS=1 scripts/check-ui.sh      one at a time
+#   SLOTS=n                         cases running at once on the machine, across every
+#                                   suite and checkout (default: half the CPUs)
 #
 # Lines `# setup: command` in a steps file run before the app starts, with
 # $PROJECT, $XDG and $ROOT (this checkout) set (to seed tasks or files). Setup,
@@ -23,6 +25,23 @@ base=${OUT:-${CARGO_TARGET_DIR:-$root/target}/headless}/ui
 [[ "$base" = /* ]] || base="$PWD/$base"
 # xargs starts an independent worker for every file and keeps going after a failure.
 if [ "${1:-}" = --run-case ]; then
+    # Each case waits for one of SLOTS places shared by every suite on this machine, from
+    # any checkout: suites started side by side would otherwise run more apps than there
+    # are CPUs for, and their steps would time out.
+    slots=${SLOTS:-$(($(nproc) / 2))}
+    ((slots >= 1)) || slots=1
+    pool=${XDG_RUNTIME_DIR:-/tmp}/agent-hub-check-ui
+    mkdir -p "$pool" || exit 1
+    while :; do
+        for ((slot = 0; slot < slots; slot++)); do
+            flock -n -o -E 75 "$pool/slot-$slot" "$0" --run-held "$2"
+            status=$?
+            ((status == 75)) || exit "$status"
+        done
+        sleep 0.2
+    done
+fi
+if [ "${1:-}" = --run-held ]; then
     steps=$2
     name=$(basename "$steps" .txt)
     dir="$base/$name"

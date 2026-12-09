@@ -10,6 +10,8 @@ item OK: first thread
 click 350 60
 text New chat
 click 296 92
+# A bot's thread has a message box too: wait for the chat to be what's shown.
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444
 type hit the limit
 key Return
@@ -30,6 +32,8 @@ entity thread "title=Task AH-1: Hit the limit briefly" state=idle
 click 350 60
 text New chat
 click 296 92
+# A bot's thread has a message box too: wait for the chat to be what's shown.
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444
 type limit briefly again
 key Return

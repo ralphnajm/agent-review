@@ -266,6 +266,9 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- Agent Hub watches all its repos' folders with one file watcher instead of one per folder, so many open repos and worktrees no longer use up the system's watchers, which kept other apps (and Agent Hub itself) from noticing changes. When the system has none left, it looks for changes every few seconds instead.
+- An agent that reports the merge of an approved review is told it went through, instead of that the review is "already merged", when Agent Hub saw the merge on the base branch first and closed the review itself.
+- An Upcoming row's schedule stays on one line, so a long day name such as "tomorrow" no longer pushes the rows below it down.
 - Agents can attach files to tickets and link them in Markdown using paths relative to their worktree. If an attachment is missing, the error shows the full path Agent Hub tried.
 - Agent Hub upgrades data from older versions again when it still has a chat waiting on a review, instead of stopping at start because it doesn't know that chat's state.
 - The task board's columns run down to the status bar, each scrolling on its own until its last card is fully in view, instead of stopping short and cutting cards off. When the columns don't fit across, the board scrolls sideways again, and its scrollbar follows.

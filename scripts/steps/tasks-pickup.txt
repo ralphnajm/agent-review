@@ -18,6 +18,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'thread' => 1
 click 26 105
 text Search tasks
 click 1166 19                 # switch to the task list
+sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
 click 520 105                 # open the ticket
 text Leave a comment…
 notext Approve

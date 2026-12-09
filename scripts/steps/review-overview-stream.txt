@@ -65,17 +65,17 @@ text You commented: Agreed, ship it.
 notext Resolve
 shot commented
 # The thread's card opens it in Files, at its line.
-click 693 705                 # the thread's card
+click Thread on README.md:3: Is this line too long?
 text Filter files
 text Thread on README.md:3
 shot thread-in-files
 click 102 61
 # A commit's subject opens what it changed alone, and All changes goes back.
-click 450 415
+click Say more about the demo
 text All changes
 notext Thread on README.md:3
 shot commit
-click 1240 104                # All changes
+click All changes
 notext All changes
 click 102 61
 click 1240 62                 # Approve
