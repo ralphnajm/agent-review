@@ -3,7 +3,7 @@
 # working meanwhile, as in any turn, and nothing marks the fresh session: the
 # conversation just goes on. A message sent during the handoff waits and reaches
 # the fresh session. Nothing asks for a click: no Stopped notice, no Retry.
-# The stand-in's session says it's 90% full after a message with `fills`, and
+# The stand-in reports just over 150,000 tokens after a message with `fills`, and
 # writes its handoff slowly after one with `gradually`.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65

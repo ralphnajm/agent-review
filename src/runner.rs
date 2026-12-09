@@ -174,6 +174,8 @@ pub struct ThreadRunner {
     fresh_session: bool,
     /// A bot's handoff to its next session, while it writes it: out of the conversation.
     handoff: Option<Handoff>,
+    /// Holds delivery between bot turns until the context report arrives or times out.
+    rollover_check: Option<Task<()>>,
     /// No handoff starts until another message of the conversation has gone to
     /// the agent: the last one was stopped or refused by the agent's usage
     /// limit, or the session is the fresh one it led to.
@@ -430,6 +432,7 @@ impl ThreadRunner {
             bot: thread.bot,
             fresh_session: false,
             handoff: None,
+            rollover_check: None,
             handoff_put_off: false,
             limit_hit: None,
             background_work: 0,
@@ -1888,6 +1891,24 @@ impl ThreadRunner {
         if matches!(event, Event::TurnFinished { .. } | Event::Exited { .. }) {
             self.finish_routing_turn(limited.is_some(), cx);
         }
+        let finished = matches!(event, Event::TurnFinished { error: None }) && !self.stopping;
+        if matches!(event, Event::Exited { .. }) {
+            self.rollover_check = None;
+        }
+        if finished
+            && self.bot.is_some()
+            && self.session.is_some()
+            && !self.handoff_put_off
+            && self.background_work == 0
+        {
+            // Context may arrive after TurnFinished. Hold the queue before Delivery can
+            // start the next turn, so a due handoff goes ahead of what was waiting.
+            self.delivery.reserve();
+            self.rollover_check = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ROLLOVER_CHECK_WAIT).await;
+                let _ = this.update(cx, Self::check_rollover);
+            }));
+        }
         let steps = self.delivery.observe(&event);
         let thread_event = match &event {
             Event::TurnFinished { .. } if self.stopping => Some(ThreadEvent::Interrupted),
@@ -1896,11 +1917,8 @@ impl ThreadRunner {
             Event::Exited { .. } if self.transcript.busy => Some(ThreadEvent::Interrupted),
             _ => None,
         };
-        let finished = matches!(event, Event::TurnFinished { error: None }) && !self.stopping;
         // Once for a session: the agent says it started at each of its turns.
         let started_fresh = matches!(event, Event::Started { .. }) && std::mem::take(&mut self.fresh_session);
-        // How full the session is, asked once a turn has finished: a bot's may be due for a
-        // fresh one. (Not as its background work ends, when the agent goes on by itself.)
         let settled = matches!(event, Event::ContextUsage(_));
         // The agent's process ended; the next message resumes its session.
         let exited = matches!(event, Event::Exited { .. });
@@ -1979,9 +1997,15 @@ impl ThreadRunner {
             if self.folder.read(cx).info.worktree_of.is_some() {
                 self.folder.update(cx, Folder::refresh);
             }
+            let more_waiting = self.delivery.is_busy()
+                || (self.rollover_check.is_some()
+                    && self
+                        .delivery
+                        .pending()
+                        .any(|message| message.pauses.is_empty() || render_pause_notices(message.clone()).is_some()));
             cx.emit(ThreadEvent::TurnEnded {
                 last_reply: self.last_reply(),
-                more_waiting: self.delivery.is_busy(),
+                more_waiting,
                 background: self.background_work > 0,
             });
         }
@@ -2001,19 +2025,24 @@ impl ThreadRunner {
         }
         self.run(steps, cx);
         if settled {
-            self.hand_over_if_due(cx);
+            self.check_rollover(cx);
         }
     }
 
-    /// Has a bot hand over to a fresh session when its session is full or
-    /// old, and only while nothing else goes on in its thread: no turn, no
-    /// work in the background, nothing waiting for it, and nothing held by a
-    /// turn that failed or was stopped. It's asked, out of the conversation,
-    /// to bring its memory up to date and write the fresh session's first
-    /// message ([`HANDOFF_REQUEST`]); what's sent to it meanwhile waits for
-    /// the fresh session.
+    fn check_rollover(&mut self, cx: &mut Context<Self>) {
+        let waiting_for_context = self.rollover_check.take().is_some();
+        self.hand_over_if_due(cx);
+        if waiting_for_context && self.handoff.is_none() {
+            let steps = self.delivery.unreserve();
+            self.run(steps, cx);
+        }
+    }
+
+    /// Has a bot hand over to a fresh session between turns, once its context
+    /// or age crosses the limit. The handoff runs ahead of waiting messages,
+    /// unless background work is running or a failed or stopped turn holds the queue.
     fn hand_over_if_due(&mut self, cx: &mut Context<Self>) {
-        let (Some(bot), Some(context), Some(session)) = (&self.bot, &self.transcript.context, &self.session) else {
+        let (Some(bot), Some(session)) = (&self.bot, &self.session) else {
             return;
         };
         let quiet = self.handoff.is_none()
@@ -2023,8 +2052,9 @@ impl ThreadRunner {
             && !self.is_done()
             && self.pause.is_none()
             && self.background_work == 0
-            && self.delivery.is_free();
-        if !quiet || !needs_rollover(context.used, context.max, bot.session_started(), now()) {
+            && self.delivery.is_between_turns();
+        let used = self.transcript.context.as_ref().map_or(0, |context| context.used);
+        if !quiet || !needs_rollover(used, bot.session_started(), now()) {
             return;
         }
         if let Err(err) = session.send(HANDOFF_REQUEST, &[]) {
@@ -2032,7 +2062,7 @@ impl ThreadRunner {
             self.handoff_put_off = true;
             return;
         }
-        tracing::info!(bot = %bot.id, used = context.used, max = context.max, "Bot hands over to a fresh session");
+        tracing::info!(bot = %bot.id, used, "Bot hands over to a fresh session");
         self.delivery.reserve();
         self.handoff = Some(Handoff { turn: Transcript::default(), stopped: false });
         // The thread shows as working, so what the user sends meanwhile waits.
@@ -2092,6 +2122,7 @@ impl ThreadRunner {
 
     /// Stops following the session's events, before the thread ends it itself.
     fn stop_listening(&mut self) {
+        self.rollover_check = None;
         self.events_task = None;
         self.listening += 1;
     }
@@ -2506,6 +2537,7 @@ impl ThreadRunner {
     /// shutdown in the background (asked to finish, then stopped). Its exit
     /// still reaches the thread, which notes a turn it cut short.
     pub fn end_session(&mut self, cx: &mut Context<Self>) {
+        self.rollover_check = None;
         let _ = self.delivery.stopped();
         self.delivery.ended();
         if self.handoff.take().is_some() {
@@ -2775,6 +2807,9 @@ const LIMIT_GRACE: i64 = 15;
 /// How long what an agent writes may go unsaved: a crash loses at most this much of it.
 const STREAM_SAVE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Bound the wait for agents whose context report is late or missing.
+const ROLLOVER_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Whether `event` is the agent writing: its reply or its thinking, its own or a subagent's.
 fn writes(event: &Event) -> bool {
     match event {
@@ -2972,8 +3007,8 @@ mod tests {
 }
 
 /// A bot's thread run against `scripts/fake-claude.py`, the stand-in for
-/// Claude Code that the UI checks use: a message with `fills` makes its
-/// session say its context is 90% full, so it hands over to a fresh one.
+/// Claude Code that the UI checks use: a message with `fills` makes it
+/// report just over 150,000 tokens, so it hands over to a fresh session.
 #[cfg(all(test, unix))]
 mod handoff_tests {
     use std::time::Duration;

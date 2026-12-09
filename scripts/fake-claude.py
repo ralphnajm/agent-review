@@ -43,7 +43,7 @@ Each user message plays a recorded turn picked by a word in it:
                        on by itself, as Claude Code does, with no message: a reply
                        "The job passed, going on: step 1. … step 30." a word every 0.3 s
     fills              the reply "OK: <the message>", and from then on the session
-                       says its context is 90% full (a bot's session then hands over
+                       reports just over 150,000 tokens (a bot's session then hands over
                        to a fresh one); with `gradually`, it writes its handoff a word
                        every 1.5 s; with `badly`, its handoff fails (error.jsonl);
                        with `until stopped`, its handoff waits for an interrupt
@@ -174,7 +174,7 @@ class Session:
         self.pending = []
         # Messages sent during the turn with a uuid, until taken in.
         self.queued = []
-        # Set by a message with `fills`: the context is 90% full from then on.
+        # Set by a message with `fills`: the context is over the bot rollover threshold.
         self.full = False
         # Seconds between the words of the handoff, or None to wait for an interrupt.
         self.handoff_pause = 0.01
@@ -362,8 +362,9 @@ class Session:
                 limits["five_hour"]["resets_at"] = datetime.fromtimestamp(reset, timezone.utc).isoformat()
         if key == "context" and self.full:
             usage = dict(recorded["response"])
-            usage["totalTokens"] = usage["maxTokens"] * 9 // 10
-            usage["percentage"] = 90
+            usage["totalTokens"] = 150_001
+            usage["maxTokens"] = 400_000
+            usage["percentage"] = 37.5
             recorded = {**recorded, "response": usage}
         self.emit({"type": "control_response", "response": {**recorded, "request_id": request_id}})
         return subtype == "interrupt"

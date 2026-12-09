@@ -333,11 +333,13 @@ impl Delivery {
     /// Whether a message delivered now would go at once, in a turn of its
     /// own: no turn runs, and nothing waits, is held or keeps the session.
     pub fn is_free(&self) -> bool {
-        matches!(self.session, Session::None | Session::Idle)
-            && self.queue.is_empty()
-            && self.sent.is_empty()
-            && !self.paused
-            && !self.reserved
+        self.is_between_turns() && self.queue.is_empty() && !self.reserved
+    }
+
+    /// Whether delivery is between turns and unpaused, regardless of queued
+    /// messages or a reservation held by the runner.
+    pub fn is_between_turns(&self) -> bool {
+        matches!(self.session, Session::None | Session::Idle) && self.sent.is_empty() && !self.paused
     }
 
     /// The caller takes the session for a turn of its own, which isn't the

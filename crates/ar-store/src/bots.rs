@@ -56,15 +56,15 @@ const MIGRATIONS: [durable::Migration; 3] = [
 pub const TRASH_DAYS: i64 = 30;
 /// How much of `MEMORY.md` a session starts with.
 pub const MEMORY_CAP: usize = 8 * 1024;
-/// A bot's session gives way to a fresh one past this share of its context, in percent…
-pub const ROLLOVER_PERCENT: u64 = 80;
+/// A bot's session gives way to a fresh one when its context exceeds this many tokens…
+pub const ROLLOVER_TOKENS: u64 = 150_000;
 /// …or after this long, in seconds.
 pub const ROLLOVER_AGE: i64 = 7 * 24 * 60 * 60;
 
 /// What a bot is asked before its session gives way to a fresh one: to bring
 /// its memory up to date, and to write the fresh session's first message.
 /// Neither this nor its reply shows in the bot's thread.
-pub const HANDOFF_REQUEST: &str = "Agent Hub: your session is about to give way to a fresh one, because its context is nearly full or it has \
+pub const HANDOFF_REQUEST: &str = "Agent Hub: your session is about to give way to a fresh one, because its context has grown large or it has \
      run for a long time. The fresh session knows your instructions and your memory, and nothing else of this \
      conversation. The user sees neither this message nor your reply, and isn't waiting for you.\n\n\
      First bring your memory files up to date with what should outlast this session and later ones: what you \
@@ -88,11 +88,10 @@ pub fn handoff_prompt(handoff: &str) -> String {
 }
 
 /// Whether a bot's session should give way to a fresh one: its context is
-/// `used` of `max` tokens, and it started at `started` (Unix seconds).
-pub fn needs_rollover(used: u64, max: u64, started: Option<i64>, now: i64) -> bool {
-    let full = max > 0 && used.saturating_mul(100) >= max.saturating_mul(ROLLOVER_PERCENT);
+/// `used` tokens, and it started at `started` (Unix seconds).
+pub fn needs_rollover(used: u64, started: Option<i64>, now: i64) -> bool {
     let old = started.is_some_and(|started| now - started >= ROLLOVER_AGE);
-    full || old
+    used > ROLLOVER_TOKENS || old
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -717,12 +716,17 @@ mod tests {
     }
 
     #[test]
-    fn a_session_gives_way_when_its_context_is_full_or_it_is_old() {
-        assert!(!needs_rollover(790, 1000, Some(0), 10));
-        assert!(needs_rollover(800, 1000, Some(0), 10));
-        assert!(!needs_rollover(10, 0, None, 10));
-        assert!(needs_rollover(10, 1000, Some(0), ROLLOVER_AGE));
-        assert!(!needs_rollover(10, 1000, None, ROLLOVER_AGE * 5));
+    fn a_session_gives_way_after_150_000_context_tokens() {
+        assert!(!needs_rollover(149_999, Some(0), 10));
+        assert!(!needs_rollover(150_000, Some(0), 10));
+        assert!(needs_rollover(150_001, Some(0), 10));
+    }
+
+    #[test]
+    fn a_session_gives_way_when_it_is_a_week_old() {
+        assert!(!needs_rollover(10, Some(0), ROLLOVER_AGE - 1));
+        assert!(needs_rollover(10, Some(0), ROLLOVER_AGE));
+        assert!(!needs_rollover(10, None, ROLLOVER_AGE * 5));
     }
 
     #[test]

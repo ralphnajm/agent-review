@@ -377,13 +377,14 @@ programs on Linux before reaping them.
 
 ### A bot's fresh sessions
 
-A bot's thread is one conversation over many sessions. When its session's context is 80% full
+A bot's thread is one conversation over many sessions. When its session's context exceeds 150,000 tokens
 or the session is a week old (`ar_store::bots::needs_rollover`), the runner has the bot hand
 over to a fresh one (`ThreadRunner::hand_over_if_due`), out of sight:
 
-1. It starts only while the thread is quiet, as the agent says how full its context is after a
-   turn: no turn or background work runs, nothing waits, and no failed or stopped turn holds
-   the queue (`Delivery::is_free`).
+1. After a successful turn, the runner briefly holds delivery while it waits for the context
+   report. It can start a handoff between turns, with no background work running and no failed
+   or stopped turn holding the queue (`Delivery::is_between_turns`). Queued messages, including
+   batches of notices, wait for the fresh session.
 2. The runner reserves the session (`Delivery::reserve`) and sends `HANDOFF_REQUEST` itself: the
    bot brings its memory files up to date and replies with the first message of its next
    session. That turn is followed in a transcript of its own (`Handoff`), so neither the request
@@ -392,11 +393,9 @@ over to a fresh one (`ThreadRunner::hand_over_if_due`), out of sight:
    (`Activity::HandingOver`), its saved state stays idle, and what's delivered meanwhile (the
    user's messages, task notices, automations) waits in the queue without being held.
 3. When the turn ends, the runner ends the session, forgets its id, keeps the handoff as the
-   bot's `checkpoint.md`, marks the place with an `Item::FreshSession` (the bot's name and the
-   handoff, which the chat shows as one line that opens) and starts the fresh session at once
-   with the handoff as its first message (`handoff_prompt`, an `Origin::Handoff` message the
-   conversation doesn't show), ahead of what waited. Such a session doesn't get the handoff in
-   its system prompt as well.
+   bot's `checkpoint.md`, and records a hidden `Item::FreshSession` with the bot's name and
+   handoff. The fresh session starts at once with the handoff as its first message
+   (`handoff_prompt`, a hidden `Origin::Handoff` message), ahead of what waited.
 4. Stop, or the agent's usage limit refusing the turn, puts the handoff off: the session stays,
    what waited goes to it, and it hands over after a later turn. Any other failure falls back to
    a fresh session that starts with the next message, from the bot's memory and its last
