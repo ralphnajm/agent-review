@@ -12,7 +12,6 @@ nofile $PROJECT/.git/HEAD
 click 835 444
 type saved before Git
 sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => saved before Git
-sh git config --global init.defaultBranch main
 restart
 text Initialize Git repo?
 key Tab Return

@@ -57,6 +57,9 @@ Other checks (the app saves in the background):
     sh command                runs in a shell (with $PROJECT, $XDG and $HUB); fails on a
                               nonzero status
 
+In check-ui, `# setup:` commands run before launch and share the fixture's HOME
+and Git config with the app and each `sh` step.
+
 `restart` and `crash` (handled by scripts/screenshot.sh) stop the app using
 SIGTERM and SIGKILL respectively, then start it again on the same data.
 

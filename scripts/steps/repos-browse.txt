@@ -5,7 +5,7 @@
 # come back after a restart.
 # setup: printf 'target/\n.claude/\n' > "$PROJECT/.gitignore" && mkdir -p "$PROJECT/target" && printf 'built\n' > "$PROJECT/target/built.txt"
 # setup: git -C "$PROJECT" worktree add -q -b worktree-fix "$PROJECT/.claude/worktrees/fix"
-# setup: alpha="$(dirname "$PROJECT")/alpha" && mkdir -p "$alpha" && printf 'alpha\n' > "$alpha/notes.txt" && git -C "$alpha" init -q -b trunk && git -C "$alpha" -c user.name=Demo -c user.email=demo@example.com add -A && git -C "$alpha" -c user.name=Demo -c user.email=demo@example.com commit -qm Start
+# setup: alpha="$(dirname "$PROJECT")/alpha" && mkdir -p "$alpha" && printf 'alpha\n' > "$alpha/notes.txt" && git -C "$alpha" init -q -b trunk && git -C "$alpha" add -A && git -C "$alpha" commit -qm Start
 # setup: sed -i "s|\"projects\": \[|\"projects\": [\"$(dirname "$PROJECT")/alpha\", |" "$XDG/config/agent-hub/settings.json"
 text Repos
 click 25 144

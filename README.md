@@ -229,8 +229,10 @@ make check-ui JOBS=1
 
 By default, the runner uses half the available CPUs, rounded down, with one to six
 workers. Set `JOBS` to choose another limit. Each steps file gets a fresh repo
-and its own Xvfb display, D-Bus session, and XDG directories. Results print in
-completion order. Screenshots, logs and fixtures are under
+and its own Xvfb display, D-Bus session, and XDG directories. Setup lines
+(`# setup: command`), `sh` steps and the app share the fixture's `HOME` and Git
+config, seeded with the demo identity and `main` as the default branch. Results
+print in completion order. Screenshots, logs and fixtures are under
 `target/headless/ui/<name>/`.
 
 Steps start as soon as the app window has painted. Use `text` and `notext` for

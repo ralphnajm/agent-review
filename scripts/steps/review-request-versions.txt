@@ -22,7 +22,7 @@ notext This branch has conflicts with main
 # Advance only the target. The merge base and head haven't changed.
 sh git -C "$PROJECT" worktree add "$XDG/main" main
 sh printf '# Main branch\n\nA project for the UI checks.\n' > "$XDG/main/README.md"
-sh git -C "$XDG/main" -c user.name=Demo -c user.email=demo@example.com commit -qam "Change the title on main"
+sh git -C "$XDG/main" commit -qam "Change the title on main"
 text This branch has conflicts with main
 text README.md
 disabled Merge

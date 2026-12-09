@@ -11,8 +11,9 @@
 #   JOBS=1 scripts/check-ui.sh      one at a time
 #
 # Lines `# setup: command` in a steps file run before the app starts, with
-# $PROJECT, $XDG and $ROOT (this checkout) set (to seed tasks or files). `# args: …` replaces the
-# app's arguments (the project). `# env: NAME=value` sets a variable for the app,
+# $PROJECT, $XDG and $ROOT (this checkout) set (to seed tasks or files). Setup,
+# `sh` steps and the app share the fixture's HOME and Git config.
+# `# args: …` replaces the app's arguments (the project). `# env: NAME=value` sets a variable for the app,
 # such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). BIN and SIZE pass to screenshot.sh.
 # Results land in target/headless/ui/<name>/ (shots, the log, the fixture).
 set -uo pipefail
@@ -33,13 +34,26 @@ if [ "${1:-}" = --run-case ]; then
         set -e
         mkdir -p "$dir/xdg/config/agent-hub" "$dir/xdg/data" "$dir/xdg/state" "$dir/xdg/cache"
         mkdir -p "$dir/home"
+        export HOME="$dir/home"
+        export GIT_CONFIG_GLOBAL="$HOME/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+        export XDG_CONFIG_HOME="$dir/xdg/config" XDG_DATA_HOME="$dir/xdg/data"
+        export XDG_STATE_HOME="$dir/xdg/state" XDG_CACHE_HOME="$dir/xdg/cache"
+        # Ignore overrides that can point Git and the agents back at the operator's files.
+        unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS CODEX_HOME CLAUDE_CONFIG_DIR XDG_RUNTIME_DIR
+        cat > "$GIT_CONFIG_GLOBAL" <<'GITCONFIG'
+[user]
+    name = Demo
+    email = demo@example.com
+[init]
+    defaultBranch = main
+GITCONFIG
         project="$dir/demo"
         mkdir -p "$project/src"
         printf '# Demo\n\nA project for the UI checks.\n' > "$project/README.md"
         printf 'fn main() {\n    println!("demo");\n}\n' > "$project/src/main.rs"
-        git -C "$project" init -q -b main
-        git -C "$project" -c user.name=Demo -c user.email=demo@example.com add -A
-        git -C "$project" -c user.name=Demo -c user.email=demo@example.com commit -qm "Start the demo"
+        git -C "$project" init -q
+        git -C "$project" add -A
+        git -C "$project" commit -qm "Start the demo"
         SIZE=${SIZE:-1300x900}
         cat > "$dir/xdg/config/agent-hub/settings.json" << JSON
 {
@@ -64,7 +78,9 @@ JSON
         # Software rendering and screenshot encoding can otherwise each use
         # every CPU in every worker.
         export LP_NUM_THREADS=${LP_NUM_THREADS:-2} MAGICK_THREAD_LIMIT=${MAGICK_THREAD_LIMIT:-1}
-        env HEADLESS_PORTALS=0 "${env[@]}" HOME="$dir/home" OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" \
+        env HEADLESS_PORTALS=0 "${env[@]}" \
+            HOME="$HOME" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" \
+            OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" \
             WAIT="${WAIT:-0}" "$root/scripts/screenshot.sh" "$name" "${args[@]}"
     ) > "$dir/run.txt" 2>&1
     status=$?

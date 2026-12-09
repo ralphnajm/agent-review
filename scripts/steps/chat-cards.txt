@@ -7,7 +7,7 @@
 item Here's where the greeting work stands
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "Where things stand" request_review '{"title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1}]}' "on t1"
+sh python3 scripts/mcp-call.py "Where things stand" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1}]}' "on t1"
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Greet by name"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Translate the greeting"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Log each greeting"}'

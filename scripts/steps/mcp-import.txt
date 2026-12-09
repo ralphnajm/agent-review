@@ -7,8 +7,8 @@
 # values where the app keeps secrets; the files stay as they were. Listed
 # again, they show as in Agent Hub already. A server that shows up in an
 # agent's file later is offered, not taken.
-# setup: H="$XDG/../home" && mkdir -p "$H/.codex" && printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$H/.claude.json" && printf '[mcp_servers.tracker]\nurl = "https://tracker.example.com/mcp"\nhttp_headers = { Authorization = "Bearer codex-key-2" }\n' > "$H/.codex/config.toml" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
-# setup: cd "$XDG/../home" && sha256sum .claude.json .codex/config.toml "$PROJECT/.mcp.json" > "$XDG/sums"
+# setup: mkdir -p "$HOME/.codex" && printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$HOME/.claude.json" && printf '[mcp_servers.tracker]\nurl = "https://tracker.example.com/mcp"\nhttp_headers = { Authorization = "Bearer codex-key-2" }\n' > "$HOME/.codex/config.toml" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
+# setup: cd "$HOME" && sha256sum .claude.json .codex/config.toml "$PROJECT/.mcp.json" > "$XDG/sums"
 text Message Claude Code
 # A start brings nothing in, and copies nothing aside.
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0

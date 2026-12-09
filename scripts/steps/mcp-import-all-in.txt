@@ -4,7 +4,7 @@
 # Import. The repo's server it brought in (from the repo's .mcp.json) shows in
 # Settings' list too, with the repo's name where an every-repo server says
 # "Every repo", and turns off from there as anywhere.
-# setup: H="$XDG/../home" && printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp"}}}' > "$H/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
+# setup: printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp"}}}' > "$HOME/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
 text Message Claude Code
 click 25 845                  # Settings
 text Search settings

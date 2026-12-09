@@ -3,7 +3,6 @@
 # setup: mv "$PROJECT/.git" "$PROJECT/../original.git" && sed -i -e 's/"setup_done": true/"setup_done": false/' -e 's/"projects": \[.*\]/"projects": []/' "$XDG/config/agent-hub/settings.json"
 # env: GIT_CEILING_DIRECTORIES=$PROJECT/..
 text Next
-sh git config --global init.defaultBranch main
 click 888 608
 text Initialize Git repo?
 shot setup-offer

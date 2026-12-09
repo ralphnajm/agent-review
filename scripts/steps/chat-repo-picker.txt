@@ -4,7 +4,7 @@
 # its own, outside any repository; a new chat starts with the last pick,
 # and with none picked yet, the chip asks for one.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-# setup: added="$(dirname "$PROJECT")/added" && mkdir -p "$added" && printf '# Added\n' > "$added/README.md" && git -C "$added" init -q -b added-main && git -C "$added" -c user.name=Demo -c user.email=demo@example.com add -A && git -C "$added" -c user.name=Demo -c user.email=demo@example.com commit -qm "Start"
+# setup: added="$(dirname "$PROJECT")/added" && mkdir -p "$added" && printf '# Added\n' > "$added/README.md" && git -C "$added" init -q -b added-main && git -C "$added" add -A && git -C "$added" commit -qm "Start"
 # env: AR_TEST_ADD_REPO=$PROJECT/../added
 text Choose workspace: demo · main
 # Nothing picked yet: a new chat has no repo, and its chip asks for one.

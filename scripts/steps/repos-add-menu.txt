@@ -4,7 +4,6 @@
 # setup: mkdir -p "$(dirname "$PROJECT")/plain" && printf 'Keep this file\n' > "$(dirname "$PROJECT")/plain/notes.txt"
 # env: AR_TEST_ADD_REPO=$PROJECT/../plain
 # env: GIT_CEILING_DIRECTORIES=$PROJECT/..
-sh git config --global init.defaultBranch main
 text Repos
 click 25 144
 text Add repo

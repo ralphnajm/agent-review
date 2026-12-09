@@ -1,0 +1,5 @@
+# A setup line's global Git writes stay in the fixture, and sh sees the same config.
+# setup: test "$HOME" = "$(dirname "$PROJECT")/home" && test "$GIT_CONFIG_GLOBAL" = "$HOME/.gitconfig" && test "$GIT_CONFIG_NOSYSTEM" = 1 && git config --global foo.bar 1
+sh test "$HOME" = "$(dirname "$PROJECT")/home" && test "$GIT_CONFIG_GLOBAL" = "$HOME/.gitconfig" && test "$GIT_CONFIG_NOSYSTEM" = 1
+sh test "$(git config --file "$HOME/.gitconfig" --get foo.bar)" = 1 && test "$(git config --global --get foo.bar)" = 1
+sh git config --global foo.bar 2 && test "$(git config --file "$HOME/.gitconfig" --get foo.bar)" = 2

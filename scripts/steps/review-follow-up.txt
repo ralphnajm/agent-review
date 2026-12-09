@@ -1,5 +1,5 @@
 # Viewed carries through a review's updates until the marked content changes.
-# setup: mkdir -p "$PROJECT/tests/payment_requests/integration" && printf 'assert original_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && git -C "$PROJECT" add tests && git -C "$PROJECT" -c user.name=Demo -c user.email=demo@example.com commit -qm "Add payment test"
+# setup: mkdir -p "$PROJECT/tests/payment_requests/integration" && printf 'assert original_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && git -C "$PROJECT" add tests && git -C "$PROJECT" commit -qm "Add payment test"
 # setup: printf '\nKeep this version.\n' >> "$PROJECT/README.md" && printf 'assert first_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Change the payment test"
 click 835 444
 type review the demo
