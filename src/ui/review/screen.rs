@@ -40,6 +40,7 @@ use gpui_component::{
 
 use super::status_chip;
 use crate::reviews::{Reviews, ViewStatus, request_changes_label};
+use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
@@ -223,6 +224,16 @@ struct Loaded {
     live_threads: HashMap<u64, CommentThread>,
     /// Each file's diff, by path: the lines a range across both sides is on.
     diffs: HashMap<String, FileDiff>,
+}
+
+/// Where the review's work lands, as its header shows it: `base ← head`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Lands {
+    /// The local branch it merges into.
+    base: String,
+    head: String,
+    /// How far `base` is behind its remote-tracking branch, while the review follows the branches.
+    behind: Option<pinned::Behind>,
 }
 
 /// A comment not sent yet, a thread or the comment box, under a line or a file's header.
@@ -440,6 +451,9 @@ pub struct ReviewScreen {
     loaded: Option<Result<Loaded, String>>,
     requested: Option<ReviewSnapshot>,
     following: bool,
+    /// Where the work lands, read with the branches; none without them.
+    lands: Option<Lands>,
+    copy: Entity<CopyFeedback>,
     viewed: HashSet<String>,
     diff: Entity<DiffState>,
     filter: Entity<InputState>,
@@ -554,6 +568,8 @@ impl ReviewScreen {
             loaded: None,
             requested: None,
             following: false,
+            lands: None,
+            copy: CopyFeedback::new(cx),
             viewed: HashSet::new(),
             diff,
             filter,
@@ -635,6 +651,7 @@ impl ReviewScreen {
         let request = self.reviews.read(cx).request(self.id);
         let Some(snapshot) = self.requested.clone() else {
             self.loaded = Some(Ok(Loaded::default()));
+            self.lands = None;
             return;
         };
         self.loading_refs = true;
@@ -646,52 +663,70 @@ impl ReviewScreen {
         let mut threads = request.map_or_else(Vec::new, |request| request.threads.clone());
         let shown =
             self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).and_then(|loaded| loaded.range.clone());
+        let branches = snapshot.branch.clone().zip(snapshot.base_branch.clone());
         let work = cx.background_spawn(async move {
-            let repo = Repo::discover(&root)?;
-            let requested = (snapshot.base, snapshot.head);
-            let range = match (following, snapshot.branch, snapshot.base_branch, merged) {
-                // One commit, opened from the Overview: what it changed on its own.
-                _ if commit.is_some() => {
-                    let commit = commit.unwrap_or_default();
-                    (repo.parent_or_empty(&commit), commit)
+            // The branch it merges into, by the rule the comparison and the merge follow.
+            let lands = branches.and_then(|(head, stored)| {
+                let repo = Repo::discover(&root).ok()?;
+                let base = repo.review_base_branch(Some(&stored)).unwrap_or(stored);
+                let behind = if following { repo.behind(&base) } else { None };
+                Some(Lands { base, head, behind })
+            });
+            let changes = async {
+                let repo = Repo::discover(&root)?;
+                let requested = (snapshot.base, snapshot.head);
+                let range = match (following, snapshot.branch, snapshot.base_branch, merged) {
+                    // One commit, opened from the Overview: what it changed on its own.
+                    _ if commit.is_some() => {
+                        let commit = commit.unwrap_or_default();
+                        (repo.parent_or_empty(&commit), commit)
+                    }
+                    (true, Some(branch), Some(target), _) => repo.review_range(&branch, &target)?,
+                    (_, _, _, Some(merged)) if repo.is_ancestor(&requested.1, &merged) => (requested.0.clone(), merged),
+                    (_, _, _, Some(merged)) => (repo.parent_or_empty(&merged), merged),
+                    _ => requested.clone(),
+                };
+                if !request_changed && shown.as_ref() == Some(&range) {
+                    return Ok::<_, anyhow::Error>(None);
                 }
-                (true, Some(branch), Some(target), _) => repo.review_range(&branch, &target)?,
-                (_, _, _, Some(merged)) if repo.is_ancestor(&requested.1, &merged) => (requested.0.clone(), merged),
-                (_, _, _, Some(merged)) => (repo.parent_or_empty(&merged), merged),
-                _ => requested.clone(),
-            };
-            if !request_changed && shown.as_ref() == Some(&range) {
-                return Ok::<_, anyhow::Error>(None);
-            }
-            let (base, head) = &range;
-            let changes = pinned::changes(&root, base, head)?;
-            let files: Vec<_> =
-                repo.blobs_between(base, head)?.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect();
-            // A commit's lines aren't the work's: its threads stay as the work shows them.
-            let live_threads = if requested == range || one_commit {
-                HashMap::new()
-            } else {
-                let paths = ar_tasks::review_threads::changed_paths(&snapshot.files, &files);
-                let texts = threads
-                    .iter()
-                    .filter_map(|thread| thread.path.as_ref())
-                    .collect::<HashSet<_>>()
+                let (base, head) = &range;
+                let changes = pinned::changes(&root, base, head)?;
+                let files: Vec<_> =
+                    repo.blobs_between(base, head)?.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect();
+                // A commit's lines aren't the work's: its threads stay as the work shows them.
+                let live_threads = if requested == range || one_commit {
+                    HashMap::new()
+                } else {
+                    let paths = ar_tasks::review_threads::changed_paths(&snapshot.files, &files);
+                    let texts = threads
+                        .iter()
+                        .filter_map(|thread| thread.path.as_ref())
+                        .collect::<HashSet<_>>()
+                        .into_iter()
+                        .filter_map(|path| pinned::text(&root, head, path).map(|text| (path.clone(), text)))
+                        .collect();
+                    for thread in &mut threads {
+                        ar_tasks::review_threads::follow(thread, &files, &texts, &paths);
+                    }
+                    threads.into_iter().map(|thread| (thread.id, thread)).collect()
+                };
+                let file_diffs: HashMap<String, FileDiff> = ar_repo::diff::parse(&changes.patch)
                     .into_iter()
-                    .filter_map(|path| pinned::text(&root, head, path).map(|text| (path.clone(), text)))
+                    .map(|diff| (diff.path().to_owned(), diff))
                     .collect();
-                for thread in &mut threads {
-                    ar_tasks::review_threads::follow(thread, &files, &texts, &paths);
-                }
-                threads.into_iter().map(|thread| (thread.id, thread)).collect()
-            };
-            let file_diffs: HashMap<String, FileDiff> =
-                ar_repo::diff::parse(&changes.patch).into_iter().map(|diff| (diff.path().to_owned(), diff)).collect();
-            Ok(Some((changes, range, files, live_threads, file_diffs)))
+                Ok(Some((changes, range, files, live_threads, file_diffs)))
+            }
+            .await;
+            (lands, changes)
         });
         self.loading = cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let (lands, result) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading_refs = false;
+                if this.lands != lands {
+                    this.lands = lands;
+                    cx.notify();
+                }
                 match result {
                     Ok(Some((
                         BranchChanges { files, patch, commits, .. },
@@ -1157,6 +1192,44 @@ impl ReviewScreen {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Where the work lands, as a pull request shows it: `main ← work`, each
+    /// branch copied by a click. Nothing for a review without branches.
+    fn render_lands(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let lands = self.lands.as_ref()?;
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .id("review-lands")
+                .role(gpui::Role::Group)
+                .aria_label(format!("{} ← {}", lands.base, lands.head))
+                .flex_none()
+                .gap_1()
+                .child(CopyFeedback::chip(&self.copy, "review-base-branch".into(), lands.base.clone(), cx))
+                .child(icon(IconName::ArrowLeft, IconSize::Sm).text_color(theme.muted_foreground))
+                .child(CopyFeedback::chip(&self.copy, "review-head-branch".into(), lands.head.clone(), cx)),
+        )
+    }
+
+    /// That the branch the work lands in is behind its remote-tracking branch:
+    /// the review compares with it as it is.
+    fn render_behind(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let lands = self.lands.as_ref()?;
+        let behind = lands.behind.as_ref()?;
+        let commits = if behind.commits == 1 { "1 commit".to_owned() } else { format!("{} commits", behind.commits) };
+        let text = SharedString::from(format!("{} is {commits} behind {}", lands.base, behind.upstream));
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .id("review-behind")
+                .role(gpui::Role::Status)
+                .aria_label(text.clone())
+                .gap_1p5()
+                .text_color(theme.warning)
+                .child(icon(IconName::TriangleAlert, IconSize::Sm))
+                .child(text),
+        )
     }
 
     /// The review links and actions shared by both tabs.
@@ -1809,9 +1882,6 @@ impl ReviewScreen {
         if let Some((_, title)) = &self.thread {
             facts.push(format!("by {title}"));
         }
-        if let Some((branch, base)) = request.branches() {
-            facts.push(format!("{branch} into {base}"));
-        }
         let mut body = v_flex().gap_6().w_full().max_w(px(820.)).mx_auto().px_6().py_6();
         body = body.child(
             v_flex()
@@ -1828,9 +1898,12 @@ impl ReviewScreen {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(SharedString::from(task.title.clone())),
                         )
-                        .child(status_chip(task, cx)),
+                        .child(
+                            h_flex().flex_none().gap_3().children(self.render_lands(cx)).child(status_chip(task, cx)),
+                        ),
                 )
-                .child(div().text_color(theme.muted_foreground).child(SharedString::from(facts.join(" · ")))),
+                .child(div().text_color(theme.muted_foreground).child(SharedString::from(facts.join(" · "))))
+                .children(self.render_behind(cx)),
         );
         if !request.summary.trim().is_empty() {
             body = body.child(section("Summary", cx).child(markdown(

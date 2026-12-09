@@ -30,6 +30,8 @@ mod reviews_as_branch_pairs;
 mod reviews_as_their_own_entities;
 #[path = "2026_12_08_reviews_have_reviewers.rs"]
 mod reviews_have_reviewers;
+#[path = "2026_12_09_reviews_merge_into_local_branches.rs"]
+mod reviews_merge_into_local_branches;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
 #[path = "2026_12_04_thread_participants.rs"]
@@ -59,6 +61,7 @@ pub const SCRIPTS: &[Script] = &[
     // Before anything rewrites a review whole, so none loses its reviewer.
     reviews_have_reviewers::SCRIPT,
     reviews_as_branch_pairs::SCRIPT,
+    reviews_merge_into_local_branches::SCRIPT,
     bots_without_access::SCRIPT,
     queued_usage_limit_notices::SCRIPT,
     drop_done_fold::SCRIPT,

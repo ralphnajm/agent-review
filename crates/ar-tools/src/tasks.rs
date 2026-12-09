@@ -1519,7 +1519,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "properties": {
                 "title": id("What to review, in a few words."),
                 "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown)."),
-                "target": id("The base branch to merge into, such as main or origin/main. Defaults to the repository's default branch."),
+                "target": id("The branch to merge into, such as main. Defaults to the local branch of the repository's default branch."),
                 "items": {
                     "type": "array",
                     "description": "What to look at, most important first.",

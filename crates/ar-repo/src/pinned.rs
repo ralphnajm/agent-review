@@ -75,67 +75,102 @@ pub fn legacy(info: &WorkspaceInfo) -> Result<Option<Pinned>> {
 }
 
 fn compare(repo: &Repo, branch: &str, target: Option<&str>) -> Result<Pinned> {
-    let target =
-        target.map(str::to_owned).or_else(|| repo.default_review_target()).context("No default base branch")?;
-    let (base, head) = repo.review_range(branch, &target)?;
+    let base_branch = repo.review_base_branch(target)?;
+    let (base, head) = repo.review_range(branch, &base_branch)?;
     Ok(Pinned {
         files: repo.blobs_between(&base, &head)?,
         commits: repo.commits_between(&base, &head, MAX_COMMITS)?,
         base,
         head,
         branch: Some(branch.to_owned()),
-        base_branch: Some(target),
+        base_branch: Some(base_branch),
     })
 }
 
+/// How far a review's base branch is behind the remote-tracking branch it follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Behind {
+    /// The remote-tracking branch, such as `origin/main`.
+    pub upstream: String,
+    pub commits: usize,
+}
+
 impl Repo {
-    fn default_review_target(&self) -> Option<String> {
-        let output = self.command().args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).output().ok()?;
-        if output.status.success()
-            && let Some(target) = String::from_utf8_lossy(&output.stdout).trim().strip_prefix("refs/remotes/")
-            && self.review_target_ref(target).is_ok()
-        {
-            return Some(target.to_owned());
+    /// The local branch a review merges into, and so compares with: `target`
+    /// when it's a local branch, the local branch of a remote-tracking one
+    /// (`origin/main` is `main`), or with no target, the local branch of the
+    /// remote's default branch (or the repository's main branch, without a
+    /// remote). Approving squashes into it, so a review shows what its merge adds.
+    pub fn review_base_branch(&self, target: Option<&str>) -> Result<String> {
+        let local = match target {
+            None => self.main_branch().context("There's no default branch to merge into")?,
+            Some(target) => self.local_branch_of(target)?,
+        };
+        if !self.has_ref(&format!("refs/heads/{local}")) {
+            let from = target.filter(|target| *target != local).map(|target| format!(" from {target}"));
+            bail!("There's no local branch {local} to merge into. Create it{} first.", from.unwrap_or_default());
         }
-        self.main_branch()
+        Ok(local)
     }
 
-    /// The local or remote-tracking ref explicitly named by a review.
-    pub fn review_target_ref(&self, target: &str) -> Result<String> {
-        [format!("refs/heads/{target}"), format!("refs/remotes/{target}")]
-            .into_iter()
-            .find(|name| {
-                self.command()
-                    .args(["show-ref", "--verify", "--quiet", "--", name])
-                    .status()
-                    .is_ok_and(|status| status.success())
-            })
-            .with_context(|| format!("No branch named {target}. Give a local or remote-tracking branch."))
-    }
-
-    /// The current committed three-dot comparison between the review's branches.
-    pub fn review_range(&self, branch: &str, target: &str) -> Result<(String, String)> {
-        let head = self.resolve(&format!("refs/heads/{branch}"))?;
-        let target = self.review_target_ref(target)?;
-        Ok((self.merge_base(&target, &head)?, head))
-    }
-
-    /// The local checkout for a squash into this target. Remote-tracking refs
-    /// are compared as-is and their corresponding local branch is where the agent commits.
-    pub fn review_merge_branch(&self, target: &str) -> Result<String> {
-        let reference = self.review_target_ref(target)?;
-        if let Some(local) = reference.strip_prefix("refs/heads/") {
-            return Ok(local.to_owned());
+    /// The local branch `target` names: itself, or the branch of the remote
+    /// it tracks (following `origin/HEAD` to `origin/main`).
+    fn local_branch_of(&self, target: &str) -> Result<String> {
+        if self.has_ref(&format!("refs/heads/{target}")) {
+            return Ok(target.to_owned());
         }
-        let symbolic = self.command().args(["symbolic-ref", "--quiet", &reference]).output()?;
-        let reference = if symbolic.status.success() {
+        let remote = format!("refs/remotes/{target}");
+        if !self.has_ref(&remote) {
+            bail!("No branch named {target}. Give a local or remote-tracking branch.");
+        }
+        let symbolic = self.command().args(["symbolic-ref", "--quiet", &remote]).output()?;
+        let remote = if symbolic.status.success() {
             String::from_utf8_lossy(&symbolic.stdout).trim().to_owned()
         } else {
-            reference
+            remote
         };
-        let remote_branch = reference.strip_prefix("refs/remotes/").context("Expected a remote-tracking branch")?;
-        let (_, branch) = remote_branch.split_once('/').context("Expected a remote-tracking branch")?;
+        let tracked = remote.strip_prefix("refs/remotes/").context("Expected a remote-tracking branch")?;
+        let (_, branch) = tracked.split_once('/').context("Expected a remote-tracking branch")?;
         Ok(branch.to_owned())
+    }
+
+    fn has_ref(&self, name: &str) -> bool {
+        self.command()
+            .args(["show-ref", "--verify", "--quiet", "--", name])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// The current committed three-dot comparison of `branch` with the local
+    /// branch the review merges into ([`Repo::review_base_branch`] of `target`).
+    pub fn review_range(&self, branch: &str, target: &str) -> Result<(String, String)> {
+        let head = self.resolve(&format!("refs/heads/{branch}"))?;
+        let base = self.review_base_branch(Some(target))?;
+        Ok((self.merge_base(&format!("refs/heads/{base}"), &head)?, head))
+    }
+
+    /// How far local `branch` is behind its remote-tracking branch (its
+    /// upstream, or else `origin/<branch>`) when it's strictly behind: the
+    /// remote has commits it doesn't, and it has none of its own.
+    pub fn behind(&self, branch: &str) -> Option<Behind> {
+        let local = format!("refs/heads/{branch}");
+        let upstream = self
+            .command()
+            .args(["rev-parse", "--quiet", "--symbolic-full-name", &format!("{local}@{{upstream}}")])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .filter(|name| name.starts_with("refs/remotes/"))
+            .or_else(|| Some(format!("refs/remotes/origin/{branch}")).filter(|name| self.has_ref(name)))?;
+        if self.resolve(&local).ok()? == self.resolve(&upstream).ok()? || !self.is_ancestor(&local, &upstream) {
+            return None;
+        }
+        let count = self.command().args(["rev-list", "--count", &format!("{local}..{upstream}")]).output().ok()?;
+        let commits = String::from_utf8_lossy(&count.stdout).trim().parse().ok()?;
+        let upstream = upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream).to_owned();
+        Some(Behind { upstream, commits })
     }
 }
 
@@ -180,32 +215,25 @@ pub fn text(root: &Path, head: &str, path: &str) -> Option<String> {
     Repo::discover(root).ok()?.commit_text(head, path).ok()?
 }
 
-/// The commit that put a review's work (`base` to `head`) on
-/// `base_branch`, if it's there: the head
-/// itself when the branch was merged or the base moved up to it, or else a
-/// commit since `base` that makes the same change (a squash-merge, a
-/// cherry-pick, a rebase of a single commit).
+/// The commit that put a review's work (`base` to `head`) on the local
+/// branch it merges into ([`Repo::review_base_branch`] of `base_branch`), if
+/// it's there: the head itself when the branch was merged or the base moved
+/// up to it, or else a commit since `base` that makes the same change (a
+/// squash-merge, a cherry-pick, a rebase of a single commit).
 pub fn landed(root: &Path, base: &str, head: &str, base_branch: &str) -> Option<Commit> {
     let repo = Repo::discover(root).ok()?;
     if base == head {
         return None;
     }
-    let target = repo.review_target_ref(base_branch).ok()?;
-    let local = repo.review_merge_branch(base_branch).ok()?;
-    let local = format!("refs/heads/{local}");
-    let tips = std::iter::once(target.as_str())
-        .chain((target != local && repo.is_ancestor(&target, &local)).then_some(local.as_str()));
-    let tips: Vec<_> = tips.collect();
-    if tips.iter().any(|tip| repo.is_ancestor(head, tip)) {
+    let tip = format!("refs/heads/{}", repo.review_base_branch(Some(base_branch)).ok()?);
+    if repo.is_ancestor(head, &tip) {
         return repo.commit(head).ok();
     }
     let change = repo.patch_ids(&["diff", base, head]).into_iter().next()?.0;
-    tips.iter().find_map(|tip| {
-        let range = format!("{base}..{tip}");
-        let same = repo.patch_ids(&["log", "-p", "--no-merges", "--max-count=500", "--format=commit %H", &range]);
-        let commit = same.into_iter().find(|(id, _)| *id == change)?.1;
-        repo.commit(&commit).ok()
-    })
+    let range = format!("{base}..{tip}");
+    let same = repo.patch_ids(&["log", "-p", "--no-merges", "--max-count=500", "--format=commit %H", &range]);
+    let commit = same.into_iter().find(|(id, _)| *id == change)?.1;
+    repo.commit(&commit).ok()
 }
 
 /// Checks the branch's current work rather than closing a review of a
@@ -382,49 +410,101 @@ mod tests {
         assert_eq!(pin(&info, None).unwrap(), pinned);
     }
 
+    /// `origin/main` at `commit`, and the remote's default branch.
+    fn remote_main(root: &Path, commit: &str) {
+        git(root, &["update-ref", "refs/remotes/origin/main", commit]);
+        git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    }
+
+    fn paths(pinned: &Pinned) -> Vec<&str> {
+        pinned.files.iter().map(|(path, _)| path.as_str()).collect()
+    }
+
     #[test]
-    fn reviews_default_to_the_remote_default_and_follow_the_current_branch_refs() {
+    fn reviews_compare_with_the_local_branch_they_merge_into_when_it_is_ahead_of_the_remote() {
+        let (dir, start, _) = repo();
+        let root = dir.path();
+        remote_main(root, &start);
+        // Two commits landed on local main and weren't pushed; the work starts from them.
+        git(root, &["checkout", "-q", "main"]);
+        commit(root, "landed.txt", "landed\n", "Landed work");
+        let main = commit(root, "landed-too.txt", "landed too\n", "More landed work");
+        git(root, &["checkout", "-q", "-b", "review"]);
+        let head = commit(root, "work.txt", "work\n", "The work");
+        let info = WorkspaceInfo::of(root);
+
+        let snapshot = pin(&info, None).unwrap();
+        assert_eq!(snapshot.base_branch.as_deref(), Some("main"));
+        assert_eq!((snapshot.base.as_str(), snapshot.head.as_str()), (main.as_str(), head.as_str()));
+        assert_eq!(paths(&snapshot), ["work.txt"]);
+        assert_eq!(snapshot.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["The work"]);
+        // Naming the remote-tracking branch is naming the local one it lands in.
+        assert_eq!(pin(&info, Some("origin/main")).unwrap(), snapshot);
+        assert_eq!(pin(&info, Some("origin/HEAD")).unwrap(), snapshot);
+        let repo = Repo::discover(root).unwrap();
+        assert_eq!(repo.review_base_branch(Some("origin/main")).unwrap(), "main");
+        assert_eq!(repo.behind("main"), None, "ahead isn't behind");
+        assert!(pin(&info, Some("main~0")).is_err());
+        assert!(pin(&info, Some("missing")).is_err());
+
+        // Approving squashes into local main, where the review then finds its work.
+        git(root, &["checkout", "-q", "main"]);
+        git(root, &["merge", "-q", "--squash", "review"]);
+        git(root, &["commit", "-q", "-m", "Squash the work"]);
+        let squash = git(root, &["rev-parse", "HEAD"]);
+        assert_eq!(branch_landed(root, "review", "main", &snapshot.base).unwrap().id, squash);
+        assert_eq!(landed(root, &snapshot.base, &snapshot.head, "origin/main").unwrap().id, squash);
+    }
+
+    #[test]
+    fn a_local_branch_behind_the_remote_is_still_what_reviews_compare_with_and_follow() {
         let (dir, old_main, _) = repo();
         let root = dir.path();
         git(root, &["checkout", "-q", "--detach", &old_main]);
+        commit(root, "pulled.txt", "pulled\n", "Pulled work");
         let upstream = commit(root, "upstream.txt", "upstream\n", "Upstream work");
-        git(root, &["update-ref", "refs/remotes/origin/main", &upstream]);
-        git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        remote_main(root, &upstream);
         git(root, &["checkout", "-q", "-b", "review"]);
         let first = commit(root, "work.txt", "first\n", "First change");
         let info = WorkspaceInfo::of(root);
 
         let snapshot = pin(&info, None).unwrap();
-        assert_eq!(snapshot.base_branch.as_deref(), Some("origin/main"));
-        assert_eq!(snapshot.base, upstream);
-        assert_eq!(snapshot.head, first);
-        assert_eq!(snapshot.files.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["work.txt"]);
-
-        let local = pin(&info, Some("main")).unwrap();
-        assert_eq!(local.base, old_main);
-        assert_eq!(local.files.len(), 2);
-        assert!(pin(&info, Some("main~0")).is_err());
-        assert!(pin(&info, Some("missing")).is_err());
+        assert_eq!(snapshot.base_branch.as_deref(), Some("main"));
+        assert_eq!((snapshot.base.as_str(), snapshot.head.as_str()), (old_main.as_str(), first.as_str()));
+        assert_eq!(paths(&snapshot), ["pulled.txt", "upstream.txt", "work.txt"]);
+        let repo = Repo::discover(root).unwrap();
+        assert_eq!(repo.behind("main"), Some(Behind { upstream: "origin/main".into(), commits: 2 }));
 
         let second = commit(root, "follow-up.txt", "second\n", "Second change");
         std::fs::write(root.join("upstream.txt"), "uncommitted\n").unwrap();
-        let repo = Repo::discover(root).unwrap();
-        assert_eq!(repo.review_merge_branch("origin/HEAD").unwrap(), "main");
         let (base, head) = repo.review_range("review", "origin/main").unwrap();
-        assert_eq!((&base, &head), (&upstream, &second));
-        let shown = changes(root, &base, &head).unwrap();
-        assert_eq!(
-            shown.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
-            ["follow-up.txt", "work.txt"]
-        );
+        assert_eq!((&base, &head), (&old_main, &second));
         assert_eq!(snapshot.head, first);
 
-        // Moving the target up to the first change removes it from the comparison.
-        git(root, &["update-ref", "refs/remotes/origin/main", &first]);
-        let (base, head) = repo.review_range("review", "origin/main").unwrap();
+        // Moving local main up to the first change removes it from the comparison, and main is
+        // no longer behind once it's ahead of the remote.
+        git(root, &["update-ref", "refs/heads/main", &first]);
+        let (base, head) = repo.review_range("review", "main").unwrap();
         assert_eq!(base, first);
         assert_eq!(changes(root, &base, &head).unwrap().files[0].path, "follow-up.txt");
-        assert!(branch_landed(root, "review", "origin/main", &upstream).is_none());
+        assert!(branch_landed(root, "review", "main", &old_main).is_none());
+        assert_eq!(repo.behind("main"), None);
+        // The remote's work alone doesn't land it: the review follows local main.
+        remote_main(root, &second);
+        assert!(branch_landed(root, "review", "main", &old_main).is_none());
+        assert_eq!(repo.behind("main").map(|behind| behind.commits), Some(1));
+    }
+
+    #[test]
+    fn a_review_needs_the_local_branch_it_merges_into() {
+        let (dir, start, _) = repo();
+        let root = dir.path();
+        git(root, &["update-ref", "refs/remotes/origin/release", &start]);
+        let repo = Repo::discover(root).unwrap();
+        let err = repo.review_base_branch(Some("origin/release")).unwrap_err().to_string();
+        assert_eq!(err, "There's no local branch release to merge into. Create it from origin/release first.");
+        // Without a remote, the repository's main branch.
+        assert_eq!(repo.review_base_branch(None).unwrap(), "main");
     }
 
     #[test]
@@ -433,16 +513,16 @@ mod tests {
         let root = dir.path();
         git(root, &["reset", "-q", "--hard", &main]);
         let upstream = commit(root, "upstream.txt", "upstream\n", "Upstream work");
-        git(root, &["update-ref", "refs/remotes/origin/main", &upstream]);
-        git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-        std::fs::write(root.join("upstream.txt"), "uncommitted\n").unwrap();
+        remote_main(root, &upstream);
+        git(root, &["reset", "-q", "--hard", &main]);
+        std::fs::write(root.join("a.txt"), "uncommitted\n").unwrap();
 
         let snapshot = legacy(&WorkspaceInfo::of(root)).unwrap().unwrap();
         assert_eq!(snapshot.branch.as_deref(), Some("work"));
-        assert_eq!(snapshot.base_branch.as_deref(), Some("origin/main"));
-        assert_eq!((snapshot.base, snapshot.head), (upstream.clone(), upstream));
+        assert_eq!(snapshot.base_branch.as_deref(), Some("main"));
+        assert_eq!((snapshot.base, snapshot.head), (main.clone(), main));
         assert!(snapshot.files.is_empty() && snapshot.commits.is_empty());
-        assert_eq!(std::fs::read_to_string(root.join("upstream.txt")).unwrap(), "uncommitted\n");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "uncommitted\n");
     }
 
     #[test]

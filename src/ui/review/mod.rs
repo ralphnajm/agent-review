@@ -45,13 +45,9 @@ fn verified_merge(repo: &Repo, commit: &str, base: Option<&str>) -> Result<Commi
         ));
     }
     if let Some(base) = base {
-        let target = repo.review_target_ref(base).map_err(|err| err.to_string())?;
-        let local = repo.review_merge_branch(base).map_err(|err| err.to_string())?;
-        let local_ref = format!("refs/heads/{local}");
-        let on_target = repo.is_ancestor(&found.id, &target);
-        let on_updated_local = repo.is_ancestor(&found.id, &local_ref) && repo.is_ancestor(&target, &found.id);
-        if !on_target && !on_updated_local {
-            return Err(format!("{} isn't on {base}. Update {local} from {base} before merging.", found.short_id()));
+        let local = repo.review_base_branch(Some(base)).map_err(|err| err.to_string())?;
+        if !repo.is_ancestor(&found.id, &format!("refs/heads/{local}")) {
+            return Err(format!("{} isn't on {local}. Squash-merge the work into {local}.", found.short_id()));
         }
     }
     Ok(found)

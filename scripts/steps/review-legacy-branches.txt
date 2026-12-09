@@ -1,23 +1,33 @@
 # On startup a review task becomes a review of its own, r1, still named by its
 # task id, and a review without a snapshot gets the requester's head branch and
-# remote default base, through the data migrations, after one backup of the
-# database. Dirty files alone leave an empty committed comparison.
+# the local branch of the remote's default branch as its base, through the
+# data migrations, after one backup of the database. Local main is a commit
+# behind origin/main, which has the branch's work: the review still compares
+# with local main, which it merges into, and its header says main is behind.
+# Dirty files aren't part of it.
 # setup: git -C "$PROJECT" checkout -qb work && printf 'Upstream\n' > "$PROJECT/upstream.txt" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Already on the remote" work && git -C "$PROJECT" update-ref refs/remotes/origin/main HEAD && git -C "$PROJECT" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf '\nDraft\n' >> "$PROJECT/README.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in the old review"
 # setup: python3 -c 'import json, os, pathlib; p = os.environ["PROJECT"]; folder = pathlib.Path(os.environ["XDG"], "data", "agent-hub", "tasks"); folder.mkdir(parents=True, exist_ok=True); fields = dict(project=p, created=1796000001, updated=1796000001, assignee={"type":"operator"}, created_by={"type":"operator"}); work = dict(fields, id="t1", title="Legacy task", status="in_review"); review = dict(fields, id="t2", parent="t1", title="Legacy review", status="to_do", kind={"type":"review","summary":"Legacy work"}, threads={"attached":[{"project":p,"id":"19e0000000a-1-0"}]}); (folder / "index.json").write_text(json.dumps(dict(version=2, next=3, tasks=[work,review])))'
-entity review id=r1 on.ticket=t1 request.snapshot.branch=work request.snapshot.base_branch=origin/main
+entity review id=r1 on.ticket=t1 request.snapshot.branch=work request.snapshot.base_branch=main
 noentity task id=t2
 sql SELECT json_extract(body, '$.request.aliases') FROM entities WHERE kind = 'review' AND id = 'r1' => ["t2"]
 log 2026_12_08_reviews_as_their_own_entities
 log 2026_12_08_reviews_as_branch_pairs
 nolog Could not migrate data
 sh test "$(ls "$XDG"/data/agent-hub/hub.db.v*.bak | wc -l)" -eq 1
-sql SELECT json_extract(body, '$.request.snapshot.base') = json_extract(body, '$.request.snapshot.head') FROM entities WHERE kind = 'review' AND id = 'r1' => 1
+sql SELECT json_extract(body, '$.request.snapshot.base') = json_extract(body, '$.request.snapshot.head') FROM entities WHERE kind = 'review' AND id = 'r1' => 0
 click 26 105
 click 1166 19
 click 520 105
 text Open review
 click 700 131
-text No commits yet. Reviews show committed changes only.
+text Collapse upstream.txt
 notext Collapse README.md
+click 102 61                  # Overview
+text main ← work
+text main is 1 commit behind origin/main
+shot behind
+# It isn't closed as merged for being on origin/main: it lands in local main.
+wait 1500                     # the merge check runs at startup; nothing to observe
+entity review id=r1 status=open
 sh git -C "$PROJECT" diff --quiet -- README.md && exit 1 || test "$?" -eq 1

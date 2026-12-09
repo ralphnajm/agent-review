@@ -313,9 +313,16 @@ review, as it does every ticket.
   commit's subject opens what it changed alone in Files. The Files tab shows the diff with the
   threads under their lines.
 - **What it shows.** An open review compares the current head of the author's branch
-  with its merge-base against the target, as in a GitHub pull request. The author can
-  name the target in `request_review`, which defaults to the branch named by
-  `origin/HEAD` when available. The comparison uses local Git refs and committed
+  with its merge-base against the local branch its approval squashes into, as in a GitHub
+  pull request. One function gives that branch (`Repo::review_base_branch`), for the
+  comparison, the merge check and the landing check alike: the target the author names in
+  `request_review` when it's local, the local branch of a remote-tracking one (`origin/main`
+  is `main`), or by default the local branch of `origin/HEAD` (or `main_branch()` without a
+  remote). The snapshot stores that local name. A local branch strictly behind its
+  remote-tracking branch is still what the review compares with; the header says so
+  ("main is 3 commits behind origin/main", `Repo::behind`), and the app never fetches or
+  moves it. The header shows where the work lands as two branch chips, `main ← work`, each
+  copying its name. The comparison uses local Git refs and committed
   content. The review screen follows those refs as they move. Each request records
   the base and head commit IDs, file blob IDs and commits in a `ReviewSnapshot` for
   the timeline and comment anchors. The app keeps the snapshot head alive at
@@ -371,7 +378,8 @@ ticket keeps its newest open review open and the others are cancelled; drafts an
 causes are re-keyed to the new ids, and the review tasks are removed, freeing their ids in the
 task list. The data migration `2026_12_08_reviews_as_branch_pairs` gives unsnapshotted reviews the requester's head
 branch, the default target and an initial committed comparison. A head already on its
-target has an empty compare.
+target has an empty compare. `2026_12_09_reviews_merge_into_local_branches` turns a stored
+remote-tracking base (`origin/main`, the default before) into the local branch it merges into.
 
 
 ## Sessions and message delivery
