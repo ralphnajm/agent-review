@@ -25,6 +25,8 @@ pub fn head_ref(id: &str) -> String {
 /// A branch's committed work, pinned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pinned {
+    /// The tip of the local target branch when the comparison was taken.
+    pub target_tip: String,
     /// Where the branch left its base branch.
     pub base: String,
     /// The branch's head commit.
@@ -61,11 +63,11 @@ impl From<anyhow::Error> for PinError {
 }
 
 /// Pins the committed branch comparison when a review is requested or updated.
-pub fn pin(info: &WorkspaceInfo, target: Option<&str>) -> Result<Pinned, PinError> {
+pub fn pin(info: &WorkspaceInfo, target: &str) -> Result<Pinned, PinError> {
     let root = info.root.as_ref().ok_or(PinError::NoCommits)?;
     let repo = Repo::discover(root)?;
     repo.head().ok_or(PinError::NoCommits)?;
-    Ok(compare(&repo, info.branch.as_deref().ok_or(PinError::NoCommits)?, target)?)
+    Ok(compare(&repo, info.branch.as_deref().ok_or(PinError::NoCommits)?, Some(target))?)
 }
 
 /// A legacy review starts following the thread's current branch. Only commits enter the comparison.
@@ -76,8 +78,10 @@ pub fn legacy(info: &WorkspaceInfo) -> Result<Option<Pinned>> {
 
 fn compare(repo: &Repo, branch: &str, target: Option<&str>) -> Result<Pinned> {
     let base_branch = repo.review_base_branch(target)?;
-    let (base, head) = repo.review_range(branch, &base_branch)?;
+    let (target_tip, head) = repo.review_tips(branch, &base_branch)?;
+    let base = repo.merge_base(&target_tip, &head)?;
     Ok(Pinned {
+        target_tip,
         files: repo.blobs_between(&base, &head)?,
         commits: repo.commits_between(&base, &head, MAX_COMMITS)?,
         base,
@@ -96,6 +100,19 @@ pub struct Behind {
 }
 
 impl Repo {
+    /// Local branches to suggest when a new review did not name its target.
+    pub fn review_targets(&self) -> Result<Vec<String>> {
+        let output = self.command().args(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"]).output()?;
+        if !output.status.success() {
+            bail!("Couldn't list branches: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        let mut branches: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
+        if let Some(first) = self.main_branch().and_then(|main| branches.iter().position(|name| *name == main)) {
+            branches[..=first].rotate_right(1);
+        }
+        Ok(branches)
+    }
+
     /// The local branch a review merges into, and so compares with: `target`
     /// when it's a local branch, the local branch of a remote-tracking one
     /// (`origin/main` is `main`), or with no target, the local branch of the
@@ -144,9 +161,14 @@ impl Repo {
     /// The current committed three-dot comparison of `branch` with the local
     /// branch the review merges into ([`Repo::review_base_branch`] of `target`).
     pub fn review_range(&self, branch: &str, target: &str) -> Result<(String, String)> {
-        let head = self.resolve(&format!("refs/heads/{branch}"))?;
         let base = self.review_base_branch(Some(target))?;
-        Ok((self.merge_base(&format!("refs/heads/{base}"), &head)?, head))
+        let (target_tip, head) = self.review_tips(branch, &base)?;
+        Ok((self.merge_base(&target_tip, &head)?, head))
+    }
+
+    /// The tips of the local target and head branches, in that order.
+    pub fn review_tips(&self, branch: &str, local_target: &str) -> Result<(String, String)> {
+        Ok((self.resolve(&format!("refs/heads/{local_target}"))?, self.resolve(&format!("refs/heads/{branch}"))?))
     }
 
     /// How far local `branch` is behind its remote-tracking branch (its
@@ -399,7 +421,7 @@ mod tests {
         let (dir, start, head) = repo();
         let root = dir.path();
         let info = WorkspaceInfo::of(root);
-        let pinned = pin(&info, None).unwrap();
+        let pinned = pin(&info, "main").unwrap();
         assert_eq!((pinned.base.as_str(), pinned.head.as_str()), (start.as_str(), head.as_str()));
         assert_eq!(pinned.branch.as_deref(), Some("work"));
         assert_eq!(pinned.base_branch.as_deref(), Some("main"));
@@ -407,7 +429,29 @@ mod tests {
         assert_eq!(pinned.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["Add three"]);
         std::fs::write(root.join("notes.txt"), "scratch\n").unwrap();
         std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
-        assert_eq!(pin(&info, None).unwrap(), pinned);
+        assert_eq!(pin(&info, "main").unwrap(), pinned);
+    }
+
+    #[test]
+    fn a_conflict_check_leaves_a_linked_worktree_and_its_object_store_alone() {
+        let (dir, start, head) = repo();
+        let root = dir.path();
+        git(root, &["checkout", "-q", "main"]);
+        let target = commit(root, "a.txt", "one\ntwo\nother\n", "Change the last line too");
+        let linked = tempfile::tempdir().unwrap();
+        let linked = linked.path();
+        git(root, &["worktree", "add", linked.to_str().unwrap(), "work"]);
+        let repo = Repo::discover(linked).unwrap();
+        let objects = git(root, &["count-objects"]);
+        let index_path = git(linked, &["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+        let index = std::fs::read(&index_path).unwrap();
+
+        assert_eq!(repo.merge_conflicts(&start, &head).unwrap(), None);
+        assert_eq!(repo.merge_conflicts(&target, &head).unwrap(), Some(vec!["a.txt".into()]));
+        assert_eq!(git(root, &["count-objects"]), objects);
+        assert_eq!(git(linked, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read_to_string(linked.join("a.txt")).unwrap(), "one\ntwo\nthree\n");
+        assert_eq!(std::fs::read(index_path).unwrap(), index);
     }
 
     /// `origin/main` at `commit`, and the remote's default branch.
@@ -433,19 +477,19 @@ mod tests {
         let head = commit(root, "work.txt", "work\n", "The work");
         let info = WorkspaceInfo::of(root);
 
-        let snapshot = pin(&info, None).unwrap();
+        let snapshot = pin(&info, "main").unwrap();
         assert_eq!(snapshot.base_branch.as_deref(), Some("main"));
         assert_eq!((snapshot.base.as_str(), snapshot.head.as_str()), (main.as_str(), head.as_str()));
         assert_eq!(paths(&snapshot), ["work.txt"]);
         assert_eq!(snapshot.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["The work"]);
         // Naming the remote-tracking branch is naming the local one it lands in.
-        assert_eq!(pin(&info, Some("origin/main")).unwrap(), snapshot);
-        assert_eq!(pin(&info, Some("origin/HEAD")).unwrap(), snapshot);
+        assert_eq!(pin(&info, "origin/main").unwrap(), snapshot);
+        assert_eq!(pin(&info, "origin/HEAD").unwrap(), snapshot);
         let repo = Repo::discover(root).unwrap();
         assert_eq!(repo.review_base_branch(Some("origin/main")).unwrap(), "main");
         assert_eq!(repo.behind("main"), None, "ahead isn't behind");
-        assert!(pin(&info, Some("main~0")).is_err());
-        assert!(pin(&info, Some("missing")).is_err());
+        assert!(pin(&info, "main~0").is_err());
+        assert!(pin(&info, "missing").is_err());
 
         // Approving squashes into local main, where the review then finds its work.
         git(root, &["checkout", "-q", "main"]);
@@ -468,7 +512,7 @@ mod tests {
         let first = commit(root, "work.txt", "first\n", "First change");
         let info = WorkspaceInfo::of(root);
 
-        let snapshot = pin(&info, None).unwrap();
+        let snapshot = pin(&info, "main").unwrap();
         assert_eq!(snapshot.base_branch.as_deref(), Some("main"));
         assert_eq!((snapshot.base.as_str(), snapshot.head.as_str()), (old_main.as_str(), first.as_str()));
         assert_eq!(paths(&snapshot), ["pulled.txt", "upstream.txt", "work.txt"]);
@@ -529,7 +573,7 @@ mod tests {
     fn the_pinned_head_survives_a_rebase_and_an_update_pins_the_new_one() {
         let (dir, start, head) = repo();
         let root = dir.path();
-        let pinned = pin(&WorkspaceInfo::of(root), None).unwrap();
+        let pinned = pin(&WorkspaceInfo::of(root), "main").unwrap();
         keep(root, &head_ref("t7"), &pinned.head).unwrap();
         // The work lands in main, and the branch is rebased onto it: nothing of its own is left.
         git(root, &["checkout", "-q", "main"]);
@@ -539,7 +583,7 @@ mod tests {
         git(root, &["reflog", "expire", "--expire=now", "--all"]);
         git(root, &["gc", "-q", "--prune=now"]);
         assert_eq!(git(root, &["rev-parse", "HEAD"]), git(root, &["rev-parse", "main"]));
-        assert_eq!(pin(&WorkspaceInfo::of(root), None).unwrap().files, Vec::<(String, String)>::new());
+        assert_eq!(pin(&WorkspaceInfo::of(root), "main").unwrap().files, Vec::<(String, String)>::new());
         // The review still shows what it was asked for.
         assert_eq!(git(root, &["rev-parse", &head_ref("t7")]), head);
         let shown = changes(root, &pinned.base, &pinned.head).unwrap();
@@ -550,7 +594,7 @@ mod tests {
 
         // More work, asked again: the ref moves to the new head.
         let next = commit(root, "b.txt", "new\n", "Add b");
-        let again = pin(&WorkspaceInfo::of(root), None).unwrap();
+        let again = pin(&WorkspaceInfo::of(root), "main").unwrap();
         assert_eq!(again.head, next);
         keep(root, &head_ref("t7"), &again.head).unwrap();
         assert_eq!(git(root, &["rev-parse", &head_ref("t7")]), next);

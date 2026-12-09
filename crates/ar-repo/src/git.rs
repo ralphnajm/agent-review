@@ -358,6 +358,38 @@ impl Repo {
             .is_ok_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == tree)
     }
 
+    /// Whether merging these commits conflicts, with the paths Git reports.
+    /// The trial merge writes its tree and blobs to a disposable object store.
+    pub fn merge_conflicts(&self, target: &str, head: &str) -> Result<Option<Vec<String>>> {
+        check_id(target)?;
+        check_id(head)?;
+        let objects = self.command().args(["rev-parse", "--path-format=absolute", "--git-path", "objects"]).output()?;
+        if !objects.status.success() {
+            bail!("Couldn't locate Git objects: {}", String::from_utf8_lossy(&objects.stderr).trim());
+        }
+        let scratch = tempfile::tempdir()?;
+        std::fs::create_dir(scratch.path().join("info"))?;
+        std::fs::write(scratch.path().join("info/alternates"), &objects.stdout)?;
+        let output = self
+            .command()
+            .env("GIT_OBJECT_DIRECTORY", scratch.path())
+            .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", target, head])
+            .output()?;
+        match output.status.code() {
+            Some(0) => Ok(None),
+            Some(1) => Ok(Some(
+                output
+                    .stdout
+                    .split(|byte| *byte == 0)
+                    .skip(1)
+                    .take_while(|path| !path.is_empty())
+                    .map(|path| String::from_utf8_lossy(path).into_owned())
+                    .collect(),
+            )),
+            _ => bail!("Couldn't check for merge conflicts: {}", String::from_utf8_lossy(&output.stderr).trim()),
+        }
+    }
+
     /// What commit `id` alone is compared to: its parent, or nothing before the first commit.
     pub fn parent_or_empty(&self, id: &str) -> String {
         self.rev_parse(&format!("{id}^")).unwrap_or_else(|| EMPTY_TREE.to_owned())

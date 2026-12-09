@@ -1196,7 +1196,7 @@ fn full_review(review: &CodeReview) -> String {
     for event in &request.timeline {
         let who = actor_name(&event.by);
         let what = match &event.what {
-            ReviewChange::Requested => "asked for it".to_owned(),
+            ReviewChange::Requested { .. } => "asked for it".to_owned(),
             ReviewChange::Updated { .. } => "updated the work and asked again".to_owned(),
             ReviewChange::Submitted { verdict, comment, .. } => {
                 let said = comment.as_deref().map_or_default(|comment| format!(": {comment}"));
@@ -1218,6 +1218,13 @@ fn full_review(review: &CodeReview) -> String {
             ReviewChange::Cancelled => "cancelled it".to_owned(),
         };
         let _ = write!(text, "\n- {who} {what}");
+        if let Some(version) = event.version() {
+            let _ = write!(
+                text,
+                " (Unix time {}, head {}, target tip {}, merge base {})",
+                event.at, version.head, version.target_tip, version.merge_base
+            );
+        }
     }
     text
 }
@@ -1543,13 +1550,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "request_review",
-        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. Name the branch to merge into with target, or omit it to use the repository's default. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. Call again to update the summary and ask the reviewers to look again. It waits on whom your work is for: your ticket's assignee (a bot's ticket goes to the bot, which decides whether the operator should look too), or, without a ticket, whoever started this thread. You don't pick the reviewer and can't add reviewers to your own review. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
+        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. Call again to update the summary and ask the reviewers to look again. It waits on whom your work is for: your ticket's assignee (a bot's ticket goes to the bot, which decides whether the operator should look too), or, without a ticket, whoever started this thread. You don't pick the reviewer and can't add reviewers to your own review. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": id("What to review, in a few words."),
                 "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown)."),
-                "target": id("The branch to merge into, such as main. Defaults to the local branch of the repository's default branch."),
+                "target": id("The branch to merge into, such as main. Required for a new review. Updates keep the original target."),
                 "items": {
                     "type": "array",
                     "description": "What to look at, most important first.",
@@ -1587,7 +1594,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_get",
-        "description": "Reads a review: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, commented on its conversation, merged). Use it to read a review by id. Write Review r12 in chat to link to it, or use a Markdown link like [Review r12](agent-hub://review/r12).",
+        "description": "Reads a review: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, commented on its conversation, merged). For each recorded request, the history lists the head, target tip, merge base and time. Use it to read a review by id. Write Review r12 in chat to link to it, or use a Markdown link like [Review r12](agent-hub://review/r12).",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too).") },

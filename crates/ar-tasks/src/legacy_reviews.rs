@@ -222,7 +222,11 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
     let mut started_in: Vec<(u64, usize, LineComment)> = Vec::new();
     for (round, task) in chain.iter().enumerate() {
         let asked = task.request();
-        let what = if round == 0 { ReviewChange::Requested } else { ReviewChange::Updated { changed: Vec::new() } };
+        let what = if round == 0 {
+            ReviewChange::Requested { version: None }
+        } else {
+            ReviewChange::Updated { version: None, changed: Vec::new() }
+        };
         request.timeline.push(ReviewEvent { at: task.created, by: task.created_by.clone(), what });
         // What a later round said is a comment of its own, as an update's is.
         let summary = asked.summary.trim();
@@ -676,14 +680,14 @@ mod tests {
             threads,
             round: None,
         };
-        let updated = ReviewChange::Updated { changed: vec![] };
+        let updated = ReviewChange::Updated { version: None, changed: vec![] };
         let said = |text: &str| ReviewChange::Comment { text: text.into() };
         let timeline: Vec<(i64, ReviewChange)> =
             request.timeline.iter().map(|event| (event.at, event.what.clone())).collect();
         assert_eq!(
             timeline,
             [
-                (10, ReviewChange::Requested),
+                (10, ReviewChange::Requested { version: None }),
                 (15, changes(vec![1, 2, 3])),
                 (20, updated.clone()),
                 (20, said("Round 3")),

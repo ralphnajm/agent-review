@@ -315,19 +315,24 @@ review, as it does every ticket.
 - **What it shows.** An open review compares the current head of the author's branch
   with its merge-base against the local branch its approval squashes into, as in a GitHub
   pull request. One function gives that branch (`Repo::review_base_branch`), for the
-  comparison, the merge check and the landing check alike: the target the author names in
-  `request_review` when it's local, the local branch of a remote-tracking one (`origin/main`
-  is `main`), or by default the local branch of `origin/HEAD` (or `main_branch()` without a
-  remote). The snapshot stores that local name. A local branch strictly behind its
-  remote-tracking branch is still what the review compares with; the header says so
+  comparison, the merge check and the landing check alike. The author gives `target` in the
+  first `request_review`, either a local branch or a remote-tracking name such as `origin/main`
+  that resolves to local `main`. Updates can omit `target` and keep the original local branch. A
+  local branch strictly behind its remote-tracking branch is still what the review compares with; the header says so
   ("main is 3 commits behind origin/main", `Repo::behind`), and the app never fetches or
   moves it. The header shows where the work lands as two branch chips, `main ← work`, each
   copying its name. The comparison uses local Git refs and committed
-  content. The review screen follows those refs as they move. Each request records
-  the base and head commit IDs, file blob IDs and commits in a `ReviewSnapshot` for
-  the timeline and comment anchors. The app keeps the snapshot head alive at
-  `refs/agent-hub/reviews/<id>/head`. Viewed marks are by blob ID.
-- **Merging.** Approving work on a branch of its own doesn't finish the ticket yet: the answer
+  content. The review screen follows those refs as they move. Each request records the target
+  tip, merge base and head commit IDs in its timeline event, with the time of the request.
+  The Overview shows its short head ID and `review_get` lists the full record. Older requests
+  with no recorded version have no IDs on their events. The latest `ReviewSnapshot` keeps file
+  blob IDs and commits for the timeline and comment anchors. The app keeps that snapshot's head
+  alive at `refs/agent-hub/reviews/<id>/head`. Viewed marks are by blob ID.
+- **Merging.** The review screen checks the live target and head commits with
+  [`git merge-tree --write-tree`](https://git-scm.com/docs/git-merge-tree), using a temporary
+  object store. When either tip moves it checks again. The Overview lists conflicting files
+  and disables Merge while conflicts remain. Resolving them is the agent's job.
+  Approving work on a branch of its own doesn't finish the ticket yet: the answer
   the agent gets (`sync::merge_instructions`) tells it to squash-merge the branch into its base
   as one commit (no merge commit, no push) and to report the commit with `review_answer`
   (`verdict: "merged"`). The app checks that the commit is on the target and matches a squash of the head
@@ -637,8 +642,8 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
-| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. Updates keep its reviewers. Refused while tracked files have uncommitted changes. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
-| `review_list`, `review_get` | List the reviews of every repo with their state, reviewers, open threads and last update, and read one (`r12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
+| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
+| `review_list`, `review_get` | List the reviews of every repo with their state, reviewers, open threads and last update, and read one (`r12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline with recorded request versions. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
 | `review_add_reviewer` | Asks another party (`operator`, `bot:<id>` or `person:<id>`) to review a review too, with an optional note: it then waits on them as well, and they hear of it. Refused for the review's author. |
 | `review_comment` | Comments on a review's conversation (no thread or path), replies in one of its threads, resolves it or opens it again, or starts a thread on a file, a line or a range of lines (`start_line`/`start_side` to `line`/`side`, as GitHub's API has them; a range can run from removed lines to added ones). Any bot or conversation agent can use it. Separate reviewer comments are batched before delivery. |
 | `review_answer` | A reviewer bot submits the round in one call with its verdict, comments and optional summary. Bots also use it to relay the user's review feedback from chat. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |

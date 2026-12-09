@@ -116,7 +116,7 @@ Your work is done when it merges into the repo's main branch, unless the task or
 Commit on your branch in the repo's commit style. Reviews show committed work only.
 Before requesting review and again before merging, fetch if there's a remote and rebase onto the latest base.
 Resolve conflicts yourself. If you're stuck, ask the user or the bot that runs the task. Merge only from an up-to-date branch.
-Use request_review and name your base when the change should be reviewed. Review is the default for tasks.
+Use request_review when the change should be reviewed. Set target to the base branch on the first request. Updates keep that target. Review is the default for tasks.
 Small fixes the user asks you to merge directly can skip review.
 Squash-merge into the base once the review is approved or the user tells you to merge.
 Push only when told to.";

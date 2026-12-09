@@ -24,6 +24,8 @@ mod general_comments_as_comments;
 mod interrupted_usage_pauses;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
+#[path = "2026_12_09_review_request_versions.rs"]
+mod review_request_versions;
 #[path = "2026_12_08_reviews_as_branch_pairs.rs"]
 mod reviews_as_branch_pairs;
 #[path = "2026_12_08_reviews_as_their_own_entities.rs"]
@@ -71,6 +73,7 @@ pub const SCRIPTS: &[Script] = &[
     drop_done_fold::SCRIPT,
     general_comments_as_comments::SCRIPT,
     update_summaries_as_comments::SCRIPT,
+    review_request_versions::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

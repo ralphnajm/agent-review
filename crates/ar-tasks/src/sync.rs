@@ -678,7 +678,7 @@ pub fn merge_instructions(id: ReviewId, branch: &str, base: &str) -> String {
         "Squash-merge {branch} into {base} as one commit. Before running `git merge --squash {branch}` and `git commit`, \
          fast-forward {base} from its upstream if it has one. Stop if {base} \
          has diverged or its checkout is dirty. If the branch needs a rebase or the squash doesn't apply cleanly, \
-         rebase onto {base} and call request_review with target \"{base}\" again. Once merged, call review_answer with \
+         rebase onto {base} and call request_review again. Once merged, call review_answer with \
          review \"{id}\", verdict \"merged\" and the commit's id."
     )
 }

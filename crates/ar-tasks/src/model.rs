@@ -817,16 +817,42 @@ pub struct ReviewEvent {
     pub what: ReviewChange,
 }
 
+/// The three commits recorded when a review was requested.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewVersion {
+    pub target_tip: String,
+    pub merge_base: String,
+    pub head: String,
+}
+
+impl ReviewVersion {
+    pub fn short_head(&self) -> &str {
+        self.head.get(..7).unwrap_or(&self.head)
+    }
+}
+
+impl ReviewEvent {
+    pub fn version(&self) -> Option<&ReviewVersion> {
+        match &self.what {
+            ReviewChange::Requested { version } | ReviewChange::Updated { version, .. } => version.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ReviewChange {
     /// It was asked for.
-    Requested,
+    Requested {
+        version: Option<ReviewVersion>,
+    },
     /// Its author changed the work and asked its reviewers again, with the
     /// files that changed since it was last asked for. As on a pull request,
     /// the commits pushed show by themselves, and what the author said goes
     /// as a [`Self::Comment`] of its own after it.
     Updated {
+        version: Option<ReviewVersion>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
     },

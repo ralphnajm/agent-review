@@ -5,7 +5,7 @@ click 835 444
 type image review
 key Return
 within 15 item OK: image review
-sh python3 scripts/mcp-call.py "image review" request_review '{"title":"Preview image review","summary":"See [the image](preview.png)."}' "Review r1 is open"
+sh python3 scripts/mcp-call.py "image review" request_review '{"target":"main","title":"Preview image review","summary":"See [the image](preview.png)."}' "Review r1 is open"
 sh magick -size 640x200 xc:'#d0704f' "$PROJECT/preview.png"
 type Review r1
 key Return

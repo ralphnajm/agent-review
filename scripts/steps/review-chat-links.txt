@@ -6,7 +6,7 @@ key Return
 item OK: hello there
 sh python3 scripts/mcp-call.py "hello there" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "hello there" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1},{"type":"file","path":"README.md"}]}' "on t1"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1},{"type":"file","path":"README.md"}]}' "on t1"
 sh python3 scripts/mcp-call.py "hello there" review_list '{"pending_for_operator":true,"ticket":"t1"}' "Review r1 · Ticket t1 · Check the greeting [open] · reviewers: the operator · 0 open threads"
 sh python3 scripts/mcp-call.py "hello there" review_get '{"id":"r1"}' "Diff: src/main.rs:1"
 # The task tools don't know reviews.

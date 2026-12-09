@@ -256,6 +256,8 @@ pub struct NewReview {
     pub thread: Option<ThreadRef>,
     /// What it shows: summary, items, choices and the snapshot of the work.
     pub request: ReviewRequest,
+    /// The comparison recorded for this request, supplied by the app.
+    pub version: Option<crate::model::ReviewVersion>,
 }
 
 /// What happened to a review in an op, for what follows on threads (what's

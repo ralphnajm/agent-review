@@ -184,14 +184,14 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
     assert_eq!(
         events(&tasks, id),
         [
-            &ReviewChange::Requested,
+            &ReviewChange::Requested { version: None },
             &ReviewChange::Submitted {
                 verdict: Verdict::ChangesRequested,
                 comment: Some("Nearly".into()),
                 threads: vec![1],
                 round: Some(vec![crate::model::SubmittedComment { thread: 1, index: 0 }])
             },
-            &ReviewChange::Updated { changed: vec![] },
+            &ReviewChange::Updated { version: None, changed: vec![] },
             &ReviewChange::Comment { text: "Explained it".into() },
         ]
     );

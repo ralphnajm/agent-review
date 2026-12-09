@@ -235,6 +235,29 @@ struct Lands {
     head: String,
     /// How far `base` is behind its remote-tracking branch, while the review follows the branches.
     behind: Option<pinned::Behind>,
+    merge_check: Option<MergeCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MergeCheck {
+    tips: (String, String),
+    conflicts: Option<Vec<String>>,
+}
+
+impl MergeCheck {
+    fn read(repo: &Repo, head: &str, base: &str, previous: Option<Self>) -> Option<Self> {
+        let tips = repo.review_tips(head, base).ok()?;
+        if previous.as_ref().is_some_and(|check| check.tips == tips) {
+            return previous;
+        }
+        match repo.merge_conflicts(&tips.0, &tips.1) {
+            Ok(conflicts) => Some(Self { tips, conflicts }),
+            Err(err) => {
+                tracing::debug!("Couldn't check whether {head} conflicts with {base}: {err:#}");
+                None
+            }
+        }
+    }
 }
 
 /// A comment not sent yet, a thread or the comment box, under a line or a file's header.
@@ -328,15 +351,19 @@ pub fn event_line(
     let recorded = matches!(event.by, Actor::Agent { .. });
     let whom = |added: &Party| if added.is_operator() { "you".to_owned() } else { party(added) };
     match &event.what {
-        ReviewChange::Requested => (IconName::Eye, format!("{who} asked for a review")),
-        // Asked again: the commits pushed and what was said show by themselves.
-        ReviewChange::Updated { .. } => {
+        ReviewChange::Requested { version: None } => (IconName::Eye, format!("{who} asked for a review")),
+        ReviewChange::Requested { .. } | ReviewChange::Updated { .. } => {
             let names: Vec<String> = reviewers.iter().map(whom).collect();
-            let line = match names.as_slice() {
-                [] => format!("{who} asked for a review again"),
-                [one] => format!("{who} asked {one} to review again"),
-                [rest @ .., last] => format!("{who} asked {} and {last} to review again", rest.join(", ")),
+            let again = if matches!(event.what, ReviewChange::Updated { .. }) { " again" } else { "" };
+            let mut line = match names.as_slice() {
+                [] => format!("{who} asked for a review{again}"),
+                [one] => format!("{who} asked {one} to review{again}"),
+                [rest @ .., last] => format!("{who} asked {} and {last} to review{again}", rest.join(", ")),
             };
+            if let Some(version) = event.version() {
+                line.push_str(" · ");
+                line.push_str(version.short_head());
+            }
             (IconName::Eye, line)
         }
         ReviewChange::Submitted { verdict, .. } if recorded => {
@@ -681,13 +708,15 @@ impl ReviewScreen {
         let shown =
             self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).and_then(|loaded| loaded.range.clone());
         let branches = snapshot.branch.clone().zip(snapshot.base_branch.clone());
+        let previous_check = self.lands.as_ref().and_then(|lands| lands.merge_check.clone());
         let work = cx.background_spawn(async move {
             // The branch it merges into, by the rule the comparison and the merge follow.
             let lands = branches.and_then(|(head, stored)| {
                 let repo = Repo::discover(&root).ok()?;
                 let base = repo.review_base_branch(Some(&stored)).unwrap_or(stored);
                 let behind = if following { repo.behind(&base) } else { None };
-                Some(Lands { base, head, behind })
+                let merge_check = if following { MergeCheck::read(&repo, &head, &base, previous_check) } else { None };
+                Some(Lands { base, head, behind, merge_check })
             });
             let changes = async {
                 let repo = Repo::discover(&root)?;
@@ -1106,7 +1135,11 @@ impl ReviewScreen {
 
     /// Sends what was written with `verdict`. Plain comments keep the screen open.
     fn answer(&self, verdict: Verdict, cx: &mut Context<Self>) {
-        if !self.open(cx) || self.composer.is_some() || self.reply.is_some() {
+        if !self.open(cx)
+            || self.composer.is_some()
+            || self.reply.is_some()
+            || (verdict == Verdict::Merge && self.conflicts().is_some())
+        {
             return;
         }
         let id = self.id;
@@ -1283,6 +1316,44 @@ impl ReviewScreen {
         )
     }
 
+    fn conflicts(&self) -> Option<(String, &[String])> {
+        let lands = self.lands.as_ref()?;
+        let files = lands.merge_check.as_ref()?.conflicts.as_deref()?;
+        Some((format!("This branch has conflicts with {}", lands.base), files))
+    }
+
+    fn render_conflicts(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let (reason, files) = self.conflicts()?;
+        let theme = cx.theme();
+        let reason = SharedString::from(reason);
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .id("review-conflicts")
+                        .role(gpui::Role::Status)
+                        .aria_label(reason.clone())
+                        .gap_1p5()
+                        .text_color(theme.warning)
+                        .child(icon(IconName::TriangleAlert, IconSize::Sm))
+                        .child(reason),
+                )
+                .children(files.iter().enumerate().map(|(index, path)| {
+                    let path = SharedString::from(path.clone());
+                    div()
+                        .id(("review-conflict-path", index))
+                        .role(gpui::Role::ListItem)
+                        .aria_label(path.clone())
+                        .pl_5()
+                        .text(Text::Sm, cx)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(path)
+                })),
+        )
+    }
+
     /// The review links and actions shared by both tabs.
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let reviews = self.reviews.read(cx);
@@ -1295,6 +1366,7 @@ impl ReviewScreen {
                 .and_then(|loaded| loaded.as_ref().ok())
                 .is_some_and(|loaded| !loaded.commits.is_empty());
         let busy = self.composer.is_some() || self.reply.is_some();
+        let conflict_reason = self.conflicts().map(|(reason, _)| SharedString::from(reason));
         let task = reviews.get(self.id).cloned();
         h_flex()
             .flex_none()
@@ -1317,8 +1389,8 @@ impl ReviewScreen {
                             .label("Merge")
                             .outline()
                             .small()
-                            .disabled(busy)
-                            .tooltip("Merge without review")
+                            .disabled(busy || conflict_reason.is_some())
+                            .tooltip(conflict_reason.unwrap_or_else(|| "Merge without review".into()))
                             .on_click(cx.listener(|this, _, _, cx| this.answer(Verdict::Merge, cx))),
                     )
                 })
@@ -1937,7 +2009,8 @@ impl ReviewScreen {
                         ),
                 )
                 .child(div().text_color(theme.muted_foreground).child(SharedString::from(facts.join(" · "))))
-                .children(self.render_behind(cx)),
+                .children(self.render_behind(cx))
+                .children(self.render_conflicts(cx)),
         );
         if !request.summary.trim().is_empty() {
             body = body.child(section("Summary", cx).child(markdown(
@@ -2032,7 +2105,12 @@ impl ReviewScreen {
     /// come last.
     fn render_stream(&self, review: &CodeReview, now: i64, cx: &Context<Self>) -> Vec<AnyElement> {
         let request = &review.request;
-        let reviewers: Vec<Party> = review.reviewers.iter().map(|reviewer| reviewer.party.clone()).collect();
+        let mut reviewers: Vec<Party> = review
+            .reviewers
+            .iter()
+            .filter(|reviewer| reviewer.added_by.is_none())
+            .map(|reviewer| reviewer.party.clone())
+            .collect();
         let place = |thread: u64| request.thread(thread).map_or_else(|| "the review".to_owned(), CommentThread::place);
         let mut shown = HashSet::new();
         let mut rows = Vec::new();
@@ -2055,6 +2133,9 @@ impl ReviewScreen {
             flush(&mut pushed, &mut rows);
             let who = self.name(&event.by);
             let (glyph, line) = event_line(event, &who, place, |party| self.party_name(party), &reviewers);
+            if let ReviewChange::ReviewerAdded { party, .. } = &event.what {
+                reviewers.push(party.clone());
+            }
             let started: Vec<u64> = match &event.what {
                 ReviewChange::Submitted { threads, .. } => threads.clone(),
                 ReviewChange::Commented { thread } => vec![*thread],
@@ -3054,8 +3135,11 @@ mod tests {
             event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}"), &reviewers).1
         };
         let submitted = |verdict| ReviewChange::Submitted { verdict, comment: None, threads: Vec::new(), round: None };
-        assert_eq!(line(&event(agent(), ReviewChange::Requested), "Claude Code"), "Claude Code asked for a review");
-        let updated = ReviewChange::Updated { changed: vec!["a".into(), "b".into()] };
+        assert_eq!(
+            line(&event(agent(), ReviewChange::Requested { version: None }), "Claude Code"),
+            "Claude Code asked for a review"
+        );
+        let updated = ReviewChange::Updated { version: None, changed: vec!["a".into(), "b".into()] };
         assert_eq!(
             line(&event(agent(), updated), "Claude Code"),
             "Claude Code asked Bot { id: \"hubie\" } and you to review again"
@@ -3105,7 +3189,7 @@ mod tests {
                 ..ReviewSnapshot::default()
             }),
             timeline: vec![
-                event(10, ReviewChange::Requested),
+                event(10, ReviewChange::Requested { version: None }),
                 event(20, ReviewChange::Comment { text: "Why?".into() }),
                 event(
                     30,

@@ -589,6 +589,17 @@ impl Tasks {
         self.reviews().filter(move |review| review.on == *on)
     }
 
+    /// Which review a request updates, including an approval awaiting a merge.
+    pub fn review_for_request<'a>(&'a self, on: &'a ReviewOn) -> Option<&'a CodeReview> {
+        let mut reviews: Vec<_> = self.reviews_on(on).collect();
+        let open = reviews.iter().rfind(|review| review.is_open()).copied();
+        let ticket_open = match on {
+            ReviewOn::Ticket { ticket } => self.get(*ticket).is_none_or(Task::is_open),
+            ReviewOn::Thread { .. } => true,
+        };
+        open.or_else(|| reviews.pop().filter(|last| ticket_open && last.request.awaits_merge()))
+    }
+
     /// The thread whose agent asked for review `id`, which gets the answer:
     /// the one that asked, or else the one working on the ticket it reviews.
     pub fn requester(&self, id: ReviewId) -> Option<ThreadRef> {
@@ -1043,20 +1054,15 @@ impl Run<'_> {
                 return Err(Refused::Invalid("Name the ticket whose work to review".into()));
             }
         };
-        let ticket_open = ticket.and_then(|ticket| self.tasks.get(ticket)).is_none_or(Task::is_open);
-        let current = {
-            let mut reviews: Vec<&CodeReview> = self.tasks.reviews_on(&on).collect();
-            let open = reviews.iter().rev().find(|review| review.is_open()).map(|review| review.id);
-            let unmerged = reviews.pop().filter(|last| ticket_open && last.request.awaits_merge()).map(|r| r.id);
-            open.or(unmerged)
-        };
-        if let Some(current) = current {
+        if let Some(current) = self.tasks.review_for_request(&on) {
+            let id = current.id;
             let request = std::mem::take(&mut new.request);
-            self.update_review(current, request, texts);
+            self.update_review(id, request, new.version, texts);
             return Ok(());
         }
         let reviewer = self.first_reviewer(ticket, thread.as_ref(), thread_meta)?;
-        let asked = ReviewEvent { at: self.now, by: self.actor.clone(), what: ReviewChange::Requested };
+        let what = ReviewChange::Requested { version: new.version };
+        let asked = ReviewEvent { at: self.now, by: self.actor.clone(), what };
         let request = ReviewRequest {
             summary: std::mem::take(&mut new.request.summary),
             items: std::mem::take(&mut new.request.items),
@@ -1143,7 +1149,13 @@ impl Run<'_> {
     /// The author of review `id` changed the work and asks again: it shows
     /// the work as it is now, the threads whose lines changed are outdated,
     /// and it waits on its reviewer (an approval not merged yet is void).
-    fn update_review(&mut self, id: ReviewId, update: ReviewRequest, texts: &Texts) {
+    fn update_review(
+        &mut self,
+        id: ReviewId,
+        update: ReviewRequest,
+        version: Option<crate::model::ReviewVersion>,
+        texts: &Texts,
+    ) {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.tasks.reviews.get_mut(&id).expect("the review was found");
         review.status = ReviewStatus::Open;
@@ -1161,7 +1173,7 @@ impl Run<'_> {
             request.items = update.items;
         }
         request.waiting_on = WaitingOn::Reviewer;
-        request.timeline.push(ReviewEvent { at, by: by.clone(), what: ReviewChange::Updated { changed } });
+        request.timeline.push(ReviewEvent { at, by: by.clone(), what: ReviewChange::Updated { changed, version } });
         // What the author says of the update is a comment of its own, when they say something.
         let summary = update.summary.trim();
         if !summary.is_empty() {

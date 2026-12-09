@@ -7,7 +7,7 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"A small change"}' "Review r1 is open for the operator on t1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"A small change"}' "Review r1 is open for the operator on t1"
 click 26 105
 click 1166 19
 entity review id=r1 on.ticket=t1

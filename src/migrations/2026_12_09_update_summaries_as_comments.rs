@@ -138,7 +138,10 @@ mod tests {
             let review = tasks.review_records().find(|review| review.id == ReviewId(id)).unwrap();
             review.request.timeline.iter().map(|event| (event.at, event.what.clone())).collect::<Vec<_>>()
         };
-        let updated = |changed: &[&str]| ReviewChange::Updated { changed: changed.iter().map(|&p| p.into()).collect() };
+        let updated = |changed: &[&str]| ReviewChange::Updated {
+            version: None,
+            changed: changed.iter().map(|&p| p.into()).collect(),
+        };
         let r1 = timeline(1);
         assert_eq!(
             r1[2..],

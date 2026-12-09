@@ -16,6 +16,9 @@ in the window, from its top left, in pixels:
     text some text            wait for a visible accessibility name matching the text
     notext some text          wait for it to be absent from the accessibility tree
     textcount N some text     wait for exactly N matches in the accessibility tree
+    textmatch regex           wait for an accessibility name matching the entire regex
+    enabled name              wait for an enabled accessible button with this name
+    disabled name             wait for a disabled accessible button with this name
     move 120 40
     click 120 40              left button; `rclick` right, `dclick` double
     drag 100 200 300 200      press, move, release
@@ -391,8 +394,8 @@ def eventually(check, seconds=POLL_TIMEOUT):
         time.sleep(min(POLL_INTERVAL, remaining))
 
 
-def accessible_names():
-    """Names of showing nodes in the app on this run's private accessibility bus."""
+def accessible_labels(button_enabled=None):
+    """Names of visible nodes, optionally restricted to buttons in the given state."""
     import pyatspi
 
     pid = int(os.environ["AR_UI_PID"])
@@ -408,7 +411,12 @@ def accessible_names():
         node = pending.pop()
         if node is None:
             continue
-        if node.getState().contains(pyatspi.STATE_SHOWING) and node.name:
+        state = node.getState()
+        matches_button = button_enabled is None or (
+            node.getRole() == pyatspi.ROLE_PUSH_BUTTON
+            and state.contains(pyatspi.STATE_ENABLED) == button_enabled
+        )
+        if matches_button and state.contains(pyatspi.STATE_SHOWING) and node.name:
             names.append(node.name)
         # A node can go away while we walk the tree. pyatspi reports -1
         # children for stale nodes, which range() treats as empty.
@@ -503,7 +511,8 @@ def run(steps, window, out, name):
             except ValueError as err:
                 sys.exit(f"{source}:{number}: {original}: {err}")
         verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh ", "entity ",
-                                             "noentity ", "item ", "noitem ", "text ", "notext ", "textcount "))
+                                             "noentity ", "item ", "noitem ", "text ", "notext ", "textcount ",
+                                             "textmatch ", "enabled ", "disabled "))
         line = line.rstrip("\n") if verbatim else line.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
@@ -517,25 +526,30 @@ def run(steps, window, out, name):
                     lambda: None if viewable(window) and painted(window) else "the window isn't ready", timeout
                 ):
                     raise AssertionError(error)
-            elif verb in ("text", "notext", "textcount"):
+            elif verb in ("text", "notext", "textcount", "textmatch", "enabled", "disabled"):
                 from gi.repository import GLib
+                import re
 
                 count, label = rest.split(maxsplit=1) if verb == "textcount" else (None, rest)
+                pattern = re.compile(label) if verb == "textmatch" else None
+                button_enabled = verb == "enabled" if verb in ("enabled", "disabled") else None
 
                 def check():
                     try:
-                        names = accessible_names()
+                        names = accessible_labels(button_enabled)
                     except GLib.Error as err:
                         # Views can be replaced while traversing the accessibility tree.
                         return str(err)
-                    if not names:
+                    if names is None:
                         return "the app's accessibility tree isn't available"
                     if count is not None:
                         found = names.count(label)
                         return None if found == int(count) else f"expected {count} of {label!r}, found {found}"
-                    found = label in names
-                    if found == (verb == "text"):
+                    found = any(pattern.fullmatch(name) for name in names) if pattern else label in names
+                    if found == (verb != "notext"):
                         return None
+                    if button_enabled is not None:
+                        return f"no {verb} button named {label!r}"
                     return f"{label!r} is {'still visible' if found else 'not visible'}"
                 if error := eventually(check, timeout):
                     raise AssertionError(error)

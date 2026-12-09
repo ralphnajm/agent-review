@@ -84,7 +84,10 @@ agents get guidance to work on their own branches and keep them current before r
 
 When the agent asks you to review its work (its `request_review` tool), the review shows as a
 card in the thread and waits for you in Tasks. A ticket has one review, like a pull request: it
-shows what the agent committed on its branch, and stays open through the agent's updates. Open
+shows what the agent committed on its branch, and stays open through the agent's updates. The
+agent names the target branch on its first request. The Overview records the head commit for
+each request, lists any conflicts with the current target, and disables **Merge** until the
+agent resolves them. Open
 it to go through its files, comment on any line or file, and on the whole from its Overview,
 mark each file viewed as you go, then **Approve** or **Request changes**. Your comments are
 threads: the agent replies in them, either of you resolves them, and one whose lines changed

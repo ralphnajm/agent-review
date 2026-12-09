@@ -25,7 +25,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Handed
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_review"}'
 entity task "title=Handed in" status=in_review assignee.type=bot assignee.id=watcher
 # The worker asks for a code review: it waits on the bot, whose ticket it is, as the ticket does.
-sh python3 scripts/mcp-call.py "Task t1: Probe the fixture" request_review '{"title": "Look at the run", "summary": "Ran it."}' "for the bot watcher on t1"
+sh python3 scripts/mcp-call.py "Task t1: Probe the fixture" request_review '{"target":"main","title": "Look at the run", "summary": "Ran it."}' "for the bot watcher on t1"
 entity task "title=Probe the fixture" status=in_review assignee.type=bot assignee.id=watcher
 # The bot hears of both, and is done with them.
 within 28 item t1: in development → in review

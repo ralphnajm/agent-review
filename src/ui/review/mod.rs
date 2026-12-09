@@ -27,13 +27,21 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::files::WorkspaceInfo;
 use ar_repo::git::{Commit, Repo};
-use ar_repo::pinned::{self, PinError};
-use ar_tasks::model::{ReviewItem, ReviewState};
+use ar_repo::pinned;
+use ar_tasks::model::{ReviewItem, ReviewState, ReviewVersion};
 use ar_tasks::review_threads::Texts;
 use ar_tasks::{Actor, CodeReview, NewReview, Op, Party, ReviewId, ReviewOn, ReviewRef, Role, TaskId, ThreadRef};
 
 /// How often open reviews are checked for work that reached its base branch.
 const MERGE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn missing_review_target(repo: Option<&Repo>) -> String {
+    let branches = repo.and_then(|repo| repo.review_targets().ok()).unwrap_or_default();
+    let example = serde_json::json!({"target": branches.first().map_or("main", String::as_str)});
+    let choices =
+        if branches.is_empty() { String::new() } else { format!(" Local branches: {}.", branches.join(", ")) };
+    format!("request_review requires target for a new review.{choices} Include {example} in the call.")
+}
 
 fn verified_merge(repo: &Repo, commit: &str, base: Option<&str>) -> Result<Commit, String> {
     let found = repo.resolve(commit).and_then(|id| repo.commit(&id));
@@ -110,16 +118,20 @@ impl WorkspaceView {
             Some(ticket) => ReviewOn::Ticket { ticket },
             None => ReviewOn::Thread { thread: caller.clone() },
         };
-        // A review shows committed work, pinned; outside a repository it has only its items.
         let info = WorkspaceInfo::of(&folder);
-        let pinned = match pinned::pin(&info, target) {
-            Ok(pinned) => Some(pinned),
-            Err(PinError::NoCommits) if target.is_none() => None,
-            Err(err) => return Err(err.to_string()),
-        };
+        let current = self.tasks.tasks().review_for_request(&on);
+        let stored = current
+            .and_then(|review| review.request.snapshot.as_ref())
+            .and_then(|snapshot| snapshot.base_branch.as_deref());
+        // Older reviews without a branch pair can start following their local default.
+        let repo = || info.root.as_ref().and_then(|root| Repo::discover(root).ok());
+        let legacy_target = (current.is_some() && stored.or(target).is_none()).then(|| repo()?.main_branch()).flatten();
+        let target =
+            stored.or(target).or(legacy_target.as_deref()).ok_or_else(|| missing_review_target(repo().as_ref()))?;
+        let pinned = pinned::pin(&info, target).map_err(|err| err.to_string())?;
         // The files with threads on their lines, as they are now, to tell which are outdated.
         let mut texts = Texts::new();
-        if let (Some(pinned), Some(root)) = (&pinned, &info.root) {
+        if let Some(root) = &info.root {
             let reviews = self.tasks.tasks().reviews().filter(|review| review.on == on);
             let threads = reviews.flat_map(|review| &review.request.threads);
             for path in threads
@@ -133,20 +145,25 @@ impl WorkspaceView {
                 }
             }
         }
-        let head = pinned.as_ref().map(|pinned| pinned.head.clone());
+        let head = pinned.head.clone();
         for item in &mut new.request.items {
             if let ReviewItem::File { path, .. } = item {
                 *path = relative(&folder, path);
                 ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
             }
         }
-        new.request.snapshot = pinned.map(snapshot);
+        new.version = Some(ReviewVersion {
+            target_tip: pinned.target_tip.clone(),
+            merge_base: pinned.base.clone(),
+            head: head.clone(),
+        });
+        new.request.snapshot = Some(snapshot(pinned));
         let applied =
             self.apply_task(role, Op::RequestReview { review: new, texts }, cx).map_err(|err| err.to_string())?;
         let id = applied.review.ok_or("The review wasn't made")?;
         // Keep the snapshot commit available for the review history after a rebase or reset.
-        if let (Some(head), Some(root)) = (&head, &info.root)
-            && let Err(err) = pinned::keep(root, &pinned::head_ref(&id.to_string()), head)
+        if let Some(root) = &info.root
+            && let Err(err) = pinned::keep(root, &pinned::head_ref(&id.to_string()), &head)
         {
             tracing::warn!("Couldn't keep the head of review {id}: {err:#}");
         }
@@ -154,8 +171,10 @@ impl WorkspaceView {
         let on = review.ticket().map_or_default(|ticket| format!(" on {ticket}"));
         let wait = "End your turn now: the answer comes as your next message.";
         if !applied.review_opened {
-            let at = head.map_or_default(|head| format!(" Snapshot recorded at {}.", &head[..head.len().min(7)]));
-            return Ok(format!("Review {id}{on} is updated and waits for its reviewer again.{at} {wait}"));
+            let short = head.get(..7).unwrap_or(&head);
+            return Ok(format!(
+                "Review {id}{on} is updated and waits for its reviewer again. Snapshot recorded at {short}. {wait}"
+            ));
         }
         let reviewers: Vec<String> = review
             .reviewers
@@ -442,13 +461,14 @@ impl WorkspaceView {
             })
             .collect();
         let role = Role::Agent { thread: caller.clone() };
+        let target = Repo::discover(&self.thread_folder(&caller, cx)).ok().and_then(|repo| repo.main_branch());
         let review = || NewReview {
             title: title.to_owned(),
             request: ReviewRequest { summary: summary.to_owned(), items: items.clone(), ..ReviewRequest::default() },
             ..NewReview::default()
         };
         if std::env::var("AR_TEST_FOLLOW_UP").is_ok_and(|value| value == "1") {
-            let Ok(text) = self.request_review(&role, &caller, review(), None, cx) else { return };
+            let Ok(text) = self.request_review(&role, &caller, review(), target.as_deref(), cx) else { return };
             let named = crate::reviews::review_id(&text).and_then(|name| self.tasks.tasks().review_named(name));
             let Some(first) = named.map(|review| review.id) else { return };
             Self::push_test_review(&runner, &text, cx);
@@ -481,7 +501,7 @@ impl WorkspaceView {
             };
             self.answer_review(&ReviewEvent::Answer { id: first, answer }, window, cx);
         }
-        match self.request_review(&role, &caller, review(), None, cx) {
+        match self.request_review(&role, &caller, review(), target.as_deref(), cx) {
             Ok(text) => {
                 Self::push_test_review(&runner, &text, cx);
                 if let Some(id) = crate::reviews::review_id(&text) {

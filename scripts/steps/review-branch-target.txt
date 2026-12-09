@@ -22,6 +22,9 @@ within 15 text Collapse follow-up.txt
 notext Collapse draft.txt
 # The snapshot still belongs to the original request.
 sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
+# An update also keeps the original target when the caller supplies another.
+sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Adds a follow-up.","target":"main"}' "Review r1 on t1 is updated"
+entity review id=r1 request.snapshot.base_branch=release
 # The fake agent uses the stored target when it squashes.
 click 1116 62                 # Merge, on the Files tab row
 within 30 entity review id=r1 status=closed

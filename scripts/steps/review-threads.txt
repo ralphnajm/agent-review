@@ -11,7 +11,7 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets by name now."}' "Review r1 is open for the operator on t1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review r1 is open for the operator on t1"
 entity task id=t1 status=in_review
 click 26 105
 click 1166 19
@@ -89,9 +89,9 @@ text You: Greet the user by their name.
 shot outdated
 # The Overview is the review's conversation, in order.
 click 102 61
-text Claude Code asked for a review
+textmatch Claude Code asked you to review · [0-9a-f]{7}
 text You requested changes
-text Claude Code asked you to review again
+textmatch Claude Code asked you to review again · [0-9a-f]{7}
 text Claude Code commented: Greets the signed-in user now.
 text You resolved the thread on src/main.rs:7
 text You reopened the thread on src/main.rs:7

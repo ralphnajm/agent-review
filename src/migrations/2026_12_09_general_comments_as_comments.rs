@@ -192,7 +192,7 @@ mod tests {
                 thread(4, None, &[(20, operator.clone(), "Close, but not yet")], false),
             ],
             timeline: vec![
-                event(5, agent.clone(), ReviewChange::Requested),
+                event(5, agent.clone(), ReviewChange::Requested { version: None }),
                 event(10, operator.clone(), commented(vec![1])),
                 event(11, agent.clone(), ReviewChange::Commented { thread: 2 }),
                 event(13, agent.clone(), ReviewChange::Resolved { thread: 1 }),
@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(
             r1.timeline,
             [
-                event(5, agent.clone(), ReviewChange::Requested),
+                event(5, agent.clone(), ReviewChange::Requested { version: None }),
                 event(10, operator.clone(), comment("Why a table?")),
                 event(11, agent.clone(), comment("Tests pass")),
                 event(12, agent.clone(), comment("It's shared")),

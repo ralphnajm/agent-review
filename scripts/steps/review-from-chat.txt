@@ -6,7 +6,7 @@ click 835 444
 type hello there
 key Return
 item OK: hello there
-sh python3 scripts/mcp-call.py "hello there" request_review '{"title": "Check the greeting", "summary": "Greets by name now.", "items": [{"type": "file", "path": "src/main.rs"}]}' "Review r1 is open for the operator. End your turn"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title": "Check the greeting", "summary": "Greets by name now.", "items": [{"type": "file", "path": "src/main.rs"}]}' "Review r1 is open for the operator. End your turn"
 entity review id=r1 on.type=thread status=open
 sql SELECT json_extract(r.body, '$.on.thread.id') = t.id FROM entities r, entities t WHERE r.kind = 'review' AND r.id = 'r1' AND t.kind = 'thread' AND json_extract(t.body, '$.title') = 'hello there' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'task' => 0
@@ -25,7 +25,7 @@ text Side by side
 text Unified
 shot files
 click 102 61                  # Overview
-text Claude Code asked for a review
+textmatch Claude Code asked you to review · [0-9a-f]{7}
 text 0 / 2 viewed
 text Merge
 text Submit review

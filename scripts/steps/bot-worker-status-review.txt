@@ -15,7 +15,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Probe 
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task t1: Probe the job" state=idle
 # The worker asks for a review, which waits on its bot, the ticket's assignee: it's idle, not in review, and its review waits.
-sh python3 scripts/mcp-call.py "Task t1: Probe the job" request_review '{"title": "Look at the job", "summary": "Said hello."}' "Review r1 is open for the bot watcher"
+sh python3 scripts/mcp-call.py "Task t1: Probe the job" request_review '{"target":"main","title": "Look at the job", "summary": "Said hello."}' "Review r1 is open for the bot watcher"
 entity review id=r1 reviewers.0.party.type=bot reviewers.0.party.id=watcher
 entity thread "title=Task t1: Probe the job" state=idle
 sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[idle] Task t1: Probe the job (Claude Code), works on t1, asked for review r1 (review requested)"
