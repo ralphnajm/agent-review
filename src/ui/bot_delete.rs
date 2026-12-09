@@ -103,7 +103,7 @@ impl WorkspaceView {
                                 .gap_1()
                                 .child(muted("The bot stops and its automations are removed.".into()))
                                 .child(muted(
-                                    "Its threads stay in their projects. You take over its open tasks with an agent. \
+                                    "Its threads stay in their repos. You take over its open tasks with an agent. \
                                      Its other open tasks become unassigned."
                                         .into(),
                                 )),

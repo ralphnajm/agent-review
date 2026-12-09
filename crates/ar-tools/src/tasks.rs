@@ -1168,7 +1168,7 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
     let dir = files.task_dir(task.id);
     let mut text = line(task);
     let project = task.project.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
-    let _ = write!(text, "\nProject: {project}\nCreated by: {}", actor_name(&task.created_by));
+    let _ = write!(text, "\nRepo: {project}\nCreated by: {}", actor_name(&task.created_by));
     if !task.watchers.is_empty() {
         let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(party_name).collect::<Vec<_>>().join(", "));
     }
@@ -1331,7 +1331,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "agent": id("Only tasks using this agent: claude or codex."),
                     "parent": id("Only the subtasks of this task."),
                     "text": id("Words that must all appear in the title or purpose."),
-                    "project": id("Only this project's tasks, by its folder."),
+                    "project": id("Only this repo's tasks, by its folder."),
                     "mine": { "type": "boolean", "description": "Only the tasks you created." },
                 },
             },
@@ -1359,8 +1359,8 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and comments (a task thread hears the operator's)." },
                     "project": id(match role {
-                        ToolRole::Agent => "The folder of the project to file this in. Defaults to your own project.",
-                        ToolRole::Bot => "The project's folder; none by default.",
+                        ToolRole::Agent => "The folder of the repo to file this in. Defaults to your own repo.",
+                        ToolRole::Bot => "The repo's folder; none by default.",
                     }),
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
                 },
@@ -1378,7 +1378,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "comment": id("Why it changed, or a note on it."),
                     "title": id("A new title."),
                     "purpose": id("A new purpose."),
-                    "project": { "type": ["string", "null"], "description": "Move the task to this project folder, or clear its project with null." },
+                    "project": { "type": ["string", "null"], "description": "Move the task to this repo folder, or clear its repo with null." },
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "kind": {
                         "type": ["string", "null"],
@@ -1505,13 +1505,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_list",
-        "description": "Lists reviews in all projects, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one review, which stays open through updates. Use it to find a review or see what is pending for the operator. Write Review r12 in chat to link to that review, and a bare ticket id to link to its ticket.",
+        "description": "Lists reviews in all repos, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one review, which stays open through updates. Use it to find a review or see what is pending for the operator. Write Review r12 in chat to link to that review, and a bare ticket id to link to its ticket.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "status": { "type": "string", "enum": ["open", "changes_requested", "approved", "merged", "closed"] },
                 "ticket": id("Only reviews on this ticket, such as t42."),
-                "project": id("Only this project's reviews, by its folder."),
+                "project": id("Only this repo's reviews, by its folder."),
                 "pending_for_operator": { "type": "boolean", "description": "Only open reviews waiting for the operator: the operator is one of their reviewers." },
             },
         },
@@ -1603,13 +1603,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
 /// The bot's tools for its automations: what makes it act without being asked.
 fn automation_definitions() -> Vec<Value> {
     let text = |what: &str| json!({ "type": "string", "description": what });
-    let trigger = "When it runs, as one line: every 30m, every 2h or every 1d; cron <minute> <hour> <day> <month> <weekday> in the user's time zone (cron 0 9 * * 1-5 is weekdays at 9:00); at 2026-12-02 09:00 for once; or on an event: on worker finished (a thread working on one of your tasks ended its turn), on task <status> (one of your tasks moved to it, such as on task done), on review answered, on files changed <project folder> <glob>.";
+    let trigger = "When it runs, as one line: every 30m, every 2h or every 1d; cron <minute> <hour> <day> <month> <weekday> in the user's time zone (cron 0 9 * * 1-5 is weekdays at 9:00); at 2026-12-02 09:00 for once; or on an event: on worker finished (a thread working on one of your tasks ended its turn), on task <status> (one of your tasks moved to it, such as on task done), on review answered, on files changed <repo folder> <glob>.";
     let what = json!({
         "message": text("What you're told when it runs: a reminder of what to do then."),
         "task": {
             "type": "object",
-            "description": "A task to make when it runs, instead of or besides the message: title, purpose and project.",
-            "properties": { "title": text("What to do, in a few words."), "purpose": text("What to do and why."), "project": text("The project's folder.") },
+            "description": "A task to make when it runs, instead of or besides the message: title, purpose and repo.",
+            "properties": { "title": text("What to do, in a few words."), "purpose": text("What to do and why."), "project": text("The repo's folder.") },
             "required": ["title"],
         },
     });

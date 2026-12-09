@@ -97,13 +97,31 @@ pub fn main_checkout(path: &Path) -> Option<PathBuf> {
 }
 
 impl Repo {
+    /// Initializes a working tree in `path` if it isn't already inside one.
+    pub fn init(path: &Path) -> Result<Self> {
+        if let Ok(repo) = Self::discover(path) {
+            return Ok(repo);
+        }
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(["--no-optional-locks", "init"])
+            .stdin(Stdio::null())
+            .output()
+            .context("Could not run git. Is it installed?")?;
+        if !output.status.success() {
+            bail!("git init failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Self::discover(path)
+    }
+
     /// Finds the repository that contains `path`.
     pub fn discover(path: &Path) -> Result<Self> {
         let path = path.canonicalize().with_context(|| format!("{} does not exist", path.display()))?;
         let output = Command::new("git")
             .arg("-C")
             .arg(&path)
-            .args(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
+            .args(["--no-optional-locks", "rev-parse", "--show-toplevel", "--absolute-git-dir"])
             .stdin(Stdio::null())
             .output()
             .context("Could not run git. Is it installed?")?;

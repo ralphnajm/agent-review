@@ -50,7 +50,7 @@ pub fn source(own: &Own) -> String {
     let project = own.project.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy());
     match (own.found.scope, project) {
         (FileScope::User, _) | (_, None) => format!("{agent}, user"),
-        (FileScope::Project, Some(project)) => format!("{agent}, project {project}"),
+        (FileScope::Project, Some(project)) => format!("{agent}, repo {project}"),
         (FileScope::Local, Some(project)) => format!("{agent}, local to {project}"),
     }
 }
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn says_where_each_server_was_found_and_chooses_the_new_ones() {
         assert_eq!(source(&own(AgentKind::Claude, FileScope::User, Some("/w/demo"))), "Claude Code, user");
-        assert_eq!(source(&own(AgentKind::Codex, FileScope::Project, Some("/w/demo"))), "Codex, project demo");
+        assert_eq!(source(&own(AgentKind::Codex, FileScope::Project, Some("/w/demo"))), "Codex, repo demo");
         assert_eq!(source(&own(AgentKind::Claude, FileScope::Local, Some("/w/demo"))), "Claude Code, local to demo");
         let choices = choices(vec![
             Candidate { own: own(AgentKind::Claude, FileScope::User, None), listed: false },

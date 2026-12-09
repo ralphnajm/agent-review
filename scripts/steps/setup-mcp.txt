@@ -9,7 +9,7 @@ text Next
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
 shot agents
 click 888 608                 # Next
-text Add Projects…
+text Add repos…
 shot projects
 click 888 576                 # Next
 text Import 2

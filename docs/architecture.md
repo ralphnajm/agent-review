@@ -93,18 +93,18 @@ The dependencies column lists direct dependencies within this workspace.
 | --- | --- | --- |
 | [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, filesystem watching, and worktree inspection and removal. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
-| [`ar-claude`](../crates/ar-claude) | Claude Code readiness and project history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
-| [`ar-codex`](../crates/ar-codex) | Codex readiness and project history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
+| [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
+| [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-repo`, `ar-routing`, `ar-tasks` |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
-| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, project permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), and durable file helpers. | `ar-agents`, `ar-repo` |
+| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` turns a task into the routing crate's inputs as it starts, `routing_history` records each pick and how the work turned out, and `learning` keeps the picks learned from that. | `ar-agents`, `ar-data`, `ar-routing`, `ar-store` |
 | [`ar-routing`](../crates/ar-routing) | The kinds of work a ticket states (`WorkKind`), the built-in presets (a pick and a cross-vendor fallback per kind) and the resolver that turns a kind, the agents on, their usage and catalogs into an agent, model and effort with its source, keeping Fable to medium effort, and the learning rules over them (`learn`). See [Routing](#routing). | `ar-agents` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
-| [`ar-profiles`](../crates/ar-profiles) | Project Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
+| [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: neither agent CLI offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, project discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-routing`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-repo`, `ar-routing`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -115,11 +115,11 @@ Claude-specific wire types stay in [`ar-claude`](../crates/ar-claude/src/wire.rs
 [`ar-profiles`](../crates/ar-profiles) returns an immediate profile snapshot and an
 async channel for later snapshots. It reads effective Git configuration, disk
 cache entries and GitHub data on background threads. Operator profiles use the
-project's Git name and email and enrich them with the account returned by
+repo's Git name and email and enrich them with the account returned by
 `gh api user`. The GitHub display name fills in an unset Git name. The library
 uses the GitHub CLI's existing credentials.
 
-History profiles preserve the name and email in each commit. When a project has
+History profiles preserve the name and email in each commit. When a repo has
 a github.com fetch remote, the library resolves commit SHAs in GraphQL batches
 through `gh`, preferring the `origin` remote. GitHub noreply addresses provide
 their login directly. Initials are generated locally with a stable palette
@@ -133,7 +133,7 @@ reuses the store's atomic file writes. An update can repeat an image path when
 the image at that path has been refreshed.
 
 The app reaches it only through the data layer ([`ar_profiles::data`](../crates/ar-profiles/src/data.rs)):
-it asks (`ProfileAction::Ask`, a `profile_request` for the operator in a project, again now
+it asks (`ProfileAction::Ask`, a `profile_request` for the operator in a repo, again now
 on Settings' refresh, or for the authors of commits), and the `github-profile` connector on
 the sync engine answers each request, waiting for its lookup to settle, as `operator_profile`
 and `author_profile` entities; it also looks every known operator up again each hour. The
@@ -163,8 +163,8 @@ on a branch (`Rule::Settled`). Ignored files (build output such as `target/`) ne
 Removing a thread's worktree is `GitAction::RemoveWorktree`: it records a `worktree_removal`
 (pending) for the thread, with its branch, and queues an effect in the same transaction; the git
 connector checks again, removes it (`git worktree remove`; its branch stays, and the app never
-commits, rebases or deletes branches) and records what happened with the project's folder read
-again (`GitAction::Removed`): done, the threads that worked there are back in their project's
+commits, rebases or deletes branches) and records what happened with the repo's folder read
+again (`GitAction::Removed`): done, the threads that worked there are back in their repo's
 folder (their `workspace` cleared); kept, why (`Kept`: so many uncommitted changes, commits not
 landed, or commits on no branch); failed, the message. The user asks from a done thread (the
 menu's Remove worktree, which needs it landed, or a kept worktree's Remove, confirmed, which
@@ -175,13 +175,13 @@ when its ticket settles a worktree kept for unlanded commits. The connector carr
 removal out only while its thread is still done and no other thread that isn't works there
 (`git_data::still_wanted`), and treats its work as settled if the ticket is done or cancelled by
 then. A deleted chat's removal is queued in the deletion's own action. Each runner follows its
-thread's `worktree_removal`: pending, it ends its idle session; done, it moves to the project's
+thread's `worktree_removal`: pending, it ends its idle session; done, it moves to the repo's
 folder; kept, the chat shows "Worktree kept: …" with Open folder and Remove; failed, the user who
 asked sees an error. When the thread's agent runs again, the runner makes the worktree again at
 the same path from its branch (`worktree::restore`, `GitAction::Restored`).
 
 The `worktrees` connector sweeps ([`ar_store::worktree_sweep`](../crates/ar-store/src/worktree_sweep.rs)):
-on its own worker, at start and once a day for every repo, and for a repo when Settings › Projects'
+on its own worker, at start and once a day for every repo, and for a repo when Settings › Repos'
 Clean up now asks (`SweepAction::Ask`, a `worktree_sweep` request). It lists each repo's
 worktrees in the agents' folders and decides each with `verdict`: one a thread that isn't done
 works in (running, paused or waiting) stays; one no thread owns stays while an agent holds its
@@ -194,11 +194,24 @@ logs what it removes.
 
 What still runs outside the data layer, and why: the agents' sessions (the runner drives each
 agent's CLI under the supervisor; that's what a thread is), the repository watcher (it watches
-files and lists what git ignores, on its own thread), finding projects at the first run (it reads
+files and lists what git ignores, on its own thread), finding repos at the first run (it reads
 the agents' history and git's main checkouts, off the UI thread), Settings > Storage's folder
-sizes and Clear (the app's own folders, off the UI thread), and reading the project's files for
+sizes and Clear (the app's own folders, off the UI thread), and reading the repo's files for
 the file tree, file views and diffs (the user's files, shown as they are). The updater (curl and
 its script) isn't wired to the UI yet; when it is, it belongs in a connector's effect.
+
+## Repos and agent sessions
+
+Agent Hub suggests Git checkouts during setup. Opening a new folder through setup, the repo
+picker or the command line checks for a Git worktree. A folder outside Git is added after the
+operator confirms `git init` and it succeeds. Older saved folders keep their paths, chats and
+settings and get the same offer when opened. Chats with **No repo** still use their own folder
+under the app's data directory.
+
+The thread runner passes one repo workflow section from `ar_tools::mcp::session_prompt` to both
+Claude Code and Codex through `system_prompt`. Task workers, chats and bot sessions in Git get it.
+Repo instructions come first. The section covers branches and worktrees, committed reviews,
+rebasing before review and merge, squash-merging after approval and pushing only when asked.
 
 ## Reviews
 
@@ -258,7 +271,7 @@ review, as it does every ticket.
   the same without a review. A ticket has no Merge of its own: when the user tells its agent to skip the
   review, the agent merges where they say and finishes the ticket with `task_complete` (an outcome, or the
   squash commit of its worktree branch for the app to verify, `report_work_merge`). When the thread that asked is gone, the app starts one in the
-  project for the ticket's agent to do the merge.
+  repo for the ticket's agent to do the merge.
 - **Following the branch.** At startup and every minute the app looks at the open reviews
   (`follow_review_branches`): when the current head is in its target branch, or a commit with
   the same change is (`pinned::branch_landed`, by ancestry or patch ID), the review closes as merged with
@@ -315,7 +328,7 @@ target has an empty compare.
 3. [`Session`](../crates/ar-agents/src/lib.rs) handles process I/O. The Claude adapter
    launches `claude -p` with stream-JSON input and output and decodes output into
    neutral events. The runner applies them to the transcript and emits changes for
-   chat rendering and persistence. Shared project rules can auto-answer matching
+   chat rendering and persistence. Shared repo rules can auto-answer matching
    tool permissions. Questions and plan approval go back through the session as
    explicit prompt answers: for each question the options picked and an answer in the
    user's own words (`ar_agents::Answer`), which the transcript keeps on the tool call
@@ -460,7 +473,7 @@ A ticket's people are parties ([`ar_tasks::Party`](../crates/ar-tasks/src/model.
 or a bot, each by id. People are `person` entities in `hub.db`
 ([`ar_tasks::people`](../crates/ar-tasks/src/people.rs)) with a name, an optional avatar and
 email, and their id in each other tracker (`external`, by source). The operator is the person
-`operator`, built in and shown as their profile in the open project; people brought in from
+`operator`, built in and shown as their profile in the open repo; people brought in from
 another tracker join them.
 
 - **Assignee**: one party, or nobody (`Assignee`). The ticket's agent works on their behalf,
@@ -540,16 +553,16 @@ reads and writes one JSON-RPC message per line over stdio.
 | `file_diff` | Returns a workspace file's diff. |
 | `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
 | `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
-| `task_get`, `task_list` | Read tasks, of every project, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
-| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. Any role can move a ticket across projects, reopen it or mark it done. An agent’s new task defaults to its own project. A bot’s new task has no project unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
-| `task_add_file` | Copies a file (a path, relative to the caller's project) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
+| `task_get`, `task_list` | Read tasks, of every repo, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
+| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
+| `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. Updates keep its reviewers. Refused while tracked files have uncommitted changes. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
-| `review_list`, `review_get` | List the reviews of every project with their state, reviewers, open threads and last update, and read one (`r12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
+| `review_list`, `review_get` | List the reviews of every repo with their state, reviewers, open threads and last update, and read one (`r12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
 | `review_add_reviewer` | Asks another party (`operator`, `bot:<id>` or `person:<id>`) to review a review too, with an optional note: it then waits on them as well, and they hear of it. Refused for the review's author. |
 | `review_comment` | Replies in a review's thread, resolves it or opens it again, or starts a thread. Any bot or conversation agent can use it. |
 | `review_answer` | Any bot can comment, approve or request changes on any review. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
-| `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every project and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
+| `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every repo and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
 | `thread_answer`, `thread_permit`, `thread_plan` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), allow or deny a tool (with a reason it gets as a message), approve its plan or have it keep planning (with a note). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
@@ -568,7 +581,7 @@ or `task_update` from an agent or bot. For an agent's work the rules
 ([`ar_tasks::tasks`](../crates/ar-tasks/src/tasks.rs)) list it in `Applied::start`,
 which becomes `Effect::Start`, and the app starts the agent in a new thread (or the
 one already working on it). The app checks the start before the move changes
-anything (`check_start` in `src/ui/tasks.rs`): the agent is enabled and the project is
+anything (`check_start` in `src/ui/tasks.rs`): the agent is enabled and the repo is
 open. Ticket statuses are Backlog, To do, In development, In review, Done and
 Cancelled. The Blocked sidebar filter and the icon on cards and list rows follow
 `blocked_by` links to open tickets. Done and Cancelled tickets resolve their
@@ -699,8 +712,8 @@ the caller's actor (the thread's agent, or its bot), whose role the action check
 One app runs at a time. At startup the app takes a lock on `app.lock` in its state
 directory ([`ar_store::instance`](../crates/ar-store/src/instance.rs)) and writes its
 process ID there. A second launch finds the lock held, sends `Activate` (with the
-project it was given) to the running app's endpoint, which brings its window to the
-front and opens that project, and exits without touching the app's files.
+repo it was given) to the running app's endpoint, which brings its window to the
+front and opens that repo, and exits without touching the app's files.
 
 ## MCP servers
 
@@ -734,7 +747,7 @@ variable. A value may refer to the app's environment as `${NAME}` or `${NAME:-de
 | Agent | How a session gets the servers | The agent's own configuration |
 | --- | --- | --- |
 | Claude Code | `--mcp-config <file>`: a JSON file per session under the runtime folder (`$XDG_RUNTIME_DIR/agent-hub/mcp/`, mode 0600, removed with the session), with `"${AGENT_HUB_MCP_SECRET_n}"` for each value, which Claude Code expands | None of it: `--strict-mcp-config` loads only what's given, so the servers of Claude Code's own files (`~/.claude.json`, `.mcp.json`), its plugins' servers and the claude.ai account's connectors are all left out. Connectors aren't imported (they aren't in the files, and sign in with the account); the settings and setup say to add an equivalent server instead |
-| Codex | `config.mcp_servers` of `thread/start` and `thread/resume`: headers as `env_http_headers` (the variable's name) | Every server named in the user's or the project's `config.toml` and not given is sent with `enabled = false` for the thread |
+| Codex | `config.mcp_servers` of `thread/start` and `thread/resume`: headers as `env_http_headers` (the variable's name) | Every server named in the user's or the repo's `config.toml` and not given is sent with `enabled = false` for the thread |
 
 Where an agent's configuration can't say something, the server is started through the app's
 launcher, `agent-hub --mcp-env [--cwd DIR] NAME=VARIABLE… -- command args`, which sets each `NAME`
@@ -753,13 +766,13 @@ a short session given the server alone (`--strict-mcp-config`) and asks it to au
 (`mcp_authenticate`), opening the page it answers with in the browser.
 
 **The agents' own servers.** Nothing comes in by itself. The servers of the agents' files (Claude
-Code's user, project and local scopes; Codex's user and project `config.toml`) are listed
+Code's user, repo and local scopes; Codex's user and repo `config.toml`) are listed
 (`src/mcp.rs::candidates`, each marked when `ar_store::mcp::listed` finds it in the list already)
 in setup's last step (skipped when there are none; all selected, Import or Skip) and by **Import
 from Claude Code and Codex** in Settings (`src/ui/mcp_import.rs`). The chosen ones are brought in
 (`ar_store::mcp::plan_import`, `McpAction::Import`) after those files are copied to
 `backup-<date>/mcp/` with their whole paths (as they were, values included, readable only by the
-user): the user's become every repo's, a project's its repo's, with their values moved to the
+user): the user's become every repo's, servers scoped to a repo stay scoped to it, with their values moved to the
 keyring and on or off as they were. Two agents' identical servers become one; the same name with a
 different setup gets the agent's name added. Every server shown is noted in `mcp_seen`; later, a
 server that shows up in an agent's file and isn't there is offered as a row to import or leave.
@@ -775,35 +788,35 @@ agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
 | Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
 
 The agents' catalog lives in the data layer too ([`ar_data::catalog`](../crates/ar-data/src/catalog.rs)):
-each agent's readiness, models and defaults (`AgentOffer`), what it offers in a project (`ProjectOffer`:
-commands, skills, subagents, MCP servers) and the project's setup as its files say (`ProjectSetup`). The app
+each agent's readiness, models and defaults (`AgentOffer`), what it offers in a repo (`ProjectOffer`:
+commands, skills, subagents, MCP servers) and the repo's setup as its files say (`ProjectSetup`). The app
 asks with `catalog.ask`, which puts a `CatalogRequest`; the agent's connector pulls on it, answering an
-offer with a short session in the project and a setup from the agent's files, and retires the request
-unless it was asked again meanwhile. The workspace's `Catalog` and the project settings follow these
-entities through `Live` queries, so what an agent said last time shows at once on start. A project's
+offer with a short session in the repo and a setup from the agent's files, and retires the request
+unless it was asked again meanwhile. The workspace's `Catalog` and the repo settings follow these
+entities through `Live` queries, so what an agent said last time shows at once on start. A repo's
 setup is read only: the MCP servers are the app's own (see [MCP servers](#mcp-servers)), and the app
 never writes an agent's files.
 
 ## Storage and versions
 
-Agent Hub keeps its settings, task and thread state outside the project. Its XDG
+Agent Hub keeps its settings, task and thread state outside the repo. Its XDG
 config, data, state and cache directories use the `agent-hub` suffix. The paths
 below show the defaults when the corresponding XDG variables are unset.
 
 | Default path | Contents | Schema version |
 | --- | --- | --- |
-| `~/.config/agent-hub/settings.json` | Setup, enabled agents, projects, window, and the settings page's settings. Imported once into `hub.db` and no longer written. The import ignores retired per-agent model, effort and instruction settings | 4 |
+| `~/.config/agent-hub/settings.json` | Setup, enabled agents, repos, window, and the settings page's settings. Imported once into `hub.db` and no longer written. The import ignores retired per-agent model, effort and instruction settings | 4 |
 | `~/.config/agent-hub/themes/` | User theme files in gpui-component format | Theme format |
-| `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-project Always allow rules, as Agent Hub kept them before the data layer: imported once into `hub.db` (a `policy` entity per project, changed by `PolicyAction`s) and no longer written | 1 |
+| `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-repo Always allow rules, as Agent Hub kept them before the data layer: imported once into `hub.db` (a `policy` entity per repo, changed by `PolicyAction`s) and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/index.json` | Thread metadata, including state, session ID and plan, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.jsonl`, `<id>.json` | A thread's record and conversation (a log with its version first, or before logs all at once), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.queue.json` | Pending messages, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/threads/<project-hash>/<id>.draft.json`, `new.draft.json` | The message being written in a thread, or in the project's new thread, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/threads/<project-hash>/<id>.draft.json`, `new.draft.json` | The message being written in a thread, or in the repo's new thread, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
 | `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/reviewed/<project-hash>.jsonl` | Reviewed marks (which versions of each project's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/reviewed/<project-hash>.jsonl` | Reviewed marks (which versions of each repo's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/blobs/` | The contents of each file version reviewed or asked to be reviewed, by git blob id, to show what changed since | Content-addressed |
-| `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread's project is the bot's folder. A bot isn't tied to projects: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
+| `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread works in the bot's home folder. A bot isn't tied to repos: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there) and no longer written | 1 |
 | `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
@@ -813,7 +826,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/` | File-specific |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |
-| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each project's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |
+| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each repo's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
 | `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |
@@ -831,14 +844,14 @@ notification.
 
 The threads' records, drafts and waiting messages live in the data layer
 ([`ar_store::thread_data`](../crates/ar-store/src/thread_data.rs)): a `thread` entity per thread, a
-`thread_draft` per message being written (a thread's, or a project's new thread's) and a
-`thread_queue` per thread with messages waiting, each keyed by its project's path hashed (the name
+`thread_draft` per message being written (a thread's, or a repo's new thread's) and a
+`thread_queue` per thread with messages waiting, each keyed by its repo's path hashed (the name
 the threads' folders had, so the import needs no paths). They change only through
 `ThreadAction`s (create, save the runner's record, rename, set state, mark done, attach a
 workspace and branch, interrupt the threads that were running as the app starts, save a draft,
 enqueue, dequeue, hold, release). The runner issues them; the sidebar follows the threads through
 a `Live` query, and the message box reads its draft when it opens. The first start with threads in
-the hub imports every project's index (version 0 or 1, or the records in the logs when it's lost),
+the hub imports every repo's index (version 0 or 1, or the records in the logs when it's lost),
 drafts and queues once, after copying those files to `backup-<date>/`; a file from a newer version
 stops the import and the app says which file instead of starting with no threads.
 
@@ -867,14 +880,14 @@ thread's scratch folder.
 The tasks live in the data layer ([`ar_tasks::data`](../crates/ar-tasks/src/data.rs)): a `task`
 entity per task (deleted ones too, with what restoring needs), a `task_entry` per history entry,
 the `task_counter`, and a `review` entity per code review with its `review_counter`, with expression indexes for the board's queries (status, kind of
-assignee, project, parent, last change) and for a task's history. Every change is a
+assignee, repo, parent, last change) and for a task's history. Every change is a
 `TaskAction` for a role, which must be the action's actor: it loads the tasks in its
 transaction, runs the `ar_tasks` rules and permission checks on them, and writes back what
 changed with its history, or refuses and writes nothing. The app's `TaskBook`
 ([`src/tasks.rs`](../src/tasks.rs)) applies them as they're asked (so the next step sees the
 change at once) and follows the tasks through a `Live` query, which the board, the lists, the
 filters, the task page and the reviews read; a thread's events move its task through the same
-actions. Reviewed marks (`reviewed_mark`, by project) and review drafts (`review_draft`) change
+actions. Reviewed marks (`reviewed_mark`, by repo) and review drafts (`review_draft`) change
 through `ReviewAction`s ([`ar_tasks::reviews`](../crates/ar-tasks/src/reviews.rs)), and
 answering a review is one action that moves the review and forgets its draft. The versions'
 contents stay in `reviewed/blobs/`.

@@ -290,7 +290,7 @@ fn source_order(source: Source) -> u8 {
 
 fn source_label(source: Source) -> &'static str {
     match source {
-        Source::Project => "Project",
+        Source::Project => "Repo",
         Source::User => "User",
         Source::Plugin => "Plugin",
         Source::Account => "Account",

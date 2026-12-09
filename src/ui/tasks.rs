@@ -392,9 +392,9 @@ impl WorkspaceView {
         let executing = task.threads.executing.is_some();
         match &task.project {
             Some(project) if !executing && !self.workspace.projects().contains(project) => {
-                return Err(format!("Add {} as a project first", project.display()));
+                return Err(format!("Add {} as a repo first", project.display()));
             }
-            None if !executing => return Err(format!("{id} has no project to work in")),
+            None if !executing => return Err(format!("{id} has no repo to work in")),
             _ => {}
         }
         Ok(())
@@ -488,9 +488,9 @@ impl WorkspaceView {
         let thread = if let Some(thread) = existing {
             thread
         } else {
-            let project = task.project.clone().ok_or_else(|| format!("{id} has no project to work in"))?;
+            let project = task.project.clone().ok_or_else(|| format!("{id} has no repo to work in"))?;
             if !self.workspace.projects().contains(&project) {
-                return Err(format!("Add {} as a project first", project.display()));
+                return Err(format!("Add {} as a repo first", project.display()));
             }
             ThreadRef { project, id: new_thread_id(now_millis()) }
         };

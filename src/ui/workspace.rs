@@ -245,9 +245,17 @@ impl WorkspaceView {
         let agents = enabled(&detected, &settings);
         let enabled_agents = agents.clone();
         let mut workspace = Workspace::new(settings.projects.clone(), settings.start_project());
-        if let Some(project) = project {
-            workspace.add_project(project);
-        } else if let Some((project, _)) = places::store().read(|state| state.chat.clone())
+        let explicit = project.is_some();
+        let to_add = project.filter(|project| {
+            if workspace.projects().contains(project) {
+                workspace.select(project);
+                false
+            } else {
+                true
+            }
+        });
+        if !explicit
+            && let Some((project, _)) = places::store().read(|state| state.chat.clone())
             && workspace.has_chats(&project)
         {
             // The chat open last, in whichever repo.
@@ -371,6 +379,7 @@ impl WorkspaceView {
         this.purge_deleted_bots(cx);
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
             this.show_project(&active, window, cx);
+            this.offer_repo_init(&active, window, cx);
             this.restore_places(window, cx);
             this.restore_new_task(window, cx);
             // A test hook for screenshots, which can't click: open the thread `AR_TEST_THREAD`.
@@ -423,6 +432,9 @@ impl WorkspaceView {
         // Bots' automations run while the app is open.
         Self::start_scheduler(cx);
         this.save_settings();
+        if let Some(path) = to_add {
+            cx.defer_in(window, move |_, window, cx| Self::project_picked(path, false, window, cx));
+        }
         this
     }
 
@@ -460,12 +472,7 @@ impl WorkspaceView {
         let shown = window.update(cx, |_, window, cx| {
             window.activate_window();
             let Some(project) = project.filter(|project| project.is_dir()) else { return };
-            let _ = this.update(cx, |this, cx| {
-                this.workspace.add_project(project.clone());
-                this.leave_bots(cx);
-                this.show_rail(Rail::Conversations, cx);
-                this.show_project(&project, window, cx);
-            });
+            let _ = this.update(cx, |_, cx| Self::project_picked(project, false, window, cx));
         });
         match shown {
             Ok(()) => ipc::Response::Done,
@@ -574,6 +581,9 @@ impl WorkspaceView {
     pub(super) fn new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_bots(cx);
         self.show_rail(Rail::Conversations, cx);
+        if self.workspace.active() != Some(project) {
+            self.offer_repo_init(project, window, cx);
+        }
         self.place_new_thread(project, window, cx);
     }
 
@@ -788,6 +798,9 @@ impl WorkspaceView {
     pub(super) fn open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_bots(cx);
         self.show_rail(Rail::Conversations, cx);
+        if self.workspace.active() != Some(project) {
+            self.offer_repo_init(project, window, cx);
+        }
         self.place_thread(project, id, window, cx);
     }
 
@@ -1075,9 +1088,7 @@ impl WorkspaceView {
         // A test hook, as headless there's no folder chooser to answer: the folder `AR_TEST_ADD_REPO` is picked.
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("AR_TEST_ADD_REPO") {
-            cx.defer_in(window, move |this, window, cx| {
-                this.project_picked(PathBuf::from(path), move_new_chat, window, cx);
-            });
+            Self::project_picked(PathBuf::from(path), move_new_chat, window, cx);
             return;
         }
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -1089,27 +1100,59 @@ impl WorkspaceView {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| this.project_picked(path, move_new_chat, window, cx));
+            let _ = this.update_in(cx, |_, window, cx| Self::project_picked(path, move_new_chat, window, cx));
         })
         .detach();
     }
 
-    /// Adds the folder `path` picked as a repo, and opens it; or moves the
-    /// new chat to it, which picks it for the next one too.
-    fn project_picked(&mut self, path: PathBuf, move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Offers initialization for a saved folder while keeping its chats and settings accessible.
+    fn offer_repo_init(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace.projects().iter().any(|repo| repo == path)
+            || !path.is_dir()
+            || self.folders.get(path).is_some_and(|folder| folder.read(cx).info.root.is_some())
+        {
+            return;
+        }
+        let path = path.to_path_buf();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(super::repo_init::Ready::Initialized) = super::repo_init::ensure_repo(path.clone(), cx).await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(folder) = this.folders.get(&path) {
+                        folder.update(cx, Folder::refresh);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Checks the picked folder before adding it, then opens it or moves the new chat there.
+    fn project_picked(path: PathBuf, move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
         let path = path.canonicalize().unwrap_or(path);
+        cx.spawn_in(window, async move |this, cx| {
+            if super::repo_init::ensure_repo(path.clone(), cx).await.is_some() {
+                let _ = this.update_in(cx, |this, window, cx| this.open_added_repo(&path, move_new_chat, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn open_added_repo(&mut self, path: &Path, move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(folder) = self.folders.get(path) {
+            folder.update(cx, Folder::refresh);
+        }
         let from = self.workspace.active().map(Path::to_path_buf);
-        self.workspace.add_project(path.clone());
+        self.workspace.add_project(path.to_path_buf());
         if let Some(from) = from.filter(|_| move_new_chat) {
             // Back to where the chat is before it moves.
             self.workspace.select(&from);
-            self.move_new_chat(&path, window, cx);
-            let worktree = self.unsent_chat(&path, cx).is_some_and(|chat| chat.read(cx).runner().read(cx).in_worktree);
-            Self::note_pick(&path, worktree);
+            self.move_new_chat(path, window, cx);
+            let worktree = self.unsent_chat(path, cx).is_some_and(|chat| chat.read(cx).runner().read(cx).in_worktree);
+            Self::note_pick(path, worktree);
         } else {
             self.leave_bots(cx);
             self.show_rail(Rail::Conversations, cx);
-            self.show_project(&path, window, cx);
+            self.show_project(path, window, cx);
         }
     }
 
@@ -1130,6 +1173,7 @@ impl WorkspaceView {
         self.subscriptions.retain(|id, _| self.runners.contains_key(id));
         if let Some(active) = self.workspace.active().map(Path::to_path_buf) {
             self.show_project(&active, window, cx);
+            self.offer_repo_init(&active, window, cx);
         }
         self.save_settings();
         cx.notify();
@@ -1303,6 +1347,7 @@ impl WorkspaceView {
         self.leave_bots(cx);
         self.show_rail(Rail::Conversations, cx);
         self.show_project(project, window, cx);
+        self.offer_repo_init(project, window, cx);
         // The settings of the agent the project's thread works with.
         let kind = self.open_chat(project).and_then(|chat| chat.read(cx).runner().read(cx).agent_kind());
         let agent = kind.and_then(|kind| self.agents.iter().find(|agent| agent.kind == kind)).or(self.agents.first());

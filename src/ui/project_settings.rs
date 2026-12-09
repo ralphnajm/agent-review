@@ -248,7 +248,7 @@ pub(super) fn badge(text: impl Into<SharedString>, cx: &App) -> impl IntoElement
 fn scope_label(scope: Scope) -> &'static str {
     match scope {
         Scope::User => "User",
-        Scope::Project => "Project",
+        Scope::Project => "Repo",
         Scope::Local => "Local",
     }
 }
@@ -257,7 +257,7 @@ fn source_label(source: Source) -> &'static str {
     match source {
         Source::Builtin => "Built in",
         Source::User => "User",
-        Source::Project => "Project",
+        Source::Project => "Repo",
         Source::Plugin => "Plugin",
         Source::Account => "Account",
         Source::Unknown => "Other",

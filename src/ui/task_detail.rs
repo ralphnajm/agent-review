@@ -1145,7 +1145,7 @@ impl WorkspaceView {
             self,
             Field::Project,
             muted_icon(IconName::Folder),
-            task.project.as_deref().map_or_else(|| "No project".to_owned(), path_name),
+            task.project.as_deref().map_or_else(|| "No repo".to_owned(), path_name),
             task.project.is_none(),
             cx,
         );
@@ -1364,7 +1364,7 @@ pub fn describe(change: &Change) -> String {
             (Field::Project, Value::String(project)) => {
                 format!("moved it to {}", path_name(std::path::Path::new(project)))
             }
-            (Field::Project, _) => "removed the project".into(),
+            (Field::Project, _) => "removed the repo".into(),
             (Field::Priority, Value::String(priority)) => format!("set the priority to {priority}"),
             (Field::Priority, _) => "changed the priority".into(),
             (Field::Parent, Value::String(parent)) => format!("made it a subtask of {parent}"),

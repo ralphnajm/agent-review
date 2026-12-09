@@ -4,7 +4,7 @@
 # setup: H="$XDG/../home" && printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$H/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
 text Next
 click 888 608                 # Next
-text Add Projects…
+text Add repos…
 click 888 576                 # Next
 text Import 2
 click 805 602                 # Skip

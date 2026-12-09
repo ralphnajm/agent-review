@@ -1730,6 +1730,16 @@ impl ThreadRunner {
         }
         // A worktree the app removed as the thread was done is made again from its branch.
         let restored = self.restore_worktree(cx);
+        // A session that carried the thread on from another agent's runs where the thread
+        // works, such as the worktree the first agent made; any other in the project's folder.
+        // A chat with no repo starts in its own folder, made the first time.
+        if ar_store::settings::is_no_repo(&self.cwd)
+            && let Some(folder) = &self.session_folder
+            && let Err(err) = std::fs::create_dir_all(folder)
+        {
+            tracing::error!("Could not make the chat's folder {}: {err}", folder.display());
+        }
+        let launch_in = self.session_folder.as_deref().filter(|folder| folder.is_dir()).unwrap_or(&self.cwd);
         // A bot's sessions get the bot's tools, and start knowing who it is.
         let role = if self.bot.is_some() { ToolRole::Bot } else { ToolRole::Agent };
         // Its last handoff is the session's first message, or else part of what it starts knowing.
@@ -1755,8 +1765,13 @@ impl ThreadRunner {
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
                 .collect(),
             system_prompt: Some({
-                let info = restored.as_deref().map(ar_repo::files::WorkspaceInfo::of);
-                let context = mcp::session_prompt(info.as_ref().unwrap_or(&self.folder.read(cx).info), &scratch);
+                let folder = self.folder.read(cx);
+                let path = restored.as_deref().unwrap_or(launch_in);
+                // The git connector may not have read a newly opened or initialized repo yet.
+                let info = (!ar_store::settings::is_no_repo(&self.cwd)
+                    && (folder.info.root.is_none() || folder.path() != path))
+                    .then(|| ar_repo::files::WorkspaceInfo::of(path));
+                let context = mcp::session_prompt(info.as_ref().unwrap_or(&folder.info), &scratch);
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
             // A bot keeps its memory in its home, without asking each time.
@@ -1775,17 +1790,7 @@ impl ThreadRunner {
             self.changed(changed, cx);
             return false;
         };
-        // A session that carried the thread on from another agent's runs where the thread
-        // works, such as the worktree the first agent made; any other in the project's folder.
-        // A chat with no repo starts in its own folder, made the first time.
-        if ar_store::settings::is_no_repo(&self.cwd)
-            && let Some(folder) = &self.session_folder
-            && let Err(err) = std::fs::create_dir_all(folder)
-        {
-            tracing::error!("Could not make the chat's folder {}: {err}", folder.display());
-        }
-        let launch_in = self.session_folder.clone().filter(|folder| folder.is_dir());
-        match adapter.launch(&agent, launch_in.as_deref().unwrap_or(&self.cwd), &options) {
+        match adapter.launch(&agent, launch_in, &options) {
             Ok(session) => {
                 // What the user always allows in the project is answered without asking.
                 session.follow_policy(self.policy.clone());

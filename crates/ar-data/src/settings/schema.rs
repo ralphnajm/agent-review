@@ -56,7 +56,7 @@ impl Tab {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Agents => "Agents",
-            Self::Projects => "Projects",
+            Self::Projects => "Repos",
             Self::Integrations => "Integrations",
             Self::Tasks => "Tasks and reviews",
             Self::Keyboard => "Keyboard",
@@ -334,15 +334,12 @@ fn build() -> Vec<Def> {
             "general.on_start",
             General,
             "On start, open",
-            Kind::Choice(vec![
-                choice("last_project", "The last project"),
-                choice("default_project", "The default project"),
-            ]),
+            Kind::Choice(vec![choice("last_project", "The last repo"), choice("default_project", "The default repo")]),
         )
-        .describe("Which project opens when the app starts")
+        .describe("Which repo opens when the app starts")
         .group("Startup and notifications"),
-        Def::new("general.default_project", General, "Default project", Kind::Pick(Source::Projects))
-            .describe("The project opened on start; the first one when unset")
+        Def::new("general.default_project", General, "Default repo", Kind::Pick(Source::Projects))
+            .describe("The repo opened on start; the first one when unset")
             .group("Startup and notifications"),
         Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)
             .describe("When a thread or task needs your input")

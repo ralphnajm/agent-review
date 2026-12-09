@@ -66,25 +66,25 @@ Legend: **exists**, **partial**, **missing**. Line numbers are at `6c354b1`.
 
 | Item | Status | Where | What's needed |
 |---|---|---|---|
-| Agent's own and project's custom commands | missing | `wire.rs` ignores `init.slash_commands` and `initialize.commands` | Decode commands (name, description, argument hint, and whether they come from the project, the user or a plugin) into a new agent-neutral `Capabilities` event. Before the session starts, read the same from disk through the adapter (`.claude/commands`, `~/.claude/commands`, skills) |
+| Agent's own and repo's custom commands | missing | `wire.rs` ignores `init.slash_commands` and `initialize.commands` | Decode commands (name, description, argument hint, and whether they come from the repo, the user or a plugin) into a new agent-neutral `Capabilities` event. Before the session starts, read the same from disk through the adapter (`.claude/commands`, `~/.claude/commands`, skills) |
 | Picker | missing | composer | `/` at the start of the message opens the picker. Picking inserts `/name ` and shows its argument hint as a placeholder. Sent as plain text (stream-json runs commands and skills). Interactive-only built-ins (`/model`, `/config`…) are filtered out: the `init` list is what `-p` accepts |
 
 ### Skills
 
 | Item | Status | Where | What's needed |
 |---|---|---|---|
-| List the agent's skills (user, project, plugin) | missing | not decoded (`init.skills`) | Part of `Capabilities`, with each skill's source |
+| List the agent's skills (user, repo, plugin) | missing | not decoded (`init.skills`) | Part of `Capabilities`, with each skill's source |
 | Invoke via `/` or `@` | missing | — | Skills appear in the `/` picker (as `/skill-name`) and in `@` under "Skills" |
 | Show in the transcript when used | partial | the `Skill` tool shows as a generic card with raw JSON summary (`ar-claude lib.rs:499` `summary` has no `Skill` case) | `kind`/`summary` for `Skill` (summary = skill name). The card reads "Skill · name" with a `Sparkles` icon |
-| Per-project settings view | missing | — | In the project settings view (WP-R) |
+| Per-repo settings view | missing | — | In the repo settings view (WP-R) |
 
 ### MCP servers
 
 | Item | Status | Where | What's needed |
 |---|---|---|---|
-| Per-thread and per-project view of servers and tools with status | missing | `init.mcp_servers` (name + status) dropped | Decode `mcp_servers` (connected / failed / needs-auth / pending) into `Capabilities`; tools come from `init.tools` grouped by `mcp__<server>__`. Shown in a hover card from a plug icon in the thread header and on the project settings view |
-| Enable/disable per project | missing | — | Write `disabledMcpjsonServers` / `enabledMcpjsonServers` in `.claude/settings.local.json` through the adapter (`Adapter::set_mcp_enabled`), applied at the next session start. Live toggling uses the `mcp_toggle` control request where the CLI supports it (needs a recording to confirm) |
-| Add a server | missing | — | Small form (name, command or URL, scope: project/user) that runs `claude mcp add …` through the adapter |
+| Per-thread and per-repo view of servers and tools with status | missing | `init.mcp_servers` (name + status) dropped | Decode `mcp_servers` (connected / failed / needs-auth / pending) into `Capabilities`; tools come from `init.tools` grouped by `mcp__<server>__`. Shown in a hover card from a plug icon in the thread header and on the repo settings view |
+| Enable/disable per repo | missing | — | Write `disabledMcpjsonServers` / `enabledMcpjsonServers` in `.claude/settings.local.json` through the adapter (`Adapter::set_mcp_enabled`), applied at the next session start. Live toggling uses the `mcp_toggle` control request where the CLI supports it (needs a recording to confirm) |
+| Add a server | missing | — | Small form (name, command or URL, scope: `project`/`user`) that runs `claude mcp add …` through the adapter |
 | Start sign-in | missing | — | v1: a "needs sign-in" status with a hint (`claude` → `/mcp`). v2: the CLI's own authenticate control request, if a recording shows it |
 | MCP tool calls show the server name | missing | names shown raw (`mcp__server__tool`, `chat.rs:703`) | The adapter splits the name: `ToolCall { server: Option<String>, name: "tool" }`. The card shows the tool name with a muted server badge |
 
@@ -92,7 +92,7 @@ Legend: **exists**, **partial**, **missing**. Line numbers are at `6c354b1`.
 
 | Item | Status | Where | What's needed |
 |---|---|---|---|
-| Hooks and settings visible per project (read-only) | missing | — | Adapter reads the merged settings (`~/.claude/settings.json`, `.claude/settings.json`, `.claude/settings.local.json`): permission rules, hooks by event, env names (not values), model. Shown in the project settings view |
+| Hooks and settings visible per repo (read-only) | missing | — | Adapter reads the merged settings (`~/.claude/settings.json`, `.claude/settings.json`, `.claude/settings.local.json`): permission rules, hooks by event, env names (not values), model. Shown in the repo settings view |
 | Subagents shown in the transcript | missing | subagent messages are dropped (`lib.rs:199,208,226`); the `Task`/`Agent` call shows as one card | Keep `parent_tool_use_id` as `ToolCall.parent`. The Task card shows the subagent type (from `subagent_type`), its description, a live count of its tool calls, and nests its calls (collapsed) under it |
 
 ### Turn control
@@ -109,7 +109,7 @@ Legend: **exists**, **partial**, **missing**. Line numbers are at `6c354b1`.
 | Item | Status | Where | What's needed |
 |---|---|---|---|
 | Allow once | exists | `chat.rs:718`, `Protocol::answer(request, allow)` | — |
-| Always allow | missing | `permission_suggestions` arrives in `can_use_tool` (fixture `tool.jsonl:24`) but `wire.rs` drops it | Keep the suggestions as an opaque `always: Option<String>` (JSON) plus a short label ("Always allow `echo hi *` in this project"). `answer` takes `Decision::{Once, Always, Deny}`; Claude sends `updatedPermissions` from the suggestions |
+| Always allow | missing | `permission_suggestions` arrives in `can_use_tool` (fixture `tool.jsonl:24`) but `wire.rs` drops it | Keep the suggestions as an opaque `always: Option<String>` (JSON) plus a short label ("Always allow `echo hi *` in this repo"). `answer` takes `Decision::{Once, Always, Deny}`; Claude sends `updatedPermissions` from the suggestions |
 | Deny | exists | `chat.rs:721` | Optional: "Deny with a note" later |
 | Questions and plan approval | missing | `AskUserQuestion` / `ExitPlanMode` arrive as ordinary permission requests with raw JSON | Render AskUserQuestion's options as buttons and answer through the permission's `updatedInput`; render ExitPlanMode's plan as markdown with Approve/Keep planning |
 
@@ -149,7 +149,7 @@ Legend: **exists**, **partial**, **missing**. Line numbers are at `6c354b1`.
 | Send / newline | exists | `submit_on_enter(true)`, Shift+Enter newline (`chat.rs:146,155`) | — |
 | History up/down | missing | — | Up in an empty box (or on its first line) recalls the thread's earlier user messages; Down goes forward. Pickers take Up/Down while open |
 | Focus composer | partial (focused when a thread opens, `chat.rs:161`) | — | `Ctrl+L` (`Cmd+L`) focuses the box; typing anywhere in the conversation focuses it too |
-| Switch threads | missing | only `F11` is bound (`mod.rs:60`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` next/previous thread of the project in sidebar order; `Ctrl+1..9` the nth |
+| Switch threads | missing | only `F11` is bound (`mod.rs:60`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` next/previous thread of the repo in sidebar order; `Ctrl+1..9` the nth |
 | Ctrl+N new thread | missing | `Workspace::new_thread` exists (`workspace.rs:204`) | Bind `secondary-n` |
 | Stop | missing | — | `Escape` while a turn runs and no picker is open |
 
@@ -240,14 +240,14 @@ Plugin}`, `McpStatus::{Connected, Failed, NeedsSignIn, Pending, Disabled}`; `Ada
 home)` for before the session starts), `crates/ar-claude/src/{lib.rs,wire.rs}` + new
 `crates/ar-claude/src/config.rs` (read `.claude/commands`, `.claude/skills/*/SKILL.md` front matter,
 `.claude/agents`, the same under `~/.claude`, `.mcp.json`), `src/ui/workspace.rs` (`Catalog` keeps
-capabilities per project, read off the UI thread).
+capabilities per repo, read off the UI thread).
 
 **WP13 · `/` picker for commands and skills** — S. Depends on WP3 (shared `mention.rs` popover) and
 WP12. `src/ui/chat/mention.rs` (a `/` mode: Commands, Skills; argument hint), `composer.rs`.
 
 **WP14 · Grouped mentions: threads and subagents** — M. Depends on WP3, WP12. `src/ui/chat/mention.rs`
 (groups Files, Folders, Threads, Agents, Skills), new `src/ui/chat/export.rs` (thread → markdown in
-the scratch pad), `crates/ar-store/src/threads.rs` (list a project's threads for the picker — already
+the scratch pad), `crates/ar-store/src/threads.rs` (list a repo's threads for the picker — already
 there for the sidebar; reuse). Tasks and bots: a disabled group until they exist.
 
 ### Wave 5: transcript polish (parallel any time after WP0)
@@ -273,11 +273,11 @@ labels), `items.rs` (thumbnails), `composer.rs` (folders in the + picker; drop o
 `ThreadN` Ctrl+1..9, `StopTurn` Escape), `src/ui/workspace.rs` (handlers, sidebar order),
 `src/ui/chat/composer.rs` (history Up/Down; Escape stops). README's shortcuts list.
 
-### Wave 7: project settings (after WP12)
+### Wave 7: repo settings (after WP12)
 
-**WP19 · Project settings view, read-only** — M–L. New `src/ui/project_settings.rs` (sections: MCP
+**WP19 · Repo settings view, read-only** — M–L. New `src/ui/project_settings.rs` (sections: MCP
 servers with status and tools, Skills, Commands, Subagents, Hooks by event, Permission rules),
-`src/ui/sidebar.rs` (a settings icon on the project row), `src/ui/workspace.rs` (show it in place
+`src/ui/sidebar.rs` (a settings icon on the repo row), `src/ui/workspace.rs` (show it in place
 of the chat), `crates/ar-claude/src/config.rs` (merged settings: hooks, permissions, env names),
 `crates/ar-agents/src/lib.rs` (`ProjectConfig`). Also an MCP hover card in the thread header
 (`src/ui/chat/header.rs`) from the live `Capabilities`.

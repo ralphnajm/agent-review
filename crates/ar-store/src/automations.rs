@@ -16,7 +16,7 @@
 //! the user (in the bot's panel), as one short line:
 //! `every 30m`, `every 2h`, `cron 0 9 * * 1-5`, `at 2026-12-02 09:00`,
 //! `on worker finished`, `on task done`, `on review answered`,
-//! `on files changed <project> <glob>`.
+//! `on files changed <repo folder> <glob>`.
 
 use std::path::{Path, PathBuf};
 
@@ -563,7 +563,7 @@ fn parse_event(rest: &str) -> Result<AppEvent, String> {
             Ok(AppEvent::FilesChanged { project: PathBuf::from(project), pattern: (*pattern).to_owned() })
         }
         _ => Err(format!(
-            "'on {rest}' isn't an event: on worker finished, on task <status>, on review answered, or on files changed <project> <glob>"
+            "'on {rest}' isn't an event: on worker finished, on task <status>, on review answered, or on files changed <repo folder> <glob>"
         )),
     }
 }

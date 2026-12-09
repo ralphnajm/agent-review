@@ -225,7 +225,7 @@ impl Action for ThreadAction {
             Self::Delete { project, id, worktree } => {
                 let Some(thread) = get::<StoredThread>(tx, id)? else { return Ok(()) };
                 if thread.project_key != project_key(project) {
-                    return Err(Refused::NotFound(format!("There's no thread {id} in this project")));
+                    return Err(Refused::NotFound(format!("There's no thread {id} in this repo")));
                 }
                 tx.delete::<StoredThread>(id);
                 tx.delete::<StoredDraft>(id);

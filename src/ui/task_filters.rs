@@ -29,7 +29,7 @@ pub const FIELDS: [Field; 14] = [
     field("created", "Created", IconName::CalendarPlus, Kind::Dates, 2),
     field("updated", "Updated", IconName::CalendarClock, Kind::Dates, 2),
     field("finished", "Finished", IconName::CalendarCheck, Kind::Dates, 2),
-    field("project", "Project", IconName::Folder, Kind::Choices, 3),
+    field("project", "Repo", IconName::Folder, Kind::Choices, 3),
     field("branch", "Branch or workspace", IconName::GitBranch, Kind::Choices, 3),
     field("thread", "Linked thread", IconName::MessageSquare, Kind::Choices, 3),
     field("content", "Content", IconName::TextQuote, Kind::Text, 3),
@@ -290,7 +290,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
                 path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into());
             Choice::new(path.display().to_string(), name, icon(IconName::Folder, Tone::Muted))
         })
-        .chain([Choice::new("none", "No project", icon(IconName::FolderX, Tone::Muted))])
+        .chain([Choice::new("none", "No repo", icon(IconName::FolderX, Tone::Muted))])
         .collect();
 
     let places: BTreeSet<String> = facts.threads.values().filter_map(|thread| thread.place.clone()).collect();

@@ -13,7 +13,7 @@
     </p>
     <ul>
       <li>Finds the coding agents installed on your machine</li>
-      <li>Chat with an agent in a project's folder, with its replies streamed as it writes</li>
+      <li>Chat with an agent in a repo's folder, with its replies streamed as it writes</li>
       <li>See each tool the agent uses, and allow or deny the ones it asks about</li>
     </ul>
   </description>

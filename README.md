@@ -29,19 +29,24 @@ targets Linux, macOS and Windows. The packaging targets below build Linux packag
 ## Usage
 
 Install and sign in to [Claude Code](https://claude.com/claude-code) (version 2.1.0 or
-later), then open a project from a terminal.
+later), then open a repo from a terminal.
 
 ```sh
-agent-hub path/to/project
+agent-hub path/to/repo
 ```
 
-On the first launch, Agent Hub lets you choose agents and suggests projects from your
-Claude Code history. The first message in a thread starts its session.
+When you add a folder outside Git, Agent Hub offers to run `git init` in it. Cancel leaves it
+off the repo list. Opening an older saved folder outside Git offers the same option and keeps
+its chats and settings.
+
+On the first launch, Agent Hub lets you choose agents and suggests repos from your
+Claude Code and Codex history. The first message in a thread starts its session. In a repo,
+agents get guidance to work on their own branches and keep them current before review and merge.
 
 - **Conversations.** Follow streamed replies, tool output, inline diffs and subagent runs.
   Answer an agent's questions one at a time in place of the message box, picking options or
   writing your own answer; approve a plan or decide tool permissions in the thread. When a tool
-  offers a permission rule, **Always allow** saves it for that project.
+  offers a permission rule, **Always allow** saves it for that repo.
 - **Messages.** Attach files and images with **+**, paste or drag and drop. Use **@** to pick
   paths, threads or subagents, and **/** for agent commands and skills. Send messages
   during a turn, which the agent takes in at its next step, resume held messages after a
@@ -62,7 +67,7 @@ Claude Code history. The first message in a thread starts its session.
   something or fail.
 - **MCP servers.** Keep one list of MCP servers for every agent, for every repo, one repo
   or one bot; each session gets the ones that apply, with secrets in the system keyring.
-- **Project settings.** Inspect the agent's configuration for a project and manage the
+- **Repo settings.** Inspect the agent's configuration for a repo and manage the
   repo's MCP servers.
 - **Settings.** Ctrl+, (⌘, on macOS) opens the app's settings: theme and text size, the
   agents’ commands and permission mode (Auto or Full access), shortcuts, and the app’s folders.
@@ -159,10 +164,10 @@ make check
 | --- | --- |
 | `make build` | Compile the debug binary |
 | `make`, `make all`, `make release` | Compile the locked, optimised release build (thin LTO and stripped) |
-| `make run ARGS=path/to/project` | Open the debug app on your desktop |
-| `make dev ARGS=path/to/project` | Rebuild and restart on saved changes with `watchexec` |
-| `make hot ARGS=path/to/project` | Hot-patch changes with the Dioxus CLI (`dx`) |
-| `make screenshot NAME=thread ARGS=path/to/project` | Capture the built app on a private headless display |
+| `make run ARGS=path/to/repo` | Open the debug app on your desktop |
+| `make dev ARGS=path/to/repo` | Rebuild and restart on saved changes with `watchexec` |
+| `make hot ARGS=path/to/repo` | Hot-patch changes with the Dioxus CLI (`dx`) |
+| `make screenshot NAME=thread ARGS=path/to/repo` | Capture the built app on a private headless display |
 | `make check` | Check third-party notices, formatting, lint, tests, desktop files and release metadata |
 | `make check-ui` | Run the headless UI flows in parallel against recorded agent sessions |
 | `make licenses` | Regenerate the bundled third-party notices |
@@ -181,7 +186,7 @@ target.
 
 ```sh
 make build
-make screenshot NAME=thread ARGS=path/to/project
+make screenshot NAME=thread ARGS=path/to/repo
 ```
 
 To capture the AppImage on the host's private display, use
@@ -200,7 +205,7 @@ for options including `WAIT`, `SIZE` and `HEADLESS_XDG`.
 ### Headless UI checks
 
 `make check-ui` clicks through the built app headless, running each steps file
-under `scripts/steps/` against a fresh demo project and a stand-in for Claude Code
+under `scripts/steps/` against a fresh demo repo and a stand-in for Claude Code
 that replays recorded sessions. Build first with `make build`. While working on a
 flow, run the steps files for that area. Run the full suite before merging.
 
@@ -211,7 +216,7 @@ make check-ui JOBS=1
 ```
 
 By default, the runner uses half the available CPUs, rounded down, with one to six
-workers. Set `JOBS` to choose another limit. Each steps file gets a fresh project
+workers. Set `JOBS` to choose another limit. Each steps file gets a fresh repo
 and its own Xvfb display, D-Bus session, and XDG directories. Results print in
 completion order. Screenshots, logs and fixtures are under
 `target/headless/ui/<name>/`.
@@ -227,7 +232,7 @@ observed, such as before checking that something doesn't happen. See
 [CI](.github/workflows/ci.yml) runs `make check` on Ubuntu 24.04 and builds the
 `.deb` and `.rpm` on pushes to `main` and on pull requests.
 
-### Project layout
+### Source layout
 
 See [Architecture](docs/architecture.md) for the workspace crates, session flow, MCP
 tools and storage, and [DESIGN.md](DESIGN.md) for UI conventions.

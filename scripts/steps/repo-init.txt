@@ -1,0 +1,36 @@
+# A folder picked from a chat can be initialized. Cancel preserves the draft
+# and leaves the folder off the repo list. Confirm opens the repo with the draft.
+# setup: mkdir -p "$PROJECT/../plain" && printf 'Keep this file\n' > "$PROJECT/../plain/notes.txt"
+# env: AR_TEST_ADD_REPO=$PROJECT/../plain
+# env: GIT_CEILING_DIRECTORIES=$PROJECT/..
+text Choose workspace: demo · main
+click 835 444
+type draft for plain
+click 563 484
+text Add repo…
+type add repo
+key Down Return
+text Initialize Git repo?
+shot offer
+key Escape
+notext Initialize Git repo?
+text Choose workspace: demo · main
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/plain"%' => 0
+nofile $PROJECT/../plain/.git/HEAD
+shot cancelled
+sh git config --global init.defaultBranch main
+click 563 484
+text Add repo…
+type add repo
+key Down Return
+text Initialize Git repo?
+text Initialize
+key Tab Return
+file $PROJECT/../plain/.git/HEAD ref: refs/heads/main
+file $PROJECT/../plain/notes.txt Keep this file
+text Choose workspace: plain · main
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/plain"%' => 1
+shot initialized
+click 835 444
+key Return
+item OK: draft for plain

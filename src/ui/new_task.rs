@@ -278,7 +278,7 @@ impl WorkspaceView {
     fn render_new_task_card(&self, form: &NewTaskForm, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let props = &form.props;
-        let project = props.project.as_deref().map_or_else(|| "No project".to_owned(), path_name);
+        let project = props.project.as_deref().map_or_else(|| "No repo".to_owned(), path_name);
         let chip = |this: &Self, field, mark: AnyElement, label: String, muted: bool, cx: &mut Context<Self>| {
             let content = Self::chip_content(mark, label, muted, cx);
             this.property_chip(field, Target::Draft, content, false, cx)

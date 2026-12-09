@@ -29,6 +29,7 @@ mod notifications;
 mod orb;
 mod places;
 mod project_settings;
+mod repo_init;
 mod requests;
 mod resize_handle;
 mod review;
@@ -291,13 +292,14 @@ impl MainView {
         let screen = if set_up {
             Screen::Workspace(Self::workspace(&installed, settings.clone(), project.clone(), window, cx))
         } else {
-            let mut projects = settings.projects.clone();
-            if let Some(project) = &project
-                && !projects.contains(project)
-            {
-                projects.push(project.clone());
-            }
-            let view = cx.new(|_| setup::SetupView::new(installed.clone(), settings.agents.clone(), projects));
+            let view = cx.new(|_| {
+                setup::SetupView::new(
+                    installed.clone(),
+                    settings.agents.clone(),
+                    settings.projects.clone(),
+                    project.clone(),
+                )
+            });
             let subscription = cx.subscribe_in(&view, window, |this, _, done: &setup::SetupDone, window, cx| {
                 this.finish_setup(done.clone(), window, cx);
             });
@@ -381,7 +383,8 @@ impl MainView {
         if !done.mcp_shown.is_empty() {
             crate::mcp::import_chosen(&done.mcp, &done.mcp_shown, &self.settings.projects, cx);
         }
-        let workspace = Self::workspace(&self.installed, self.settings.clone(), self.project.clone(), window, cx);
+        let project = self.project.clone().filter(|path| self.settings.projects.contains(path));
+        let workspace = Self::workspace(&self.installed, self.settings.clone(), project, window, cx);
         self.screen = Screen::Workspace(workspace);
         cx.notify();
     }

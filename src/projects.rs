@@ -34,10 +34,7 @@ fn projects(
         }
         let project = match main_checkout(&folder) {
             Some(checkout) if !is_ignored(&checkout, home, temporary) => checkout,
-            Some(_) => continue,
-            // Folders right in the home folder, such as Documents, aren't projects.
-            None if folder.parent() == Some(home) => continue,
-            None => folder,
+            _ => continue,
         };
         let last = last_used.entry(project).or_default();
         *last = (*last).max(time);
@@ -94,6 +91,6 @@ mod tests {
             (home.clone(), 80),
             (app.clone(), 0),
         ];
-        assert_eq!(projects(used, &home, &[temp], main_checkout), [app, home.join("code/notes")]);
+        assert_eq!(projects(used, &home, &[temp], main_checkout), [app]);
     }
 }

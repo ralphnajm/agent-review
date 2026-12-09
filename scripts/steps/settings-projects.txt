@@ -1,7 +1,8 @@
-# Settings › Projects shows the project picker and its agent's setup, and
-# nothing else: no defaults for the project's new threads.
+# Settings › Repos shows the repo picker and its agent's setup, and
+# nothing else: no defaults for the repo’s new threads.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 click 25 845
 text Search settings
 click 115 184
+text Remove repo
 shot projects

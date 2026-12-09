@@ -1,4 +1,4 @@
-# Remove repo, in Settings › Projects, removes the repo from the app (no
+# Remove repo, in Settings › Repos, removes the repo from the app (no
 # confirmation); the settings no longer list it and its folder is left alone.
 # The message box's repo menu doesn't offer it.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.

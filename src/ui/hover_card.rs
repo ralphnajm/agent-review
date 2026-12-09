@@ -548,7 +548,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
         facts.push(fact("Agent", (names.agent)(agent)));
     }
     if let Some(project) = &task.project {
-        facts.push(fact("Project", super::sidebar::path_name(project)));
+        facts.push(fact("Repo", super::sidebar::path_name(project)));
     }
     if let Some(parent) = task.parent {
         let title = tasks.get(parent).map_or("Deleted", |parent| parent.title.as_str());
@@ -961,7 +961,7 @@ mod tests {
         assert_eq!(fact_of(&card, "Priority"), Some("High"));
         assert_eq!(fact_of(&card, "Assignee"), Some("You"));
         assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · opus"));
-        assert_eq!(fact_of(&card, "Project"), Some("app"));
+        assert_eq!(fact_of(&card, "Repo"), Some("app"));
         assert_eq!(fact_of(&card, "Parent"), Some("t1 Ship hover cards"));
         assert_eq!(fact_of(&card, "Review"), None);
         assert_eq!(card.excerpt.as_deref(), Some("Why Links should show what they point at. one thing"));

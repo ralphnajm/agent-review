@@ -42,7 +42,7 @@ pub struct Task {
     pub id: TaskId,
     pub title: String,
     pub purpose: String,              // markdown: what to do and why, the done criteria
-    pub project: Option<PathBuf>,     // None for a bot's cross-project task
+    pub project: Option<PathBuf>,     // None for a bot's cross-repo task
     pub kind: TaskKind,
     pub assignee: Assignee,
     pub status: Status,
@@ -132,8 +132,8 @@ Following `ThreadStore`, through `ar_store::durable`:
 ```
 
 - Appending never rewrites; a cut-off last line is skipped; a grown log is compacted when read.
-- Tasks are one store for the whole app, not per project, because bots plan across projects and
-  the board filters by project. `project` is a path, like thread storage keys.
+- Tasks are one store for the whole app, not per repo, because bots plan across repos and
+  the board filters by repo. `project` is a path, like thread storage keys.
 - **One writer**: the app process. A second app instance takes `tasks/.lock` failing and opens
   tasks read-only (the board says so).
 - All tasks load into memory at start (thousands are fine); queries run on the index.
@@ -167,7 +167,7 @@ Only the executing thread drives a task. Attached threads are context.
 
 1. Refused while it has open blockers (the operator can start anyway; the history says so).
 2. If it has an executing thread, the task message goes into it (through the delivery queue,
-   section 7). Otherwise the app creates a thread in the project with the assignee's agent,
+   section 7). Otherwise the app creates a thread in the repo with the assignee's agent,
    model and effort, in a new worktree when asked (step 1b), and sends the task message first.
 3. The task message: "Task t42: <title>", the purpose, the parent's title, the outcomes of the
    tasks it was blocked by, and one line: call `task_complete` with the outcome when done,
@@ -234,7 +234,7 @@ tools of its role (`--role agent|bot` added to `server_command`).
 
 | Tool | Does | Agent threads | Bot threads |
 |---|---|---|---|
-| `task_create` | title, purpose, project, assignee, priority, parent, blocked_by, review, ready, start_when_unblocked | subtasks of its own task (parent forced), or backlog tasks for triage; assignee operator or agent; can't start them | any task in its projects |
+| `task_create` | title, purpose, `project`, assignee, priority, parent, blocked_by, review, ready, start_when_unblocked | subtasks of its own task (parent forced), or backlog tasks for triage; assignee operator or agent; can't start them | any task in its repos |
 | `task_update` | any field, status, with an optional comment | its own task and the subtasks it made | tasks it created or is assigned |
 | `task_assign` | operator, a bot, or an agent with model and effort | no | yes |
 | `task_attach` | attach a thread (or make it the executing one); detach | its own thread to a task | yes |
@@ -243,8 +243,8 @@ tools of its role (`--role agent|bot` added to `server_command`).
 | `task_complete` | outcome; defaults to the caller's task | its own task | its tasks |
 | `task_delete` | delete, optionally with its subtasks; kept with its history and thread links, and restorable | tasks it created, when no task it didn't create waits for them or is their subtask | the same |
 | `task_restore` | restore a deleted task, optionally with the subtasks deleted with it | tasks it created | the same |
-| `task_list` | filter by project, assignee, status, parent, creator, text | its project | its projects |
-| `task_get` | a task with subtasks, blockers, threads, history | its project | its projects |
+| `task_list` | filter by repo, assignee, status, parent, creator, text | its repo | its repos |
+| `task_get` | a task with subtasks, blockers, threads, history | its repo | its repos |
 | `request_review` | title, summary, items, choices: creates a review task | yes | yes |
 
 **Bots' worker tools**: replaced, not wrapped. `start_worker` becomes `task_create` +
@@ -284,18 +284,18 @@ Following DESIGN.md: labels, not explanations; whole cards as targets; one title
 - **Rail** (from the review plan): Threads, Tasks, later Bots. Tasks' badge counts what waits on
   the operator: operator tasks in To do / In progress, tasks in review by the operator, manual
   blocks with no bot owner, tasks whose thread failed or was interrupted.
-- **Tasks view**: the sidebar holds the views (Waiting on me, All, then by project and by
+- **Tasks view**: the sidebar holds the views (Waiting on me, All, then by repo and by
   assignee); the main area shows the board or the list, switched from the title bar's right side,
-  with filters (assignee, project, priority, creator) beside it.
+  with filters (assignee, repo, priority, creator) beside it.
 - **Board**: columns Backlog, To do, In progress, In review, Blocked, Done (Cancelled behind the
   filter). Cards (Raised, radius 10): title, the assignee's mark (agent logo, `bot`, `user`),
-  priority icon when not normal, project in muted 12px, subtasks "2/5", a blocked-by icon, and
+  priority icon when not normal, repo in muted 12px, subtasks "2/5", a blocked-by icon, and
   the thread's orb while it runs. Dragging a card between columns sets its status; within a
   column, order is priority then age (no manual ranking yet). "+" atop a column adds a task
   there by title (Enter), details after.
-- **List**: grouped by status, columns title, assignee, project, priority, updated; sortable.
+- **List**: grouped by status, columns title, assignee, repo, priority, updated; sortable.
 - **Task detail**: a right panel (where the file panel is), so the board stays visible. Title,
-  status, assignee, priority, project, purpose (markdown), subtasks, blocked by, threads (open
+  status, assignee, priority, repo, purpose (markdown), subtasks, blocked by, threads (open
   on click), outcome, activity (history and comments, with a comment box). One primary action:
   Start (agent), Done (operator), Approve (review).
 - **Thread header**: a chip with the task's status icon and "t42 Title"; click opens the task
@@ -306,7 +306,7 @@ Following DESIGN.md: labels, not explanations; whole cards as targets; one title
 - Icons (Lucide, from `IconSize`): `square-kanban`, `list`, `circle-dashed` backlog, `circle` to
   do, `circle-dot` in progress, `eye` in review, `octagon-pause` blocked, `circle-check` done,
   `circle-x` cancelled, `user`, `bot`, `signal-high` / `signal-medium` / `signal-low`,
-  `triangle-alert` urgent. Text 14px on cards, 12px only for the project, counts and times.
+  `triangle-alert` urgent. Text 14px on cards, 12px only for the repo, counts and times.
 
 ## 11. How the bot plan changes
 

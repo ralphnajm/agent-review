@@ -620,8 +620,8 @@ pub fn bot_prompt(
     }
     let _ = write!(
         text,
-        "\n\nYou work from your home folder, {home}, not from a project. You don't change projects yourself: \
-         you plan the work, hand it out to agents in the projects it's for, follow it and look at what comes \
+        "\n\nYou work from your home folder, {home}. For changes in a repo, \
+         you plan the work, hand it out to agents in the repos it's for, follow it and look at what comes \
          back. Keep the repos you look after in your memory, as the user tells you.",
         home = home.display(),
     );

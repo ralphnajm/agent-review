@@ -109,7 +109,7 @@ fn paired_setting(
             } else if other_scope == Scope::User {
                 ", user"
             } else {
-                ", project"
+                ", repo"
             };
             Some((format!("{value} ({label} {extra}{origin})"), scope))
         }
@@ -468,7 +468,7 @@ mod tests {
         let codex = home.join(".codex");
         let config = read_project(&project, &home, &codex);
         assert_eq!(config.model, Some(("quartz-large (reasoning effort high, user)".into(), Scope::Project)));
-        assert_eq!(config.default_mode, Some(("on-request (sandbox workspace-write, project)".into(), Scope::User)));
+        assert_eq!(config.default_mode, Some(("on-request (sandbox workspace-write, repo)".into(), Scope::User)));
         let env: Vec<_> = config.env.iter().map(|(name, scope)| (name.as_str(), *scope)).collect();
         assert_eq!(env, [("PROJECT_FLAG", Scope::Project), ("USER_FLAG", Scope::User)]);
         assert!(!serde_json::to_string(&config).unwrap().contains("fake-"));

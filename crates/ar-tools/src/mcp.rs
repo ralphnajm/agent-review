@@ -103,6 +103,20 @@ const TITLE: &str = "Agent Hub";
 
 const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
+const REPO_GUIDANCE: &str = "\
+## Working in a repo
+Follow the repo's AGENTS.md or CLAUDE.md first.
+Never edit files on the base branch in the main checkout. Use your own branch and your own worktree when you have one.
+If a chat starts in the main checkout, create a branch or worktree before your first edit.
+Your work is done when it merges into the repo's main branch, unless the task or user names another base.
+Commit on your branch in the repo's commit style. Reviews show committed work only.
+Before requesting review and again before merging, fetch if there's a remote and rebase onto the latest base.
+Resolve conflicts yourself. If you're stuck, ask the user or the bot that runs the task. Merge only from an up-to-date branch.
+Use request_review and name your base when the change should be reviewed. Review is the default for tasks.
+Small fixes the user asks you to merge directly can skip review.
+Squash-merge into the base once the review is approved or the user tells you to merge.
+Push only when told to.";
+
 /// What the app adds to every session's system prompt: context only (where
 /// the agent works and the app's conventions), never the tools, which
 /// describe themselves. Each agent keeps its own prompt.
@@ -127,11 +141,9 @@ pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
     }
     if info.root.is_some() {
         text.push_str("\nThe user sees your work as the changes not committed yet, against this folder's HEAD.");
-        text.push_str(
-            "\nReviews show committed work: commit on your branch before you ask for one (request_review). Don't \
-             push. Merge into the base branch once the review is approved, or merge without a review, into the \
-             branch the user names, when they tell you to.",
-        );
+        text.push_str("\n\n");
+        text.push_str(REPO_GUIDANCE);
+        text.push('\n');
     }
     let _ = write!(
         text,
@@ -778,7 +790,23 @@ mod tests {
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("reveal_file") && !prompt.contains(SERVER_NAME), "{prompt}");
         assert!(prompt.contains("scratch pad") && prompt.contains("/data/t1.scratch"), "{prompt}");
-        assert!(prompt.lines().count() <= 5);
+        assert!(prompt.contains(REPO_GUIDANCE), "{prompt}");
+        assert!(REPO_GUIDANCE.lines().count() <= 12);
+
+        let checkout = WorkspaceInfo {
+            folder: PathBuf::from("/p/app"),
+            root: Some(PathBuf::from("/p/app")),
+            worktree_of: None,
+            branch: Some("main".into()),
+            base_branch: Some("main".into()),
+        };
+        let prompt = session_prompt(&checkout, Path::new("/data/t1.scratch"));
+        assert!(prompt.contains(REPO_GUIDANCE), "{prompt}");
+        assert!(!prompt.contains("don't create other worktrees"), "{prompt}");
+
+        let plain = WorkspaceInfo { root: None, branch: None, base_branch: None, ..checkout };
+        let prompt = session_prompt(&plain, Path::new("/data/t1.scratch"));
+        assert!(!prompt.contains("## Working in a repo"), "{prompt}");
     }
 
     #[test]

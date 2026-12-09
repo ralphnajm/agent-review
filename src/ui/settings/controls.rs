@@ -394,7 +394,7 @@ impl SettingsPage {
     fn options(source: Source, cx: &App) -> Vec<Choice> {
         let none = |label: &str| Choice { value: Value::Null, label: label.to_owned() };
         match source {
-            Source::Projects => std::iter::once(none("The first project"))
+            Source::Projects => std::iter::once(none("The first repo"))
                 .chain(store().read(|settings| settings.projects.clone()).into_iter().map(|path| {
                     Choice {
                         label: path

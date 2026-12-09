@@ -65,7 +65,7 @@ impl SettingsPage {
 
     fn render_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(project) = self.chosen_project() else {
-            return vec![column(muted("No projects yet. Add one from the sidebar.", cx)).into_any_element()];
+            return vec![column(muted("No repos yet. Add one from the chat’s repo menu.", cx)).into_any_element()];
         };
         let projects = store().read(|settings| settings.projects.clone());
         let entity = cx.entity();
@@ -101,7 +101,7 @@ impl SettingsPage {
             }));
         let controls = h_flex().gap_2().child(picker).child(remove);
         let mut rows = vec![
-            column(row("Project", &project.display().to_string(), controls.into_any_element(), cx).into_any_element())
+            column(row("Repo", &project.display().to_string(), controls.into_any_element(), cx).into_any_element())
                 .into_any_element(),
             column(self.render_worktrees(&project, cx)).into_any_element(),
         ];
@@ -256,7 +256,7 @@ impl SettingsPage {
             None => muted("Checking…", cx).into_any_element(),
         };
         let mut rows = vec![column(row("GitHub status", "", detail, cx)).into_any_element()];
-        rows.push(group("Git identity, by project", cx));
+        rows.push(group("Git identity, by repo", cx));
         for project in projects {
             let detail = match seen(&project, cx).as_ref() {
                 Some(profile) => person(profile, profile.email.as_deref().unwrap_or("No email set"), cx),

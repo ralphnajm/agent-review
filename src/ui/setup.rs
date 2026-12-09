@@ -54,6 +54,8 @@ pub struct SetupView {
     step: Step,
     agents: Vec<AgentKind>,
     projects: Vec<Project>,
+    initial_folder: Option<PathBuf>,
+    adding: bool,
     /// The agents whose projects were looked for, and how many were found.
     searched: Option<(Vec<AgentKind>, usize)>,
     searching: bool,
@@ -66,7 +68,13 @@ pub struct SetupView {
 impl EventEmitter<SetupDone> for SetupView {}
 
 impl SetupView {
-    pub fn new(installed: Vec<DetectedAgent>, agents: Vec<AgentKind>, projects: Vec<PathBuf>) -> Self {
+    pub fn new(
+        installed: Vec<DetectedAgent>,
+        agents: Vec<AgentKind>,
+        projects: Vec<PathBuf>,
+        initial_folder: Option<PathBuf>,
+    ) -> Self {
+        let initial_folder = initial_folder.filter(|folder| !projects.contains(folder));
         let agents = agents.into_iter().filter(|kind| agents::supported(*kind)).collect();
         let projects = projects.into_iter().map(|path| Project { path, selected: true }).collect();
         Self {
@@ -74,6 +82,8 @@ impl SetupView {
             step: Step::Agents,
             agents,
             projects,
+            initial_folder,
+            adding: false,
             searched: None,
             searching: false,
             mcp: Vec::new(),
@@ -93,8 +103,11 @@ impl SetupView {
         added
     }
 
-    fn show_projects(&mut self, cx: &mut Context<Self>) {
+    fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.step = Step::Projects;
+        if let Some(folder) = self.initial_folder.take() {
+            self.check_folders(vec![folder], window, cx);
+        }
         cx.notify();
         if self.searching || self.searched.as_ref().is_some_and(|(agents, _)| *agents == self.agents) {
             return;
@@ -170,18 +183,34 @@ impl SetupView {
         cx.notify();
     }
 
-    fn add_projects(cx: &mut Context<Self>) {
+    fn add_projects(window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: true,
             prompt: Some("Add".into()),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.check_folders(paths, window, cx));
+        })
+        .detach();
+    }
+
+    fn check_folders(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.adding = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut repos = Vec::new();
+            for path in paths {
+                let Ok(path) = path.canonicalize() else { continue };
+                if path.is_dir() && super::repo_init::ensure_repo(path.clone(), cx).await.is_some() {
+                    repos.push(path);
+                }
+            }
             let _ = this.update(cx, |this, cx| {
-                let paths = paths.into_iter().map(|path| path.canonicalize().unwrap_or(path)).filter(|p| p.is_dir());
-                this.add(paths);
+                this.add(repos);
+                this.adding = false;
                 cx.notify();
             });
         })
@@ -252,7 +281,7 @@ impl SetupView {
                     .label("Next")
                     .primary()
                     .disabled(self.agents.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| this.show_projects(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.show_projects(window, cx))),
             ),
             cx,
         )
@@ -322,15 +351,16 @@ impl SetupView {
         let selected = self.projects.iter().filter(|project| project.selected).count();
 
         step(
-            "Your projects",
+            "Your repos",
             description,
             v_flex().gap_3().when(!self.projects.is_empty(), |this| this.child(list)).child(
                 h_flex().child(
                     Button::new("add")
                         .icon(icon(IconName::Plus, IconSize::Sm))
-                        .label("Add Projects…")
+                        .label("Add repos…")
                         .outline()
-                        .on_click(cx.listener(|_, _, _, cx| Self::add_projects(cx))),
+                        .disabled(self.adding)
+                        .on_click(cx.listener(|_, _, window, cx| Self::add_projects(window, cx))),
                 ),
             ),
             h_flex()
@@ -343,7 +373,7 @@ impl SetupView {
                     Button::new("done")
                         .label("Next")
                         .primary()
-                        .disabled(selected == 0)
+                        .disabled(selected == 0 || self.adding)
                         .loading(self.looking)
                         .on_click(cx.listener(|this, _, _, cx| this.look_for_mcp(cx))),
                 ),

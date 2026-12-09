@@ -13,7 +13,7 @@ clipboard Theme file
 # The results pane for the retired setting matches a search with no results.
 key ctrl+a
 type nonexistent setting
-notext The last project
+notext The last repo
 mark
 key ctrl+a
 type Tasks at once

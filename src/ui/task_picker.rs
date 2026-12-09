@@ -47,7 +47,7 @@ impl Field {
             Self::Priority => "Set priority…",
             Self::Assignee => "Assign to…",
             Self::Agent => "Choose agent…",
-            Self::Project => "Move to project…",
+            Self::Project => "Move to repo…",
             Self::BlockedBy => "Blocked by…",
             Self::Blocking => "Blocking…",
             Self::Watchers => "Change watchers…",
@@ -408,7 +408,7 @@ impl WorkspaceView {
                 None => self.agent_kinds(props.agent.as_ref(), cx),
             },
             Field::Project => std::iter::once(Choice::new(
-                "No project",
+                "No repo",
                 Mark::Icon(IconName::FolderX, theme.muted_foreground),
                 props.project.is_none(),
                 Pick::Project(None),
