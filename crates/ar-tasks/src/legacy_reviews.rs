@@ -507,6 +507,8 @@ fn on(
         watching_threads: Vec::new(),
         parent: None,
         blocked_by: Vec::new(),
+        asked: Vec::new(),
+        unblocks_to: None,
         threads: TaskThreads::default(),
         external: None,
         files: Vec::new(),

@@ -1,27 +1,29 @@
 //! Moves tickets from the former Blocked column to To do and keeps their
 //! reasons as comments. Runs before older scripts that read typed tasks or
 //! history, including when a database still needs those older conversions.
+//!
+//! Blocked came back as waiting on someone a comment mentions: a ticket
+//! blocked that way knows the status it goes back to (`unblocks_to`), which
+//! the former column's tickets never had, so only those are moved. Moves
+//! into and out of Blocked read as they are again, so history stays.
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
 use ar_tasks::data::HistoryEntry;
-use ar_tasks::legacy::{upgrade_blocked, upgrade_blocked_change};
+use ar_tasks::legacy::upgrade_blocked;
 
 use super::split_task_assignments::{CombinedAssignment, RawEntry};
 
 pub const SCRIPT: Script = Script { name: "2026_12_09_blocked_tasks_to_do", run };
 
-const BLOCKED: &str = "json_extract(body, '$.status') = 'blocked'";
-const OLD_CHANGES: &str = "json_extract(body, '$.change.type') = 'status' AND     (json_extract(body, '$.change.to') = 'blocked' OR json_extract(body, '$.change.from') = 'blocked')";
+const BLOCKED: &str = "json_extract(body, '$.status') = 'blocked' AND json_extract(body, '$.unblocks_to') IS NULL";
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
-    let (tasks, history) = run.read(|read| {
-        Ok((read.count_where::<CombinedAssignment>(BLOCKED, &[])?, read.count_where::<RawEntry>(OLD_CHANGES, &[])?))
-    })?;
-    if tasks + history > 0 {
+    let tasks = run.read(|read| read.count_where::<CombinedAssignment>(BLOCKED, &[]))?;
+    if tasks > 0 {
         run.apply(&MoveBlocked)?;
     }
-    Ok(tasks + history)
+    Ok(tasks)
 }
 
 #[derive(Debug)]
@@ -34,10 +36,6 @@ impl Action for MoveBlocked {
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let invalid = |err: Error| Refused::Invalid(err.to_string());
-        for mut row in tx.read().filter::<RawEntry>(OLD_CHANGES, &[]).map_err(invalid)? {
-            upgrade_blocked_change(&mut row.0["change"]);
-            tx.put(&row);
-        }
         for mut row in tx.read().filter::<CombinedAssignment>(BLOCKED, &[]).map_err(invalid)? {
             let key = row.id();
             let id = key.parse().map_err(Refused::Invalid)?;
@@ -70,7 +68,7 @@ mod tests {
     use crate::migrations::run_one;
 
     #[test]
-    fn moves_blocked_tickets_and_preserves_the_reason_and_author_once() {
+    fn moves_the_former_columns_tickets_and_preserves_the_reason_and_author_once() {
         #[derive(Debug)]
         struct Before;
 
@@ -85,12 +83,22 @@ mod tests {
                     ("t2", "backlog", None, vec![], false),
                     ("t3", "blocked", None, vec![], true),
                     ("t4", "done", None, vec![], false),
+                    ("t5", "blocked", None, vec![], false),
                 ] {
                     tx.put(&CombinedAssignment(json!({
                         "id": id, "title": id, "status": status, "created_by": {"type": "operator"},
                         "created": 1, "updated": 3, "blocked_by": blockers, "blocked_reason": reason, "deleted": deleted,
                     })));
                 }
+                // Blocked waiting on someone, as tickets are now: it stays.
+                let mut waiting = tx
+                    .read()
+                    .get::<CombinedAssignment>("t5")
+                    .map_err(|err| Refused::Invalid(err.to_string()))?
+                    .unwrap();
+                waiting.0["unblocks_to"] = json!("in_development");
+                waiting.0["asked"] = json!([{"type": "bot", "id": "hubie"}]);
+                tx.put(&waiting);
                 for (task, from, to) in [("t1", "backlog", "blocked"), ("t4", "blocked", "done")] {
                     tx.put(&RawEntry(json!({
                         "task": task, "n": 1, "at": 2, "actor": {"type": "bot", "id": "planner"},
@@ -103,7 +111,7 @@ mod tests {
 
         let hub = Hub::in_memory().unwrap();
         hub.apply(&DataActor::App, &Before).unwrap();
-        assert_eq!(run_one(&hub, SCRIPT), 4);
+        assert_eq!(run_one(&hub, SCRIPT), 2);
         assert_eq!(run_one(&hub, SCRIPT), 0);
         let tasks = hub.read(load).unwrap();
         let task = tasks.get(TaskId(1)).unwrap();
@@ -113,16 +121,17 @@ mod tests {
         assert_eq!(deleted.status, Status::ToDo);
         assert!(deleted.deleted);
         assert_eq!(tasks.get(TaskId(4)).unwrap().status, Status::Done);
+        assert_eq!(tasks.get(TaskId(5)).unwrap().status, Status::Blocked);
         let entries = hub.read(|read| history(read, TaskId(1))).unwrap();
         assert_eq!(entries.len(), 2);
-        assert!(matches!(entries[0].change, Change::LegacyBlocked { from: Status::Backlog, .. }));
+        assert_eq!(entries[0].change, Change::Status { from: Status::Backlog, to: Status::Blocked, cause: None });
         assert_eq!(entries[1].actor, Actor::Bot { id: "planner".into() });
         assert_eq!(entries[1].at, 2);
         assert_eq!(entries[1].change, Change::Comment { text: "Blocked: Needs a key".into() });
         assert_eq!(hub.read(|read| history(read, TaskId(3))).unwrap(), Vec::new());
         assert_eq!(
             hub.read(|read| history(read, TaskId(4))).unwrap()[0].change,
-            Change::Status { from: Status::ToDo, to: Status::Done, cause: None }
+            Change::Status { from: Status::Blocked, to: Status::Done, cause: None }
         );
     }
 
@@ -136,10 +145,9 @@ mod tests {
         let rows = |where_: &str| hub.read(|read| read.filter::<CombinedAssignment>(where_, &[])).unwrap();
         let all_before = rows("1 = 1");
         let blocked = rows(BLOCKED);
-        let old_history = hub.read(|read| read.count_where::<RawEntry>(OLD_CHANGES, &[])).unwrap();
         let reasons = blocked.iter().filter(|row| row.0["blocked_reason"].is_string()).count();
         let links = all_before.iter().filter_map(|row| row.0["blocked_by"].as_array()).map(Vec::len).sum::<usize>();
-        assert_eq!(run_one(&hub, SCRIPT), blocked.len() + old_history);
+        assert_eq!(run_one(&hub, SCRIPT), blocked.len());
         assert_eq!(rows(BLOCKED).len(), 0);
         let all_after = rows("1 = 1");
         assert_eq!(all_before.len(), all_after.len());
@@ -155,7 +163,7 @@ mod tests {
         assert_eq!(repeated, 0);
         println!(
             "{} tickets moved to To do, {reasons} reasons converted, {links} blocker links preserved across {} tickets, \
-             {old_history} historical moves converted, {repeated} rows on second run",
+             {repeated} rows on second run",
             blocked.len(),
             all_before.len(),
         );

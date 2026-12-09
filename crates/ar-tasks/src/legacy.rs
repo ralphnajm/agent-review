@@ -207,7 +207,9 @@ pub fn upgrade_blocked(task: &mut Value, history: &[Entry]) -> Option<Entry> {
         matches!(&entry.change, Change::Set { field: Field::BlockedReason, to, .. }
             if to.as_str() == Some(&reason))
     });
-    let blocked = history.iter().rev().find(|entry| matches!(entry.change, Change::LegacyBlocked { .. }));
+    let blocked = history.iter().rev().find(|entry| {
+        matches!(entry.change, Change::LegacyBlocked { .. } | Change::Status { to: Status::Blocked, .. })
+    });
     let author = blocked.or(changed);
     Some(Entry {
         at: author.map_or_else(|| task.get("updated").and_then(Value::as_i64).unwrap_or_default(), |entry| entry.at),

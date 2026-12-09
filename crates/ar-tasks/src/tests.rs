@@ -6,7 +6,7 @@ use ar_agents::AgentKind;
 
 use crate::AgentSpec;
 
-use crate::history::Change;
+use crate::history::{Cause, Change};
 use crate::model::{Actor, Assignee, Party, Priority, ReviewAnswer, ReviewRequest, Status, TaskId, ThreadRef, Verdict};
 use crate::permissions::Role;
 use crate::query::{AssigneeFilter, BOARD_KEEPS_CLOSED, Filter};
@@ -834,4 +834,125 @@ fn anyone_adds_and_removes_watchers_and_the_operator_watches_what_they_are_given
     let task = tasks.get(id).unwrap();
     assert!(task.watchers.contains(&Party::Bot { id: "planner".into() }));
     assert_eq!(task.watching_threads, [thread("lead")]);
+}
+
+fn hubie() -> Party {
+    Party::Bot { id: "hubie".into() }
+}
+
+/// A comment that mentions `party` and asks `text`.
+fn asking(party: &Party, text: &str) -> String {
+    format!("{} {text}", crate::mentions::link(party, "Them"))
+}
+
+#[test]
+fn blocking_asks_someone_and_their_response_moves_it_back() {
+    let mut tasks = Tasks::default();
+    let planner = Assignee::Bot { id: "planner".into() };
+    let id = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), assignee: planner, ..new("Ship it") });
+    tasks.apply(&bot(), Op::Start { id, thread: thread("w") }, 101).unwrap();
+    let worker = Role::Agent { thread: thread("w") };
+    // Without someone to ask, it's refused.
+    assert!(matches!(set(&mut tasks, &worker, id, Status::Blocked), Err(Refused::Invalid(_))));
+    let unasked = Op::SetStatus { id, status: Status::Blocked, comment: Some("Which key?".into()) };
+    assert!(matches!(tasks.apply(&worker, unasked, 102), Err(Refused::Invalid(_))));
+    assert_eq!(status(&tasks, id), Status::InDevelopment);
+
+    let block = Op::SetStatus { id, status: Status::Blocked, comment: Some(asking(&hubie(), "which key?")) };
+    let applied = tasks.apply(&worker, block, 103).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert_eq!(
+        (task.status, task.waiting_on(), task.unblocks_to),
+        (Status::Blocked, &[hubie()][..], Some(Status::InDevelopment))
+    );
+    let parties = vec![hubie()];
+    assert!(matches!(&applied.entries[0].1.change, Change::Comment { .. }));
+    assert_eq!(
+        applied.entries[1].1.change,
+        Change::Status { from: Status::InDevelopment, to: Status::Blocked, cause: Some(Cause::WaitingOn { parties }) }
+    );
+    // Others' comments leave it waiting.
+    tasks.apply(&Role::Operator, Op::Comment { id, text: "Hm".into() }, 104).unwrap();
+    assert_eq!(status(&tasks, id), Status::Blocked);
+    // The response moves it back, and its thread goes on rather than a new start.
+    let hubie_role = Role::Bot { id: "hubie".into() };
+    let applied = tasks.apply(&hubie_role, Op::Comment { id, text: "The staging key".into() }, 105).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert_eq!((task.status, task.asked.len(), task.unblocks_to), (Status::InDevelopment, 0, None));
+    assert_eq!(applied.start, []);
+    assert_eq!(
+        applied.entries.last().unwrap().1.change,
+        Change::Status {
+            from: Status::Blocked,
+            to: Status::InDevelopment,
+            cause: Some(Cause::Responded { party: hubie() })
+        }
+    );
+}
+
+#[test]
+fn the_first_of_several_answers_and_anyone_unblocks_by_hand() {
+    let mut tasks = Tasks::default();
+    let id = create(&mut tasks, &bot(), new("Decide the name"));
+    let both = format!(
+        "{} and {} pick one",
+        crate::mentions::link(&Party::operator(), "You"),
+        crate::mentions::link(&hubie(), "Hubie")
+    );
+    tasks.apply(&bot(), Op::SetStatus { id, status: Status::Blocked, comment: Some(both) }, 101).unwrap();
+    assert_eq!(tasks.get(id).unwrap().waiting_on(), [Party::operator(), hubie()]);
+    assert!(tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
+    tasks.apply(&Role::Operator, Op::Comment { id, text: "Lumen".into() }, 102).unwrap();
+    assert_eq!(status(&tasks, id), Status::ToDo);
+    assert_eq!(tasks.get(id).unwrap().asked, []);
+    assert!(!tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
+
+    // By hand, it waits on nobody any more.
+    tasks
+        .apply(&bot(), Op::SetStatus { id, status: Status::Blocked, comment: Some(asking(&hubie(), "ok?")) }, 103)
+        .unwrap();
+    set(&mut tasks, &Role::Operator, id, Status::Backlog).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert_eq!((task.status, task.asked.len(), task.unblocks_to), (Status::Backlog, 0, None));
+    // Asking only yourself, or blocking a closed ticket, is refused.
+    let own = Op::SetStatus {
+        id,
+        status: Status::Blocked,
+        comment: Some(asking(&Party::Bot { id: "planner".into() }, "hm")),
+    };
+    assert!(matches!(tasks.apply(&bot(), own, 104), Err(Refused::Invalid(_))));
+    set(&mut tasks, &Role::Operator, id, Status::Done).unwrap();
+    let closed = Op::SetStatus { id, status: Status::Blocked, comment: Some(asking(&hubie(), "reopen?")) };
+    assert!(matches!(tasks.apply(&Role::Operator, closed, 105), Err(Refused::Invalid(_))));
+}
+
+#[test]
+fn a_mention_asks_until_they_comment_without_blocking() {
+    let mut tasks = Tasks::default();
+    let id = create(&mut tasks, &bot(), NewTask { assignee: Assignee::Bot { id: "planner".into() }, ..new("Index") });
+    let comment = Op::Comment { id, text: asking(&Party::operator(), "is this still wanted?") };
+    tasks.apply(&bot(), comment, 101).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert_eq!(
+        (task.status, task.asked.as_slice(), task.waiting_on()),
+        (Status::ToDo, &[Party::operator()][..], &[][..])
+    );
+    assert!(tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
+    tasks.apply(&Role::Operator, Op::Comment { id, text: "Yes".into() }, 102).unwrap();
+    assert_eq!(tasks.get(id).unwrap().asked, []);
+    assert!(!tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
+}
+
+#[test]
+fn a_blocked_task_moved_back_by_hand_goes_on_in_its_thread() {
+    let mut tasks = Tasks::default();
+    let id = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Port") });
+    tasks.apply(&Role::Operator, Op::Start { id, thread: thread("w") }, 101).unwrap();
+    let block = Op::SetStatus { id, status: Status::Blocked, comment: Some(asking(&hubie(), "access?")) };
+    tasks.apply(&Role::Agent { thread: thread("w") }, block, 102).unwrap();
+    // The operator's own task, blocked on someone else, doesn't wait on them.
+    assert!(!tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
+    let develop = Op::SetStatus { id, status: Status::InDevelopment, comment: None };
+    let applied = tasks.apply(&Role::Operator, develop, 103).unwrap();
+    assert_eq!((status(&tasks, id), applied.start), (Status::InDevelopment, vec![]));
 }

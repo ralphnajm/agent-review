@@ -40,6 +40,7 @@ pub fn status_key(status: Status) -> &'static str {
         Status::Backlog => "backlog",
         Status::ToDo => "to_do",
         Status::InDevelopment => "in_development",
+        Status::Blocked => "blocked",
         Status::InReview => "in_review",
         Status::Done => "done",
         Status::Cancelled => "cancelled",
@@ -146,7 +147,8 @@ impl Subject for TaskItem<'_> {
             "relations" => {
                 let tasks = self.facts.tasks;
                 let mut values = Vec::new();
-                if !tasks.open_blockers(task.id).is_empty() {
+                // Waiting on someone, or on other tickets: the Blocked view shows both.
+                if task.status == Status::Blocked || !tasks.open_blockers(task.id).is_empty() {
                     values.push("blocked".into());
                 }
                 if task.is_open() && self.facts.blocking.contains(&task.id) {
@@ -201,6 +203,7 @@ pub fn status_mark(status: Status) -> Mark {
         Status::Backlog => (IconName::CircleDashed, Tone::Muted),
         Status::ToDo => (IconName::Circle, Tone::Muted),
         Status::InDevelopment => (IconName::CircleDot, Tone::Accent),
+        Status::Blocked => (IconName::CircleSlash, Tone::Danger),
         Status::InReview => (IconName::Eye, Tone::Warning),
         Status::Done => (IconName::CircleCheck, Tone::Success),
         Status::Cancelled => (IconName::CircleX, Tone::Muted),
@@ -371,26 +374,16 @@ pub fn default_quick_filters() -> Vec<QuickFilter> {
     ]
 }
 
-/// Updates saved filters for the renamed In development status and the
-/// former Blocked status. A filter for Blocked alone follows the relation.
+/// Updates saved filters for the renamed In development status.
 pub fn upgrade_saved_filters(quick: &mut ar_store::ui_state::QuickFilters, set: &mut FilterSet) {
     const OLD: &str = "in_progress";
     let new = status_key(Status::InDevelopment);
     let rename = |set: &mut FilterSet| {
-        set.clauses.retain_mut(|clause| {
-            if clause.field != "status" {
-                return true;
-            }
-            if clause.values == ["blocked"] {
-                "relations".clone_into(&mut clause.field);
-                return true;
-            }
-            clause.values.retain(|value| value != "blocked");
+        for clause in set.clauses.iter_mut().filter(|clause| clause.field == "status") {
             for value in clause.values.iter_mut().filter(|value| *value == OLD) {
                 new.clone_into(value);
             }
-            !clause.values.is_empty()
-        });
+        }
     };
     rename(set);
     for item in &mut quick.items {

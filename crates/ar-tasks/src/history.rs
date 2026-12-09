@@ -123,4 +123,8 @@ pub enum Cause {
     Completed,
     /// Its agent asked for this review of its work.
     ReviewRequested { review: ReviewId },
+    /// Blocked by a comment asking these parties to respond.
+    WaitingOn { parties: Vec<Party> },
+    /// `party`, whom it waited on, commented: back to where it was.
+    Responded { party: Party },
 }

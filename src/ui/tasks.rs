@@ -220,7 +220,7 @@ impl WorkspaceView {
                 Effect::BotStatus { task, id, from, to } => {
                     let group = task.to_string();
                     // Routine status changes only update a batch that already had news for this ticket.
-                    if !matches!(to, Status::InReview | Status::Done | Status::Cancelled)
+                    if !matches!(to, Status::Blocked | Status::InReview | Status::Done | Status::Cancelled)
                         && !self
                             .bots
                             .iter()
@@ -692,6 +692,10 @@ impl task_tools::TaskBase for Base<'_, '_> {
 
     fn files(&self) -> FileStore {
         FileStore::app()
+    }
+
+    fn mentionable(&self) -> Vec<ar_tasks::mentions::Mentionable> {
+        self.view.mentionable()
     }
 }
 

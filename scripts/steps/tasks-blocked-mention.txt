@@ -1,0 +1,87 @@
+# A ticket blocks on a question to someone a comment mentions, waits on them and
+# moves back once they respond: through the tools, then by hand with the @ picker.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+click 25 65
+text Search conversations
+click 140 135
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => hubie
+text Message Claude Code
+click 835 444
+type hello hubie
+key Return
+within 15 item OK: hello hubie
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Sign the release\", \"purpose\": \"Sign it.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task t1: Sign the release" state=idle
+# Blocking needs a comment that mentions whom it waits on.
+sh python3 scripts/mcp-call.py "Task t1: Sign the release" task_update '{"status": "blocked", "comment": "Which key?"}' 2>&1 | grep -q "Mention whom it waits on with @"
+entity task "title=Sign the release" status=in_development
+sh python3 scripts/mcp-call.py "Task t1: Sign the release" task_update '{"status": "blocked", "comment": "Which signing key should it use, @hubie?"}' "waiting on @hubie"
+entity task "title=Sign the release" status=blocked unblocks_to=in_development
+within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%is blocked waiting on you%Which signing key should it use, @hubie?%' => 1
+click 25 105
+text Search tasks
+text Waiting on @Hubie
+mark
+click 347 19                 # Hide the sidebar so the Blocked column shows
+changed 380 60 900 80        # The columns move left
+shot card
+click 1000 125               # The card opens its ticket page
+text blocked it: waiting on @Hubie
+shot page
+# Hubie answers: the ticket moves back and its worker thread gets the answer.
+sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "t1", "text": "Use the release key."}'
+entity task "title=Sign the release" status=in_development
+text responded; back to In development
+notext Waiting on @Hubie
+within 30 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Sign the release') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%hubie responded on t1%Use the release key.%moved back to In development%' => 1
+sh python3 scripts/mcp-call.py "Task t1: Sign the release" task_get '{}' "responded as @hubie; back to in_development"
+# Blocking on the operator: a notification (not while on the page) and Waiting on me.
+click 97 19                  # Back to the board
+text Search tasks
+sh python3 scripts/mcp-call.py "hello hubie" task_create '{"title": "Rotate the key"}'
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "blocked", "comment": "Can you rotate it in the vault, @you?"}' "waiting on @operator"
+entity task "title=Rotate the key" status=blocked unblocks_to=to_do
+log Desktop notification: t2: Rotate the key: Blocked: waiting on you
+click 25 19                  # Show the sidebar
+click 135 91                 # Waiting on me
+click 1166 19                # List
+text Waiting on you
+shot waiting
+click 500 105                # Its row opens the ticket
+text blocked it: waiting on you
+# The operator answers in a comment: it moves back.
+click 600 510                # The comment box
+type Rotated it.
+key ctrl+Return
+entity task "title=Rotate the key" status=to_do
+text responded; back to To do
+notext Waiting on you
+click 408 19                 # Tasks
+mark
+click 115 61                 # All tasks
+changed 390 140 500 60       # Its In development group shows
+click 500 189                # Sign the release
+text responded; back to In development
+# Blocked by hand: the comment box opens with @ and offers whom to ask.
+mark
+click 1091 111               # Its status
+changed 1015 170 270 220     # The status picker opens
+mark
+click 1075 281               # Blocked
+changed 412 700 570 80       # The box offers whom to mention
+shot picker
+type hub
+key Return                   # Picks Hubie
+type is the release key still valid?
+shot typed
+key ctrl+Return
+entity task "title=Sign the release" status=blocked unblocks_to=in_development
+text Waiting on @Hubie
+within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%is blocked waiting on you%@hubie is the release key still valid?%' AND json_extract(body, '$.text') NOT LIKE '%in development → blocked%' => 1
+shot blocked-page
+# Hubie answers the operator's question: back to In development, and its worker hears it.
+sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "t1", "text": "It is valid until March."}'
+entity task "title=Sign the release" status=in_development
+notext Waiting on @Hubie
+within 30 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task t1: Sign the release') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%hubie responded on t1%It is valid until March.%' => 1

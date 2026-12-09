@@ -15,7 +15,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use ar_agents::AgentKind;
-use ar_tasks::history::{Change as Changed, Entry};
+use ar_tasks::history::{Cause, Change as Changed, Entry};
+use ar_tasks::mentions::{self, Mentionable};
 use ar_tasks::model::{
     LineComment, LineRange, ReviewAnswer, ReviewChange, ReviewItem, ReviewRequest, ReviewState, Verdict,
 };
@@ -297,6 +298,8 @@ pub trait TaskBase {
     fn history(&self, id: TaskId) -> Vec<Entry>;
     /// Where the tasks' files are kept.
     fn files(&self) -> FileStore;
+    /// Whom a comment can mention: the operator and the bots, by their names.
+    fn mentionable(&self) -> Vec<Mentionable>;
 }
 
 /// The tasks of a data layer, changed through task actions: what the app's
@@ -328,6 +331,14 @@ impl TaskBase for HubTasks {
 
     fn history(&self, id: TaskId) -> Vec<Entry> {
         self.hub.read(|read| ar_tasks::data::history(read, id)).unwrap_or_default()
+    }
+
+    fn mentionable(&self) -> Vec<Mentionable> {
+        let operator = self.hub.read(ar_tasks::people::all).ok().and_then(|people| people.into_iter().next());
+        let mut parties = vec![Mentionable::operator(operator.as_ref().map(|person| person.name.as_str()))];
+        let bots = self.hub.read(ar_store::bots::all).unwrap_or_default();
+        parties.extend(bots.iter().filter(|bot| bot.deleted.is_none()).map(|bot| Mentionable::bot(&bot.id, &bot.name)));
+        parties
     }
 
     fn files(&self) -> FileStore {
@@ -381,9 +392,10 @@ fn answer(
             let file = store
                 .add(id, &path, &role.actor(), 0)
                 .map_err(|err| format!("Could not keep {} with {id}: {err}", path.display()))?;
+            let mentionable = base.mentionable();
             let comment = comment.map(|text| {
                 let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
-                format!("{}\n\n{embed}", text.trim_end())
+                mentions::resolve(&format!("{}\n\n{embed}", text.trim_end()), &mentionable)
             });
             if let Err(err) = base.apply(role, Op::AddFiles { id, files: vec![file.clone()], comment }) {
                 if let Err(removed) = store.remove(id, &file.id) {
@@ -542,6 +554,9 @@ fn apply_change(
     upload: Option<&ar_tasks::files::Upload>,
 ) -> std::result::Result<(), String> {
     let files = upload.map_or_else(Vec::new, |upload| upload.files.clone());
+    // Plain `@name`s become mentions of the parties they name.
+    let mentionable = base.mentionable();
+    let said = |upload: &ar_tasks::files::Upload| mentions::resolve(&upload.text, &mentionable);
     let op = match (change, upload) {
         (Change::Edit(mut edit), Some(upload)) => {
             edit.purpose = Some(upload.text.clone());
@@ -553,17 +568,30 @@ fn apply_change(
         }
         // The comment says why the status changed; the files it shows are kept after.
         (Change::Status { status, .. }, Some(upload)) => {
-            base.apply(role, Op::SetStatus { id, status, comment: Some(upload.text.clone()) })?;
+            base.apply(role, Op::SetStatus { id, status, comment: Some(said(upload)) })
+                .map_err(|err| blocking_hint(err, status, &mentionable))?;
             if files.is_empty() {
                 return Ok(());
             }
             Op::AddFiles { id, files, comment: None }
         }
-        (Change::Comment(_), Some(upload)) if files.is_empty() => Op::Comment { id, text: upload.text.clone() },
-        (Change::Comment(_), Some(upload)) => Op::AddFiles { id, files, comment: Some(upload.text.clone()) },
+        (Change::Comment(_), Some(upload)) if files.is_empty() => Op::Comment { id, text: said(upload) },
+        (Change::Comment(_), Some(upload)) => Op::AddFiles { id, files, comment: Some(said(upload)) },
         (change, _) => change.op(id, project, Some(caller)).map_err(|err| format!("{err:#}"))?,
     };
-    base.apply(role, op).map(drop)
+    let blocking = matches!(op, Op::SetStatus { status: Status::Blocked, .. });
+    base.apply(role, op)
+        .map(drop)
+        .map_err(|err| if blocking { blocking_hint(err, Status::Blocked, &mentionable) } else { err })
+}
+
+/// `err`, refusing to block a task, with how to mention whom it waits on.
+fn blocking_hint(err: String, status: Status, mentionable: &[Mentionable]) -> String {
+    if status == Status::Blocked && err.contains("mention") {
+        format!("{err}. {}", mentions::how_to_mention(mentionable))
+    } else {
+        err
+    }
 }
 
 /// The review `name` names (its id, or a task id it had when reviews were
@@ -888,9 +916,6 @@ impl Args<'_> {
 
 fn status(value: &Value) -> Result<Status> {
     let name = value.as_str().context("a status is a string")?;
-    if name == "blocked" {
-        bail!("Blocked is now a relation. Use task_update with add_blocked_by and explain why in a comment.");
-    }
     // Its name before it was renamed.
     if name == "in_progress" {
         return Ok(Status::InDevelopment);
@@ -906,6 +931,7 @@ pub fn status_name(status: Status) -> &'static str {
         Status::Backlog => "backlog",
         Status::ToDo => "to_do",
         Status::InDevelopment => "in_development",
+        Status::Blocked => "blocked",
         Status::InReview => "in_review",
         Status::Done => "done",
         Status::Cancelled => "cancelled",
@@ -1039,7 +1065,12 @@ pub fn line(task: &Task) -> String {
     if let Some(kind) = task.work {
         let _ = write!(assignment, " · {}", kind.name());
     }
-    format!("{} [{}{priority}{idle}] {} ({assignment})", task.id, status_name(task.status), task.title)
+    let waiting = if task.waiting_on().is_empty() {
+        String::new()
+    } else {
+        format!(", waiting on {}", mentions::plain_list(task.waiting_on()))
+    };
+    format!("{} [{}{waiting}{priority}{idle}] {} ({assignment})", task.id, status_name(task.status), task.title)
 }
 
 /// Tasks, a line each.
@@ -1225,6 +1256,12 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
     if let Some(parent) = task.parent.and_then(|id| tasks.get(id)) {
         let _ = write!(text, "\nPart of: {}", line(parent));
     }
+    if !task.waiting_on().is_empty() {
+        let back = task
+            .unblocks_to
+            .map_or_else(String::new, |status| format!(", back to {} once they respond", status_name(status)));
+        let _ = write!(text, "\nBlocked, waiting on: {}{back}", mentions::plain_list(task.waiting_on()));
+    }
     for by in task.blocked_by.iter().filter_map(|id| tasks.get(*id)) {
         let _ = write!(text, "\nWaits for: {}", line(by));
     }
@@ -1274,9 +1311,15 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::Created => "created it".to_owned(),
         Changed::Deleted => "deleted it".to_owned(),
         Changed::Restored => "restored it".to_owned(),
+        Changed::Status { to: Status::Blocked, cause: Some(Cause::WaitingOn { parties }), .. } => {
+            format!("blocked it: waiting on {}", mentions::plain_list(parties))
+        }
+        Changed::Status { to, cause: Some(Cause::Responded { party }), .. } => {
+            format!("responded as {}; back to {}", mentions::plain_name(party), status_name(*to))
+        }
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
         Changed::LegacyBlocked { from, .. } => format!("marked it blocked from {}", status_name(*from)),
-        Changed::Comment { text } => format!("commented: {}", ar_tasks::files::absolute(text, dir)),
+        Changed::Comment { text } => format!("commented: {}", ar_tasks::files::absolute(&mentions::plain(text), dir)),
         Changed::Watching { watch: true, party: None } => "started watching it".to_owned(),
         Changed::Watching { watch: false, party: None } => "stopped watching it".to_owned(),
         Changed::Watching { watch: true, party: Some(party) } => format!("added {} as a watcher", party_name(party)),
@@ -1407,13 +1450,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent or a kind to in_development starts that agent (for a kind, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies with add_blocked_by and explain why in a comment. A task can start with open blockers. Anyone can reopen a closed ticket or set any other status, including done once the work is verified. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent or a kind to in_development starts that agent (for a kind, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it, and the first of them to comment moves it back to the status it had, while its thread keeps its session and gets their reply as a message. For a quick question to your bot, use thread_send instead. Anyone can reopen a closed ticket or set any other status, including done once the work is verified. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": id(own),
                     "status": { "type": "string", "enum": statuses },
-                    "comment": id("Why it changed, or a note on it."),
+                    "comment": id("Why it changed, or a note on it. Moving it to blocked needs one that mentions whom it waits on (@you, @hubie) and asks them."),
                     "title": id("A new title."),
                     "purpose": id("A new purpose."),
                     "project": { "type": ["string", "null"], "description": "Move the task to this repo folder, or clear its repo with null." },
@@ -1433,7 +1476,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, and the people and bots watching it hear everyone's, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. ".to_owned() + &embeds("the text"),
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, and the people and bots watching it hear everyone's, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment moves it back. ".to_owned() + &embeds("the text"),
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment.") },

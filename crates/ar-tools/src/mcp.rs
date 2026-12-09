@@ -691,13 +691,24 @@ mod tests {
         assert!(!error);
         let tasks = hub.read(data::load).unwrap();
         assert_eq!(tasks.get(TaskId(1)).unwrap().status, Status::InReview);
-        // Old status calls point to the relation and leave the task as it was.
+        // Blocking asks someone: without a mention it's refused, says how, and changes nothing.
         let before = hub.read(data::load).unwrap();
         let (text, error) = call_on(&server, "task_update", &json!({"id": "t2", "status": "blocked"}));
-        assert!(error && text.contains("add_blocked_by") && text.contains("comment"), "{text}");
-        let (text, error) = call_on(&server, "task_list", &json!({"status": ["blocked"]}));
-        assert!(error && text.contains("add_blocked_by"), "{text}");
+        assert!(error && text.contains("@you (the operator)"), "{text}");
+        let blocked = json!({"id": "t2", "status": "blocked", "comment": "Which key?"});
+        let (text, error) = call_on(&server, "task_update", &blocked);
+        assert!(error && text.contains("mention"), "{text}");
         assert_eq!(hub.read(data::load).unwrap(), before);
+        let blocked = json!({"id": "t2", "status": "blocked", "comment": "@you which key should it use?"});
+        let (text, error) = call_on(&server, "task_update", &blocked);
+        assert!(!error && text.contains("[blocked, waiting on @operator]"), "{text}");
+        let (text, error) = call_on(&server, "task_list", &json!({"status": ["blocked"]}));
+        assert!(!error && text.contains("t2"), "{text}");
+        let (text, _) = call_on(&server, "task_get", &json!({"id": "t2"}));
+        assert!(
+            text.contains("commented: @operator which key") && text.contains("blocked it: waiting on @operator"),
+            "{text}"
+        );
         // It assigns, deletes and restores any task in its project, not only what it made.
         assert!(!call_on(&server, "task_assign", &json!({"id": "t2", "assignee": "operator"})).1);
         for id in [TaskId(2), TaskId(3)] {

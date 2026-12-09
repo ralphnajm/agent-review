@@ -702,7 +702,7 @@ impl Run<'_> {
             Op::Comment { id, text } => {
                 self.task(id)?;
                 let text = non_empty(&text, "The comment is empty")?;
-                self.record(id, Change::Comment { text });
+                self.comment(id, text);
                 Ok(())
             }
             Op::SetWatch { id, watch } => self.set_watch(id, watch),
@@ -917,7 +917,7 @@ impl Run<'_> {
         self.task_mut(id).files = self.files_added(kept, files);
         // A comment shows the files it embeds; files added on their own show as such.
         match comment {
-            Some(text) => self.record(id, Change::Comment { text }),
+            Some(text) => self.comment(id, text),
             None => {
                 for file in new {
                     self.record(id, Change::FileAdded { file: file.id, name: file.name });
@@ -963,6 +963,8 @@ impl Run<'_> {
             },
             parent: new.parent,
             blocked_by,
+            asked: Vec::new(),
+            unblocks_to: None,
             threads: TaskThreads::default(),
             external: None,
             files: self.files_added(Vec::new(), new.files),
@@ -1422,7 +1424,15 @@ impl Run<'_> {
     fn set_status(&mut self, id: TaskId, status: Status, comment: Option<String>) -> Result<(), Refused> {
         let task = self.task(id)?;
         let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
-        let starts = status == Status::InDevelopment && task.status != Status::InDevelopment && self.starts_agent(task);
+        if status == Status::Blocked {
+            return self.block_on(id, comment);
+        }
+        // Back from waiting on someone, the thread already on it goes on: no new start.
+        let resumes = task.status == Status::Blocked && task.threads.executing.is_some();
+        let starts = status == Status::InDevelopment
+            && task.status != Status::InDevelopment
+            && !resumes
+            && self.starts_agent(task);
         if status == Status::InDevelopment
             && task.status != Status::InDevelopment
             && !task.has_agent()
@@ -1431,7 +1441,7 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("Assign {id} to an agent first")));
         }
         if let Some(text) = comment {
-            self.record(id, Change::Comment { text });
+            self.comment(id, text);
         }
         if starts && self.tasks.tasks[&id].assignee == Assignee::Unassigned {
             self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
@@ -1441,6 +1451,68 @@ impl Run<'_> {
             self.applied.start.push(id);
         }
         Ok(())
+    }
+
+    /// Blocks `id` on whoever `comment` mentions: it asks them, and the first
+    /// of them to comment moves it back to the status it has now.
+    fn block_on(&mut self, id: TaskId, comment: Option<String>) -> Result<(), Refused> {
+        let task = self.task(id)?;
+        if !task.is_open() {
+            return Err(Refused::Invalid(format!("{id} is {}: reopen it first", task.status.label().to_lowercase())));
+        }
+        let own = self.actor.party();
+        let parties: Vec<Party> = comment
+            .as_deref()
+            .map_or_else(Vec::new, crate::mentions::parties)
+            .into_iter()
+            .filter(|party| Some(party) != own.as_ref())
+            .collect();
+        let Some(text) = comment.filter(|_| !parties.is_empty()) else {
+            return Err(Refused::Invalid(format!(
+                "Say whom {id} waits on: block it with a comment that mentions them, such as @you for the operator \
+                 or @hubie for a bot, and asks what it needs"
+            )));
+        };
+        let back_to = if task.status == Status::Blocked { task.unblocks_to } else { Some(task.status) };
+        self.comment(id, text);
+        if self.tasks.tasks[&id].status == Status::Blocked {
+            return Ok(());
+        }
+        let task = self.task_mut(id);
+        task.unblocks_to = back_to;
+        for party in &parties {
+            if !task.asked.contains(party) {
+                task.asked.push(party.clone());
+            }
+        }
+        self.move_to(id, Status::Blocked, Some(Cause::WaitingOn { parties }));
+        Ok(())
+    }
+
+    /// Records `text` as a comment on `id`: the parties it mentions (but
+    /// whoever wrote it) are asked, and its writer no longer is. When it's
+    /// blocked waiting on them, that's their response: it goes back to where
+    /// it was.
+    fn comment(&mut self, id: TaskId, text: String) {
+        let own = self.actor.party();
+        let mentioned = crate::mentions::parties(&text);
+        self.record(id, Change::Comment { text });
+        let task = self.task_mut(id);
+        let responded = own.filter(|party| task.asked.contains(party));
+        task.asked.retain(|party| Some(party) != responded.as_ref());
+        for party in mentioned {
+            if Some(&party) != responded.as_ref() && Some(&party) != self.actor.party().as_ref() {
+                let task = self.task_mut(id);
+                if !task.asked.contains(&party) {
+                    task.asked.push(party);
+                }
+            }
+        }
+        let task = &self.tasks.tasks[&id];
+        if let Some(party) = responded.filter(|_| task.status == Status::Blocked) {
+            let back_to = task.unblocks_to.unwrap_or(Status::ToDo);
+            self.move_to(id, back_to, Some(Cause::Responded { party }));
+        }
     }
 
     /// Whether moving `task` into development should start its agent: it's
@@ -1694,6 +1766,11 @@ impl Run<'_> {
         task.status = to;
         // Moved on, it no longer waits on its agent going on.
         task.idle = false;
+        // Out of Blocked, by a response or by hand, or closed, it waits on nobody.
+        if from == Status::Blocked || !to.is_open() {
+            task.asked.clear();
+            task.unblocks_to = None;
+        }
         self.record(id, Change::Status { from, to, cause });
         if !to.is_open() {
             self.closed(id, to);

@@ -661,14 +661,28 @@ or `task_update` from an agent or bot. For an agent's work the rules
 which becomes `Effect::Start`, and the app starts the agent in a new thread (or the
 one already working on it). The app checks the start before the move changes
 anything (`check_start` in `src/ui/tasks.rs`): the agent is enabled and the repo is
-open. Ticket statuses are Backlog, To do, In development, In review, Done and
-Cancelled. The Blocked sidebar filter and the icon on cards and list rows follow
-`blocked_by` links to open tickets. Done and Cancelled tickets resolve their
-dependency. Edit dependencies in Relations or use `task_update.add_blocked_by`
-and a comment explaining why. Tickets can start with open blockers. Whoever
-plans the work hears when a task is done and decides when to start other tasks.
-Older tickets in the Blocked column move to To do and keep their stored reasons
-as comments.
+open. Ticket statuses are Backlog, To do, In development, Blocked, In review,
+Done and Cancelled. Blocked means waiting on a response from someone: moving a
+ticket there takes a comment that @-mentions whom it waits on (`block_on` in
+`ar_tasks::tasks` refuses one without), and the ticket keeps those parties in
+`asked` and the status to go back to in `unblocks_to`. The first of them to
+comment moves it back (`Cause::Responded`); anyone can move it by hand too. Its
+worker keeps its session and gets the response as a message. A mention in any
+comment adds the party to `asked` until they comment, which is what puts a
+ticket in the operator's Waiting on me, while bots get the comment as a notice.
+Mentions are stored in the comment as Markdown links with the `ar-mention:`
+scheme, naming the party by id (`[@Hubie](ar-mention:bot/hubie)`), so renaming
+a bot keeps them; agents read and write them as `@hubie` and `@operator` (or
+`@you`), resolved against the people and bots by `ar_tasks::mentions`.
+
+Dependencies are relations, not a status: the icon on cards and list rows
+follows `blocked_by` links to open tickets, and the Blocked sidebar filter
+shows those tickets together with the ones in Blocked status. Done and
+Cancelled tickets resolve their dependency. Edit dependencies in Relations or
+use `task_update.add_blocked_by` and a comment explaining why. Tickets can start
+with open blockers. Whoever plans the work hears when a task is done and
+decides when to start other tasks. Tickets from the older Blocked column (no
+`unblocks_to`) moved to To do and kept their stored reasons as comments.
 
 ### Routing
 

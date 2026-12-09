@@ -672,6 +672,12 @@ impl WorkspaceView {
         match target {
             Target::Task(id) => {
                 let op = match pick {
+                    // Blocking asks someone first, in the comment box.
+                    Pick::Status(Status::Blocked) if props.status != Status::Blocked => {
+                        self.board.picker = None;
+                        self.start_blocking(id, window, cx);
+                        return;
+                    }
                     Pick::Status(status) if status != props.status => Some(Op::SetStatus { id, status, comment: None }),
                     Pick::Priority(priority) if priority != props.priority => {
                         Some(Op::Edit { id, edit: Edit { priority: Some(priority), ..Edit::default() } })

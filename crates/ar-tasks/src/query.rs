@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use ar_agents::AgentKind;
 
-use crate::model::{Actor, Assignee, Status, Task, TaskId, ThreadRef};
+use crate::model::{Actor, Assignee, Party, Status, Task, TaskId, ThreadRef};
 use crate::review::CodeReview;
 use crate::tasks::Tasks;
 
@@ -97,10 +97,12 @@ impl Tasks {
     /// What waits on the operator: their own open tasks (but for those an
     /// agent is at work on), their finished work in review, and the tickets
     /// with a review requested of them (the reviews themselves are reached
-    /// through their ticket),
-    /// and tasks whose thread needs them (`thread_needs_user`: failed,
-    /// interrupted). A code review follows its reviewer even when the ticket
-    /// belongs to someone else. Watching a task doesn't make it wait on them.
+    /// through their ticket), tasks a comment mentioned them in that they
+    /// haven't answered (blocked waiting on them, or not), and tasks whose
+    /// thread needs them (`thread_needs_user`: failed, interrupted). A code
+    /// review follows its reviewer even when the ticket belongs to someone
+    /// else. Watching a task doesn't make it wait on them, nor does a task of
+    /// theirs blocked waiting on someone else.
     pub fn waiting_on_operator(&self, thread_needs_user: impl Fn(&ThreadRef) -> bool) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .all()
@@ -110,7 +112,7 @@ impl Tasks {
                 let mine = task.assignee.is_operator() || task.assignee == Assignee::Unassigned;
                 let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
                 let theirs = task.assignee.is_operator()
-                    && !matches!(task.status, Status::Backlog | Status::InReview)
+                    && !matches!(task.status, Status::Backlog | Status::InReview | Status::Blocked)
                     && !at_work
                     && (!task.has_agent() || task.idle || task.status == Status::ToDo);
                 // A review that waits on its author (changes requested) waits on nobody here.
@@ -120,7 +122,8 @@ impl Tasks {
                 let to_review = review_requested
                     || (task.status == Status::InReview && mine && self.open_review_of(task.id).is_none());
                 let thread = mine && task.threads.executing.as_ref().is_some_and(&thread_needs_user);
-                theirs || to_review || thread
+                let asked = task.asked.contains(&Party::operator());
+                theirs || to_review || thread || asked
             })
             .collect();
         sort(&mut tasks);

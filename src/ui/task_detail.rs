@@ -191,6 +191,8 @@ impl WorkspaceView {
         self.board.comment = None;
         self.board.subtask = None;
         self.board.picker = None;
+        self.board.party_picker = None;
+        self.board.blocking = None;
     }
 
     /// Goes back from a task's page to the board.
@@ -318,7 +320,10 @@ impl WorkspaceView {
         });
         cx.subscribe_in(&comment, window, move |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { secondary: true, .. } => this.add_comment(window, cx),
-            InputEvent::Change => super::board::keep_comment(id, &input.read(cx).value()),
+            InputEvent::Change => {
+                super::board::keep_comment(id, &input.read(cx).value());
+                this.update_party_picker(input, cx);
+            }
             _ => {}
         })
         .detach();
@@ -327,19 +332,29 @@ impl WorkspaceView {
 
     pub(super) fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(id), Some(input)) = (self.board.selected, self.board.comment.clone()) else { return };
-        let text = input.read(cx).value().trim().to_owned();
-        if text.is_empty() {
+        // Names typed without the picker count as mentions too.
+        let text = ar_tasks::mentions::resolve(input.read(cx).value().trim(), &self.mentionable());
+        let blocking = self.board.blocking == Some(id);
+        if text.is_empty() && !blocking {
             return;
         }
         // The files it shows are kept with the ticket as it's posted.
         let (editor, store) = (Editor::Comment(id), FileStore::app());
         let files = editor.staged(&store, &text);
-        let op = if files.is_empty() {
-            Op::Comment { id, text }
+        let posted = if blocking {
+            // The comment is what it asks; the files it shows are kept after.
+            let blocked = self.task_op(Op::SetStatus { id, status: Status::Blocked, comment: Some(text) }, cx);
+            blocked.is_some()
+                && (files.is_empty()
+                    || self.task_op(Op::AddFiles { id, files: files.clone(), comment: None }, cx).is_some())
+        } else if files.is_empty() {
+            self.task_op(Op::Comment { id, text }, cx).is_some()
         } else {
-            Op::AddFiles { id, files: files.clone(), comment: Some(text) }
+            self.task_op(Op::AddFiles { id, files: files.clone(), comment: Some(text) }, cx).is_some()
         };
-        if self.task_op(op, cx).is_some() {
+        if posted {
+            self.board.blocking = None;
+            self.board.party_picker = None;
             editor.adopt(&store, id, &files);
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -606,6 +621,7 @@ impl WorkspaceView {
                     .gap_3()
                     .child(title)
                     .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .children(self.waiting_mark(&task, cx))
                     .children(review)
                     .child(purpose),
             )
@@ -660,7 +676,17 @@ impl WorkspaceView {
                 .min_w_0()
                 .h_full()
                 .items_start()
-                .child(div().id("task-page").flex_1().min_w_0().h_full().overflow_y_scrollbar().child(text))
+                .child(
+                    div()
+                        .id("task-page")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.board.page_scroll)
+                        .vertical_scrollbar(&self.board.page_scroll)
+                        .child(text),
+                )
                 .when(pane_visible(Pane::TaskProperties), |row| {
                     row.child(
                         self.render_properties(&task, cx)
@@ -927,29 +953,57 @@ impl WorkspaceView {
             .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Activity"))
             .child(v_flex().gap_3().children(entries))
             .children(comment.map(|comment| {
-                Self::takes_files(v_flex().id("comment-box"), editor, cx)
+                let blocking = self.board.blocking == Some(task.id);
+                let comment_box = Self::takes_files(v_flex().id("comment-box"), editor, cx);
+                Self::takes_picker_keys(comment_box, cx)
                     .mt_2()
                     .p_3()
                     .gap_2()
                     .rounded(theme.radius_lg)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(if blocking { theme.danger.opacity(0.6) } else { theme.border })
                     .bg(theme.secondary.opacity(0.55))
+                    .when(blocking, |this| {
+                        this.child(
+                            h_flex()
+                                .gap_1p5()
+                                .text(Text::Sm, cx)
+                                .text_color(theme.danger)
+                                .child(icon(IconName::CircleSlash, IconSize::Sm))
+                                .child(div().flex_1().child("Block: ask whom it waits on"))
+                                .child(
+                                    Button::new("cancel-blocking")
+                                        .icon(icon(IconName::X, IconSize::Sm))
+                                        .ghost()
+                                        .small()
+                                        .tooltip("Don't block")
+                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_blocking(cx))),
+                                ),
+                        )
+                    })
                     .child(task_files::textarea(&comment).appearance(false))
+                    .children(self.render_party_picker(cx))
                     .child(
                         h_flex()
                             .gap_2()
                             .child(Self::attach_button(editor, "comment-attach", cx))
                             .child(div().flex_1())
                             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("Ctrl+Enter"))
-                            .child(
+                            .child(if blocking {
+                                Button::new("send-comment")
+                                    .icon(icon(IconName::CircleSlash, IconSize::Sm))
+                                    .label("Block")
+                                    .danger()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx)))
+                            } else {
                                 Button::new("send-comment")
                                     .icon(icon(IconName::ArrowUp, IconSize::Sm))
                                     .primary()
                                     .small()
                                     .tooltip("Comment")
-                                    .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
-                            ),
+                                    .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx)))
+                            }),
                     )
             }))
             .into_any_element()
@@ -1017,6 +1071,19 @@ impl WorkspaceView {
 
     /// What a history entry did, in words, naming who it was assigned to.
     fn describe_change(&self, change: &Change, cx: &App) -> String {
+        use ar_tasks::history::Cause;
+        match change {
+            Change::Status { to: Status::Blocked, cause: Some(Cause::WaitingOn { parties }), .. } => {
+                return format!(
+                    "blocked it: waiting on {}",
+                    super::mentions::names(parties, |party| self.party_name(party))
+                );
+            }
+            Change::Status { to, cause: Some(Cause::Responded { .. }), .. } => {
+                return format!("responded; back to {}", to.label());
+            }
+            _ => {}
+        }
         if let Change::Set { field: ar_tasks::history::Field::Agent, to, .. } = change
             && let Ok(spec) = serde_json::from_value::<ar_tasks::AgentSpec>(to.clone())
         {

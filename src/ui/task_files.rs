@@ -77,7 +77,13 @@ impl Editor {
 /// The text box of `input`, its files as chips that open them.
 pub fn textarea(input: &Entity<TextareaState>) -> Textarea {
     Textarea::new(input)
-        .token(attachments::render_file_token)
+        .token(|token, window, cx| {
+            if super::mentions::is_token(token.token().id()) {
+                super::mentions::render_token(token, cx).into_any_element()
+            } else {
+                attachments::render_file_token(token, window, cx).into_any_element()
+            }
+        })
         .on_token_click(|click, window, cx| attachments::open_file_token(click.token().id(), window, cx))
 }
 

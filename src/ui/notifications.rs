@@ -37,10 +37,16 @@ enum Opens {
 }
 
 /// The tasks waiting on the operator for a request of their own: assigned
-/// to them, in review with them as reviewer, or blocked asking them. Not
-/// those whose thread failed or stopped, which don't notify.
+/// to them, in review with them as reviewer, or a comment mentioning them.
+/// Not those whose thread failed or stopped, which don't notify, unless a
+/// comment asks them something too.
 pub(super) fn operator_requests(tasks: &Tasks) -> BTreeSet<TaskId> {
-    tasks.waiting_on_operator(|_| false).iter().filter(|task| !task.idle).map(|task| task.id).collect()
+    tasks
+        .waiting_on_operator(|_| false)
+        .iter()
+        .filter(|task| !task.idle || task.asked.contains(&Party::operator()))
+        .map(|task| task.id)
+        .collect()
 }
 
 /// The reviews on no ticket that wait on the operator: those on tickets
@@ -61,7 +67,10 @@ pub(super) fn new_requests(
 
 /// Why `task` waits on the operator, in its notification.
 fn task_reason(task: &Task) -> &'static str {
+    let asked = task.asked.contains(&Party::operator());
     match task.status {
+        Status::Blocked if asked => "Blocked: waiting on you",
+        _ if asked => "Mentioned you",
         Status::InReview => "Waiting for your review",
         _ => "Assigned to you",
     }
@@ -519,5 +528,19 @@ mod tests {
         // What the operator did themselves isn't news to them.
         let mine = create(&mut tasks, &Role::Operator, "Mine", Assignee::operator());
         assert_eq!(new_requests(&now, &operator_requests(&tasks), |id| id == mine), []);
+    }
+
+    #[test]
+    fn a_mention_notifies_even_when_the_agent_is_idle() {
+        let mut tasks = Tasks::default();
+        let bot = Role::Bot { id: "hubie".into() };
+        let work = create(&mut tasks, &bot, "Work", Assignee::Bot { id: "hubie".into() });
+        tasks.apply(&Role::App, Op::SetIdle { id: work, idle: true }, 2).unwrap();
+        let before = operator_requests(&tasks);
+        let text = format!("Which key, {}?", ar_tasks::mentions::link(&Party::operator(), "You"));
+        tasks.apply(&bot, Op::Comment { id: work, text }, 3).unwrap();
+        let now = operator_requests(&tasks);
+        assert_eq!(new_requests(&before, &now, |_| false), [work]);
+        assert_eq!(task_reason(tasks.get(work).unwrap()), "Mentioned you");
     }
 }

@@ -19,7 +19,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InlineToken, InlineTokenContext, InputContent, TextareaState};
-use gpui_component::text::TextView;
+use gpui_component::text::{MarkdownExtensions, TextView};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::lightbox::{self, Picture};
@@ -289,7 +289,10 @@ fn markdown(id: SharedString, text: &str, dir: &Path, gallery: Arc<[Picture]>) -
     let images = dir.to_path_buf();
     let links = dir.to_path_buf();
     let text = crate::ui::chat::link_references(text);
-    crate::ui::chat::task_text_links(TextView::markdown(id, SharedString::from(text)))
+    let mentions = super::mentions::MentionPlugin { id: id.clone().into() };
+    let view = TextView::markdown(id, SharedString::from(text))
+        .markdown_extensions(MarkdownExtensions::default().parser_revision(1).plugin(mentions));
+    crate::ui::chat::task_text_links(view)
         .image_source(move |uri| match files::split_link(uri.as_ref()) {
             Some(_) => gpui::ImageSource::from(files::resolve(&images, uri.as_ref())),
             None => gpui::ImageSource::from(uri.clone()),
@@ -360,6 +363,14 @@ fn file_token(embed: &str, name: &str, path: &Path) -> InlineToken {
 /// `dirs` that has it (a draft's folder, then the ticket's).
 pub fn editor_content(text: &str, dirs: &[PathBuf]) -> InputContent {
     let mut content = InputContent::new(text.to_owned());
+    // Its mentions, as the chips they were.
+    for mention in ar_tasks::mentions::find(text) {
+        let name = mention.label.trim_start_matches('@').to_owned();
+        let token = super::mentions::token(&mention.party, &name);
+        if let Ok(with) = content.clone().with_token(mention.range, token) {
+            content = with;
+        }
+    }
     for embed in files::embeds(text) {
         let path = dirs
             .iter()

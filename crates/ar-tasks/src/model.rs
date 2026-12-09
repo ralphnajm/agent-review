@@ -87,6 +87,15 @@ pub struct Task {
     /// Tasks that must be done before this one can start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_by: Vec<TaskId>,
+    /// Who a comment mentioned and who hasn't commented since: each heard of
+    /// it, the operator finds it waiting on them, and while it's
+    /// [`Status::Blocked`] it waits on them (see [`crate::mentions`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Party>,
+    /// The status it had before it was blocked, which a response moves it
+    /// back to; set while it's [`Status::Blocked`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unblocks_to: Option<Status>,
     #[serde(default)]
     pub threads: TaskThreads,
     /// The ticket it mirrors in another tracker, such as Linear.
@@ -123,6 +132,11 @@ impl Task {
     /// Whether `thread` works on it, executing it or attached.
     pub fn has_thread(&self, thread: &ThreadRef) -> bool {
         self.threads.executing.as_ref() == Some(thread) || self.threads.attached.contains(thread)
+    }
+
+    /// Who it waits on while it's blocked: the parties asked, in the order they were.
+    pub fn waiting_on(&self) -> &[Party] {
+        if self.status == Status::Blocked { &self.asked } else { &[] }
     }
 
     /// Whether an agent does the work: it has one, or one is picked for its kind as it starts.
@@ -372,6 +386,9 @@ pub enum Status {
     /// Written `in_progress` before it was renamed.
     #[serde(alias = "in_progress")]
     InDevelopment,
+    /// Waits on a response from someone a comment mentioned and asked
+    /// ([`Task::asked`]); their answer moves it back to where it was.
+    Blocked,
     /// The finished work waits on its assignee.
     InReview,
     Done,
@@ -379,8 +396,8 @@ pub enum Status {
 }
 
 impl Status {
-    pub const ALL: [Self; 6] =
-        [Self::Backlog, Self::ToDo, Self::InDevelopment, Self::InReview, Self::Done, Self::Cancelled];
+    pub const ALL: [Self; 7] =
+        [Self::Backlog, Self::ToDo, Self::InDevelopment, Self::Blocked, Self::InReview, Self::Done, Self::Cancelled];
 
     pub fn is_open(self) -> bool {
         !matches!(self, Self::Done | Self::Cancelled)
@@ -391,6 +408,7 @@ impl Status {
             Self::Backlog => "Backlog",
             Self::ToDo => "To do",
             Self::InDevelopment => "In development",
+            Self::Blocked => "Blocked",
             Self::InReview => "In review",
             Self::Done => "Done",
             Self::Cancelled => "Cancelled",

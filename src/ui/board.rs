@@ -39,7 +39,7 @@ use ar_tasks::{Assignee, CodeReview, NewTask, Op, Priority, ReviewRef, Role, Sta
 use serde::{Deserialize, Serialize};
 
 /// The board's columns, in order; Cancelled shows only when asked for.
-const COLUMNS: [Status; 6] = Status::ALL;
+const COLUMNS: [Status; 7] = Status::ALL;
 const COLUMN_WIDTH: f32 = 272.;
 /// Cards are raised surfaces (DESIGN.md).
 const CARD_RADIUS: f32 = 10.;
@@ -86,6 +86,8 @@ pub struct Board {
     /// Where the board and the list are scrolled to.
     pub board_scroll: gpui::ScrollHandle,
     pub list_scroll: gpui::ScrollHandle,
+    /// Where the task page is scrolled to.
+    pub page_scroll: gpui::ScrollHandle,
     /// The box for a new subtask's title, on the task page.
     pub subtask: Option<Entity<InputState>>,
     /// The property picker open, on the task page or in the new task dialog.
@@ -94,6 +96,10 @@ pub struct Board {
     pub new_task: Option<super::new_task::NewTaskForm>,
     /// The ticket whose earlier reviews are unfolded, on its page.
     pub earlier_reviews: Option<TaskId>,
+    /// The `@` picker of the comment box, while a name is typed.
+    pub party_picker: Option<super::mentions::PartyPicker>,
+    /// The ticket whose comment box blocks it on whoever it mentions.
+    pub blocking: Option<TaskId>,
 }
 
 impl Board {
@@ -167,6 +173,7 @@ pub fn status_icon(status: Status, cx: &App) -> (IconName, gpui::Hsla) {
         Status::Backlog => (IconName::CircleDashed, theme.muted_foreground),
         Status::ToDo => (IconName::Circle, theme.muted_foreground),
         Status::InDevelopment => (IconName::CircleDot, theme.primary),
+        Status::Blocked => (IconName::CircleSlash, theme.danger),
         Status::InReview => (IconName::Eye, theme.warning),
         Status::Done => (IconName::CircleCheck, theme.success),
         Status::Cancelled => (IconName::CircleX, theme.muted_foreground),
@@ -621,9 +628,14 @@ impl WorkspaceView {
         self.show_scope(Scope::Deleted, cx);
     }
 
-    /// Moves a card to another column.
-    pub(super) fn move_task(&mut self, id: TaskId, status: Status, cx: &mut Context<Self>) {
+    /// Moves a card to another column. Blocking it asks someone first: its
+    /// comment box opens with `@` ready.
+    pub(super) fn move_task(&mut self, id: TaskId, status: Status, window: &mut Window, cx: &mut Context<Self>) {
         if self.tasks.tasks().get(id).is_some_and(|task| task.status == status) {
+            return;
+        }
+        if status == Status::Blocked {
+            self.start_blocking(id, window, cx);
             return;
         }
         self.task_op(Op::SetStatus { id, status, comment: None }, cx);
@@ -1106,7 +1118,9 @@ impl WorkspaceView {
             .pt_1p5()
             .rounded(px(CARD_RADIUS + 2.))
             .drag_over::<DraggedTask>(|style, _, _, cx| style.bg(cx.theme().secondary.opacity(0.6)))
-            .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| this.move_task(dragged.id, status, cx)))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTask, window, cx| {
+                this.move_task(dragged.id, status, window, cx);
+            }))
             .child(
                 h_flex()
                     .px_1p5()
@@ -1229,6 +1243,7 @@ impl WorkspaceView {
                             .map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
                     )
                     .children(self.blockers_mark(id, cx))
+                    .children(self.waiting_mark(task, cx))
                     .when(total > 0, |this| {
                         this.child(
                             h_flex()
@@ -1335,7 +1350,8 @@ impl WorkspaceView {
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle, |this| this.child(idle_mark(cx)))
-                    .children(self.blockers_mark(id, cx)),
+                    .children(self.blockers_mark(id, cx))
+                    .children(self.waiting_mark(task, cx)),
             )
             .child(
                 h_flex()

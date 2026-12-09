@@ -215,7 +215,7 @@ impl WorkspaceView {
         let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) else { return };
         Editor::NewTask.adopt(&store, id, &files);
         if !matches!(props.status, Status::Backlog | Status::ToDo) {
-            self.move_task(id, props.status, cx);
+            self.move_task(id, props.status, window, cx);
         }
         if create_more {
             if let Some(form) = &self.board.new_task {

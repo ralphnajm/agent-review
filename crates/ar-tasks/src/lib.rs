@@ -11,6 +11,7 @@
 //! - [`permissions`]: who may do what.
 //! - [`query`]: finding tasks, the board, what waits on the operator.
 //! - [`history`]: what happened to a task.
+//! - [`mentions`]: the parties a comment mentions, asking them to respond.
 //! - [`people`]: the people tasks are for and watched by.
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
 //! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
@@ -29,6 +30,7 @@ pub mod history;
 pub mod learning;
 pub mod legacy;
 pub mod legacy_reviews;
+pub mod mentions;
 pub mod model;
 pub mod participants;
 pub mod people;
