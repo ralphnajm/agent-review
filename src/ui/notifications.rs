@@ -63,7 +63,6 @@ pub(super) fn new_requests(
 fn task_reason(task: &Task) -> &'static str {
     match task.status {
         Status::InReview => "Waiting for your review",
-        Status::Blocked => "Blocked: it needs you",
         _ => "Assigned to you",
     }
 }
@@ -520,14 +519,5 @@ mod tests {
         // What the operator did themselves isn't news to them.
         let mine = create(&mut tasks, &Role::Operator, "Mine", Assignee::operator());
         assert_eq!(new_requests(&now, &operator_requests(&tasks), |id| id == mine), []);
-
-        // Blocked asking them, by hand on a task of their own.
-        let asks = create(&mut tasks, &Role::Operator, "Asks", Assignee::Unassigned);
-        let quiet = operator_requests(&tasks);
-        assert!(!quiet.contains(&asks));
-        let blocked = Op::SetStatus { id: asks, status: Status::Blocked, comment: Some("Needs a key".into()) };
-        tasks.apply(&Role::Agent { thread: worker() }, blocked, 4).unwrap();
-        assert_eq!(new_requests(&quiet, &operator_requests(&tasks), |_| false), [asks]);
-        assert_eq!(task_reason(tasks.get(asks).unwrap()), "Blocked: it needs you");
     }
 }

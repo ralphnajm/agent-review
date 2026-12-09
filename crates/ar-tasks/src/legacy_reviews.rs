@@ -508,7 +508,6 @@ fn on(
         external: None,
         files: Vec::new(),
         outcome: None,
-        blocked_reason: None,
         idle: false,
         created: row.created,
         updated: row.updated,

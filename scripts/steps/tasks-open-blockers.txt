@@ -1,0 +1,36 @@
+# The Blocked view shows tickets with open blockers in their own status.
+click 25 65
+text Search conversations
+click 835 444
+type blocker fixture
+key Return
+within 15 item OK: blocker fixture
+sh python3 scripts/mcp-call.py "blocker fixture" task_create '{"title": "Approve the release"}'
+sh python3 scripts/mcp-call.py "blocker fixture" task_create '{"title": "Publish the release", "blocked_by": ["t1"]}'
+sh python3 scripts/mcp-call.py "blocker fixture" task_update '{"id": "t2", "status": "to_do"}'
+sh python3 scripts/mcp-call.py "blocker fixture" task_create '{"title": "Obtain the signing key"}'
+sh python3 scripts/mcp-call.py "blocker fixture" task_create '{"title": "Sign the package", "blocked_by": ["t3"]}'
+sh python3 scripts/mcp-call.py "blocker fixture" task_update '{"id": "t3", "status": "done"}'
+entity task "title=Publish the release" status=to_do blocked_by='["t1"]'
+entity task "title=Obtain the signing key" status=done
+click 25 105
+text Search tasks
+mark
+click 125 241                # Blocked in the sidebar
+changed 395 105 258 145      # The backlog cards disappear
+mark
+move 718 151                 # Blocker mark on the To do card
+changed 685 176 270 65        # The tooltip appears below the card
+shot board
+click 1166 19                # List
+changed 690 110 225 55
+mark
+move 598 106                 # Blocker mark on the To do row
+changed 610 120 270 65        # The tooltip appears below the row
+shot list
+move 480 230
+mark
+sh python3 scripts/mcp-call.py "blocker fixture" task_update '{"id": "t1", "status": "cancelled"}'
+entity task "title=Approve the release" status=cancelled
+entity task "title=Publish the release" status=to_do blocked_by='["t1"]'
+changed 390 90 730 36         # With its blocker closed, the row leaves the filter

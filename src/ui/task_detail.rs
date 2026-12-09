@@ -636,15 +636,6 @@ impl WorkspaceView {
                         )
                     }),
             )
-            .when_some(task.blocked_reason.clone(), |this, reason| {
-                this.child(
-                    v_flex()
-                        .gap_1()
-                        .text(Text::Sm, cx)
-                        .child(section_heading("Blocked because".into(), cx))
-                        .child(SharedString::from(reason)),
-                )
-            })
             .when_some(task.outcome.clone().filter(|outcome| !outcome.trim().is_empty()), |this, outcome| {
                 this.child(
                     v_flex()
@@ -1421,6 +1412,7 @@ pub fn describe(change: &Change) -> String {
             (Field::Assignee, _) => "changed the assignee".into(),
         },
         Change::Status { to, .. } => format!("moved it to {}", to.label()),
+        Change::LegacyBlocked { .. } => "marked it blocked".into(),
         Change::Comment { .. } => "commented".into(),
         Change::Watching { watch: true, party: None } => "started watching it".into(),
         Change::Watching { watch: false, party: None } => "stopped watching it".into(),

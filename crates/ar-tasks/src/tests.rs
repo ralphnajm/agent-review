@@ -144,21 +144,12 @@ fn restoring_a_task_whose_thread_moved_on_is_refused_until_it_is_free() {
 }
 
 #[test]
-fn deleting_one_blocker_keeps_other_dependencies_and_manual_reasons() {
+fn deleting_one_blocker_keeps_other_dependencies() {
     let mut tasks = Tasks::default();
     let role = Role::Operator;
     let gone = create(&mut tasks, &role, new("Old dependency"));
     let other = create(&mut tasks, &role, new("Current dependency"));
     let waits_for_both = create(&mut tasks, &role, NewTask { blocked_by: vec![gone, other], ..new("Waiting on both") });
-    let manual = create(&mut tasks, &role, new("On hold"));
-    tasks
-        .apply(
-            &role,
-            Op::SetStatus { id: manual, status: Status::Blocked, comment: Some("Budget approval".into()) },
-            101,
-        )
-        .unwrap();
-    tasks.apply(&role, Op::Block { id: manual, by: gone }, 102).unwrap();
     set(&mut tasks, &role, gone, Status::Cancelled).unwrap();
     tasks.apply(&role, Op::Delete { id: gone, with_subtasks: false }, 201).unwrap();
 
@@ -167,8 +158,6 @@ fn deleting_one_blocker_keeps_other_dependencies_and_manual_reasons() {
     set(&mut tasks, &role, other, Status::Done).unwrap();
     assert_eq!(status(&tasks, waits_for_both), Status::ToDo);
     assert_eq!(tasks.open_blockers(waits_for_both), Vec::<TaskId>::new());
-    assert_eq!(status(&tasks, manual), Status::Blocked);
-    assert_eq!(tasks.get(manual).unwrap().blocked_reason.as_deref(), Some("Budget approval"));
 }
 
 #[test]
@@ -283,27 +272,20 @@ fn blockers_never_move_a_task() {
     let fourth = create(&mut tasks, &Role::Operator, new("D"));
     tasks.apply(&Role::Operator, Op::Block { id: third, by: fourth }, 301).unwrap();
     set(&mut tasks, &Role::Operator, fourth, Status::Cancelled).unwrap();
-    assert_eq!((status(&tasks, third), tasks.get(third).unwrap().blocked_reason.clone()), (Status::ToDo, None));
+    assert_eq!(status(&tasks, third), Status::ToDo);
+    assert_eq!(tasks.open_blockers(third), Vec::<TaskId>::new());
 }
 
 #[test]
-fn blocking_by_hand_needs_a_reason_and_waiting_cycles_are_refused() {
+fn waiting_cycles_are_refused() {
     let mut tasks = Tasks::default();
     let (a, b) = (create(&mut tasks, &Role::Operator, new("A")), create(&mut tasks, &Role::Operator, new("B")));
-    assert!(matches!(set(&mut tasks, &Role::Operator, a, Status::Blocked), Err(Refused::Invalid(_))));
-    let blocked = Op::SetStatus { id: a, status: Status::Blocked, comment: Some("Needs an API key".into()) };
-    tasks.apply(&Role::Operator, blocked, 1).unwrap();
-    assert_eq!(tasks.get(a).unwrap().blocked_reason.as_deref(), Some("Needs an API key"));
-
     tasks.apply(&Role::Operator, Op::Block { id: b, by: a }, 1).unwrap();
     assert_eq!(status(&tasks, b), Status::ToDo);
     assert!(matches!(tasks.apply(&Role::Operator, Op::Block { id: a, by: b }, 1), Err(Refused::Invalid(_))));
     assert!(matches!(tasks.apply(&Role::Operator, Op::Block { id: a, by: a }, 1), Err(Refused::Invalid(_))));
-    // Blocked by hand while it waits, what it waits for is the reason.
-    set(&mut tasks, &Role::Operator, b, Status::Blocked).unwrap();
-    assert_eq!(tasks.get(b).unwrap().blocked_reason.as_deref(), Some("Waits for t1"));
     tasks.apply(&Role::Operator, Op::Unblock { id: b, by: a }, 1).unwrap();
-    assert_eq!(status(&tasks, b), Status::Blocked);
+    assert_eq!(tasks.open_blockers(b), Vec::<TaskId>::new());
 }
 
 #[test]
@@ -600,7 +582,7 @@ fn every_role_sees_every_project() {
     // An agent reads, comments on and updates another project's tasks.
     tasks.apply(&agent_role, Op::Comment { id: there, text: "hi".into() }, 1).unwrap();
     tasks.apply(&agent_role, Op::SetParent { id: here, parent: Some(everywhere) }, 1).unwrap();
-    let blocked = Op::SetStatus { id: there, status: Status::Blocked, comment: Some("Waiting".into()) };
+    let blocked = Op::Block { id: there, by: here };
     tasks.apply(&agent_role, blocked, 1).unwrap();
     // So does a bot.
     tasks.apply(&bot(), Op::Comment { id: there, text: "seen".into() }, 1).unwrap();
@@ -644,13 +626,8 @@ fn what_waits_on_the_operator() {
         .unwrap();
     let failed = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("Crashed") });
     tasks.apply(&bot(), Op::Start { id: failed, thread: thread("c") }, 1).unwrap();
-    let stuck = create(&mut tasks, &Role::Operator, new("Stuck"));
-    let block = Op::SetStatus { id: stuck, status: Status::Blocked, comment: Some("No key".into()) };
-    tasks.apply(&Role::Operator, block, 1).unwrap();
-
     let waiting: Vec<TaskId> = tasks.waiting_on_operator(|t| *t == thread("c")).iter().map(|t| t.id).collect();
     assert!(waiting.contains(&theirs) && waiting.contains(&review) && !waiting.contains(&failed));
-    assert!(waiting.contains(&stuck));
     assert!(!waiting.contains(&later) && !waiting.contains(&bots_review));
 }
 

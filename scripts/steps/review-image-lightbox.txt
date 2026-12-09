@@ -4,12 +4,12 @@
 click 835 444
 type image review
 key Return
-item OK: image review
-sh python3 scripts/mcp-call.py "image review" request_review '{"title":"Preview image review","summary":"See [the image](preview.png)."}' "on t1"
+within 15 item OK: image review
+sh python3 scripts/mcp-call.py "image review" request_review '{"title":"Preview image review","summary":"See [the image](preview.png)."}' "Review r1 is open"
 sh magick -size 640x200 xc:'#d0704f' "$PROJECT/preview.png"
-type Review t2
+type Review r1
 key Return
-item OK: Review t2
+within 15 item OK: Review r1
 shot review-link
 click 1150 317
 text Filter files

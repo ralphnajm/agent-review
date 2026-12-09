@@ -23,8 +23,8 @@ click 835 444
 type my own thread
 key Return
 item OK: my own thread
-sh python3 scripts/mcp-call.py "my own thread" task_update '{"id": "t1", "status": "blocked", "comment": "Needs access"}'
-entity task "title=Check access" status=blocked assignee.type=person assignee.id=operator agent.kind=claude
+sh python3 scripts/mcp-call.py "my own thread" task_update '{"id": "t1", "status": "cancelled"}'
+entity task "title=Check access" status=cancelled assignee.type=person assignee.id=operator agent.kind=claude
 # Nothing to wait for: this checks that no notice reaches the deleted bot's thread.
 wait 2200
-noitem t1 (Check access) is blocked: Needs access
+noitem t1 (Check access) was cancelled

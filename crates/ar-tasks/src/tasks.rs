@@ -105,8 +105,7 @@ pub enum Op {
         id: TaskId,
         edit: Edit,
     },
-    /// Moves a task; `comment` says why (a reason is needed to block a task
-    /// by hand).
+    /// Moves a task with an optional comment explaining why.
     SetStatus {
         id: TaskId,
         status: Status,
@@ -493,14 +492,10 @@ impl Tasks {
         descendants
     }
 
-    /// The tasks `id` waits for that aren't done yet.
+    /// The open tasks `id` waits for.
     pub fn open_blockers(&self, id: TaskId) -> Vec<TaskId> {
         let Some(task) = self.get(id) else { return Vec::new() };
-        task.blocked_by
-            .iter()
-            .copied()
-            .filter(|by| self.get_including_deleted(*by).is_none_or(|by| !by.deleted && by.status != Status::Done))
-            .collect()
+        task.blocked_by.iter().copied().filter(|by| self.get(*by).is_some_and(Task::is_open)).collect()
     }
 
     /// The open task `thread` executes, if any: a thread works on one at a time.
@@ -970,7 +965,6 @@ impl Run<'_> {
             external: None,
             files: self.files_added(Vec::new(), new.files),
             outcome: None,
-            blocked_reason: None,
             idle: false,
             created: self.now,
             updated: self.now,
@@ -1412,10 +1406,6 @@ impl Run<'_> {
     fn set_status(&mut self, id: TaskId, status: Status, comment: Option<String>) -> Result<(), Refused> {
         let task = self.task(id)?;
         let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
-        let open_blockers = self.tasks.open_blockers(id);
-        if status == Status::Blocked && open_blockers.is_empty() && comment.is_none() {
-            return Err(Refused::Invalid(format!("Say why {id} is blocked")));
-        }
         let starts = status == Status::InDevelopment && task.status != Status::InDevelopment && self.starts_agent(task);
         if status == Status::InDevelopment
             && task.status != Status::InDevelopment
@@ -1424,11 +1414,7 @@ impl Run<'_> {
         {
             return Err(Refused::Invalid(format!("Assign {id} to an agent first")));
         }
-        if status == Status::Blocked {
-            let reason = comment.clone().or_else(|| Some(format!("Waits for {}", list(&open_blockers))));
-            let from = std::mem::replace(&mut self.task_mut(id).blocked_reason, reason.clone());
-            self.set_if_changed(id, Field::BlockedReason, &from, &reason);
-        } else if let Some(text) = comment {
+        if let Some(text) = comment {
             self.record(id, Change::Comment { text });
         }
         if starts && self.tasks.tasks[&id].assignee == Assignee::Unassigned {
@@ -1699,12 +1685,6 @@ impl Run<'_> {
         task.status = to;
         // Moved on, it no longer waits on its agent going on.
         task.idle = false;
-        if from == Status::Blocked {
-            let reason = self.task_mut(id).blocked_reason.take();
-            if reason.is_some() {
-                self.set(id, Field::BlockedReason, &reason, &None::<String>);
-            }
-        }
         self.record(id, Change::Status { from, to, cause });
         if !to.is_open() {
             self.closed(id, to);
@@ -1800,10 +1780,6 @@ impl Run<'_> {
 fn non_empty(text: &str, error: &str) -> Result<String, Refused> {
     let text = text.trim().to_owned();
     if text.is_empty() { Err(Refused::Invalid(error.to_owned())) } else { Ok(text) }
-}
-
-fn list(ids: &[TaskId]) -> String {
-    ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// Who a bot's or thread's own subscription is: a bot watches as a party, a

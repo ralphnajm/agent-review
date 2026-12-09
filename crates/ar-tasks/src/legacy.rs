@@ -26,7 +26,7 @@ use ar_data::{Action, Actor, Hub, Refused, Tx};
 use ar_store::durable::{self, Migration};
 
 use crate::data::{Counter, HistoryEntry};
-use crate::history::{Change, Entry};
+use crate::history::{Change, Entry, Field};
 use crate::model::{Actor as TaskActor, AgentSpec, Assignee, OPERATOR, Status, Task, TaskId};
 
 /// The versions of the index and of task logs this build reads.
@@ -114,6 +114,11 @@ pub fn read(dir: &Path) -> io::Result<Folder> {
             history.insert(id, entries);
         }
     }
+    for (id, task) in &mut tasks {
+        if let Some(comment) = upgrade_blocked(task, history.get(id).map_or(&[], Vec::as_slice)) {
+            history.entry(*id).or_default().push(comment);
+        }
+    }
     let past_highest = tasks.keys().next_back().map_or(1, |id| id.0 + 1);
     let (reviews, tasks): (BTreeMap<TaskId, Value>, BTreeMap<TaskId, Value>) =
         tasks.into_iter().partition(|(_, body)| body["kind"]["type"] == "review");
@@ -169,6 +174,9 @@ fn read_log(path: &Path, migrations: &[Migration]) -> io::Result<(Option<Value>,
         for migration in migrations.iter().skip(usize::try_from(version).unwrap_or(usize::MAX)) {
             value = migration(value);
         }
+        if let Some(change) = value.get_mut("entry").and_then(|entry| entry.get_mut("change")) {
+            upgrade_blocked_change(change);
+        }
         let Ok(line) = serde_json::from_value::<Line>(value) else { continue };
         if let Some(entry) = line.entry {
             history.push(entry);
@@ -181,7 +189,50 @@ fn read_log(path: &Path, migrations: &[Migration]) -> io::Result<(Option<Value>,
 }
 
 fn record_id(value: &Value) -> Option<TaskId> {
-    split_assignment(value.clone(), &[]).ok().map(|task| task.id)
+    let mut value = value.clone();
+    upgrade_blocked(&mut value, &[]);
+    split_assignment(value, &[]).ok().map(|task| task.id)
+}
+
+/// Converts the old status and returns the comment for a stored reason.
+pub fn upgrade_blocked(task: &mut Value, history: &[Entry]) -> Option<Entry> {
+    let task = task.as_object_mut()?;
+    let reason = task.remove("blocked_reason");
+    if task.get("status").and_then(Value::as_str) != Some("blocked") {
+        return None;
+    }
+    task.insert("status".into(), json!("to_do"));
+    let reason = reason?.as_str()?.to_owned();
+    let changed = history.iter().rev().find(|entry| {
+        matches!(&entry.change, Change::Set { field: Field::BlockedReason, to, .. }
+            if to.as_str() == Some(&reason))
+    });
+    let blocked = history.iter().rev().find(|entry| matches!(entry.change, Change::LegacyBlocked { .. }));
+    let author = blocked.or(changed);
+    Some(Entry {
+        at: author.map_or_else(|| task.get("updated").and_then(Value::as_i64).unwrap_or_default(), |entry| entry.at),
+        actor: author.map_or(TaskActor::App, |entry| entry.actor.clone()),
+        change: Change::Comment { text: format!("Blocked: {reason}") },
+    })
+}
+
+/// Keeps historical moves into the old column visible. Moves out begin at
+/// To do, the replacement for the old column, and keep their destination.
+pub fn upgrade_blocked_change(change: &mut Value) {
+    let Some(change) = change.as_object_mut() else { return };
+    let is = |key| change.get(key).and_then(Value::as_str);
+    if is("type") != Some("status") {
+        return;
+    }
+    let from_blocked = is("from") == Some("blocked");
+    let to_blocked = is("to") == Some("blocked");
+    if from_blocked {
+        change.insert("from".into(), json!("to_do"));
+    }
+    if to_blocked {
+        change.insert("type".into(), json!("legacy_blocked"));
+        change.remove("to");
+    }
 }
 
 /// Reads an old task, upgrading its assignment and subscriptions. The

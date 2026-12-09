@@ -99,9 +99,6 @@ pub struct Task {
     /// What the work ended with.
     #[serde(default)]
     pub outcome: Option<String>,
-    /// Why it's blocked.
-    #[serde(default)]
-    pub blocked_reason: Option<String>,
     /// Its agent ended a turn without completing it and has nothing running
     /// in the background: the work is stalled until the agent goes on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -377,15 +374,13 @@ pub enum Status {
     InDevelopment,
     /// The finished work waits on its assignee.
     InReview,
-    /// Waits on what its reason says.
-    Blocked,
     Done,
     Cancelled,
 }
 
 impl Status {
-    pub const ALL: [Self; 7] =
-        [Self::Backlog, Self::ToDo, Self::InDevelopment, Self::InReview, Self::Blocked, Self::Done, Self::Cancelled];
+    pub const ALL: [Self; 6] =
+        [Self::Backlog, Self::ToDo, Self::InDevelopment, Self::InReview, Self::Done, Self::Cancelled];
 
     pub fn is_open(self) -> bool {
         !matches!(self, Self::Done | Self::Cancelled)
@@ -397,7 +392,6 @@ impl Status {
             Self::ToDo => "To do",
             Self::InDevelopment => "In development",
             Self::InReview => "In review",
-            Self::Blocked => "Blocked",
             Self::Done => "Done",
             Self::Cancelled => "Cancelled",
         }

@@ -187,7 +187,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             Change::Status { from, to, .. } => {
                 if let Some(thread) = executing.clone().filter(|_| !by_executor) {
                     if *from == Status::InDevelopment
-                        && matches!(to, Status::Backlog | Status::ToDo | Status::Blocked | Status::Cancelled)
+                        && matches!(to, Status::Backlog | Status::ToDo | Status::Cancelled)
                     {
                         effects.push(Effect::StopTurn(thread.clone()));
                     }
@@ -326,9 +326,6 @@ fn status_notice(task: &Task, status: Status) -> Option<String> {
     match status {
         Status::Done => Some(format!("{name} is done{outcome}")),
         Status::InReview => Some(format!("{name} is in review{outcome}")),
-        Status::Blocked => {
-            Some(format!("{name} is blocked{}", task.blocked_reason.as_deref().map_or_default(|r| format!(": {r}"))))
-        }
         Status::Cancelled => Some(format!("{name} was cancelled")),
         _ => None,
     }
@@ -557,11 +554,11 @@ mod tests {
         let bot = Role::Bot { id: "planner".into() };
         let task = NewTask { watch: true, agent: None, ..new("A bug") };
         let task = tasks.apply(&bot, Op::Create(task), 1).unwrap().created.unwrap();
-        let blocked = Op::SetStatus { id: task, status: Status::Blocked, comment: Some("Needs access".into()) };
-        let applied = tasks.apply(&Role::Operator, blocked, 2).unwrap();
+        let comment = Op::Comment { id: task, text: "Needs access".into() };
+        let applied = tasks.apply(&Role::Operator, comment, 2).unwrap();
         assert_eq!(
             effects(&tasks, &applied),
-            [Effect::Notify { task, to: bot.actor(), text: "t1 (A bug) is blocked: Needs access".into() }]
+            [Effect::Notify { task, to: bot.actor(), text: "Comment on t1 from the operator: Needs access".into() }]
         );
         tasks.apply(&bot, Op::SetWatch { id: task, watch: false }, 3).unwrap();
         let comment = Op::Comment { id: task, text: "Access granted".into() };
@@ -793,11 +790,7 @@ mod tests {
                 to: Actor::Bot { id: bot.into() },
                 text: format!("t1 (Index) {text}"),
             };
-            for (status, comment, text) in [
-                (Status::InReview, None, "is in review"),
-                (Status::Done, None, "is done"),
-                (Status::Blocked, Some("Needs access".into()), "is blocked: Needs access"),
-            ] {
+            for (status, comment, text) in [(Status::InReview, None, "is in review"), (Status::Done, None, "is done")] {
                 let mut changed = tasks.clone();
                 let role = if status == Status::Done { &Role::Operator } else { &agent };
                 let applied = changed.apply(role, Op::SetStatus { id, status, comment }, 3).unwrap();
@@ -860,10 +853,6 @@ mod tests {
         let told = |notice| [Effect::NotifyOperator { task: id, notice }];
         let applied = tasks.apply(&agent, Op::Comment { id, text: "Halfway".into() }, 3).unwrap();
         assert_eq!(effects_of(&tasks, &applied), told(Notice::Comment));
-        let blocked = Op::SetStatus { id, status: Status::Blocked, comment: Some("No key".into()) };
-        let mut changed = tasks.clone();
-        let applied = changed.apply(&agent, blocked, 3).unwrap();
-        assert_eq!(effects_of(&changed, &applied), told(Notice::Status(Status::Blocked)));
         let applied = tasks.apply(&agent, Op::Complete { id, outcome: "Fixed".into() }, 4).unwrap();
         assert_eq!(effects_of(&tasks, &applied), told(Notice::Status(Status::InReview)));
     }
@@ -973,6 +962,9 @@ mod tests {
     fn moving_a_task_into_development_starts_its_agent_unless_it_is_already_on_it() {
         let mut tasks = Tasks::default();
         let id = tasks.apply(&Role::Operator, Op::Create(new("Fix")), 1).unwrap().created.unwrap();
+        let blocker = tasks.apply(&Role::Operator, Op::Create(new("Dependency")), 1).unwrap().created.unwrap();
+        tasks.apply(&Role::Operator, Op::Block { id, by: blocker }, 1).unwrap();
+        assert_eq!(tasks.open_blockers(id), [blocker]);
         let develop = Op::SetStatus { id, status: Status::InDevelopment, comment: None };
         let applied = tasks.apply(&Role::Operator, develop.clone(), 2).unwrap();
         assert_eq!(applied.start, [id]);
@@ -987,7 +979,7 @@ mod tests {
         assert_eq!(tasks.get(id).unwrap().status, Status::InDevelopment);
         // Nor does its own agent moving it back.
         let agent = Role::Agent { thread: thread("a") };
-        tasks.apply(&agent, Op::SetStatus { id, status: Status::Blocked, comment: Some("Key".into()) }, 6).unwrap();
+        tasks.apply(&agent, Op::SetStatus { id, status: Status::ToDo, comment: None }, 6).unwrap();
         assert_eq!(tasks.apply(&agent, develop, 7).unwrap().start, []);
         // A task needs an agent to start, whether it has a party or not.
         let mine = NewTask { agent: None, ..new("Decide") };

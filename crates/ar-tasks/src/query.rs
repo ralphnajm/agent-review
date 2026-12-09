@@ -77,7 +77,7 @@ impl Tasks {
 
     /// The tasks the board shows at `now`: open ones, and those closed in
     /// the last two weeks.
-    pub fn on_board<'a>(&'a self, filter: &'a Filter, now: i64) -> Vec<&'a Task> {
+    pub fn on_board<'a>(&'a self, filter: &Filter, now: i64) -> Vec<&'a Task> {
         let mut tasks: Vec<&Task> = self
             .all()
             .filter(|task| task.is_open() || now - task.updated <= BOARD_KEEPS_CLOSED)
@@ -97,7 +97,7 @@ impl Tasks {
     /// What waits on the operator: their own open tasks (but for those an
     /// agent is at work on), their finished work in review, and the tickets
     /// with a review requested of them (the reviews themselves are reached
-    /// through their ticket), tasks blocked by hand that no bot looks after,
+    /// through their ticket),
     /// and tasks whose thread needs them (`thread_needs_user`: failed,
     /// interrupted). A code review follows its reviewer even when the ticket
     /// belongs to someone else. Watching a task doesn't make it wait on them.
@@ -112,16 +112,15 @@ impl Tasks {
                 let theirs = task.assignee.is_operator()
                     && !matches!(task.status, Status::Backlog | Status::InReview)
                     && !at_work
-                    && (!task.has_agent() || task.idle || matches!(task.status, Status::ToDo | Status::Blocked));
+                    && (!task.has_agent() || task.idle || task.status == Status::ToDo);
                 // A review that waits on its author (changes requested) waits on nobody here.
                 let review_requested = self.open_review_of(task.id).is_some_and(CodeReview::awaits_operator);
                 // Their finished work in review comes back to them, unless it
                 // waits for a review its agent asked for: that review is what's waiting.
                 let to_review = review_requested
                     || (task.status == Status::InReview && mine && self.open_review_of(task.id).is_none());
-                let stuck = task.status == Status::Blocked && task.blocked_reason.is_some() && mine;
                 let thread = mine && task.threads.executing.as_ref().is_some_and(&thread_needs_user);
-                theirs || to_review || stuck || thread
+                theirs || to_review || thread
             })
             .collect();
         sort(&mut tasks);

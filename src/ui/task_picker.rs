@@ -672,10 +672,7 @@ impl WorkspaceView {
         match target {
             Target::Task(id) => {
                 let op = match pick {
-                    Pick::Status(status) if status != props.status => {
-                        let comment = (status == Status::Blocked).then(|| "Blocked from the task".to_owned());
-                        Some(Op::SetStatus { id, status, comment })
-                    }
+                    Pick::Status(status) if status != props.status => Some(Op::SetStatus { id, status, comment: None }),
                     Pick::Priority(priority) if priority != props.priority => {
                         Some(Op::Edit { id, edit: Edit { priority: Some(priority), ..Edit::default() } })
                     }

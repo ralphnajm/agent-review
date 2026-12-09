@@ -513,7 +513,6 @@ fn status_state(status: Status) -> State {
         Status::Backlog | Status::ToDo | Status::Cancelled => Tone::Muted,
         Status::InDevelopment => Tone::Accent,
         Status::InReview => Tone::Warning,
-        Status::Blocked => Tone::Danger,
         Status::Done => Tone::Success,
     };
     state(status.label(), tone)

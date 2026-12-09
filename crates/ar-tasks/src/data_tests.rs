@@ -148,8 +148,8 @@ fn refusals_inside_the_action_write_nothing() {
     // Only the app marks a task's agent idle.
     let idle = Op::SetIdle { id, idle: true };
     assert!(matches!(apply(&hub, &agent, idle), Err(Error::Refused(ar_data::Refused::NotAllowed(_)))));
-    // The rules: a task isn't blocked by hand without a reason.
-    let blocked = Op::SetStatus { id, status: Status::Blocked, comment: None };
+    // The rules: waiting on itself would make a cycle.
+    let blocked = Op::Block { id, by: id };
     assert!(matches!(apply(&hub, &Role::Operator, blocked), Err(Error::Refused(ar_data::Refused::Invalid(_)))));
     // An actor can't act as another role.
     let action = TaskAction::new(Role::Operator, Op::Comment { id, text: "As the operator".into() });

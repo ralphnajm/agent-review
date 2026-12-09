@@ -43,5 +43,6 @@ notext Cancel task
 mark
 click 1083 112                # status in the sidebar
 changed 1015 235 110 25
-click 1086 378                # Cancelled
+type cancelled
+key Return
 entity task "title=Review the docs" status=cancelled

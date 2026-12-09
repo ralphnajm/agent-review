@@ -33,8 +33,13 @@ mod threads_without_review_state;
 #[path = "2026_12_08_tickets_have_people.rs"]
 mod tickets_have_people;
 
-/// Every script, in the order they run.
+#[path = "2026_12_09_blocked_tasks_to_do.rs"]
+mod blocked_tasks_to_do;
+
+/// Every script, in dependency order.
 pub const SCRIPTS: &[Script] = &[
+    // Normalize old statuses before scripts that read typed tasks and history.
+    blocked_tasks_to_do::SCRIPT,
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,
@@ -71,8 +76,6 @@ mod tests {
     fn each_script_is_its_own_file_named_for_the_day_it_was_added() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migrations");
         let names: Vec<&str> = SCRIPTS.iter().map(|script| script.name).collect();
-        let dates: Vec<&str> = names.iter().map(|name| name.get(..10).unwrap_or_default()).collect();
-        assert!(dates.is_sorted(), "they run in the order they were added: {names:?}");
         for name in names {
             assert!(dir.join(format!("{name}.rs")).is_file(), "{name} is src/migrations/{name}.rs");
             let date = name.get(..10).unwrap_or_default();

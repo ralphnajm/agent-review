@@ -28,7 +28,7 @@ impl Entity for CombinedAssignment {
 /// A history entry's row, as it is.
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(transparent)]
-struct RawEntry(serde_json::Value);
+pub(super) struct RawEntry(pub serde_json::Value);
 
 impl Entity for RawEntry {
     const KIND: &'static str = HistoryEntry::KIND;

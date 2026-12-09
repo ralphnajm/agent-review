@@ -569,8 +569,14 @@ or `task_update` from an agent or bot. For an agent's work the rules
 which becomes `Effect::Start`, and the app starts the agent in a new thread (or the
 one already working on it). The app checks the start before the move changes
 anything (`check_start` in `src/ui/tasks.rs`): the agent is enabled and the project is
-open. What a task waits for (`blocked_by`) never moves it. Whoever plans the work
-hears when a task is done and decides when to start other tasks.
+open. Ticket statuses are Backlog, To do, In development, In review, Done and
+Cancelled. The Blocked sidebar filter and the icon on cards and list rows follow
+`blocked_by` links to open tickets. Done and Cancelled tickets resolve their
+dependency. Edit dependencies in Relations or use `task_update.add_blocked_by`
+and a comment explaining why. Tickets can start with open blockers. Whoever
+plans the work hears when a task is done and decides when to start other tasks.
+Older tickets in the Blocked column move to To do and keep their stored reasons
+as comments.
 
 ### Routing
 

@@ -1,4 +1,4 @@
-# A worker completes a task and the notice wakes its idle bot. In review and blocked
+# A worker completes a task and the notice wakes its idle bot. In review and cancelled
 # notices arriving together share one app message. A failure is also delivered.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
@@ -22,19 +22,19 @@ text t1 · Review the index
 text Show more
 shot worker-completed
 # Watcher subscribes to both tasks it starts, so the subscription and assignment
-# must result in only one notice. Complete one task and block the other in a burst.
+# must result in only one notice. Complete one task and cancel the other in a burst.
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Finish the schema\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\", \"review\": \"none\", \"watch\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\", \"watch\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 entity thread "title=Task t2: Finish the schema" state=running
 entity thread "title=Task t3: Check access" state=running
-sh python3 scripts/mcp-call.py "Task t2: Finish the schema" task_complete '{"outcome": "Added the schema"}' && python3 scripts/mcp-call.py "Task t3: Check access" task_update '{"status": "blocked", "comment": "Needs access"}'
+sh python3 scripts/mcp-call.py "Task t2: Finish the schema" task_complete '{"outcome": "Added the schema"}' && python3 scripts/mcp-call.py "Task t3: Check access" task_update '{"status": "cancelled"}'
 entity task "title=Finish the schema" status=in_review
-entity task "title=Check access" status=blocked
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') = 't2 (Finish the schema) is in review: Added the schema' || char(10,10) || 't3 (Check access) is blocked: Needs access' => 1
+entity task "title=Check access" status=cancelled
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') = 't2 (Finish the schema) is in review: Added the schema' || char(10,10) || 't3 (Check access) was cancelled' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.cards[0].title') = 't2 · Finish the schema' AND json_extract(body, '$.cards[1].title') = 't3 · Check access' => 1
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') = 'OK: t2 (Finish the schema) is in review: Added the schema t3 (Check access) is blocked: Needs access' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') = 'OK: t2 (Finish the schema) is in review: Added the schema t3 (Check access) was cancelled' => 1
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Read the config\", \"purpose\": \"Replay an error.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t4", "status": "in_development"}'
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 't4 (Read the config) failed:%' => 1

@@ -36,6 +36,12 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
     },
+    /// An older entry recording a move into the former Blocked column.
+    LegacyBlocked {
+        from: Status,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<Cause>,
+    },
     Comment {
         text: String,
     },
@@ -92,6 +98,7 @@ pub enum Field {
     /// no longer do: only in older history.
     StartWhenUnblocked,
     Outcome,
+    /// The reason recorded in the former Blocked column, only in older history.
     BlockedReason,
     /// The kind of work it is ([`ar_routing::WorkKind`]).
     WorkKind,

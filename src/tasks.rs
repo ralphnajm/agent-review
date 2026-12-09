@@ -205,8 +205,7 @@ mod tests {
         assert_eq!(board(&cx), [("Elsewhere".to_owned(), Status::Done)]);
 
         // A refusal changes nothing.
-        let blocked =
-            book.apply(&Role::Operator, Op::SetStatus { id: TaskId(1), status: Status::Blocked, comment: None });
+        let blocked = book.apply(&Role::Operator, Op::Block { id: TaskId(1), by: TaskId(1) });
         assert!(matches!(blocked, Err(TaskError::Refused(_))));
         assert_eq!(book.tasks().get(TaskId(1)).unwrap().status, Status::Done);
     }

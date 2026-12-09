@@ -41,7 +41,6 @@ pub fn status_key(status: Status) -> &'static str {
         Status::ToDo => "to_do",
         Status::InDevelopment => "in_development",
         Status::InReview => "in_review",
-        Status::Blocked => "blocked",
         Status::Done => "done",
         Status::Cancelled => "cancelled",
     }
@@ -147,7 +146,7 @@ impl Subject for TaskItem<'_> {
             "relations" => {
                 let tasks = self.facts.tasks;
                 let mut values = Vec::new();
-                if task.status == Status::Blocked || !tasks.open_blockers(task.id).is_empty() {
+                if !tasks.open_blockers(task.id).is_empty() {
                     values.push("blocked".into());
                 }
                 if task.is_open() && self.facts.blocking.contains(&task.id) {
@@ -203,7 +202,6 @@ pub fn status_mark(status: Status) -> Mark {
         Status::ToDo => (IconName::Circle, Tone::Muted),
         Status::InDevelopment => (IconName::CircleDot, Tone::Accent),
         Status::InReview => (IconName::Eye, Tone::Warning),
-        Status::Blocked => (IconName::OctagonPause, Tone::Danger),
         Status::Done => (IconName::CircleCheck, Tone::Success),
         Status::Cancelled => (IconName::CircleX, Tone::Muted),
     };
@@ -373,17 +371,26 @@ pub fn default_quick_filters() -> Vec<QuickFilter> {
     ]
 }
 
-/// `quick` and `set` as they were saved before In progress was renamed In
-/// development: its quick filter and every status filter on it follow.
-pub fn renamed_in_progress(quick: &mut ar_store::ui_state::QuickFilters, set: &mut FilterSet) {
+/// Updates saved filters for the renamed In development status and the
+/// former Blocked status. A filter for Blocked alone follows the relation.
+pub fn upgrade_saved_filters(quick: &mut ar_store::ui_state::QuickFilters, set: &mut FilterSet) {
     const OLD: &str = "in_progress";
     let new = status_key(Status::InDevelopment);
     let rename = |set: &mut FilterSet| {
-        for clause in set.clauses.iter_mut().filter(|clause| clause.field == "status") {
+        set.clauses.retain_mut(|clause| {
+            if clause.field != "status" {
+                return true;
+            }
+            if clause.values == ["blocked"] {
+                "relations".clone_into(&mut clause.field);
+                return true;
+            }
+            clause.values.retain(|value| value != "blocked");
             for value in clause.values.iter_mut().filter(|value| *value == OLD) {
                 new.clone_into(value);
             }
-        }
+            !clause.values.is_empty()
+        });
     };
     rename(set);
     for item in &mut quick.items {
@@ -413,11 +420,17 @@ pub fn quick_icon(id: &str) -> IconName {
     }
 }
 
-/// Whether `set` asks for cancelled tasks, which lists leave out otherwise.
+pub fn asks_for_blocked(set: &FilterSet) -> bool {
+    asks_for(set, "relations", "blocked")
+}
+
+/// Whether `set` asks for cancelled tasks or looks for open blockers across all statuses.
 pub fn shows_cancelled(set: &FilterSet) -> bool {
-    set.clauses.iter().any(|clause| {
-        clause.field == "status" && !clause.negate && clause.values.iter().any(|value| value == "cancelled")
-    })
+    asks_for(set, "status", "cancelled") || asks_for_blocked(set)
+}
+
+fn asks_for(set: &FilterSet, field: &str, value: &str) -> bool {
+    set.clauses.iter().any(|clause| clause.field == field && !clause.negate && clause.values.iter().any(|v| v == value))
 }
 
 /// A name for pinned filters: their chips' words, shortened.
@@ -458,7 +471,7 @@ mod tests {
             active: Some("in_progress".into()),
         };
         let mut main = old;
-        renamed_in_progress(&mut quick, &mut main);
+        upgrade_saved_filters(&mut quick, &mut main);
         let mut new = FilterSet::default();
         new.toggle("status", "in_development");
         new.toggle("status", "done");
@@ -534,12 +547,36 @@ mod tests {
 
     #[test]
     fn blocked_and_blocking_follow_open_blockers() {
-        let mut tasks = tasks();
-        let new = NewTask { title: "Ship it".into(), blocked_by: vec![TaskId(1)], ready: true, ..NewTask::default() };
+        let mut tasks = Tasks::default();
+        for title in ["Open blocker", "Done blocker", "Cancelled blocker"] {
+            let new = NewTask { title: title.into(), ..NewTask::default() };
+            tasks.apply(&Role::Operator, Op::Create(new), 100).unwrap();
+        }
+        let new = NewTask {
+            title: "Ship it".into(),
+            blocked_by: vec![TaskId(1), TaskId(2), TaskId(3)],
+            ready: true,
+            ..NewTask::default()
+        };
         tasks.apply(&Role::Operator, Op::Create(new), 150).unwrap();
+        let set_status = |tasks: &mut Tasks, id, status| {
+            tasks.apply(&Role::Operator, Op::SetStatus { id: TaskId(id), status, comment: None }, 151).unwrap();
+        };
+        set_status(&mut tasks, 2, Status::Done);
+        set_status(&mut tasks, 3, Status::Cancelled);
+        set_status(&mut tasks, 4, Status::Cancelled);
+        let blocked = set(&[("relations", "blocked")]);
         let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
-        assert_eq!(found(&tasks, &facts, &set(&[("relations", "blocked")])), [4]);
+        assert_eq!(found(&tasks, &facts, &blocked), [4]);
+        assert!(shows_cancelled(&blocked));
+        assert_eq!(tasks.open_blockers(TaskId(4)), [TaskId(1)]);
+        set_status(&mut tasks, 4, Status::Backlog);
+        let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
+        assert_eq!(found(&tasks, &facts, &blocked), [4]);
         assert_eq!(found(&tasks, &facts, &set(&[("relations", "blocking")])), [1]);
+        set_status(&mut tasks, 1, Status::Done);
+        let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
+        assert_eq!(found(&tasks, &facts, &blocked), Vec::<u64>::new());
     }
 
     #[test]

@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- Tickets with open blockers keep their status and show a blocker icon on the board and list. Hover to see what they wait for, or choose **Blocked** in the sidebar to see them together. Tickets from the former Blocked column move to **To do**, and their reasons appear as comments.
 - Banked limit resets show as a card in the agent's section of the usage popover and Settings › Usage: "Limit reset available" (or "2 limit resets available"), an **Apply** button that spends the reset expiring soonest after you confirm, and that reset's windows and expiry under it in your local time, such as "Full reset (Weekly + 5 hr) · expires Dec 12, 23:37 · in 4 days". **See more resets** lists the others, each with its own Apply. For Claude Code, the card's button is **Apply in Claude settings**, which opens claude.ai's usage settings.
 - A resolved comment thread in a code review no longer has a Reopen button: it shows only Reply, and replying to it opens it again, whether you reply or an agent or bot does. The review's timeline notes who reopened it.
 - Settings' MCP servers list every repo's servers too, each with its repo's name where an every-repo server says "Every repo"; a repo's settings still show only its own. Import from Claude Code and Codex leaves the servers already in Agent Hub unchecked, and when there's nothing new it says everything is already in Agent Hub instead of offering a greyed-out Import.

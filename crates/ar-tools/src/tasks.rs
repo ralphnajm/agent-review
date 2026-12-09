@@ -853,6 +853,9 @@ impl Args<'_> {
 
 fn status(value: &Value) -> Result<Status> {
     let name = value.as_str().context("a status is a string")?;
+    if name == "blocked" {
+        bail!("Blocked is now a relation. Use task_update with add_blocked_by and explain why in a comment.");
+    }
     // Its name before it was renamed.
     if name == "in_progress" {
         return Ok(Status::InDevelopment);
@@ -869,7 +872,6 @@ pub fn status_name(status: Status) -> &'static str {
         Status::ToDo => "to_do",
         Status::InDevelopment => "in_development",
         Status::InReview => "in_review",
-        Status::Blocked => "blocked",
         Status::Done => "done",
         Status::Cancelled => "cancelled",
     }
@@ -1202,9 +1204,6 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
     for thread in &task.threads.attached {
         let _ = write!(text, "\nAttached thread {}", thread.id);
     }
-    if let Some(reason) = &task.blocked_reason {
-        let _ = write!(text, "\nBlocked: {reason}");
-    }
     if !task.purpose.trim().is_empty() {
         let _ = write!(text, "\n\n{}", ar_tasks::files::absolute(task.purpose.trim(), &dir));
     }
@@ -1239,6 +1238,7 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::Deleted => "deleted it".to_owned(),
         Changed::Restored => "restored it".to_owned(),
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
+        Changed::LegacyBlocked { from, .. } => format!("marked it blocked from {}", status_name(*from)),
         Changed::Comment { text } => format!("commented: {}", ar_tasks::files::absolute(text, dir)),
         Changed::Watching { watch: true, party: None } => "started watching it".to_owned(),
         Changed::Watching { watch: false, party: None } => "stopped watching it".to_owned(),
@@ -1355,7 +1355,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "effort": effort,
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "parent": id("The task it's part of."),
-                    "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks that must be done first, such as [\"t3\"]." },
+                    "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks this task waits for, such as [\"t3\"]." },
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and comments (a task thread hears the operator's)." },
                     "project": id(match role {
@@ -1369,7 +1369,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent or a kind to in_development starts that agent (for a kind, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Give a reason when blocking a task. Anyone can reopen a closed ticket or set any other status, including done once the work is verified. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent or a kind to in_development starts that agent (for a kind, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies with add_blocked_by and explain why in a comment. A task can start with open blockers. Anyone can reopen a closed ticket or set any other status, including done once the work is verified. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1975,13 +1975,10 @@ mod tests {
         assert_eq!(new.agent, Some(AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }));
         assert_eq!((new.blocked_by, new.priority, new.ready), (vec![TaskId(2)], Priority::High, true));
 
-        let call = parse("task_update", &json!({"status": "blocked", "comment": "Needs a key"})).unwrap();
+        let call = parse("task_update", &json!({"add_blocked_by": ["t2"], "comment": "Needs a key"})).unwrap();
         assert_eq!(
             call,
-            Call::Change {
-                id: None,
-                changes: vec![Change::Status { status: Status::Blocked, comment: Some("Needs a key".into()) }]
-            }
+            Call::Change { id: None, changes: vec![Change::Block(TaskId(2)), Change::Comment("Needs a key".into())] }
         );
         let call = parse("task_complete", &json!({"id": "t4", "outcome": "Done on fix-login"})).unwrap();
         assert_eq!(
@@ -2145,10 +2142,10 @@ mod tests {
             let got = call(&mut base, role, caller, "task_get", json!({"id": id})).unwrap();
             assert!(got.contains("Fix the login"), "{got}");
             call(&mut base, role, caller, "task_comment", json!({"id": id, "text": "On it"})).unwrap();
-            let update = json!({"id": id, "priority": "high", "status": "blocked", "comment": "Waiting on access"});
+            let update = json!({"id": id, "priority": "high", "status": "backlog", "comment": "Waiting on access"});
             call(&mut base, role, caller, "task_update", update).unwrap();
             let task = base.tasks().get(id).unwrap();
-            assert_eq!((task.status, task.priority), (Status::Blocked, Priority::High));
+            assert_eq!((task.status, task.priority), (Status::Backlog, Priority::High));
             let listed = call(&mut base, role, caller, "task_list", json!({})).unwrap();
             assert!(listed.contains(&wg.to_string()) && listed.contains(&other.to_string()), "{listed}");
         }
@@ -2489,12 +2486,19 @@ mod tests {
         assert_eq!(std::fs::read(base.files().path(id, &task.files[4])).unwrap(), b"before");
         let comment = comments(&base, id).pop().unwrap();
         assert_eq!(comment, format!("Back: ![before.png](<{}>)", task.files[4].link()));
-        // Blocking, where the comment is the reason.
-        let block = json!({"id": id.to_string(), "status": "blocked", "comment": "Needs [the log](shots/after.png)"});
+        // A new dependency and a comment with the reason.
+        let blocker = base
+            .apply(&Role::Operator, Op::Create(NewTask { title: "Access".into(), ..NewTask::default() }))
+            .unwrap()
+            .created
+            .unwrap();
+        let block =
+            json!({"id": id.to_string(), "add_blocked_by": [blocker], "comment": "Needs [the log](shots/after.png)"});
         call(&mut base, &agent, &caller, "task_update", block).unwrap();
         let task = base.tasks().get(id).unwrap().clone();
         assert_eq!(task.files.len(), 6);
-        assert_eq!(task.blocked_reason, Some(format!("Needs [the log](<{}>)", task.files[5].link())));
+        assert_eq!(task.blocked_by, [blocker]);
+        assert_eq!(comments(&base, id).pop(), Some(format!("Needs [the log](<{}>)", task.files[5].link())));
         assert!(!drafts.exists() || std::fs::read_dir(&drafts).unwrap().count() == 0);
     }
 }

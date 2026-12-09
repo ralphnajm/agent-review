@@ -39,15 +39,7 @@ use ar_tasks::{Assignee, CodeReview, NewTask, Op, Priority, ReviewRef, Role, Sta
 use serde::{Deserialize, Serialize};
 
 /// The board's columns, in order; Cancelled shows only when asked for.
-const COLUMNS: [Status; 7] = [
-    Status::Backlog,
-    Status::ToDo,
-    Status::InDevelopment,
-    Status::InReview,
-    Status::Blocked,
-    Status::Done,
-    Status::Cancelled,
-];
+const COLUMNS: [Status; 6] = Status::ALL;
 const COLUMN_WIDTH: f32 = 272.;
 /// Cards are raised surfaces (DESIGN.md).
 const CARD_RADIUS: f32 = 10.;
@@ -176,7 +168,6 @@ pub fn status_icon(status: Status, cx: &App) -> (IconName, gpui::Hsla) {
         Status::ToDo => (IconName::Circle, theme.muted_foreground),
         Status::InDevelopment => (IconName::CircleDot, theme.primary),
         Status::InReview => (IconName::Eye, theme.warning),
-        Status::Blocked => (IconName::OctagonPause, theme.danger),
         Status::Done => (IconName::CircleCheck, theme.success),
         Status::Cancelled => (IconName::CircleX, theme.muted_foreground),
     }
@@ -296,10 +287,10 @@ impl WorkspaceView {
         let cancelled = shows_cancelled(set);
         let tasks = self.tasks.tasks();
         let all = Filter::default();
-        let on_board: Vec<TaskId> = tasks.on_board(&all, clock.now).iter().map(|task| task.id).collect();
-        on_board
+        let shown =
+            if task_filters::asks_for_blocked(set) { tasks.list(&all) } else { tasks.on_board(&all, clock.now) };
+        shown
             .into_iter()
-            .filter_map(|id| tasks.get(id))
             .filter(|task| cancelled || task.status != Status::Cancelled)
             .filter(|task| filter::matches(set, &FIELDS, &facts.item(task), clock))
             .collect()
@@ -567,8 +558,7 @@ impl WorkspaceView {
                 ..NewTask::default()
             };
             if let Some(id) = self.task_op(Op::Create(new), cx).and_then(|applied| applied.created) {
-                let comment = (status == Status::Blocked).then(|| "Waiting".to_owned());
-                self.task_op(Op::SetStatus { id, status, comment }, cx);
+                self.task_op(Op::SetStatus { id, status, comment: None }, cx);
             }
         }
         self.show_rail(Rail::Tasks, cx);
@@ -636,9 +626,7 @@ impl WorkspaceView {
         if self.tasks.tasks().get(id).is_some_and(|task| task.status == status) {
             return;
         }
-        // A task blocked by hand needs its reason; the board gives one.
-        let comment = (status == Status::Blocked).then(|| "Blocked from the board".to_owned());
-        self.task_op(Op::SetStatus { id, status, comment }, cx);
+        self.task_op(Op::SetStatus { id, status, comment: None }, cx);
     }
 
     fn scope_label(&self) -> String {
@@ -1159,6 +1147,28 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    fn blockers_mark(&self, id: TaskId, cx: &App) -> Option<AnyElement> {
+        let tasks = self.tasks.tasks();
+        let blockers = tasks.open_blockers(id);
+        if blockers.is_empty() {
+            return None;
+        }
+        let names: Vec<_> = blockers
+            .into_iter()
+            .filter_map(|by| tasks.get(by))
+            .map(|task| format!("{} · {}", task.id, task.title))
+            .collect();
+        let tip = SharedString::from(format!("Waits for: {}", names.join(", ")));
+        Some(
+            div()
+                .id("open-blockers")
+                .flex_none()
+                .child(icon(IconName::OctagonPause, IconSize::Sm).text_color(cx.theme().danger))
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element(),
+        )
+    }
+
     fn render_card(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
@@ -1218,9 +1228,7 @@ impl WorkspaceView {
                         priority_icon(task.priority, cx)
                             .map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
                     )
-                    .when(!task.blocked_by.is_empty(), |this| {
-                        this.child(icon(IconName::OctagonPause, IconSize::Sm).text_color(theme.danger))
-                    })
+                    .children(self.blockers_mark(id, cx))
                     .when(total > 0, |this| {
                         this.child(
                             h_flex()
@@ -1326,7 +1334,8 @@ impl WorkspaceView {
                     .gap_2()
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
-                    .when(task.idle, |this| this.child(idle_mark(cx))),
+                    .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .children(self.blockers_mark(id, cx)),
             )
             .child(
                 h_flex()

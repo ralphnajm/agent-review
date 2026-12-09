@@ -675,10 +675,12 @@ mod tests {
         assert!(!error);
         let tasks = hub.read(data::load).unwrap();
         assert_eq!(tasks.get(TaskId(1)).unwrap().status, Status::InReview);
-        // The rules hold: a task isn't blocked without a reason, and nothing changes.
+        // Old status calls point to the relation and leave the task as it was.
         let before = hub.read(data::load).unwrap();
         let (text, error) = call_on(&server, "task_update", &json!({"id": "t2", "status": "blocked"}));
-        assert!(error, "{text}");
+        assert!(error && text.contains("add_blocked_by") && text.contains("comment"), "{text}");
+        let (text, error) = call_on(&server, "task_list", &json!({"status": ["blocked"]}));
+        assert!(error && text.contains("add_blocked_by"), "{text}");
         assert_eq!(hub.read(data::load).unwrap(), before);
         // It assigns, deletes and restores any task in its project, not only what it made.
         assert!(!call_on(&server, "task_assign", &json!({"id": "t2", "assignee": "operator"})).1);
