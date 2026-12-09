@@ -44,12 +44,17 @@ impl WorkspaceView {
         let (zone, at) = (TimeZone::system(), now());
         for bot in self.bots.clone() {
             for automation in self.automations_of(&bot).list() {
+                // A time that came while the app was closed runs now, saying it's late.
                 if automation.due(at, &zone) {
-                    self.run_automation(&bot, &automation, cx);
+                    self.run_automation(&bot, &automation, automation.late(at, &zone), cx);
                 }
             }
         }
         self.watch_files(cx);
+        // An open bot's Upcoming says how long until each run.
+        if self.open_bot_id.is_some() {
+            cx.notify();
+        }
     }
 
     /// Sets off the automations that wait for files changing in their project.
@@ -89,7 +94,7 @@ impl WorkspaceView {
             }
             for automation in self.automations_of(&bot).list() {
                 if automation.fires_on(event, at) {
-                    self.run_automation(&bot, &automation, cx);
+                    self.run_automation(&bot, &automation, None, cx);
                 }
             }
         }
@@ -128,12 +133,20 @@ impl WorkspaceView {
         self.automation_event(&AppEvent::WorkerFinished, Some(&bot), cx);
     }
 
-    /// Runs `automation` of `bot` now, and notes the run.
-    pub(super) fn run_automation(&mut self, bot: &Bot, automation: &Automation, cx: &mut Context<Self>) {
-        let outcome = match &automation.action {
+    /// Runs `automation` of `bot` now, and notes the run; `late` is the
+    /// time it was set for, when that came while the app was closed.
+    pub(super) fn run_automation(
+        &mut self,
+        bot: &Bot,
+        automation: &Automation,
+        late: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        let (zone, at) = (TimeZone::system(), now());
+        let mut outcome = match &automation.action {
             Action::Message { text } => {
                 let runner = self.bot_runner(bot, cx);
-                let message = format!("Automation {} ({}): {text}", automation.id, automation.name);
+                let message = automation.run_message(&format!(": {text}"), late, at, &zone);
                 runner.update(cx, |runner, cx| runner.deliver(message, Origin::App, cx));
                 "Sent".to_owned()
             }
@@ -151,8 +164,7 @@ impl WorkspaceView {
                     Ok(applied) => {
                         let made = applied.created.map_or_else(String::new, |id| id.to_string());
                         let runner = self.bot_runner(bot, cx);
-                        let message =
-                            format!("Automation {} ({}) made task {made}: {title}", automation.id, automation.name);
+                        let message = automation.run_message(&format!(" made task {made}: {title}"), late, at, &zone);
                         runner.update(cx, |runner, cx| runner.deliver(message, Origin::App, cx));
                         format!("Made {made}")
                     }
@@ -160,7 +172,10 @@ impl WorkspaceView {
                 }
             }
         };
-        if let Err(err) = self.automations_of(bot).record_run(&automation.id, now(), &outcome) {
+        if late.is_some() {
+            outcome.push_str(", late");
+        }
+        if let Err(err) = self.automations_of(bot).record_run(&automation.id, at, &outcome) {
             tracing::error!("Could not note the run of {}: {err}", automation.id);
         }
         tracing::info!(bot = %bot.id, automation = %automation.id, %outcome, "Automation ran");

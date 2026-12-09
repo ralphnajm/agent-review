@@ -37,6 +37,9 @@ const VERSION: u64 = 1;
 /// An event-triggered automation runs at most this often, in seconds, so
 /// automations can't set each other off in a loop.
 pub const EVENT_PAUSE: i64 = 60;
+/// A run this many seconds past its time is late: the scheduler looks every
+/// 20 seconds while the app is open, so it came due while the app was closed.
+pub const LATE_AFTER: i64 = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Automation {
@@ -414,9 +417,43 @@ impl Automation {
 
     /// Whether it's time to run at `now`.
     pub fn due(&self, now: i64, zone: &TimeZone) -> bool {
+        self.scheduled_for(now, zone).is_some()
+    }
+
+    /// When the run due at `now` was set for, if one is due.
+    pub fn scheduled_for(&self, now: i64, zone: &TimeZone) -> Option<i64> {
         // Not twice in the same minute.
         let since = self.last_run.map_or(self.created - 60, |last| last.max(self.created - 60));
-        self.next_run(since, zone).is_some_and(|next| next <= now && now - since >= 60)
+        self.next_run(since, zone).filter(|next| *next <= now && now - since >= 60)
+    }
+
+    /// When the run due at `now` was set for, if it's late: its time came
+    /// while the app was closed (or the computer slept), not since the
+    /// scheduler last looked.
+    pub fn late(&self, now: i64, zone: &TimeZone) -> Option<i64> {
+        self.scheduled_for(now, zone).filter(|at| now - at >= LATE_AFTER)
+    }
+
+    /// Whether it has no runs left: a one-off that ran, or a loop that ran its count.
+    pub fn finished(&self) -> bool {
+        self.max_runs.is_some_and(|max| self.runs >= max)
+            || (matches!(self.trigger, Trigger::Once { .. }) && self.runs > 0)
+    }
+
+    /// How many runs a loop has left, when it has a count.
+    pub fn runs_left(&self) -> Option<u32> {
+        if matches!(self.trigger, Trigger::Once { .. }) {
+            return None;
+        }
+        self.max_runs.map(|max| max.saturating_sub(self.runs))
+    }
+
+    /// What a run at `ran` tells the bot: `Automation a1 (name)` followed by
+    /// `what` (`: <message>`, or the task it made), and when it's `late`,
+    /// the time it was set for.
+    pub fn run_message(&self, what: &str, late: Option<i64>, ran: i64, zone: &TimeZone) -> String {
+        let late = late.map_or_else(String::new, |at| format!("\n\n{}.", late_note(at, ran, zone)));
+        format!("Automation {} ({}){what}{late}", self.id, self.name)
     }
 
     /// Whether `event` sets it off at `now`.
@@ -586,6 +623,138 @@ pub fn describe_trigger(trigger: &Trigger, zone: &TimeZone) -> String {
             AppEvent::FilesChanged { project, pattern } => format!("on files changed {} {pattern}", project.display()),
         },
     }
+}
+
+/// An automation as the Upcoming list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upcoming {
+    pub automation: Automation,
+    /// When it runs next (Unix seconds): a timed one that's on.
+    pub next: Option<i64>,
+    /// When it runs, in words: `Today 21:35 · in 3h`, `every 2h · next 18:00`,
+    /// `When a worker finishes`, `Missed, runs now`.
+    pub when: String,
+    /// Its time came while the app was closed: it runs on the scheduler's next look.
+    pub missed: bool,
+}
+
+/// The automations with runs to come, as the Upcoming list shows them: the
+/// ones on first, timed ones by their next run and then those waiting for
+/// an event, and the paused ones last.
+pub fn upcoming(automations: impl IntoIterator<Item = Automation>, now: i64, zone: &TimeZone) -> Vec<Upcoming> {
+    let mut list: Vec<Upcoming> = automations
+        .into_iter()
+        .filter(|automation| !automation.finished())
+        .map(|automation| {
+            let missed = automation.late(now, zone).is_some();
+            let next = automation.next_run(now, zone);
+            let schedule = match &automation.trigger {
+                Trigger::Once { at } if automation.enabled => {
+                    format!("{} · {}", at_words(*at, now, zone), in_words(*at - now))
+                }
+                Trigger::Once { at } => at_words(*at, now, zone),
+                Trigger::On { event } => event_words(event),
+                trigger => {
+                    let every = describe_trigger(trigger, zone);
+                    match next {
+                        Some(next) => format!("{every} · next {}", next_words(next, now, zone)),
+                        None => every,
+                    }
+                }
+            };
+            let when = if missed {
+                "Missed, runs now".to_owned()
+            } else if automation.enabled {
+                schedule
+            } else {
+                format!("Paused · {schedule}")
+            };
+            Upcoming { automation, next, when, missed }
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        let key = |item: &Upcoming| (!item.automation.enabled, item.next.is_none(), item.next);
+        key(a).cmp(&key(b)).then_with(|| {
+            let id = |item: &Upcoming| (item.automation.id.len(), item.automation.id.clone());
+            id(a).cmp(&id(b))
+        })
+    });
+    list
+}
+
+/// The event a trigger waits for, in words: `When a worker finishes`.
+pub fn event_words(event: &AppEvent) -> String {
+    match event {
+        AppEvent::WorkerFinished => "When a worker finishes".into(),
+        AppEvent::TaskStatus { status } => match status.as_str() {
+            "done" | "cancelled" | "blocked" => format!("When a task is {status}"),
+            status => format!("When a task moves to {}", status.replace('_', " ")),
+        },
+        AppEvent::ReviewAnswered => "When a review is answered".into(),
+        AppEvent::FilesChanged { project, pattern } => {
+            let name = project
+                .file_name()
+                .map_or_else(|| project.display().to_string(), |name| name.to_string_lossy().into_owned());
+            if matches!(pattern.as_str(), "*" | "**") {
+                format!("When files change in {name}")
+            } else {
+                format!("When files change in {name} ({pattern})")
+            }
+        }
+    }
+}
+
+/// That a run was late: `Scheduled for 21:35, ran at 22:10`, with the days
+/// when they differ.
+pub fn late_note(scheduled: i64, ran: i64, zone: &TimeZone) -> String {
+    let (Ok(scheduled), Ok(ran)) = (Timestamp::from_second(scheduled), Timestamp::from_second(ran)) else {
+        return "Ran late".into();
+    };
+    let (scheduled, ran) = (scheduled.to_zoned_datetime(zone.clone()), ran.to_zoned_datetime(zone.clone()));
+    let format = if scheduled.date() == ran.date() { "%H:%M" } else { "%a %-d %b %H:%M" };
+    format!("Scheduled for {}, ran at {}", scheduled.strftime(format), ran.strftime(format))
+}
+
+/// A time as the list says it, from `now`: `Today 21:35`, `Tomorrow 09:00`,
+/// `Thu 09:00` within the week, `10 Dec 09:00` further on.
+fn at_words(at: i64, now: i64, zone: &TimeZone) -> String {
+    let (Ok(at), Ok(now)) = (Timestamp::from_second(at), Timestamp::from_second(now)) else { return "?".into() };
+    let (at, now) = (at.to_zoned_datetime(zone.clone()), now.to_zoned_datetime(zone.clone()));
+    let days = (at.date() - now.date()).get_days();
+    match days {
+        0 => format!("Today {}", at.strftime("%H:%M")),
+        1 => format!("Tomorrow {}", at.strftime("%H:%M")),
+        -1 => format!("Yesterday {}", at.strftime("%H:%M")),
+        2..=6 => at.strftime("%a %H:%M").to_string(),
+        _ if at.year() == now.year() => at.strftime("%-d %b %H:%M").to_string(),
+        _ => at.strftime("%-d %b %Y %H:%M").to_string(),
+    }
+}
+
+/// A loop's next run: its time today, else the day too (`tomorrow 09:00`).
+fn next_words(at: i64, now: i64, zone: &TimeZone) -> String {
+    let words = at_words(at, now, zone);
+    match words.strip_prefix("Today ") {
+        Some(time) => time.to_owned(),
+        None if words.starts_with("Tomorrow ") => words.to_lowercase(),
+        None => words,
+    }
+}
+
+/// How long until something, from seconds: `in 5m`, `in 3h`, `in 2d`, or `now`.
+fn in_words(seconds: i64) -> String {
+    if seconds <= 0 {
+        return "now".into();
+    }
+    let minutes = (seconds + 59) / 60;
+    if minutes < 60 {
+        return format!("in {minutes}m");
+    }
+    let hours = (seconds + 1800) / 3600;
+    if hours < 24 {
+        return format!("in {hours}h");
+    }
+    format!("in {}d", (seconds + 43_200) / 86_400)
 }
 
 /// A five-field cron line: minute, hour, day of the month, month, day of
@@ -787,6 +956,109 @@ mod tests {
         store.record_run(&docs.id, 100, "Sent").unwrap();
         assert!(!store.get(&docs.id).unwrap().fires_on(&changed("docs/a.md"), 120));
         assert!(store.get(&docs.id).unwrap().fires_on(&changed("docs/a.md"), 200));
+    }
+
+    #[test]
+    fn a_one_off_missed_while_closed_runs_late_and_says_so() {
+        let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
+        let made = at("2026-12-08T12:00:00Z");
+        let trigger = parse_trigger("at 2026-12-08 21:35", &utc()).unwrap();
+        let once =
+            store.add("Ship it", trigger, Action::Message { text: "Check the release".into() }, None, made).unwrap();
+        // On time: the scheduler looks within 20 seconds; nothing late.
+        let on_time = at("2026-12-08T21:35:15Z");
+        assert_eq!(once.scheduled_for(on_time, &utc()), Some(at("2026-12-08T21:35:00Z")));
+        assert_eq!(once.late(on_time, &utc()), None);
+        assert!(!once.run_message(": Check the release", None, on_time, &utc()).contains("Scheduled"));
+        // Agent Hub was closed at 21:35 and opens at 22:10: it runs then, late.
+        let opened = at("2026-12-08T22:10:00Z");
+        assert!(once.due(opened, &utc()));
+        let late = once.late(opened, &utc());
+        assert_eq!(late, Some(at("2026-12-08T21:35:00Z")));
+        assert_eq!(upcoming([once.clone()], opened, &utc())[0].when, "Missed, runs now");
+        assert_eq!(
+            once.run_message(": Check the release", late, opened, &utc()),
+            "Automation a1 (Ship it): Check the release\n\nScheduled for 21:35, ran at 22:10."
+        );
+        // Days apart, the note names them.
+        assert_eq!(
+            late_note(at("2026-12-07T21:35:00Z"), opened, &utc()),
+            "Scheduled for Mon 7 Dec 21:35, ran at Tue 8 Dec 22:10"
+        );
+        // Once run, it's done: not due again, and no longer upcoming.
+        store.record_run(&once.id, opened, "Sent late").unwrap();
+        let ran = store.get(&once.id).unwrap();
+        assert!(ran.finished() && !ran.due(opened + 3600, &utc()));
+        assert_eq!(upcoming([ran], opened, &utc()), Vec::new());
+    }
+
+    #[test]
+    fn a_loop_that_missed_its_runs_runs_once_late() {
+        let start = at("2026-12-08T08:00:00Z");
+        let mut looped = Automation {
+            id: "a2".into(),
+            name: "Check in".into(),
+            trigger: Trigger::Every { minutes: 120 },
+            action: Action::Message { text: "Look around".into() },
+            enabled: true,
+            max_runs: Some(5),
+            runs: 1,
+            last_run: Some(start),
+            created: start,
+        };
+        // Due at 10:00; the app opened at 15:00.
+        let opened = at("2026-12-08T15:00:00Z");
+        assert_eq!(looped.late(opened, &utc()), Some(at("2026-12-08T10:00:00Z")));
+        looped.runs = 2;
+        looped.last_run = Some(opened);
+        assert_eq!(looped.late(opened + 60, &utc()), None);
+        assert_eq!(looped.runs_left(), Some(3));
+    }
+
+    #[test]
+    fn upcoming_lists_timed_by_next_run_then_events_then_paused() {
+        let now = at("2026-12-08T18:35:00Z");
+        let automation = |id: &str, trigger: &str, enabled: bool| Automation {
+            id: id.into(),
+            name: id.into(),
+            trigger: parse_trigger(trigger, &utc()).unwrap(),
+            action: Action::Message { text: "Go".into() },
+            enabled,
+            max_runs: None,
+            runs: 0,
+            last_run: None,
+            created: at("2026-12-08T17:00:00Z"),
+        };
+        let list = upcoming(
+            [
+                automation("a1", "on worker finished", true),
+                automation("a2", "at 2026-12-08 21:35", true),
+                automation("a3", "every 2h", true),
+                automation("a4", "every 30m", false),
+                automation("a5", "at 2026-12-09 09:00", true),
+                automation("a6", "on task in_review", true),
+            ],
+            now,
+            &utc(),
+        );
+        let shown: Vec<(&str, &str)> =
+            list.iter().map(|item| (item.automation.id.as_str(), item.when.as_str())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("a3", "every 2h · next 19:00"),
+                ("a2", "Today 21:35 · in 3h"),
+                ("a5", "Tomorrow 09:00 · in 14h"),
+                ("a1", "When a worker finishes"),
+                ("a6", "When a task moves to in review"),
+                ("a4", "Paused · every 30m"),
+            ]
+        );
+        assert_eq!(
+            event_words(&AppEvent::FilesChanged { project: "/work/demo".into(), pattern: "docs/**".into() }),
+            "When files change in demo (docs/**)"
+        );
+        assert_eq!(event_words(&AppEvent::TaskStatus { status: "done".into() }), "When a task is done");
     }
 
     #[test]

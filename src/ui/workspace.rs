@@ -155,7 +155,9 @@ pub struct WorkspaceView {
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
     _bots: Entity<Live<Vec<Bot>>>,
-    _automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
+    pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
+    /// The rows opened in a bot's Upcoming, as `<bot>/<automation>`.
+    pub(super) upcoming_open: HashSet<String>,
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
     pub(super) settings: Settings,
@@ -331,7 +333,8 @@ impl WorkspaceView {
             threads_seq,
             _threads: threads,
             _bots: bots,
-            _automations: automations,
+            automations,
+            upcoming_open: HashSet::new(),
             reviews,
             settings,
             window: window.window_handle(),
@@ -1433,7 +1436,7 @@ impl Render for WorkspaceView {
                 .min_w_0()
                 .h_full()
                 .track_focus(&self.bot_focus)
-                .child(self.render_bots_main(cx))
+                .child(self.render_bots_main(window, cx))
                 .into_any_element(),
             (Some(settings), _) => div().flex_1().min_w_0().h_full().child(settings).into_any_element(),
             (None, Some(chat)) => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),

@@ -293,7 +293,7 @@ impl WorkspaceView {
     }
 
     /// The bot side's main area: the form, a bot's settings or thread, or a start.
-    pub(super) fn render_bots_main(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_bots_main(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         if let Some(form) = &self.bot_form {
             return self.render_bot_form(form, cx);
@@ -305,7 +305,10 @@ impl WorkspaceView {
         if let Some(bot) = bot
             && let Some(chat) = self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id))
         {
-            return div().flex_1().min_w_0().h_full().child(chat.clone()).into_any_element();
+            if self.open_worker.is_some() {
+                return div().flex_1().min_w_0().h_full().child(chat.clone()).into_any_element();
+            }
+            return self.render_bot_thread(bot, chat.clone(), window, cx);
         }
         v_flex()
             .flex_1()

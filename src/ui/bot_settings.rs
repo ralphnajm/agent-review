@@ -297,9 +297,9 @@ impl WorkspaceView {
                                     .ghost()
                                     .small()
                                     .tooltip("Run now")
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.run_automation(&bot_run, &run, cx)),
-                                    ),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run_automation(&bot_run, &run, None, cx);
+                                    })),
                             )
                             .child(
                                 Button::new(("edit-automation", index))

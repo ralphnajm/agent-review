@@ -39,6 +39,7 @@ gpui_kit_assets::icon_assets!(
         Columns2,
         CornerDownRight,
         Expand,
+        FastForward,
         ExternalLink,
         Eye,
         FileDiff,
@@ -82,6 +83,7 @@ gpui_kit_assets::icon_assets!(
         Pencil,
         Pin,
         PinOff,
+        Repeat,
         Plug,
         RotateCcw,
         Rows2,
@@ -100,7 +102,8 @@ gpui_kit_assets::icon_assets!(
         Trash,
         UserPen,
         UserPlus,
-        X
+        X,
+        Zap
     ]
 );
 

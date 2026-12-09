@@ -447,6 +447,8 @@ pub enum Pane {
     ChatPanel,
     TaskProperties,
     DiffColumns,
+    /// A bot's Upcoming, beside its thread.
+    BotUpcoming,
 }
 
 /// The sidebar's state: the section it shows, how it's laid out, what's open in it.

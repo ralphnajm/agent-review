@@ -49,6 +49,7 @@ mod tasks;
 mod theme;
 mod thread_links;
 mod title_bar;
+mod upcoming;
 mod usage_resets;
 pub(crate) mod workspace;
 mod worktrees;

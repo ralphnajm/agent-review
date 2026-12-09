@@ -1,0 +1,47 @@
+# A bot's thread lists what it has coming in Upcoming, beside the thread: a
+# one-off, a loop with its runs left, an event and a paused one, read from its
+# automations in the data. A one-off whose time came while Agent Hub was closed
+# shows as missed, then runs on the scheduler's first look, telling the bot
+# it's late. The rows pause, resume and delete the automations in the data.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":5,"items":[{"id":"a1","name":"Release check","trigger":{"type":"once","at":%s},"action":{"type":"message","text":"Check the release notes and tag 1.4"},"created":%s},{"id":"a2","name":"Check in","trigger":{"type":"every","minutes":120},"action":{"type":"message","text":"Look over the open tasks"},"max_runs":6,"runs":2,"last_run":%s,"created":%s},{"id":"a3","name":"Worker done","trigger":{"type":"on","event":{"type":"worker_finished"}},"action":{"type":"create_task","title":"Review what the worker did"},"created":%s},{"id":"a4","name":"Docs sweep","trigger":{"type":"every","minutes":1440},"action":{"type":"message","text":"Sweep the docs"},"enabled":false,"created":%s},{"id":"a5","name":"Standup notes","trigger":{"type":"once","at":%s},"action":{"type":"message","text":"Write the standup notes"},"created":%s}]}' $((now + 3 * 3600)) $((now - 600)) $((now - 1800)) $((now - 14400)) $((now - 600)) $((now - 600)) $((now - 2400)) $((now - 7200)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
+click 25 65
+text Search conversations
+click 150 128
+text Upcoming
+text Missed, runs now
+text When a worker finishes
+text Paused · every 1d
+shot missed
+# The missed one runs on the scheduler's first look (within 20 seconds),
+# telling the bot when it was set for, and leaves the list.
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Automation a5 (Standup notes): Write the standup notes%Scheduled for %, ran at %' => 1
+sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' => Sent, late
+notext Standup notes
+# A row opens to show what it sends.
+click 1100 159
+text Check the release notes and tag 1.4
+shot upcoming
+click 1100 159
+notext Check the release notes and tag 1.4
+# Pausing the loop moves it below, muted; resuming brings it back.
+move 1100 100
+click 1244 100
+entity automation name="Check in" enabled=false
+text Paused · every 2h · 4 runs left
+move 1100 218
+click 1244 218
+entity automation name="Check in" enabled=true
+# Deleting asks first.
+move 1100 218
+click 1272 218
+text Delete automation?
+shot delete
+click 825 501
+sql SELECT count(*) FROM entities WHERE kind = 'automation' AND json_extract(body, '$.name') = 'Worker done' => 0
+notext Worker done
+# Run now sends the loop's message at once, on time, and counts the run.
+move 1100 100
+click 1220 100
+entity automation name="Check in" runs=3
+within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Automation a2 (Check in): Look over the open tasks%' AND body NOT LIKE '%Scheduled for%' => 1

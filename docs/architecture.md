@@ -570,7 +570,14 @@ reads and writes one JSON-RPC message per line over stdio.
 | `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the
-`automation_*` tools (create, list, update, pause, delete) for its bot role. A bot's
+`automation_*` tools (create, list, update, pause, delete) for its bot role. The
+app's scheduler (`src/ui/automations.rs`) runs them while it's open, looking every
+20 seconds; a timed run whose time came while the app was closed runs on its first
+look, once however many it missed, and its message says when it was set for
+(`Automation::late`). The bot's thread lists them in its Upcoming panel
+(`src/ui/upcoming.rs`), read live from the `automation` entities; its pause,
+resume, run now and delete go through the same `AutomationStore` calls as the
+tools. Automations are a bot's only: other threads have no such tools. A bot's
 thread (its runner has a `BotLink`) starts its sessions with `--role bot` and the
 bot's instructions and memory index in the system prompt; other threads use the
 agent role. The app derives the caller's role from the thread for each task request.

@@ -1628,7 +1628,7 @@ fn automation_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "automation_create",
-            "description": "Makes an automation: a message to yourself, or a task, at set times, on a loop, or when something happens in Agent Hub. It runs while Agent Hub is open. Use it for work that recurs or that waits for an event, instead of remembering to check.",
+            "description": "Makes an automation: a message to yourself, or a task, at set times, on a loop, or when something happens in Agent Hub. It runs while Agent Hub is open; a time that comes while it's closed runs at its next start, saying it's late. Use it for work that recurs or that waits for an event, instead of remembering to check.",
             "inputSchema": { "type": "object", "properties": create, "required": ["name", "trigger"] },
         }),
         json!({
