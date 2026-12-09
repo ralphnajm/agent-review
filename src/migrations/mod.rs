@@ -44,7 +44,10 @@ mod blocked_tasks_to_do;
 
 /// Every script, in dependency order.
 pub const SCRIPTS: &[Script] = &[
-    // Normalize old statuses before scripts that read typed tasks and history.
+    // Normalize old states before scripts that read typed threads, tasks and
+    // history: those fail on a state the app no longer knows. Both scripts
+    // read raw rows only, so they need nothing before them.
+    threads_without_review_state::SCRIPT,
     blocked_tasks_to_do::SCRIPT,
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
@@ -55,7 +58,6 @@ pub const SCRIPTS: &[Script] = &[
     reviews_as_branch_pairs::SCRIPT,
     bots_without_access::SCRIPT,
     queued_usage_limit_notices::SCRIPT,
-    threads_without_review_state::SCRIPT,
     drop_done_fold::SCRIPT,
     general_comments_as_comments::SCRIPT,
     update_summaries_as_comments::SCRIPT,
@@ -90,6 +92,24 @@ mod tests {
             let date = name.get(..10).unwrap_or_default();
             assert!(jiff::civil::Date::strptime("%Y_%m_%d", date).is_ok(), "{name} starts with its date");
         }
+    }
+
+    /// The whole chain on a database from before the scripts: every one runs,
+    /// and a second start finds nothing to do.
+    #[test]
+    fn every_script_runs_on_an_old_database_and_once() {
+        let hub = Hub::in_memory().unwrap();
+        hub.apply(&ar_data::Actor::App, &threads_without_review_state::tests::OldThreads).unwrap();
+        let report = data_migrations::run(&hub, SCRIPTS);
+        for (name, outcome) in &report.outcomes {
+            assert!(outcome.is_ok(), "{name} failed: {outcome:?}");
+        }
+        let threads = hub.read(ar_store::thread_data::all).unwrap();
+        assert!(threads.iter().all(|thread| !thread.meta.participants.is_empty()), "every thread has participants");
+        let again = data_migrations::run(&hub, SCRIPTS);
+        let converted: Vec<_> =
+            again.outcomes.iter().map(|(name, outcome)| (*name, outcome.as_ref().ok().copied())).collect();
+        assert!(converted.iter().all(|(_, outcome)| *outcome == Some(0)), "once: {converted:?}");
     }
 
     /// Every script on a copy of a real database, saying what it held before

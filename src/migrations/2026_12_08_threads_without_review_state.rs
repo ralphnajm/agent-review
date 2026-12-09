@@ -52,7 +52,7 @@ impl Action for MakeIdle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use serde_json::json;
 
     use ar_data::{Actor, Hub};
@@ -60,29 +60,31 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn threads_in_review_load_as_idle_once_and_keep_the_rest() {
-        #[derive(Debug)]
-        struct BeforeReviewStateWent;
+    /// Threads from before participants were kept and while a thread could
+    /// wait in review: one asked for a review, one working, one finished.
+    #[derive(Debug)]
+    pub(in crate::migrations) struct OldThreads;
 
-        impl Action for BeforeReviewStateWent {
-            fn name(&self) -> &'static str {
-                "test.before_review_state_went"
-            }
-
-            fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
-                for (id, state) in [("asked", "needs_review"), ("working", "running"), ("finished", "done")] {
-                    tx.put(&ThreadRow(json!({
-                        "project_key": "k", "id": id, "agent": "claude", "title": format!("Thread {id}"),
-                        "created": 1, "updated": 2, "state": state, "branch": "fix"
-                    })));
-                }
-                Ok(())
-            }
+    impl Action for OldThreads {
+        fn name(&self) -> &'static str {
+            "test.old_threads"
         }
 
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            for (id, state) in [("asked", "needs_review"), ("working", "running"), ("finished", "done")] {
+                tx.put(&ThreadRow(json!({
+                    "project_key": "k", "id": id, "agent": "claude", "title": format!("Thread {id}"),
+                    "created": 1, "updated": 2, "state": state, "branch": "fix"
+                })));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn threads_in_review_load_as_idle_once_and_keep_the_rest() {
         let hub = Hub::in_memory().unwrap();
-        hub.apply(&Actor::App, &BeforeReviewStateWent).unwrap();
+        hub.apply(&Actor::App, &OldThreads).unwrap();
         assert_eq!(super::super::run_one(&hub, SCRIPT), 1);
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
         let threads = hub.read(ar_store::thread_data::all).unwrap();
