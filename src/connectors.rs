@@ -361,6 +361,7 @@ pub fn app_connectors() -> Vec<Box<dyn Connector>> {
     let profiles = ar_profiles::Profiles::new(ar_store::settings::cache_dir().join("profiles"));
     vec![
         Box::new(GitConnector),
+        Box::new(ar_tasks::review_delivery::DeliveryConnector),
         Box::new(WorktreeConnector::default()),
         Box::new(crate::processes::ProcessConnector::new(crate::data::database().clone())),
         Box::new(ar_profiles::data::ProfileConnector::new(profiles)),

@@ -243,7 +243,7 @@ impl WorkspaceView {
                     );
                 }
                 Effect::Notify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
-                Effect::ReviewDeliver { review, thread, text } => self.deliver_review(&thread, review, text, cx),
+                Effect::ReviewDeliver { .. } | Effect::ReviewRound { .. } | Effect::ReviewBatch { .. } => {}
                 Effect::ReviewNotify { review, to: Actor::Agent { thread }, text } => {
                     if !self.is_user_chat(&thread, cx) {
                         self.deliver_review(&thread, review, text, cx);
@@ -331,6 +331,41 @@ impl WorkspaceView {
             runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Task, vec![card], cx));
         } else {
             tracing::warn!("Couldn't reach thread {}: it isn't there", thread.id);
+        }
+    }
+
+    pub(super) fn receive_review_feedback(
+        &mut self,
+        incoming: &[ar_tasks::review_delivery::Incoming],
+        cx: &mut Context<Self>,
+    ) {
+        for delivery in incoming {
+            let feedback = &delivery.feedback;
+            let thread = &feedback.thread;
+            let runner = self.load_runner(&thread.project, &thread.id, cx).or_else(|| {
+                if feedback.kind != ar_tasks::review_delivery::Kind::Round {
+                    return None;
+                }
+                let review = self.tasks.tasks().review(feedback.review)?;
+                // A previous attempt may already have created its replacement.
+                let requester = review.requester.clone();
+                requester
+                    .and_then(|to| self.load_runner(&to.project, &to.id, cx))
+                    .or_else(|| self.merging_thread(feedback.review, cx))
+            });
+            let result = if let Some(runner) = runner {
+                let card = self.review_card(feedback.review, feedback.text.clone());
+                runner.update(cx, |runner, cx| runner.accept_review_feedback(delivery, card, cx))
+            } else {
+                tracing::warn!(thread = thread.id, review = %feedback.review, "Review author has no thread to receive feedback");
+                let action = ar_tasks::review_delivery::Take { id: &delivery.id, queue: None };
+                crate::data::database().apply(&ar_data::Actor::App, &action).map(|_| ())
+            };
+            if let Err(err) = result
+                && !matches!(err, ar_data::Error::Refused(ar_data::Refused::NotFound(_)))
+            {
+                tracing::warn!(thread = thread.id, delivery = delivery.id, "Couldn't queue review feedback: {err}");
+            }
         }
     }
 

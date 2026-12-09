@@ -6,9 +6,9 @@
 //! branch changed, pinned when the review was last asked for (its head
 //! commit against where it left its base branch): the files on the left and
 //! their diffs in one scroll on the right, with the threads under their
-//! lines, comments on lines, ranges and files, and viewed marks. Its answer
-//! is Approve (or Merge, without a review) while nothing was written, and
-//! Request changes or a plain Comment with what was. Its reviewers, whom it
+//! lines, comments on lines, ranges and files, and viewed marks. Submit review
+//! sends the pending comments, optional summary and verdict as a round.
+//! Its reviewers, whom it
 //! waits on, head the Overview, where the operator can add another.
 
 use std::cell::{Cell, RefCell};
@@ -26,6 +26,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::dialog::DialogFooter;
 use gpui_component::diff::{
     DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
@@ -39,7 +40,7 @@ use gpui_component::{
 };
 
 use super::status_chip;
-use crate::reviews::{Reviews, ViewStatus, request_changes_label};
+use crate::reviews::{Reviews, ViewStatus};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
@@ -241,7 +242,7 @@ struct Lands {
 enum Note {
     Written { index: usize, comment: LineComment },
     Thread(ThreadCard),
-    Composer { label: String, input: Entity<TextareaState>, editing: bool },
+    Composer { label: String, input: Entity<TextareaState>, editing: bool, pending: bool },
 }
 
 /// A comment thread as its card shows it.
@@ -258,6 +259,8 @@ struct ThreadCard {
     open: bool,
     /// The reply being written in it.
     reply: Option<Entity<TextareaState>>,
+    pending: Vec<(usize, String)>,
+    reviewing: bool,
     now: i64,
 }
 
@@ -474,6 +477,7 @@ pub struct ReviewScreen {
     parties: Vec<(Party, String)>,
     /// The comment on the whole, at the end of the Overview.
     overall: Entity<TextareaState>,
+    summary: Entity<TextareaState>,
     scroll_selection: Rc<ScrollSelection>,
     add_drag: Rc<AddDrag>,
     focus: FocusHandle,
@@ -504,6 +508,11 @@ impl ReviewScreen {
         let overall = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add a comment…");
             input.set_value(reviews.read(cx).overall(id).to_owned(), window, cx);
+            input
+        });
+        let summary = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(3, 10).placeholder("Summary (optional)");
+            input.set_value(reviews.read(cx).summary(id).to_owned(), window, cx);
             input
         });
         let subscriptions = vec![
@@ -546,6 +555,13 @@ impl ReviewScreen {
                     cx.notify();
                 }
             }),
+            cx.subscribe_in(&summary, window, |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    this.reviews.update(cx, |reviews, cx| reviews.set_summary(this.id, &text, cx));
+                    window.refresh();
+                }
+            }),
             cx.subscribe(&overall, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = input.read(cx).value().to_string();
@@ -582,6 +598,7 @@ impl ReviewScreen {
             names: Vec::new(),
             parties: Vec::new(),
             overall,
+            summary,
             scroll_selection: Rc::default(),
             add_drag: Rc::default(),
             focus: cx.focus_handle(),
@@ -884,15 +901,22 @@ impl ReviewScreen {
     }
 
     /// Adds the comment being written, or keeps the change to a written one.
-    fn keep_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn keep_comment(&mut self, single: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(composer) = self.composer.take() else { return };
         let text = composer.input.read(cx).value().trim().to_owned();
         let id = self.id;
         let code = self.code_of(&composer.target);
-        self.reviews.update(cx, |reviews, cx| match composer.editing {
-            Some(index) => reviews.edit_comment(id, index, &text, cx),
-            None if !text.is_empty() => reviews.add_comment(id, composer.target.comment(text, code), cx),
-            None => {}
+        self.reviews.update(cx, |reviews, cx| {
+            if let Some(index) = composer.editing {
+                reviews.edit_comment(id, index, &text, cx);
+            } else {
+                let comment = composer.target.comment(text, code);
+                if single {
+                    Reviews::post_single(id, comment, cx);
+                } else {
+                    reviews.add_comment(id, comment, cx);
+                }
+            }
         });
         self.end_composing(window, cx);
     }
@@ -1018,7 +1042,7 @@ impl ReviewScreen {
         let Some((thread, input)) = self.reply.take() else { return };
         let text = input.read(cx).value().to_string();
         let id = self.id;
-        self.reviews.update(cx, |_, cx| Reviews::reply(id, thread, Some(text), None, cx));
+        self.reviews.update(cx, |reviews, cx| reviews.reply(id, thread, Some(text), None, cx));
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -1036,49 +1060,78 @@ impl ReviewScreen {
         // Resolved, it folds away again.
         self.expanded.remove(&thread);
         let id = self.id;
-        self.reviews.update(cx, |_, cx| Reviews::reply(id, thread, text, Some(true), cx));
+        self.reviews.update(cx, |reviews, cx| reviews.reply(id, thread, text, Some(true), cx));
         self.focus.focus(window, cx);
         cx.notify();
     }
 
-    /// The answer Ctrl+Enter gives: changes requested with what was written, or else approved.
-    fn default_verdict(&self, cx: &App) -> Verdict {
-        if self.asks_changes(cx) { Verdict::ChangesRequested } else { Verdict::Approved }
+    /// Opens the verdict and summary for the pending round from either tab.
+    fn submit_review(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open(cx) || self.composer.is_some() || self.reply.is_some() {
+            return;
+        }
+        let view = cx.weak_entity();
+        let summary = self.summary.clone();
+        let first = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                summary.update(cx, |input, cx| input.focus(window, cx));
+            }
+            let has_feedback = view.upgrade().is_some_and(|view| {
+                let screen = view.read(cx);
+                let reviews = screen.reviews.read(cx);
+                reviews.pending(screen.id) > 0
+                    || !screen.overall.read(cx).value().trim().is_empty()
+                    || !summary.read(cx).value().trim().is_empty()
+            });
+            let button = |label: &'static str, verdict: Verdict, primary, disabled| {
+                let view = view.clone();
+                Button::new(label)
+                    .label(label)
+                    .map(|button| if primary { button.primary() } else { button.outline() })
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let _ = view.update(cx, |this, cx| this.answer(verdict.clone(), cx));
+                    })
+            };
+            dialog.title("Submit review").centered().child(Textarea::new(&summary)).footer(
+                DialogFooter::new()
+                    .child(button("Comment", Verdict::Commented, false, !has_feedback))
+                    .child(button("Request changes", Verdict::ChangesRequested, has_feedback, false))
+                    .child(button("Approve", Verdict::Approved, !has_feedback, false)),
+            )
+        });
     }
 
-    /// Whether something was written to send: comments on lines and files,
-    /// or a message on the whole. Requesting changes needs one of them.
-    fn asks_changes(&self, cx: &App) -> bool {
-        let reviews = self.reviews.read(cx);
-        reviews.pending(self.id) > 0 || !reviews.overall(self.id).trim().is_empty()
-    }
-
-    /// Sends what was written with `verdict`. A verdict goes back to where
-    /// the screen was opened from; plain comments stay.
-    pub fn answer(&mut self, verdict: Verdict, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.open(cx) || self.composer.is_some() {
+    /// Sends what was written with `verdict`. Plain comments keep the screen open.
+    fn answer(&self, verdict: Verdict, cx: &mut Context<Self>) {
+        if !self.open(cx) || self.composer.is_some() || self.reply.is_some() {
             return;
         }
         let id = self.id;
-        let stays = verdict == Verdict::Commented;
         self.reviews.update(cx, |reviews, cx| reviews.answer(id, verdict, cx));
-        self.overall.update(cx, |input, cx| input.set_value("", window, cx));
-        if stays {
-            cx.notify();
-        } else {
-            cx.emit(ScreenEvent::Close);
-        }
     }
 
-    /// Posts what's written at the end of the Overview as a comment on the
-    /// review's conversation, at once: no answer, and the comments written
-    /// on lines wait for one.
-    fn post_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overall.read(cx).value().trim().is_empty() || !self.takes_comments(cx) {
+    pub(super) fn submitted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overall.update(cx, |input, cx| input.set_value("", window, cx));
+        self.summary.update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn keep_overall(&mut self, single: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.overall.read(cx).value().trim().to_owned();
+        if text.is_empty() || !self.takes_comments(cx) {
             return;
         }
         let id = self.id;
-        self.reviews.update(cx, |reviews, cx| reviews.post_overall(id, cx));
+        self.reviews.update(cx, |reviews, cx| {
+            if single {
+                Reviews::post_single(id, LineComment::on(String::new(), None, text, None), cx);
+            } else {
+                reviews.stage_overall(id, cx);
+            }
+        });
         self.overall.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
@@ -1088,17 +1141,15 @@ impl ReviewScreen {
         self.reviews.read(cx).get(self.id).is_some_and(|review| review.status != ar_tasks::ReviewStatus::Cancelled)
     }
 
-    /// Ctrl+Enter: adds the comment, sends the reply or posts the comment on
-    /// the whole being written, or else answers.
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.is_some() {
-            self.keep_comment(window, cx);
+            self.keep_comment(false, window, cx);
         } else if self.reply.is_some() {
             self.send_reply(window, cx);
         } else if self.tab == ScreenTab::Overview && self.overall.read(cx).focus_handle(cx).is_focused(window) {
-            self.post_comment(window, cx);
+            self.keep_overall(!self.open(cx), window, cx);
         } else {
-            self.answer(self.default_verdict(cx), window, cx);
+            self.submit_review(window, cx);
         }
     }
 
@@ -1243,8 +1294,7 @@ impl ReviewScreen {
                 .as_ref()
                 .and_then(|loaded| loaded.as_ref().ok())
                 .is_some_and(|loaded| !loaded.commits.is_empty());
-        let busy = self.composer.is_some();
-        let asks_changes = self.asks_changes(cx);
+        let busy = self.composer.is_some() || self.reply.is_some();
         let task = reviews.get(self.id).cloned();
         h_flex()
             .flex_none()
@@ -1269,50 +1319,23 @@ impl ReviewScreen {
                             .small()
                             .disabled(busy)
                             .tooltip("Merge without review")
-                            .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Merge, window, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.answer(Verdict::Merge, cx))),
                     )
                 })
-                // With only a message on the whole, it can go with an approval too.
-                .when(pending == 0, |this| {
-                    this.child(
-                        Button::new("review-approve")
-                            .icon(icon(IconName::Check, IconSize::Sm))
-                            .label("Approve")
-                            .map(
-                                |button| {
-                                    if asks_changes { button.outline() } else { button.primary().tooltip("Ctrl+Enter") }
-                                },
-                            )
-                            .small()
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Approved, window, cx))),
-                    )
-                })
-                .when(pending > 0, |this| {
-                    this.child(
-                        Button::new("review-comment")
-                            .label("Comment")
-                            .outline()
-                            .small()
-                            .disabled(busy)
-                            .tooltip("Send the comments, without a verdict")
-                            .on_click(cx.listener(|this, _, window, cx| this.answer(Verdict::Commented, window, cx))),
-                    )
-                })
-                .when(asks_changes, |this| {
-                    this.child(
-                        Button::new("review-answer")
-                            .icon(icon(IconName::MessageSquare, IconSize::Sm))
-                            .label(request_changes_label(pending))
-                            .primary()
-                            .small()
-                            .disabled(busy)
-                            .tooltip("Ctrl+Enter")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.answer(Verdict::ChangesRequested, window, cx);
-                            })),
-                    )
-                })
+                .child(
+                    Button::new("review-submit")
+                        .icon(icon(IconName::MessageSquare, IconSize::Sm))
+                        .label(if pending == 0 {
+                            "Submit review".into()
+                        } else {
+                            format!("Submit review · {pending}")
+                        })
+                        .primary()
+                        .small()
+                        .disabled(busy)
+                        .tooltip("Ctrl+Enter")
+                        .on_click(cx.listener(|this, _, window, cx| this.submit_review(window, cx))),
+                )
             })
             .when(!open, |this| this.children(task.map(|task| status_chip(&task, cx))))
     }
@@ -1501,10 +1524,20 @@ impl ReviewScreen {
     fn thread_card(&self, thread: &CommentThread, place: String, cx: &App) -> ThreadCard {
         let mut thread = thread.clone();
         thread.outdated = self.live_thread(&thread).outdated;
+        let reviews = self.reviews.read(cx);
+        let pending: Vec<_> = reviews
+            .replies(self.id)
+            .iter()
+            .enumerate()
+            .filter(|(_, reply)| reply.thread == thread.id)
+            .map(|(index, reply)| (index, reply.text.clone()))
+            .collect();
         ThreadCard {
             place,
+            reviewing: reviews.reviewing(self.id),
+            expanded: !pending.is_empty() || !thread.is_settled() || self.expanded.contains(&thread.id),
+            pending,
             authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
-            expanded: !thread.is_settled() || self.expanded.contains(&thread.id),
             open: self.open(cx),
             reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
             now: crate::clock::now(),
@@ -1559,6 +1592,7 @@ impl ReviewScreen {
                 label: composer.target.label(),
                 input: composer.input.clone(),
                 editing: composer.editing.is_some(),
+                pending: reviews.reviewing(self.id),
             };
             place("composer".to_owned(), &composer.target, note);
         }
@@ -2300,29 +2334,50 @@ impl ReviewScreen {
         )
     }
 
-    /// The box at the end of the Overview to comment on the review's
-    /// conversation, as on a pull request's: Comment posts what's written at
-    /// once; an answer from the tab row takes it as its message instead.
+    /// Comments on the whole review, followed by its composer.
     fn render_comment_box(&self, cx: &mut Context<Self>) -> AnyElement {
         let operator = crate::ui::avatar::operator(Some(&self.project), cx);
         let empty = self.overall.read(cx).value().trim().is_empty();
         let busy = self.composer.is_some();
+        let view = cx.weak_entity();
+        let open = self.open(cx);
+        let reviews = self.reviews.read(cx);
+        let pending: Vec<_> = reviews
+            .written(self.id)
+            .iter()
+            .enumerate()
+            .filter(|(_, comment)| comment.path.is_empty())
+            .map(|(index, comment)| render_note(&Note::Written { index, comment: comment.clone() }, &view, cx))
+            .collect();
         h_flex()
             .id("review-comment-box")
             .gap_3()
             .items_start()
             .child(gutter(crate::ui::avatar::avatar(operator.as_ref(), IconSize::Xl, cx), cx).pt_1())
             .child(
-                v_flex().flex_1().min_w_0().gap_2().child(Textarea::new(&self.overall)).child(
-                    h_flex().justify_end().child(
-                        Button::new("review-post-comment")
-                            .label("Comment")
-                            .outline()
-                            .small()
-                            .disabled(empty || busy)
-                            .tooltip("Ctrl+Enter")
-                            .on_click(cx.listener(|this, _, window, cx| this.post_comment(window, cx))),
-                    ),
+                v_flex().flex_1().min_w_0().gap_2().children(pending).child(Textarea::new(&self.overall)).child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("review-post-comment")
+                                .label("Add single comment")
+                                .outline()
+                                .small()
+                                .disabled(empty || busy)
+                                .on_click(cx.listener(|this, _, window, cx| this.keep_overall(true, window, cx))),
+                        )
+                        .when(open, |this| {
+                            this.child(
+                                Button::new("review-stage-comment")
+                                    .label(stage_label(self.reviews.read(cx).reviewing(self.id)))
+                                    .primary()
+                                    .small()
+                                    .disabled(empty || busy)
+                                    .tooltip("Ctrl+Enter")
+                                    .on_click(cx.listener(|this, _, window, cx| this.keep_overall(false, window, cx))),
+                            )
+                        }),
                 ),
             )
             .into_any_element()
@@ -2658,6 +2713,32 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                 )),
         );
     }
+    for (index, text) in &card.pending {
+        let index = *index;
+        let remove = view.clone();
+        body = body.child(
+            v_flex()
+                .gap_1()
+                .pt_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex().gap_2().justify_between().child(pending_tag(cx)).child(
+                        Button::new(("pending-reply-delete", index))
+                            .icon(icon(IconName::Trash, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .tooltip("Delete")
+                            .on_click(move |_, _, cx| {
+                                let _ = remove.update(cx, |this, cx| {
+                                    this.reviews.update(cx, |reviews, cx| reviews.remove_reply(this.id, index, cx));
+                                });
+                            }),
+                    ),
+                )
+                .child(markdown(("pending-reply", index), text.clone(), view)),
+        );
+    }
     if !card.open {
         return body.into_any_element();
     }
@@ -2681,11 +2762,15 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                         },
                     ))
                     .children(resolve)
-                    .child(Button::new(("thread-reply-send", id)).label("Reply").outline().small().on_click(
-                        move |_, window, cx| {
-                            let _ = send.update(cx, |this, cx| this.send_reply(window, cx));
-                        },
-                    )),
+                    .child(
+                        Button::new(("thread-reply-send", id))
+                            .label(if card.reviewing { "Add to review" } else { "Reply" })
+                            .outline()
+                            .small()
+                            .on_click(move |_, window, cx| {
+                                let _ = send.update(cx, |this, cx| this.send_reply(window, cx));
+                            }),
+                    ),
             )
             .into_any_element(),
         None => body
@@ -2704,14 +2789,28 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
     }
 }
 
+fn stage_label(pending: bool) -> &'static str {
+    if pending { "Add to review" } else { "Start review" }
+}
+
+fn pending_tag(cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("pending")
+        .role(gpui::Role::Label)
+        .aria_label("Pending")
+        .text(Text::Xs, cx)
+        .text_color(cx.theme().muted_foreground)
+        .child("Pending")
+}
+
 /// A comment or a thread under its line or file, or the comment box.
 fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let card = note_card(cx).mx_3();
     match note {
         Note::Thread(thread) => render_thread(thread, view, cx),
-        Note::Composer { label, input, editing } => {
-            let (cancel, keep) = (view.clone(), view.clone());
+        Note::Composer { label, input, editing, pending } => {
+            let (cancel, keep, single) = (view.clone(), view.clone(), view.clone());
             card.border_color(theme.primary.opacity(0.6))
                 .child(
                     div()
@@ -2732,13 +2831,22 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                                 let _ = cancel.update(cx, |this, cx| this.cancel_comment(window, cx));
                             },
                         ))
+                        .when(!*editing, |this| {
+                            this.child(
+                                Button::new("comment-single").label("Add single comment").outline().small().on_click(
+                                    move |_, window, cx| {
+                                        let _ = single.update(cx, |this, cx| this.keep_comment(true, window, cx));
+                                    },
+                                ),
+                            )
+                        })
                         .child(
                             Button::new("comment-add")
-                                .label(if *editing { "Save" } else { "Comment" })
-                                .outline()
+                                .label(if *editing { "Save" } else { stage_label(*pending) })
+                                .primary()
                                 .small()
                                 .on_click(move |_, window, cx| {
-                                    let _ = keep.update(cx, |this, cx| this.keep_comment(window, cx));
+                                    let _ = keep.update(cx, |this, cx| this.keep_comment(false, window, cx));
                                 }),
                         ),
                 )
@@ -2751,25 +2859,27 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                 h_flex()
                     .gap_2()
                     .child(icon(IconName::MessageSquare, IconSize::Sm).text_color(theme.primary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(format!("{} · not sent yet", target.place()))),
-                    )
-                    .child(
-                        Button::new(("comment-edit", index))
-                            .icon(icon(IconName::Pencil, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Edit")
-                            .on_click(move |_, window, cx| {
-                                let target = target.clone();
-                                let _ = edit.update(cx, |this, cx| this.compose(target, Some(index), window, cx));
-                            }),
-                    )
+                    .child(div().flex_1().min_w_0().text(Text::Xs, cx).text_color(theme.muted_foreground).child(
+                        SharedString::from(if comment.path.is_empty() {
+                            "The review".to_owned()
+                        } else {
+                            target.place()
+                        }),
+                    ))
+                    .child(pending_tag(cx))
+                    .when(!comment.path.is_empty(), |this| {
+                        this.child(
+                            Button::new(("comment-edit", index))
+                                .icon(icon(IconName::Pencil, IconSize::Sm))
+                                .ghost()
+                                .small()
+                                .tooltip("Edit")
+                                .on_click(move |_, window, cx| {
+                                    let target = target.clone();
+                                    let _ = edit.update(cx, |this, cx| this.compose(target, Some(index), window, cx));
+                                }),
+                        )
+                    })
                     .child(
                         Button::new(("comment-delete", index))
                             .icon(icon(IconName::Trash, IconSize::Sm))
@@ -2943,7 +3053,7 @@ mod tests {
             let reviewers = [Party::Bot { id: "hubie".into() }, Party::operator()];
             event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}"), &reviewers).1
         };
-        let submitted = |verdict| ReviewChange::Submitted { verdict, comment: None, threads: Vec::new() };
+        let submitted = |verdict| ReviewChange::Submitted { verdict, comment: None, threads: Vec::new(), round: None };
         assert_eq!(line(&event(agent(), ReviewChange::Requested), "Claude Code"), "Claude Code asked for a review");
         let updated = ReviewChange::Updated { changed: vec!["a".into(), "b".into()] };
         assert_eq!(
@@ -2997,7 +3107,15 @@ mod tests {
             timeline: vec![
                 event(10, ReviewChange::Requested),
                 event(20, ReviewChange::Comment { text: "Why?".into() }),
-                event(30, ReviewChange::Submitted { verdict: Verdict::Approved, comment: None, threads: Vec::new() }),
+                event(
+                    30,
+                    ReviewChange::Submitted {
+                        verdict: Verdict::Approved,
+                        comment: None,
+                        threads: Vec::new(),
+                        round: None,
+                    },
+                ),
             ],
             ..ReviewRequest::default()
         };

@@ -23,7 +23,7 @@ notext Collapse draft.txt
 # The snapshot still belongs to the original request.
 sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 # The fake agent uses the stored target when it squashes.
-click 1150 62                 # Merge, on the Files tab row
+click 1116 62                 # Merge, on the Files tab row
 within 30 entity review id=r1 status=closed
 entity task id=t1 status=done
 sh test "$(git -C "$PROJECT" rev-list --count main)" = 1

@@ -18,7 +18,7 @@ use ar_agents::AgentKind;
 use ar_tasks::history::{Cause, Change as Changed, Entry};
 use ar_tasks::mentions::{self, Mentionable};
 use ar_tasks::model::{
-    LineComment, LineRange, ReviewAnswer, ReviewChange, ReviewItem, ReviewRequest, ReviewState, Verdict,
+    LineComment, LineRange, ReviewAnswer, ReviewChange, ReviewItem, ReviewReply, ReviewRequest, ReviewState, Verdict,
 };
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
@@ -484,7 +484,7 @@ fn answer(
         Call::ReviewComment { review, thread, text, resolve, path, lines } => {
             let id = review_named(base.tasks(), review)?.id;
             if thread.is_none() && path.as_deref().is_none_or(|path| path.trim().is_empty()) {
-                base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, lines })?;
+                base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, lines, code: None })?;
                 return Ok(format!("Commented on review {id}"));
             }
             let said = text.as_deref().is_some_and(|text| !text.trim().is_empty());
@@ -494,7 +494,7 @@ fn answer(
                 thread.and_then(|thread| request.thread(thread)).map(|thread| thread.resolved)
             };
             let before = resolved(base.tasks());
-            base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, lines })?;
+            base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, lines, code: None })?;
             let changed = before.is_some() && resolved(base.tasks()) != before;
             let request = &base.tasks().review(id).ok_or("The review is gone")?.request;
             // A new thread is the last one.
@@ -802,20 +802,29 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 Some(comments) => comments.as_array().context("comments is a list")?.as_slice(),
                 None => &[],
             };
-            let line_comments = comments
-                .iter()
-                .map(|comment| {
-                    let args = Args(comment);
-                    Ok(LineComment::on(
-                        args.text("path").context("a comment's path is missing")?.to_owned(),
-                        lines_of(comment)?,
-                        args.text("text").context("a comment's text is missing")?.to_owned(),
-                        None,
-                    ))
-                })
-                .collect::<Result<_>>()?;
+            let mut line_comments = Vec::new();
+            let mut replies = Vec::new();
+            for entry in comments {
+                let args = Args(entry);
+                let text = args.text("text").context("a comment's text is missing")?.to_owned();
+                let path = args.text("path");
+                let lines = lines_of(entry)?;
+                if let Some(thread) = entry.get("thread") {
+                    let thread =
+                        thread.as_u64().filter(|thread| *thread > 0).context("a reply needs a thread number")?;
+                    if path.is_some() || lines.is_some() {
+                        bail!("a reply names its thread without a path or line");
+                    }
+                    replies.push(ReviewReply { thread, text, resolve: args.flag("resolve").unwrap_or(false) });
+                } else {
+                    if path.is_none() && lines.is_some() {
+                        bail!("a line comment needs a path");
+                    }
+                    line_comments.push(LineComment::on(path.unwrap_or_default().to_owned(), lines, text, None));
+                }
+            }
             let comment = args.text("note").map(str::to_owned);
-            Call::ReviewAnswer { review, answer: ReviewAnswer { verdict, comment, line_comments } }
+            Call::ReviewAnswer { review, answer: ReviewAnswer { verdict, comment, line_comments, replies } }
         }
         other => bail!("Unknown tool {other}"),
     })
@@ -1610,7 +1619,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_comment",
-        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: at once, to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. Any bot or conversation agent can use it. Use it to answer a reviewer's comment (say what you changed, or why you didn't), and resolve a thread once what it asked is done. A reply to a resolved thread opens it again. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again.",
+        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with review_answer; separate comments are batched before delivery. Any bot or conversation agent can use it. As the author, reply only when needed. Use it to answer a reviewer's comment (say what you changed, or why you didn't), and resolve a thread once what it asked is done. A reply to a resolved thread opens it again. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1629,7 +1638,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_answer",
-        "description": "Use it to submit a review answer or report a finished merge. As a bot, you can answer any review with comment, approve or request_changes. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead.",
+        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1639,18 +1648,20 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "commit": id("For merged: the id of the one commit the work became on the base branch."),
                 "comments": {
                     "type": "array",
-                    "description": "Comments on files, each starting a thread the author can reply in.",
+                    "description": "All feedback in this round. Give a path for a file or line comment, a thread number for a reply, or just text for the review as a whole.",
                     "items": {
                         "type": "object",
                         "properties": {
                             "path": id("The file's path."),
+                            "thread": { "type": "integer", "minimum": 1, "description": "An existing thread to reply to." },
+                            "resolve": { "type": "boolean", "description": "Resolve the thread when the reply is submitted." },
                             "line": { "type": "integer", "minimum": 1, "description": "The line, or the last line of a range; leave out for the whole file." },
                             "side": side_property("The side of the diff that line is on: RIGHT (the default) for an added or unchanged line, numbered in the file as it is, or LEFT for a removed line, numbered as it was."),
                             "start_line": { "type": "integer", "minimum": 1, "description": "For a range of lines: its first line, numbered on start_side." },
                             "start_side": side_property("The side start_line is on, when it isn't side's: a range from a removed line (LEFT) to an added line (RIGHT) covers the lines between them as a unified diff shows them."),
                             "text": id("The comment (markdown)."),
                         },
-                        "required": ["path", "text"],
+                        "required": ["text"],
                     },
                 },
             },
@@ -1811,6 +1822,7 @@ mod tests {
             verdict: Verdict::ChangesRequested,
             comment: Some("Please add coverage".into()),
             line_comments: vec![comment],
+            replies: Vec::new(),
         };
         base.apply(&Role::Operator, Op::Answer { id: review, answer }).unwrap();
     }
@@ -1844,7 +1856,7 @@ mod tests {
         assert_eq!(call(&mut base, &agent, &caller, "review_list", pending.clone()).unwrap(), "No reviews.");
         let changes = call(&mut base, &bot, &caller, "review_list", json!({"status": "changes_requested"})).unwrap();
         assert!(
-            changes.contains("[changes requested] · reviewers: the operator · 2 open threads")
+            changes.contains("[changes requested] · reviewers: the operator · 1 open thread")
                 && changes.lines().count() == 1,
             "{changes}"
         );
@@ -1855,9 +1867,8 @@ mod tests {
             "Link: https://example.com",
             "Note: Remember the redirect",
             "Output of cargo test:\npassed",
-            "- Thread 1 · the review [open]\n    the operator: Please add coverage",
-            "- Thread 2 · login.rs:2-4 [open]\n    the operator: Cover the redirect",
-            "- the operator answered, changes requested",
+            "- Thread 1 · login.rs:2-4 [open]\n    the operator: Cover the redirect",
+            "- the operator answered, changes requested: Please add coverage",
         ] {
             assert!(detail.contains(expected), "{detail}");
         }
@@ -1888,7 +1899,8 @@ mod tests {
         }
         assert!(parse("review_get", &json!({"id": "x1"})).is_err());
 
-        let answer = ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: Vec::new() };
+        let answer =
+            ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: Vec::new(), replies: Vec::new() };
         base.apply(&Role::Operator, Op::Answer { id: review, answer }).unwrap();
         let list = call(&mut base, &agent, &caller, "review_list", json!({"status": "approved"})).unwrap();
         assert!(list.starts_with(&format!("Review {review}")) && list.contains("[approved]"), "{list}");
@@ -1902,38 +1914,38 @@ mod tests {
         let agent = Role::Agent { thread: caller.clone() };
         changes_requested(&mut base, review);
 
-        let reply = json!({"review": review, "thread": 2, "text": "Covered in login_test.rs", "resolve": true});
+        let reply = json!({"review": review, "thread": 1, "text": "Covered in login_test.rs", "resolve": true});
         assert_eq!(
             call(&mut base, &agent, &caller, "review_comment", reply).unwrap(),
-            format!("Said in thread 2 of review {review}, now resolved")
+            format!("Said in thread 1 of review {review}, now resolved")
         );
         let request = base.tasks().review(review).unwrap().request.clone();
-        let thread = request.thread(2).unwrap();
+        let thread = request.thread(1).unwrap();
         assert!(thread.resolved);
         assert_eq!(thread.comments[1].text, "Covered in login_test.rs");
         assert_eq!(thread.comments[1].by, Actor::Agent { thread: caller.clone() });
-        assert_eq!(request.open_threads().map(|thread| thread.id).collect::<Vec<_>>(), [1]);
+        assert!(request.open_threads().next().is_none());
 
         // Opening it again takes a reply, not a flag.
-        let reopen = json!({"review": review, "thread": 2, "resolve": false});
+        let reopen = json!({"review": review, "thread": 1, "resolve": false});
         assert!(call(&mut base, &agent, &caller, "review_comment", reopen).is_err());
         // Replying opens it again; it starts a thread of its own on a line, and reads them back.
-        let reply = json!({"review": review, "thread": 2, "text": "Covered the logout path too"});
+        let reply = json!({"review": review, "thread": 1, "text": "Covered the logout path too"});
         assert_eq!(
             call(&mut base, &agent, &caller, "review_comment", reply).unwrap(),
-            format!("Said in thread 2 of review {review}, now open")
+            format!("Said in thread 1 of review {review}, now open")
         );
         let new = json!({"review": review, "text": "Should this move?", "path": "login.rs", "line": 9});
         assert_eq!(
             call(&mut base, &agent, &caller, "review_comment", new).unwrap(),
-            format!("Said in thread 3 of review {review}")
+            format!("Said in thread 2 of review {review}")
         );
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
         for expected in [
-            "- Thread 2 · login.rs:2-4 [open]\n    the operator: Cover the redirect\n    the agent of thread session: Covered in login_test.rs\n    the agent of thread session: Covered the logout path too",
-            "- Thread 3 · login.rs:9 [open]\n    the agent of thread session: Should this move?",
-            "- the agent of thread session resolved thread 2",
-            "- the agent of thread session reopened thread 2",
+            "- Thread 1 · login.rs:2-4 [open]\n    the operator: Cover the redirect\n    the agent of thread session: Covered in login_test.rs\n    the agent of thread session: Covered the logout path too",
+            "- Thread 2 · login.rs:9 [open]\n    the agent of thread session: Should this move?",
+            "- the agent of thread session resolved thread 1",
+            "- the agent of thread session reopened thread 1",
         ] {
             assert!(detail.contains(expected), "{detail}");
         }
@@ -1979,7 +1991,12 @@ mod tests {
             "One check?".into(),
             Some("-if a {}\n-if b {}\n+if a || b {}".into()),
         );
-        let answer = ReviewAnswer { verdict: Verdict::ChangesRequested, comment: None, line_comments: vec![comment] };
+        let answer = ReviewAnswer {
+            verdict: Verdict::ChangesRequested,
+            comment: None,
+            line_comments: vec![comment],
+            replies: Vec::new(),
+        };
         base.apply(&Role::Operator, Op::Answer { id: review, answer }).unwrap();
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
         let expected = "- Thread 2 · login.rs:L2–R3 [open]\n    ```diff\n    -if a {}\n    -if b {}\n    +if a || b {}\n    \
@@ -2024,16 +2041,24 @@ mod tests {
             "comments": [{"path": "search.rs", "line": 3, "text": "Name it"}]
         });
         let told = call(&mut base, &bot, &caller, "review_answer", changes).unwrap();
-        assert!(told.starts_with(&format!("Review {review}: changes requested\n\nNearly (thread 2)")), "{told}");
-        assert!(told.contains("- search.rs:3 (thread 3): Name it"), "{told}");
-        call(&mut base, &agent, &worker, "review_comment", json!({"review": review, "thread": 3, "text": "Named"}))
+        assert!(told.starts_with(&format!("Review {review}: changes requested\n\nNearly")), "{told}");
+        assert!(told.contains("- search.rs:3 (thread 1): Name it"), "{told}");
+        call(&mut base, &agent, &worker, "review_comment", json!({"review": review, "thread": 1, "text": "Named"}))
             .unwrap();
-        let resolve = json!({"review": review, "thread": 3, "text": "Thanks", "resolve": true});
-        call(&mut base, &bot, &caller, "review_comment", resolve).unwrap();
-        let thread = base.tasks().review(review).unwrap().request.thread(3).unwrap().clone();
+        let round = json!({
+            "review": review, "verdict": "approve", "note": "The search is ready",
+            "comments": [{"text": "Good across all files"}, {"thread": 1, "text": "Thanks", "resolve": true}]
+        });
+        let told = call(&mut base, &bot, &caller, "review_answer", round).unwrap();
+        assert_eq!(
+            told,
+            format!(
+                "Review {review}: approved\n\nThe search is ready\n\n- the review (thread 2): Good across all files\n- search.rs:3 (thread 1): Thanks"
+            )
+        );
+        let thread = base.tasks().review(review).unwrap().request.thread(1).unwrap();
         assert!(thread.resolved);
         assert_eq!(thread.comments.last().unwrap().by, Actor::Bot { id: "reviewer".into() });
-        call(&mut base, &bot, &caller, "review_answer", json!({"review": review, "verdict": "approve"})).unwrap();
         assert_eq!(base.tasks().review(review).unwrap().state(), ReviewState::Approved);
     }
 

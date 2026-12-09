@@ -440,7 +440,7 @@ impl ThreadRunner {
         let mut delivery = Delivery::restore(pending);
         delivery.set_pause_renderer(render_pause_notices);
         delivery.set_request_filter(worker_request_waits);
-        let saved_notices = stored.notices.filter(|_| thread.bot.is_some());
+        let saved_notices = stored.notices;
         delivery.restore_notices(saved_notices.clone());
         // A chat with no repo has its sessions in a folder of its own.
         let session_folder = meta
@@ -1628,6 +1628,60 @@ impl ThreadRunner {
         self.arm_notice_timer(cx);
     }
 
+    /// Takes persisted feedback into the thread queue before trying the CLI.
+    pub fn accept_review_feedback(
+        &mut self,
+        delivery: &ar_tasks::review_delivery::Incoming,
+        card: MessageCard,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ar_data::Error> {
+        use ar_tasks::review_delivery::{Kind, Take};
+
+        let feedback = &delivery.feedback;
+        let hub = crate::data::database();
+        let project = self.cwd.clone();
+        let thread = self.id.clone();
+        if feedback.kind == Kind::Batched {
+            let at = notice_clock();
+            let id = delivery.id.clone();
+            let notice = BotNotice {
+                group: feedback.review.to_string(),
+                origin: Origin::Task,
+                card,
+                kind: NoticeKind::ReviewComment,
+            };
+            let notices = Some(match self.delivery.pending_notices() {
+                Some(mut batch) => {
+                    batch.push(at, notice.clone());
+                    batch
+                }
+                None => NoticeBatch::new(id.clone(), at, notice.clone()),
+            });
+            let queue = ThreadAction::SaveNotices { project, thread, notices: notices.clone() };
+            hub.apply(&ar_data::Actor::App, &Take { id: &id, queue: Some(&queue) })?;
+            self.saved_notices = notices;
+            self.delivery.queue_notice(|| id, at, notice);
+            self.arm_notice_timer(cx);
+        } else {
+            let message = Queued {
+                id: delivery.id.clone(),
+                text: feedback.text.clone(),
+                attachments: Vec::new(),
+                images: Vec::new(),
+                origin: if feedback.kind == Kind::Round { Origin::ReviewRound } else { Origin::Task },
+                cards: vec![card],
+                pauses: Vec::new(),
+            };
+            let queue = ThreadAction::Enqueue { project, thread, message: message.clone() };
+            hub.apply(&ar_data::Actor::App, &Take { id: &delivery.id, queue: Some(&queue) })?;
+            self.saved_queue.0.push(message.clone());
+            let steps = self.delivery.deliver(message);
+            self.run(steps, cx);
+            self.check_pause(cx);
+        }
+        Ok(())
+    }
+
     fn arm_notice_timer(&mut self, cx: &mut Context<Self>) {
         self.notice_timer = self.delivery.notices().map(|batch| {
             let millis = u64::try_from(batch.deadline().saturating_sub(notice_clock())).unwrap_or(0);
@@ -1664,7 +1718,7 @@ impl ThreadRunner {
             ThreadAction::SaveNotices { project: self.cwd.clone(), thread: self.id.clone(), notices: notices.clone() };
         match crate::data::database().apply(&ar_data::Actor::App, &action) {
             Ok(_) => self.saved_notices = notices,
-            Err(err) => tracing::error!("Could not save the bot's waiting notices: {err}"),
+            Err(err) => tracing::error!("Could not save the thread's waiting notices: {err}"),
         }
     }
 

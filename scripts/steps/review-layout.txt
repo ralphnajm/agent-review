@@ -3,15 +3,15 @@
 # on both sides side by side, and once unified.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
-text Approve
+text Submit review
 textcount 2 fn main() {
-click 975 61                  # Unified
+click 934 61                  # Unified
 textcount 1 fn main() {
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'review_layout' => unified
 restart
-text Approve
+text Submit review
 textcount 1 fn main() {
 shot unified
-click 947 61                  # Side by side
+click 907 61                  # Side by side
 textcount 2 fn main() {
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'review_layout' => split

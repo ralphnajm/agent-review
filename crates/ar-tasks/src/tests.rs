@@ -404,8 +404,12 @@ fn answering_a_review_of_finished_work_moves_the_work() {
     let review = asked.review.unwrap();
     assert!(asked.review_opened);
 
-    let changes =
-        ReviewAnswer { verdict: Verdict::ChangesRequested, comment: Some("Test it".into()), line_comments: vec![] };
+    let changes = ReviewAnswer {
+        verdict: Verdict::ChangesRequested,
+        comment: Some("Test it".into()),
+        line_comments: vec![],
+        replies: Vec::new(),
+    };
     tasks.apply(&Role::Operator, Op::Answer { id: review, answer: changes }, 3).unwrap();
     // Changes requested, the review stays open and the work goes on.
     assert!(tasks.review(review).unwrap().is_open());
@@ -415,7 +419,8 @@ fn answering_a_review_of_finished_work_moves_the_work() {
     // Asked for again, it's the same review.
     let asked = tasks.apply(&Role::App, Op::RequestReview { review: ask("Tested"), texts: Texts::new() }, 4).unwrap();
     assert_eq!((asked.created, asked.review, asked.review_opened), (None, Some(review), false));
-    let approved = ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: vec![] };
+    let approved =
+        ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: vec![], replies: Vec::new() };
     tasks.apply(&Role::Operator, Op::Answer { id: review, answer: approved.clone() }, 5).unwrap();
     assert_eq!(status(&tasks, work), Status::Done);
     assert!(tasks.apply(&Role::Operator, Op::Answer { id: review, answer: approved }, 6).is_err());
@@ -429,9 +434,19 @@ fn a_question_is_answered_with_one_of_its_choices() {
     let asking = Role::Agent { thread: thread("q") };
     let op = Op::RequestReview { review: question, texts: Texts::new() };
     let id: ReviewId = tasks.apply(&asking, op, 1).unwrap().review.unwrap();
-    let wrong = ReviewAnswer { verdict: Verdict::Chose("Mongo".into()), comment: None, line_comments: vec![] };
+    let wrong = ReviewAnswer {
+        verdict: Verdict::Chose("Mongo".into()),
+        comment: None,
+        line_comments: vec![],
+        replies: Vec::new(),
+    };
     assert!(matches!(tasks.apply(&Role::Operator, Op::Answer { id, answer: wrong }, 1), Err(Refused::Invalid(_))));
-    let right = ReviewAnswer { verdict: Verdict::Chose("SQLite".into()), comment: None, line_comments: vec![] };
+    let right = ReviewAnswer {
+        verdict: Verdict::Chose("SQLite".into()),
+        comment: None,
+        line_comments: vec![],
+        replies: Vec::new(),
+    };
     tasks.apply(&Role::Operator, Op::Answer { id, answer: right }, 1).unwrap();
     let request = &tasks.review(id).unwrap().request;
     assert_eq!(request.answer.as_ref().unwrap().verdict, Verdict::Chose("SQLite".into()));

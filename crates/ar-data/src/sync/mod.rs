@@ -67,6 +67,11 @@ impl Context<'_> {
         self.hub.apply(self.actor, action)
     }
 
+    /// Commits a local push result and acknowledges the outbox effect in one transaction.
+    pub fn apply_effect(&self, effect: &Effect, action: &dyn Action) -> Result<(), Error> {
+        self.apply(&store::OutboxAction::Apply { effect, action }).map(|_| ())
+    }
+
     pub fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::Acquire)
     }

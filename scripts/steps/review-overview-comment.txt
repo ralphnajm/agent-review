@@ -1,51 +1,29 @@
-# A review the agent asked for: comment on its conversation from the end of
-# its Overview, as on a pull request's. The draft is kept across the tabs;
-# Ctrl+Enter or the Comment button posts it at once as a comment of its own
-# (no thread: no Reply or Resolve), the agent's thread hears it, the box
-# empties, and the review stays open for an answer.
+# A one-off comment from the Overview reaches the author immediately.
+# It keeps the review open and appears in the timeline without a thread.
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
-text Approve
-# The Overview tab: no button on the tab row to comment on the whole, a
-# comment box at the end instead.
+text Submit review
 click 102 61
 text Add a comment…
-notext Comment on the whole
-shot overview
 click 693 480
 type Looks good so far.
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Looks good so far."%' => 1
-# What's written can still go with an approval or a request for changes.
-text Approve
-text Request changes
-shot typed
-# The draft is still there after a look at the files.
+# The composer keeps its text while reading the diff.
 click 170 61
 text Filter files
 click 102 61
 notext Filter files
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Looks good so far."%' => 1
-shot kept
-click 693 480
-key ctrl+Return
+click 880 542
 text You commented: Looks good so far.
 notext Reply
 notext Resolve
 sql SELECT json_array_length(coalesce(json_extract(body, '$.request.threads'), '[]')) FROM entities WHERE kind = 'review' AND id = 'r1' => 0
-within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%The operator commented on review r1 (Check the demo): Looks good so far.%' => 1
+# Five seconds is shorter than the reviewer-tool quiet window.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 'The operator commented on review r1 (Check the demo): Looks good so far.%' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 text Add a comment…
-text Approve
-notext Request changes
-shot posted
-# The Comment button posts too.
-click 693 575
-type One more thing.
-click 1020 634                # Comment
-text You commented: One more thing.
-within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%The operator commented on review r1 (Check the demo): One more thing.%' => 1
-# Still open: a comment isn't an answer.
 entity review id=r1 status=open
 noentity review id=r1 request.waiting_on=author
-text Approve
-shot button
+text Submit review
+shot posted

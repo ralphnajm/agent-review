@@ -301,30 +301,47 @@ impl WorkspaceView {
     }
 
     /// The operator answered a review, or said something in one of its threads.
-    pub(crate) fn answer_review(&mut self, event: &ReviewEvent, cx: &mut Context<Self>) {
+    pub(crate) fn answer_review(&mut self, event: &ReviewEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ReviewEvent::Answer { id, answer } => match self.tasks.answer(*id, answer.clone()) {
-                Ok(applied) => self.applied_task(&applied, cx),
-                Err(err) => tracing::error!("Couldn't answer review {id}: {err}"),
+                Ok(applied) => {
+                    self.reviews.update(cx, |reviews, cx| reviews.submitted(*id, cx));
+                    self.applied_task(&applied, cx);
+                    if let Some(screen) = self.review_screen.clone().filter(|screen| screen.read(cx).id == *id) {
+                        if answer.verdict == ar_tasks::model::Verdict::Commented {
+                            screen.update(cx, |screen, cx| screen.submitted(window, cx));
+                        } else {
+                            self.close_review(window, cx);
+                        }
+                    }
+                }
+                Err(err) => {
+                    use gpui_component::{WindowExt as _, notification::Notification};
+                    window.push_notification(Notification::error(err.to_string()), cx);
+                }
             },
             ReviewEvent::Comment { id, thread, text, resolve } => {
                 let (thread, text, resolve) = (Some(*thread), text.clone(), *resolve);
-                let comment = Op::ReviewComment { id: *id, thread, text, resolve, path: None, lines: None };
+                let comment = Op::ReviewComment { id: *id, thread, text, resolve, path: None, lines: None, code: None };
                 if let Err(err) = self.apply_task(&Role::Operator, comment, cx) {
                     tracing::error!("Couldn't comment on review {id}: {err}");
                 }
             }
-            ReviewEvent::Say { id, text } => {
-                let comment = Op::ReviewComment {
+            ReviewEvent::Single { id, comment } => {
+                let overall = comment.path.is_empty();
+                let op = Op::ReviewComment {
                     id: *id,
                     thread: None,
-                    text: Some(text.clone()),
+                    text: Some(comment.text.clone()),
                     resolve: None,
-                    path: None,
-                    lines: None,
+                    path: (!overall).then(|| comment.path.clone()),
+                    lines: comment.lines(),
+                    code: comment.code.clone(),
                 };
-                if let Err(err) = self.apply_task(&Role::Operator, comment, cx) {
-                    tracing::error!("Couldn't comment on review {id}: {err}");
+                match self.apply_task(&Role::Operator, op, cx) {
+                    Ok(_) if overall => self.reviews.update(cx, |reviews, cx| reviews.set_overall(*id, "", cx)),
+                    Ok(_) => {}
+                    Err(err) => tracing::error!("Couldn't comment on review {id}: {err}"),
                 }
             }
             ReviewEvent::AddReviewer { id, party } => {
@@ -460,8 +477,9 @@ impl WorkspaceView {
                 verdict: Verdict::ChangesRequested,
                 comment: Some("Close; one case is missing.".to_owned()),
                 line_comments: comment.into_iter().collect(),
+                replies: Vec::new(),
             };
-            self.answer_review(&ReviewEvent::Answer { id: first, answer }, cx);
+            self.answer_review(&ReviewEvent::Answer { id: first, answer }, window, cx);
         }
         match self.request_review(&role, &caller, review(), None, cx) {
             Ok(text) => {

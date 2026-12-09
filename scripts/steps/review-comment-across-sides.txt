@@ -4,9 +4,9 @@
 # lines, removed and added. Sent, its thread shows under the range's last line.
 # setup: printf 'fn main() {\n    let name = "you";\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
-text Approve
+text Submit review
 text Filter files
-click 975 61                  # Unified
+click 934 61                  # Unified
 textcount 1 fn main() {
 # The diff viewer prepares its highlights off the UI thread, and a click on a
 # line number while they arrive is lost (gpui-component); nothing tells when
@@ -24,11 +24,13 @@ unchanged 880 120 400 18
 shot composer
 type Why both?
 key ctrl+Return
-text Request changes · 1
+text Submit review · 1
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"line":2,"end_line":3,"old_side":false,"start_old_side":true%' AND body LIKE '%-    println!(\"demo\");\n+    let name = \"you\";\n+    println!(\"hello {name}\");%' => 1
 shot kept
 # Sent, it's a thread on both sides, and the agent hears of it with its lines.
-click 1204 61                 # Request changes · 1
+click 1204 61                 # Submit review
+text Request changes
+click 704 511
 sql SELECT json_extract(body, '$.request.threads[0].start_old_side') || json_extract(body, '$.request.threads[0].line') || json_extract(body, '$.request.threads[0].end_line') FROM entities WHERE kind = 'review' AND id = 'r1' => 123
 text Changes requested
 shot told

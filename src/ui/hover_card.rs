@@ -1042,6 +1042,7 @@ mod tests {
             verdict: ar_tasks::model::Verdict::ChangesRequested,
             comment: None,
             line_comments: vec![comment],
+            replies: Vec::new(),
         };
         tasks.apply(&Role::Operator, Op::Answer { id: review, answer }, 1_030).unwrap();
         let card = review_card(review.into(), &tasks, &names, &facts, 1_150);

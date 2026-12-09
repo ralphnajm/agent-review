@@ -272,7 +272,8 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
                     outdated: false,
                 });
             }
-            let what = ReviewChange::Submitted { verdict: answer.verdict.clone(), comment: closing, threads };
+            let what =
+                ReviewChange::Submitted { verdict: answer.verdict.clone(), comment: closing, threads, round: None };
             request.timeline.push(ReviewEvent { at: task.updated, by: reviewer, what });
         } else if task.status == Status::Cancelled && round + 1 == chain.len() {
             request.timeline.push(ReviewEvent { at: task.updated, by: Actor::App, what: ReviewChange::Cancelled });
@@ -668,8 +669,12 @@ mod tests {
             ]
         );
         // The answers and the follow-ups are its timeline, in order.
-        let changes =
-            |threads: Vec<u64>| ReviewChange::Submitted { verdict: Verdict::ChangesRequested, comment: None, threads };
+        let changes = |threads: Vec<u64>| ReviewChange::Submitted {
+            verdict: Verdict::ChangesRequested,
+            comment: None,
+            threads,
+            round: None,
+        };
         let updated = ReviewChange::Updated { changed: vec![] };
         let said = |text: &str| ReviewChange::Comment { text: text.into() };
         let timeline: Vec<(i64, ReviewChange)> =
@@ -720,7 +725,12 @@ mod tests {
         assert_eq!(state(&reviews[0]), ReviewState::Approved);
         assert_eq!(
             reviews[0].request().timeline[1].what,
-            ReviewChange::Submitted { verdict: Verdict::Approved, comment: Some("Good".into()), threads: vec![] }
+            ReviewChange::Submitted {
+                verdict: Verdict::Approved,
+                comment: Some("Good".into()),
+                threads: vec![],
+                round: None
+            }
         );
     }
 }

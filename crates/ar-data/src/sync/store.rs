@@ -118,6 +118,7 @@ pub(super) struct Queued {
 
 pub(super) enum OutboxAction<'a> {
     Recover(&'a str),
+    Apply { effect: &'a Effect, action: &'a dyn Action },
     Take { id: &'a str, taken: &'a Cell<bool> },
     Finish { id: &'a str, state: &'static str, attempts: u32, next_at: i64, connector: &'a ConnectorState },
 }
@@ -126,6 +127,7 @@ impl Action for OutboxAction<'_> {
     fn name(&self) -> &'static str {
         match self {
             Self::Recover(_) => "sync.recover",
+            Self::Apply { action, .. } => action.name(),
             Self::Take { .. } => "sync.take",
             Self::Finish { .. } => "sync.finish",
         }
@@ -140,6 +142,18 @@ impl Action for OutboxAction<'_> {
                 .tx
                 .execute("UPDATE outbox SET state = 'running' WHERE id = ?1 AND state = 'pending'", [id])
                 .inspect(|count| taken.set(*count == 1)),
+            Self::Apply { effect, action } => {
+                match tx.tx.execute(
+                    "UPDATE outbox SET state = 'done', attempts = attempts + 1, error = NULL
+                     WHERE id = ?1 AND connector = ?2 AND state = 'running'",
+                    params![effect.id, effect.connector],
+                ) {
+                    Ok(1) => action.apply(tx)?,
+                    Ok(_) => {}
+                    Err(error) => tx.fail(error.into()),
+                }
+                return Ok(());
+            }
             Self::Finish { id, state, attempts, next_at, connector } => {
                 SaveState(connector).apply(tx)?;
                 let error = match &connector.status {

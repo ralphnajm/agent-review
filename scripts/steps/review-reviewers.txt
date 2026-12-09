@@ -26,7 +26,7 @@ type Look at Review r1
 key Return
 item OK: Look at Review r1
 click 600 395                 # the reply's Review r1
-text Approve
+text Submit review
 click 102 61                  # Overview
 text Reviewer Watcher
 text Reviewer You, added by Watcher

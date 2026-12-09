@@ -292,9 +292,10 @@ review, as it does every ticket.
   comment sent as an answer without a verdict that carried nothing else) comments, one for each
   thing said in them.
 - **Threads.** Comments on code are `CommentThread`s, numbered per review from 1, on a line or a
-  range of lines of a file, or on a file, each with the lines it was written on; what's said on
-  the whole with an answer that keeps the review open is a thread on no file. The reviewer's
-  comments are a draft (`review_draft`) until an answer sends them, each starting a thread. Either side replies and resolves (`Op::ReviewComment`: the thread cards
+  range of lines of a file, or on a file, each with the lines it was written on. A round's
+  general comments are threads on the whole review. Its summary appears on the timeline.
+  Draft comments (`review_draft`) become threads or replies when the round is submitted.
+  Either side replies and resolves (`Op::ReviewComment`: the thread cards
   of the review screen, the `review_comment` tool); a reply to a resolved thread reopens it,
   which is the only way to reopen one. An update marks a thread
   `outdated` when its lines no longer read as they did (`RequestReview::texts` has the files as
@@ -361,12 +362,19 @@ review, as it does every ticket.
   agent records an answer the user gave in that conversation with `review_answer` (`approve`,
   `request_changes`, `close`), quoting the user's words in `note`. The timeline says
   "Approved by you in chat (recorded by <agent>)".
-- **Who hears what.** An answer goes to the thread that asked, with each comment's thread
-  number, file and line. Each bot among its reviewers hears that the review is ready, and that
-  it was updated; a bot added later hears that it was asked, with the note. A comment on its
-  conversation reaches everyone it concerns (see Comments). A reply in a thread reaches the other side: the agent as a message,
-  the operator as a desktop notification ("The agent replied") unless the review is on screen.
-  Nothing prompts in a chat the user isn't part of ([Participants and notifications](#participants-and-notifications)).
+- **Pending reviews.** The operator can save comments on lines, files or the Overview as a
+  pending review. Replies in existing threads join an open draft. **Submit review** sends
+  Comment, Request changes or Approve with the optional summary and all pending comments.
+  **Add single comment** posts immediately. Drafts are local and survive a restart.
+- **Who hears what.** A submitted round goes to the author in one turn, with the verdict,
+  summary and comments by thread number, file and line. The action records the review and
+  queues the delivery in the same transaction. The review delivery connector acknowledges
+  the outbox effect as it writes the local inbox item. The runner moves the inbox item into
+  its durable queue or notice batch before sending. Reviewer tool comments reach the
+  author after 20 quiet seconds, with a two-minute cap. A bot hears when a review is ready
+  or updated, and hears the note when added. Conversation comments also reach the review's
+  other participants and watchers. Author replies still reach reviewers, including a
+  desktop notification to the operator unless the review is on screen.
 
 Reviews were tasks (a subtask of kind `review`, and before that one follow-up task a round).
 The data migration `2026_12_08_reviews_as_their_own_entities` makes each of them, or each
@@ -629,8 +637,8 @@ reads and writes one JSON-RPC message per line over stdio.
 | `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. Updates keep its reviewers. Refused while tracked files have uncommitted changes. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
 | `review_list`, `review_get` | List the reviews of every repo with their state, reviewers, open threads and last update, and read one (`r12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
 | `review_add_reviewer` | Asks another party (`operator`, `bot:<id>` or `person:<id>`) to review a review too, with an optional note: it then waits on them as well, and they hear of it. Refused for the review's author. |
-| `review_comment` | Comments on a review's conversation (no thread or path), replies in one of its threads, resolves it or opens it again, or starts a thread on a file, a line or a range of lines (`start_line`/`start_side` to `line`/`side`, as GitHub's API has them; a range can run from removed lines to added ones). Any bot or conversation agent can use it. |
-| `review_answer` | Any bot can comment, approve or request changes on any review. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
+| `review_comment` | Comments on a review's conversation (no thread or path), replies in one of its threads, resolves it or opens it again, or starts a thread on a file, a line or a range of lines (`start_line`/`start_side` to `line`/`side`, as GitHub's API has them; a range can run from removed lines to added ones). Any bot or conversation agent can use it. Separate reviewer comments are batched before delivery. |
+| `review_answer` | A reviewer bot submits the round in one call with its verdict, comments and optional summary. Bots also use it to relay the user's review feedback from chat. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
 | `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every repo and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |

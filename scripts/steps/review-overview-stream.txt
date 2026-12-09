@@ -22,7 +22,7 @@ sh python3 scripts/mcp-call.py "Watcher chat" review_add_reviewer '{"review":"r1
 sh python3 scripts/mcp-call.py "Watcher chat" review_comment '{"review":"r1","text":"The wording reads well to me."}' "Commented on review r1"
 sql SELECT json_extract(body, '$.request.timeline[2].event') FROM entities WHERE kind = 'review' AND id = 'r1' => comment
 sql SELECT json_array_length(coalesce(json_extract(body, '$.request.threads'), '[]')) FROM entities WHERE kind = 'review' AND id = 'r1' => 0
-within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%commented on review r1 (Check the demo): The wording reads well to me.%' => 1
+within 35 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%commented on review r1 (Check the demo): The wording reads well to me.%' => 1
 # The agent commits more and asks again, saying what changed: the commit
 # shows by itself, then the ask, then what it said as a comment. Commit
 # times are in seconds and the stream orders by them: the second commit must
@@ -37,8 +37,8 @@ sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1",
 type Look at Review r1
 key Return
 item OK: Look at Review r1
-click 600 655                 # the reply's Review r1
-text Approve
+click 600 679                 # the reply's Review r1
+text Submit review
 click 102 61                  # Overview
 text Demo pushed 1 commit
 text Say more about the demo
@@ -59,7 +59,7 @@ shot stream-end
 # The comment box posts at once.
 click 693 775                 # the comment box
 type Agreed, ship it.
-key ctrl+Return
+click 890 839                 # Add single comment
 within 10 sql SELECT json_extract(body, '$.request.timeline[6].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Agreed, ship it.
 text You commented: Agreed, ship it.
 notext Resolve
@@ -79,9 +79,12 @@ click 1240 104                # All changes
 notext All changes
 click 102 61
 click 1240 62                 # Approve
+text Approve
+click 818 511
 within 30 entity review id=r1 request.answer.verdict.type=approved
 # The agent merges the approved work; its review reopens on the whole stream.
 within 30 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
+item Merge the work of work. t1 is done.
 click 664 679                 # the merge reply's Review r1
 text Filter files
 click 102 61                  # Overview

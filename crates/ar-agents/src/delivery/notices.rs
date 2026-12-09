@@ -31,6 +31,7 @@ pub struct BotNotice {
 pub enum NoticeKind {
     Message(String),
     Comment,
+    ReviewComment,
     Status { path: Vec<String>, outcome: Option<String> },
     Request { text: String, pending: Option<WorkerRequest> },
     Pause(PauseNotice),
@@ -117,6 +118,10 @@ impl NoticeBatch {
         self.entries.iter().any(|entry| entry.group == group && matches!(entry.kind, NoticeKind::Status { .. }))
     }
 
+    pub(super) fn waits_for_quiet(&self) -> bool {
+        self.entries.iter().any(|entry| entry.kind == NoticeKind::ReviewComment)
+    }
+
     pub fn deadline(&self) -> i64 {
         let deadline = (self.first + LIMIT_MS).min(self.last + QUIET_MS);
         self.urgent.map_or(deadline, |at| deadline.min(at + QUIET_MS))
@@ -152,7 +157,7 @@ impl NoticeBatch {
                     }
                     text.clone()
                 }
-                NoticeKind::Comment => card.text.clone(),
+                NoticeKind::Comment | NoticeKind::ReviewComment => card.text.clone(),
                 NoticeKind::Status { path, outcome } => {
                     let mut text = format!("{}: {}", entry.group, path.join(" → "));
                     if let Some(outcome) = outcome {
@@ -230,6 +235,47 @@ mod tests {
         assert!(delivery.original_message(message).is_none());
         delivery.finish_notices(true);
         assert_eq!(delivery.observe(&Event::TurnFinished { error: None }), []);
+    }
+
+    #[test]
+    fn reviewer_comments_wait_for_quiet_even_if_the_author_finishes_work() {
+        let mut delivery = Delivery::default();
+        let [Step::Start, Step::Send(_)] = delivery.deliver(notice_message()).as_slice() else {
+            panic!("expected the author's first turn");
+        };
+        for (at, text) in [(0, "One"), (1_000, "Two"), (2_000, "Three")] {
+            delivery.queue_notice(|| "batch".into(), at, notice("r1", text, NoticeKind::ReviewComment));
+        }
+        assert_eq!(delivery.observe(&Event::TurnFinished { error: None }), []);
+        assert_eq!(delivery.wake_notices(21_999), []);
+        let steps = delivery.wake_notices(22_000);
+        let [Step::Send(message)] = steps.as_slice() else { panic!("expected one feedback turn") };
+        assert_eq!(message.text, "Updates\n\nr1\n- One\n- Two\n- Three");
+        delivery.finish_notices(true);
+        assert!(delivery.pending_notices().is_none());
+    }
+
+    fn notice_message() -> Queued {
+        Queued {
+            id: "round".into(),
+            text: "Review r1: changes requested".into(),
+            origin: Origin::ReviewRound,
+            attachments: Vec::new(),
+            images: Vec::new(),
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn submitted_rounds_wait_for_their_own_turn_even_with_steering() {
+        let mut delivery = Delivery::default();
+        delivery.set_steering(crate::delivery::Steering::AtOnce);
+        let first = notice_message();
+        let next = Queued { id: "next".into(), ..first.clone() };
+        assert_eq!(delivery.deliver(first.clone()), [Step::Start, Step::Send(first)]);
+        assert_eq!(delivery.deliver(next.clone()), []);
+        assert_eq!(delivery.observe(&Event::TurnFinished { error: None }), [Step::Send(next)]);
     }
 
     #[test]

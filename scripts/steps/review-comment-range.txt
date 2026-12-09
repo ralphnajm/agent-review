@@ -1,10 +1,10 @@
 # Dragging across line numbers, or from a line's +, opens a comment box on
-# them, its button Comment; the lines stay highlighted while it's open, and lose the
+# them, its button Start review; the lines stay highlighted while it's open, and lose the
 # highlight once it's cancelled or the comment is kept. So does editing
 # a comment, on the lines it's on.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
-text Approve
+text Submit review
 text Filter files
 # The diff viewer prepares its highlights off the UI thread, and a click on a
 # line number while they arrive is lost (gpui-component); nothing tells when
@@ -14,7 +14,7 @@ move 600 700
 mark
 # Lines R2–R3, then the pointer away so no hover shows.
 drag 847 151 847 173
-text Comment
+text Start review
 click 1060 275                # into the box
 type Why both?
 move 600 700
@@ -23,7 +23,7 @@ unchanged 880 120 400 18
 shot composer
 # The rows are tinted, their text isn't marked as selected.
 mark
-click 1139 322                # Cancel
+click 969 322                # Cancel
 notext Cancel
 changed 880 142 400 40
 # Pressing a line's + and dragging over others selects them too, R2–R5,
@@ -33,7 +33,7 @@ text Cancel
 move 600 700
 restored 880 142 400 40
 shot plus-drag
-click 1139 366                # Cancel
+click 969 366                # Cancel
 notext Cancel
 changed 880 142 400 40
 # Nothing highlighted again.
@@ -44,7 +44,7 @@ text Cancel
 move 600 700
 changed 880 252 400 18
 unchanged 880 230 400 18
-click 1139 410                # Cancel
+click 969 410                # Cancel
 notext Cancel
 restored 880 142 400 140
 # A drag over the code selects text, without a comment box. Nothing shows
@@ -61,7 +61,7 @@ changed 880 164 400 18
 unchanged 880 142 400 18
 type Who is "you"?
 key ctrl+Return
-text Request changes · 1
+text Submit review · 1
 restored 880 142 400 40
 shot kept
 # Editing it highlights its line again; saving drops the highlight.

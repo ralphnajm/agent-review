@@ -2,8 +2,8 @@
 //! the reviews (kept in step with the tasks by the workspace), the
 //! versions of their files and which of those the operator marked reviewed,
 //! and the comments being written on each before they're sent. The marks
-//! and drafts live in the data layer (`ar_tasks::reviews`), followed here
-//! through [`Live`] queries and changed through review actions.
+//! and drafts live in the data layer (`ar_tasks::reviews`) and change
+//! through review actions.
 //!
 //! The chats show a review as a card and its ticket shows it; it's read and
 //! answered on its own screen (`ui::review`). An answer, a comment on its
@@ -20,7 +20,9 @@ use crate::data::{self, Live};
 use ar_data::{Actor, Entity as _};
 use ar_repo::pinned::Pinned;
 use ar_store::reviewed::{Mark, Marks, project_key};
-use ar_tasks::model::{LineComment, ReviewAnswer, ReviewCommit, ReviewFile, ReviewRequest, ReviewSnapshot, Verdict};
+use ar_tasks::model::{
+    LineComment, ReviewAnswer, ReviewCommit, ReviewFile, ReviewReply, ReviewRequest, ReviewSnapshot, Verdict,
+};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
 use ar_tasks::{CodeReview, Party, ReviewId, ReviewOn, ReviewRef, TaskId, Tasks};
 
@@ -54,8 +56,8 @@ pub enum ReviewEvent {
     Answer { id: ReviewId, answer: ReviewAnswer },
     /// Said something in a thread, resolved it or opened it again.
     Comment { id: ReviewId, thread: u64, text: Option<String>, resolve: Option<bool> },
-    /// Commented on its conversation, at once.
-    Say { id: ReviewId, text: String },
+    /// Posted a single comment on a line, file or the conversation.
+    Single { id: ReviewId, comment: LineComment },
     /// Asked someone else to review it too.
     AddReviewer { id: ReviewId, party: Party },
 }
@@ -67,23 +69,19 @@ impl EventEmitter<ReviewEvent> for Reviews {}
 #[serde(default)]
 pub struct Draft {
     pub comments: Vec<LineComment>,
-    /// The comment on the review as a whole, written at the end of its
-    /// Overview: the message any answer goes with.
+    /// The comment being edited at the end of the Overview.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub overall: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<ReviewReply>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub summary: String,
 }
 
 impl Draft {
-    /// How many comments the operator wrote on its lines and files. What's
-    /// said on the whole doesn't count: it goes with an approval as well.
     pub fn written(&self) -> usize {
-        self.comments.len()
+        self.comments.len() + self.replies.len()
     }
-}
-
-/// As the button that requests changes with `written` comments says it.
-pub fn request_changes_label(written: usize) -> String {
-    if written == 0 { "Request changes".to_owned() } else { format!("Request changes · {written}") }
 }
 
 /// The current file compared with the last Viewed mark on this ticket (or
@@ -118,35 +116,29 @@ pub struct Reviews {
     aliases: HashMap<TaskId, ReviewId>,
     /// Each project's marks, by its key ([`project_key`]), as the data layer has them.
     marks: HashMap<String, Marks>,
-    /// The drafts as the data layer has them.
-    stored_drafts: HashMap<ReviewId, Draft>,
+    /// Operator drafts, loaded from the data layer and saved by review actions.
     drafts: HashMap<ReviewId, Draft>,
-    /// The live queries the marks and drafts come from, kept running.
     _marks: Entity<Live<Vec<ReviewedMark>>>,
-    _drafts: Entity<Live<Vec<ReviewDraft>>>,
 }
 
 impl Reviews {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let marks = Live::new(&[ReviewedMark::KIND], data::all::<ReviewedMark>, cx);
-        let drafts = Live::new(&[ReviewDraft::KIND], data::all::<ReviewDraft>, cx);
+        let drafts = data::hub(cx).read(ar_tasks::reviews::drafts).unwrap_or_else(|err| {
+            tracing::error!("Couldn't read review drafts: {err}");
+            Vec::new()
+        });
         cx.observe(&marks, |this: &mut Self, marks, cx| {
             this.marks = by_project(marks.read(cx).get());
             cx.notify();
-        })
-        .detach();
-        cx.observe(&drafts, |this: &mut Self, drafts, cx| {
-            this.stored_drafts = by_review(drafts.read(cx).get());
         })
         .detach();
         Self {
             reviews: BTreeMap::new(),
             aliases: HashMap::new(),
             marks: by_project(marks.read(cx).get()),
-            stored_drafts: by_review(drafts.read(cx).get()),
-            drafts: HashMap::new(),
+            drafts: by_review(&drafts),
             _marks: marks,
-            _drafts: drafts,
         }
     }
 
@@ -158,28 +150,11 @@ impl Reviews {
             .values()
             .flat_map(|review| review.request.aliases.iter().map(move |alias| (*alias, review.id)))
             .collect();
-        // What was written on open reviews before, and nothing of closed ones.
-        let closed: Vec<ReviewId> = self
-            .drafts
-            .keys()
-            .chain(self.stored_drafts.keys())
-            .filter(|id| !self.reviews.get(id).is_some_and(CodeReview::is_open))
-            .copied()
-            .collect();
+        let closed: Vec<_> =
+            self.drafts.keys().filter(|id| !self.reviews.get(id).is_some_and(CodeReview::is_open)).copied().collect();
         for id in closed {
             self.drafts.remove(&id);
-            if self.stored_drafts.remove(&id).is_some() {
-                self.keep_draft(id, cx);
-            }
-        }
-        let open: Vec<ReviewId> =
-            self.reviews.values().filter(|review| review.is_open()).map(|review| review.id).collect();
-        for id in open {
-            if !self.drafts.contains_key(&id)
-                && let Some(draft) = self.stored_drafts.get(&id)
-            {
-                self.drafts.insert(id, draft.clone());
-            }
+            self.keep_draft(id, cx);
         }
         cx.notify();
     }
@@ -256,9 +231,13 @@ impl Reviews {
         self.drafts.get(&id).map_or("", |draft| draft.overall.as_str())
     }
 
-    /// How many comments on lines and files wait to be sent on review `id`.
+    /// How many comments and replies wait to be sent on review `id`.
     pub fn pending(&self, id: ReviewId) -> usize {
         self.drafts.get(&id).map_or(0, Draft::written)
+    }
+
+    pub fn reviewing(&self, id: ReviewId) -> bool {
+        self.pending(id) > 0 || !self.summary(id).trim().is_empty()
     }
 
     pub fn add_comment(&mut self, id: ReviewId, comment: LineComment, cx: &mut Context<Self>) {
@@ -300,37 +279,73 @@ impl Reviews {
         cx.notify();
     }
 
-    /// Saves what was written on review `id`, or forgets it when there's nothing.
+    pub fn summary(&self, id: ReviewId) -> &str {
+        self.drafts.get(&id).map_or("", |draft| draft.summary.as_str())
+    }
+
+    pub fn set_summary(&mut self, id: ReviewId, text: &str, cx: &mut Context<Self>) {
+        let draft = self.drafts.entry(id).or_default();
+        if draft.summary != text {
+            text.clone_into(&mut draft.summary);
+            self.keep_draft(id, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn replies(&self, id: ReviewId) -> &[ReviewReply] {
+        self.drafts.get(&id).map_or(&[], |draft| draft.replies.as_slice())
+    }
+
+    pub fn remove_reply(&mut self, id: ReviewId, index: usize, cx: &mut Context<Self>) {
+        if let Some(draft) = self.drafts.get_mut(&id)
+            && index < draft.replies.len()
+        {
+            draft.replies.remove(index);
+            self.keep_draft(id, cx);
+            cx.notify();
+        }
+    }
+
+    /// Saves drafts in the same order the operator edits and submits them.
     fn keep_draft(&self, id: ReviewId, cx: &mut Context<Self>) {
         let draft = self.drafts.get(&id).filter(|draft| **draft != Draft::default());
         let draft = draft.and_then(|draft| serde_json::to_value(draft).ok());
-        data::apply(Actor::Operator, ReviewAction::Draft { review: id, draft }, cx);
-    }
-
-    /// Sends what was written on open review `id` with `verdict`: its
-    /// comments become threads, and what's said on the whole goes with them.
-    pub fn answer(&mut self, id: ReviewId, verdict: Verdict, cx: &mut Context<Self>) {
-        let draft = self.drafts.remove(&id).unwrap_or_default();
-        // Sending forgets the draft with it.
-        self.stored_drafts.remove(&id);
-        let comment = Some(draft.overall.trim().to_owned()).filter(|c| !c.is_empty());
-        let answer = ReviewAnswer { verdict, comment, line_comments: draft.comments };
-        cx.emit(ReviewEvent::Answer { id, answer });
-        cx.notify();
-    }
-
-    /// Posts what's written on the whole of review `id` as a comment on its
-    /// conversation, at once and without an answer, as on a pull request's.
-    pub fn post_overall(&mut self, id: ReviewId, cx: &mut Context<Self>) {
-        let Some(draft) = self.drafts.get_mut(&id) else { return };
-        let text = draft.overall.trim().to_owned();
-        if text.is_empty() {
-            return;
+        if let Err(err) = data::hub(cx).apply(&Actor::Operator, &ReviewAction::Draft { review: id, draft }) {
+            tracing::error!("Couldn't save the draft of review {id}: {err}");
         }
-        draft.overall.clear();
-        self.keep_draft(id, cx);
-        cx.emit(ReviewEvent::Say { id, text });
+    }
+
+    /// Submits the round. The workspace forgets the draft after it commits.
+    pub fn answer(&self, id: ReviewId, verdict: Verdict, cx: &mut Context<Self>) {
+        let mut draft = self.drafts.get(&id).cloned().unwrap_or_default();
+        if !draft.overall.trim().is_empty() {
+            draft.comments.push(LineComment::on(String::new(), None, draft.overall.trim().into(), None));
+        }
+        let comment = Some(draft.summary.trim().to_owned()).filter(|c| !c.is_empty());
+        let answer = ReviewAnswer { verdict, comment, line_comments: draft.comments, replies: draft.replies };
+        cx.emit(ReviewEvent::Answer { id, answer });
+    }
+
+    pub fn submitted(&mut self, id: ReviewId, cx: &mut Context<Self>) {
+        self.drafts.remove(&id);
         cx.notify();
+    }
+
+    pub fn post_single(id: ReviewId, comment: LineComment, cx: &mut Context<Self>) {
+        if !comment.text.trim().is_empty() {
+            cx.emit(ReviewEvent::Single { id, comment });
+        }
+    }
+
+    pub fn stage_overall(&mut self, id: ReviewId, cx: &mut Context<Self>) {
+        let Some(draft) = self.drafts.get_mut(&id) else { return };
+        let text = draft.overall.trim();
+        if !text.is_empty() {
+            draft.comments.push(LineComment::on(String::new(), None, text.to_owned(), None));
+            draft.overall.clear();
+            self.keep_draft(id, cx);
+            cx.notify();
+        }
     }
 
     /// Asks `party` to review `id` too.
@@ -339,9 +354,26 @@ impl Reviews {
     }
 
     /// Says `text` in thread `thread` of review `id`, and resolves it or opens it again.
-    pub fn reply(id: ReviewId, thread: u64, text: Option<String>, resolve: Option<bool>, cx: &mut Context<Self>) {
+    pub fn reply(
+        &mut self,
+        id: ReviewId,
+        thread: u64,
+        text: Option<String>,
+        resolve: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
         let text = text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
-        if text.is_some() || resolve.is_some() {
+        if self.reviewing(id)
+            && let Some(text) = text
+        {
+            self.drafts.entry(id).or_default().replies.push(ReviewReply {
+                thread,
+                text,
+                resolve: resolve == Some(true),
+            });
+            self.keep_draft(id, cx);
+            cx.notify();
+        } else if text.is_some() || resolve.is_some() {
             cx.emit(ReviewEvent::Comment { id, thread, text, resolve });
         }
     }
@@ -426,22 +458,9 @@ mod tests {
     }
 
     #[test]
-    fn what_was_written_counts_towards_the_request_for_changes() {
-        let mut draft = Draft::default();
-        assert_eq!(draft.written(), 0);
-        draft.comments.push(comment("Handle the empty list"));
-        assert_eq!(request_changes_label(draft.written()), "Request changes · 1");
-        // The comment on the whole doesn't: it goes with an approval too.
-        draft.overall = "Close".into();
-        assert_eq!(draft.written(), 1);
-        assert_eq!(request_changes_label(0), "Request changes");
-    }
-
-    #[test]
-    fn the_comment_on_the_whole_is_kept_and_posted_with_the_line_comments() {
-        use std::sync::Arc;
-
+    fn pending_feedback_and_summary_are_kept_together() {
         use gpui::{AppContext as _, TestAppContext};
+        use std::sync::Arc;
 
         let cx = TestAppContext::single();
         let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
@@ -460,29 +479,29 @@ mod tests {
             })
             .detach();
         });
-        // Each change saves the whole draft, one after the other as they're typed.
-        reviews.update(&mut cx.clone(), |reviews, cx| reviews.add_comment(id, comment("Handle the empty list"), cx));
-        cx.run_until_parked();
-        reviews.update(&mut cx.clone(), |reviews, cx| reviews.set_overall(id, "Nearly there.", cx));
-        cx.run_until_parked();
-        // The draft is kept in the data layer, for the next time the review opens.
-        let stored = reviews.read_with(&cx, |reviews, _| reviews.stored_drafts.get(&id).cloned()).unwrap();
-        assert_eq!((stored.overall.as_str(), stored.comments.len()), ("Nearly there.", 1));
-        // Only the line comment waits for a request for changes.
-        assert_eq!(reviews.read_with(&cx, |reviews, _| reviews.pending(id)), 1);
+
+        reviews.update(&mut cx.clone(), |reviews, cx| {
+            reviews.add_comment(id, comment("Handle the empty list"), cx);
+            reviews.set_overall(id, "Add a test.", cx);
+            reviews.stage_overall(id, cx);
+            reviews.reply(id, 3, Some("One more case.".into()), None, cx);
+            reviews.set_summary(id, "Nearly there.", cx);
+        });
+        let stored = hub.read(ar_tasks::reviews::drafts).unwrap();
+        let draft: Draft = serde_json::from_value(stored[0].draft.clone()).unwrap();
+        assert_eq!(draft.written(), 3);
+        assert_eq!(draft.overall, "");
+        assert_eq!(draft.summary, "Nearly there.");
 
         reviews.update(&mut cx.clone(), |reviews, cx| reviews.answer(id, Verdict::Commented, cx));
-        cx.run_until_parked();
         let sent = sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].verdict, Verdict::Commented);
         assert_eq!(sent[0].comment.as_deref(), Some("Nearly there."));
-        assert_eq!(sent[0].line_comments.len(), 1);
-        // Posted, nothing is left to send.
-        assert_eq!(
-            reviews.read_with(&cx, |reviews, _| (reviews.overall(id).to_owned(), reviews.pending(id))),
-            (String::new(), 0)
-        );
+        assert_eq!(sent[0].line_comments.len(), 2);
+        assert_eq!(sent[0].replies[0].thread, 3);
+        // Draft deletion belongs to the commit that records the answer.
+        assert_eq!(hub.read(ar_tasks::reviews::drafts).unwrap().len(), 1);
     }
 
     #[test]

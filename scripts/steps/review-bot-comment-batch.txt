@@ -1,0 +1,22 @@
+# A reviewer bot posts on a line, a file and the conversation in quick
+# succession. The author hears all three together after the quiet window.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json"
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo","assignee":"bot:watcher"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Adds an example."}' "Review r1 is open for the bot watcher"
+within 35 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%Review r1 (Check the demo) is ready for you.%' => 1
+sh python3 scripts/mcp-call.py "Watcher chat" review_comment '{"review":"r1","path":"README.md","line":3,"text":"First bot finding"}' "Said in thread 1"
+sh python3 scripts/mcp-call.py "Watcher chat" review_comment '{"review":"r1","path":"README.md","text":"Second bot finding"}' "Said in thread 2"
+sh python3 scripts/mcp-call.py "Watcher chat" review_comment '{"review":"r1","text":"Third bot finding"}' "Commented on review r1"
+sql SELECT json_array_length(json_extract(body, '$.notices.entries')) FROM entities WHERE kind = 'thread_queue' => 3
+noitem First bot finding
+restart
+within 35 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 'Updates%thread 1 of review r1 (README.md:3): First bot finding%thread 2 of review r1 (README.md): Second bot finding%Third bot finding%' => 1
+item OK: Updates Review r1 · Check the demo - The bot watcher said in thread 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'task' AND body LIKE '%bot finding%' => 1

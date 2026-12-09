@@ -438,7 +438,12 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     hub.apply(&DataActor::Operator, &keep).unwrap();
     assert_eq!(hub.read(reviews::drafts).unwrap()[0].draft, draft);
     // Agents don't review.
-    let answer = ReviewAnswer { verdict: Verdict::Approved, comment: Some("Good".into()), line_comments: Vec::new() };
+    let answer = ReviewAnswer {
+        verdict: Verdict::Approved,
+        comment: Some("Good".into()),
+        line_comments: Vec::new(),
+        replies: Vec::new(),
+    };
     let by_agent = ReviewAction::answer(review, answer.clone());
     assert!(hub.apply(&DataActor::Agent { thread: "asker".into() }, &by_agent).is_err());
 
@@ -448,9 +453,13 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     assert_eq!(tasks.review(review).unwrap().status, crate::ReviewStatus::Closed);
     assert!(hub.read(reviews::drafts).unwrap().is_empty());
     let delivered = sync::effects(&tasks, &applied).into_iter().any(|effect| {
-        matches!(effect, Effect::ReviewDeliver { thread, text, .. } if thread == asker && text == "Review r1: approved\n\nGood")
+        matches!(effect, Effect::ReviewRound { thread, text, .. } if thread == asker && text == "Review r1: approved\n\nGood")
     });
     assert!(delivered);
+    let [effect] = hub.pending_effects("review-delivery").unwrap().try_into().unwrap();
+    let feedback: crate::review_delivery::Feedback = serde_json::from_value(effect.payload).unwrap();
+    assert_eq!(feedback.kind, crate::review_delivery::Kind::Round);
+    assert_eq!(feedback.thread, asker);
 }
 
 #[test]
@@ -731,7 +740,7 @@ mod routing_evidence {
     }
 
     fn answer(hub: &Hub, review: ReviewId, verdict: Verdict) {
-        let answer = ReviewAnswer { verdict, comment: None, line_comments: vec![] };
+        let answer = ReviewAnswer { verdict, comment: None, line_comments: vec![], replies: Vec::new() };
         hub.apply(&DataActor::Operator, &ReviewAction::answer(review, answer)).unwrap();
     }
 

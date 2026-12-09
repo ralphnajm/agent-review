@@ -25,10 +25,13 @@ shot asked
 click 102 61                   # Overview
 click 693 480                  # its comment box
 type Please update the payment test.
-text Request changes
-# Out of the box, Ctrl+Enter requests changes with the message.
+text Start review
+key ctrl+Return
+# Outside the composer, Ctrl+Enter opens the submission dialog.
 click 102 61
 key ctrl+Return
+text Request changes
+click 704 511
 entity review id=r1 request.waiting_on=author status=open
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review r1: changes requested%Please update the payment test.%' => 1
 # Requesting changes sends the ticket back to development.

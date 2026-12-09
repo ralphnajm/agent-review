@@ -33,8 +33,8 @@ use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 use crate::history::{Cause, Change, Entry, Field};
 use crate::model::{
     Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, Priority, ReviewAnswer, ReviewChange,
-    ReviewEvent, ReviewRequest, ReviewSnapshot, Status, Task, TaskFile, TaskId, TaskThreads, ThreadComment, ThreadRef,
-    Verdict, WaitingOn,
+    ReviewEvent, ReviewRequest, ReviewSnapshot, Status, SubmittedComment, Task, TaskFile, TaskId, TaskThreads,
+    ThreadComment, ThreadRef, Verdict, WaitingOn,
 };
 use crate::permissions::{self, Role};
 use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
@@ -247,6 +247,7 @@ pub enum Op {
         resolve: Option<bool>,
         path: Option<String>,
         lines: Option<LineRange>,
+        code: Option<String>,
     },
     /// The thread working on it goes on with another agent or model
     /// (`with`, as shown), which becomes the task's; `reason` says why.
@@ -320,6 +321,17 @@ impl Op {
             _ => None,
         }
     }
+}
+
+struct ReviewAnchor {
+    path: Option<String>,
+    lines: Option<LineRange>,
+    code: Option<String>,
+}
+
+fn reply_state(thread: u64, resolved: bool, at: i64, by: Actor) -> ReviewEvent {
+    let what = if resolved { ReviewChange::Resolved { thread } } else { ReviewChange::Reopened { thread } };
+    ReviewEvent { at, by, what }
 }
 
 /// Why an op changed nothing.
@@ -662,8 +674,8 @@ impl Run<'_> {
             }
             Op::ReviewMerged { id, commit, subject } => self.review_merged(id, &commit, &subject),
             Op::WorkMerged { id, outcome } => self.work_merged(id, &outcome),
-            Op::ReviewComment { id, thread, text, resolve, path, lines } => {
-                self.review_comment(id, thread, text, resolve, path, lines)
+            Op::ReviewComment { id, thread, text, resolve, path, lines, code } => {
+                self.review_comment(id, thread, text, resolve, ReviewAnchor { path, lines, code })
             }
             Op::Delete { id, with_subtasks } => {
                 self.delete(id, with_subtasks);
@@ -1167,10 +1179,15 @@ impl Run<'_> {
         let request = &mut review.request;
         if open {
             let verdict = Verdict::Merge;
-            request.answer = Some(ReviewAnswer { verdict: verdict.clone(), comment: None, line_comments: Vec::new() });
+            request.answer = Some(ReviewAnswer {
+                verdict: verdict.clone(),
+                comment: None,
+                line_comments: Vec::new(),
+                replies: Vec::new(),
+            });
             // Found on the base branch by the app, nobody asked for it here.
             if by != Actor::App {
-                let what = ReviewChange::Submitted { verdict, comment: None, threads: Vec::new() };
+                let what = ReviewChange::Submitted { verdict, comment: None, threads: Vec::new(), round: None };
                 request.timeline.push(ReviewEvent { at, by: by.clone(), what });
             }
         }
@@ -1233,8 +1250,7 @@ impl Run<'_> {
         thread: Option<u64>,
         text: Option<String>,
         resolve: Option<bool>,
-        path: Option<String>,
-        lines: Option<LineRange>,
+        ReviewAnchor { path, lines, code }: ReviewAnchor,
     ) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let text = text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
@@ -1249,7 +1265,7 @@ impl Run<'_> {
             // Naming no thread, it names a file: on neither, it went on the conversation.
             let path = path.unwrap_or_default();
             let said = ThreadComment { by: by.clone(), at, text };
-            request.threads.push(CommentThread::start(number, path, lines, None, said));
+            request.threads.push(CommentThread::start(number, path, lines, code, said));
             request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Commented { thread: number } });
             self.tell(id, ReviewNews::Said { thread: number, new: true });
             return Ok(());
@@ -1263,20 +1279,9 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("Review {id} has no thread {number}: review_get lists its threads")));
         };
         let replied = text.is_some();
-        if let Some(text) = text {
-            thread.comments.push(ThreadComment { by: by.clone(), at, text });
-        }
-        // A reply to a resolved thread opens it again, unless it resolves it as well.
-        let resolve = resolve.or(replied.then_some(false));
-        let resolved = resolve.filter(|resolve| *resolve != thread.resolved);
+        let resolved = thread.reply(text.map(|text| ThreadComment { by: by.clone(), at, text }), resolve);
         if let Some(resolved) = resolved {
-            thread.resolved = resolved;
-            let what = if resolved {
-                ReviewChange::Resolved { thread: number }
-            } else {
-                ReviewChange::Reopened { thread: number }
-            };
-            request.timeline.push(ReviewEvent { at, by, what });
+            request.timeline.push(reply_state(number, resolved, at, by));
         }
         if replied {
             self.tell(id, ReviewNews::Said { thread: number, new: false });
@@ -1654,56 +1659,62 @@ impl Run<'_> {
         {
             return Err(Refused::Invalid(format!("{choice} isn't one of {id}'s choices")));
         }
-        let ReviewAnswer { verdict, comment, line_comments } = answer;
+        let ReviewAnswer { verdict, comment, line_comments, replies } = answer;
         let comment = comment.map(|comment| comment.trim().to_owned()).filter(|comment| !comment.is_empty());
-        if verdict == Verdict::Commented && comment.is_none() && line_comments.is_empty() {
+        if verdict == Verdict::Commented && comment.is_none() && line_comments.is_empty() && replies.is_empty() {
             return Err(Refused::Invalid("There's no comment to send".into()));
         }
         if verdict == Verdict::Merge && request.merges().is_none() {
             return Err(Refused::Invalid(format!("Review {id} has no branch of its own to merge")));
         }
-        // What's said on the whole is a thread too, to answer in, unless it ends the review.
-        let mut started = Vec::new();
-        let mut closing = None;
-        let mut start = |request: &mut ReviewRequest, thread: CommentThread| {
-            started.push(thread.id);
-            request.threads.push(thread);
-        };
-        let said = |text: String| ThreadComment { by: by.clone(), at, text };
-        match comment {
-            Some(comment) if verdict.ends() => closing = Some(comment),
-            Some(comment) => {
-                let thread = CommentThread {
-                    id: request.next_thread(),
-                    path: None,
-                    line: None,
-                    end_line: None,
-                    old_side: false,
-                    start_old_side: None,
-                    code: None,
-                    comments: vec![said(comment)],
-                    resolved: false,
-                    outdated: false,
-                };
-                start(request, thread);
+        for reply in &replies {
+            if request.thread(reply.thread).is_none() {
+                return Err(Refused::Invalid(format!("Review {id} has no thread {}", reply.thread)));
             }
-            None => {}
         }
+        if line_comments.iter().any(|comment| comment.text.trim().is_empty())
+            || replies.iter().any(|reply| reply.text.trim().is_empty())
+        {
+            return Err(Refused::Invalid("A review comment is empty".into()));
+        }
+        let mut started = Vec::new();
+        let mut round = Vec::new();
         for comment in line_comments {
+            let number = request.next_thread();
             let lines = comment.lines();
-            let thread =
-                CommentThread::start(request.next_thread(), comment.path, lines, comment.code, said(comment.text));
-            start(request, thread);
+            let said = ThreadComment { by: by.clone(), at, text: comment.text };
+            request.threads.push(CommentThread::start(number, comment.path, lines, comment.code, said));
+            started.push(number);
+            round.push(SubmittedComment { thread: number, index: 0 });
+        }
+        let mut thread_events = Vec::new();
+        for reply in replies {
+            let thread = request.threads.iter_mut().find(|thread| thread.id == reply.thread).expect("checked above");
+            round.push(SubmittedComment { thread: reply.thread, index: thread.comments.len() });
+            let said = ThreadComment { by: by.clone(), at, text: reply.text };
+            if let Some(resolved) = thread.reply(Some(said), reply.resolve.then_some(true)) {
+                thread_events.push(reply_state(reply.thread, resolved, at, by.clone()));
+            }
         }
         // Work on a branch of its own is done once it's merged, not when it's approved.
         let awaits_merge = verdict.merges() && request.merges().is_some();
-        let what = ReviewChange::Submitted { verdict: verdict.clone(), comment: closing.clone(), threads: started };
-        request.timeline.push(ReviewEvent { at, by: by.clone(), what });
+        let what = ReviewChange::Submitted {
+            verdict: verdict.clone(),
+            comment: comment.clone(),
+            threads: started,
+            round: Some(round),
+        };
+        request.timeline.push(ReviewEvent { at, by, what });
+        request.timeline.extend(thread_events);
         match &verdict {
             Verdict::ChangesRequested => request.waiting_on = WaitingOn::Author,
             Verdict::Approved | Verdict::Chose(_) | Verdict::Merge | Verdict::Closed => {
-                request.answer =
-                    Some(ReviewAnswer { verdict: verdict.clone(), comment: closing, line_comments: Vec::new() });
+                request.answer = Some(ReviewAnswer {
+                    verdict: verdict.clone(),
+                    comment,
+                    line_comments: Vec::new(),
+                    replies: Vec::new(),
+                });
             }
             Verdict::Commented => {}
         }

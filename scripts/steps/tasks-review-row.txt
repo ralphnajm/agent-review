@@ -27,6 +27,8 @@ shot waiting-hover
 click 640 131
 text Filter files
 click 1240 62                 # Approve
+text Approve
+click 818 511
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed request.answer.verdict.type=approved
 # Back on the ticket, the same row says it's merged, once.

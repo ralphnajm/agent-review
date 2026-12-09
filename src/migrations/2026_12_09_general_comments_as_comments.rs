@@ -49,7 +49,7 @@ fn general_comments(request: &ReviewRequest) -> BTreeSet<u64> {
             ReviewChange::Commented { thread } if general(thread) => {
                 found.insert(*thread);
             }
-            ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads }
+            ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads, round: None }
                 if !threads.is_empty() && threads.iter().all(general) =>
             {
                 found.extend(threads.iter().copied());
@@ -66,7 +66,7 @@ fn make_comments(request: &mut ReviewRequest, threads: &BTreeSet<u64>) {
         ReviewChange::Commented { thread } | ReviewChange::Resolved { thread } | ReviewChange::Reopened { thread } => {
             threads.contains(thread)
         }
-        ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads: started } => {
+        ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads: started, round: None } => {
             !started.is_empty() && started.iter().all(|thread| threads.contains(thread))
         }
         _ => false,
@@ -175,8 +175,12 @@ mod tests {
     fn comments_on_the_whole_become_comments_once_and_answers_keep_theirs() {
         let agent = Actor::Agent { thread: ar_tasks::ThreadRef { project: "/p".into(), id: "a".into() } };
         let operator = Actor::Operator;
-        let commented =
-            |threads: Vec<u64>| ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads };
+        let commented = |threads: Vec<u64>| ReviewChange::Submitted {
+            verdict: Verdict::Commented,
+            comment: None,
+            threads,
+            round: None,
+        };
         // r1: an Overview comment (an answer without a verdict carrying only it), replied to and
         // resolved; a comment from review_comment; a line thread; and changes requested with a
         // comment on the whole, which stays a thread.
@@ -195,7 +199,12 @@ mod tests {
                 event(
                     20,
                     operator.clone(),
-                    ReviewChange::Submitted { verdict: Verdict::ChangesRequested, comment: None, threads: vec![4, 3] },
+                    ReviewChange::Submitted {
+                        verdict: Verdict::ChangesRequested,
+                        comment: None,
+                        threads: vec![4, 3],
+                        round: None,
+                    },
                 ),
             ],
             ..ReviewRequest::default()
@@ -229,7 +238,12 @@ mod tests {
                 event(
                     20,
                     operator,
-                    ReviewChange::Submitted { verdict: Verdict::ChangesRequested, comment: None, threads: vec![4, 3] }
+                    ReviewChange::Submitted {
+                        verdict: Verdict::ChangesRequested,
+                        comment: None,
+                        threads: vec![4, 3],
+                        round: None
+                    }
                 ),
             ]
         );

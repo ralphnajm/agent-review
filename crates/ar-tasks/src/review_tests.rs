@@ -108,7 +108,7 @@ fn on_line(path: &str, line: u32, code: &str, text: &str) -> LineComment {
 }
 
 fn answer(verdict: Verdict, comment: Option<&str>, line_comments: Vec<LineComment>) -> ReviewAnswer {
-    ReviewAnswer { verdict, comment: comment.map(str::to_owned), line_comments }
+    ReviewAnswer { verdict, comment: comment.map(str::to_owned), line_comments, replies: Vec::new() }
 }
 
 fn the(tasks: &Tasks, id: ReviewId) -> &CodeReview {
@@ -124,7 +124,7 @@ fn state(tasks: &Tasks, id: ReviewId) -> ReviewState {
 }
 
 fn say(id: ReviewId, thread: Option<u64>, text: Option<&str>, resolve: Option<bool>) -> Op {
-    Op::ReviewComment { id, thread, text: text.map(str::to_owned), resolve, path: None, lines: None }
+    Op::ReviewComment { id, thread, text: text.map(str::to_owned), resolve, path: None, lines: None, code: None }
 }
 
 fn events(tasks: &Tasks, id: ReviewId) -> Vec<&ReviewChange> {
@@ -173,7 +173,7 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
     assert!(!the(&tasks, id).awaits_reviewer());
     // Changes requested: the ticket is back in development.
     assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
-    assert_eq!(review(&tasks, id).threads.len(), 2, "what's said on the whole is a thread too");
+    assert_eq!(review(&tasks, id).threads.len(), 1);
 
     // The agent asks again: the same review, waiting on its reviewer.
     let again = ask(&mut tasks, "Explained it", None, &[], 5);
@@ -185,7 +185,12 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
         events(&tasks, id),
         [
             &ReviewChange::Requested,
-            &ReviewChange::Submitted { verdict: Verdict::ChangesRequested, comment: None, threads: vec![1, 2] },
+            &ReviewChange::Submitted {
+                verdict: Verdict::ChangesRequested,
+                comment: Some("Nearly".into()),
+                threads: vec![1],
+                round: Some(vec![crate::model::SubmittedComment { thread: 1, index: 0 }])
+            },
             &ReviewChange::Updated { changed: vec![] },
             &ReviewChange::Comment { text: "Explained it".into() },
         ]
@@ -233,6 +238,7 @@ fn approving_and_closing_end_the_review() {
         resolve: None,
         path: Some("a.rs".into()),
         lines: Some(LineRange::one(false, 1)),
+        code: None,
     };
     assert!(tasks.apply(&Role::Operator, on_file, 5).is_err());
     // A closing comment isn't a thread to answer in.
@@ -349,6 +355,7 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
         resolve: None,
         path: Some("b.rs".into()),
         lines: Some(LineRange::one(false, 9)),
+        code: None,
     };
     tasks.apply(&worker(), on_file, 7).unwrap();
     assert_eq!(review(&tasks, id).threads.len(), 2);
@@ -524,7 +531,8 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
         ReviewChange::Submitted {
             verdict: Verdict::Approved,
             comment: Some("\"Ok you can commit to main\"".into()),
-            threads: vec![]
+            threads: vec![],
+            round: Some(vec![])
         }
     );
 

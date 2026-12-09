@@ -84,7 +84,7 @@ shot page-thread
 # The review screen’s tab row links its thread, and its breadcrumb its ticket.
 click 640 131                 # Review row
 text Filter files
-move 1091 62                   # its thread
+move 1052 62                   # its thread
 text Thread Show the links · Idle
 shot review-thread
 move 428 19                    # its ticket, in the breadcrumb

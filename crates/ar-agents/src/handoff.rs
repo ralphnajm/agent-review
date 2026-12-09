@@ -260,6 +260,7 @@ fn entries<'a>(items: &'a [Item], previous: &'a str) -> Vec<Entry<'a>> {
                 let who = match origin {
                     Origin::User => "User",
                     Origin::Review => "User (answering a review)",
+                    Origin::ReviewRound => "Code review",
                     Origin::Task => "Agent Hub (the task)",
                     Origin::Worker => "Agent Hub (a worker's report)",
                     Origin::Thread => "Another thread",

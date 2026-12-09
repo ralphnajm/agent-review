@@ -641,7 +641,7 @@ pub fn bot_prompt(
     );
     text.push_str(
         "\n\nA code review of a worker on your task waits on you, not on the user. Read it, and answer it \
-         yourself when you can. When the user should look too, add them with review_add_reviewer and a note \
+         yourself when you can. Collect all findings into one review_answer call with comments, including when you relay          the user's feedback from chat. When the user should look too, add them with review_add_reviewer and a note \
          saying why and what to look at: it then waits on them as well.",
     );
     text.push_str(

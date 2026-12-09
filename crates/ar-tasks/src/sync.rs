@@ -77,6 +77,10 @@ pub enum Effect {
     /// Send a message about a review to the agent of the thread that asked
     /// for it, as soon as it can take it.
     ReviewDeliver { review: ReviewId, thread: ThreadRef, text: String },
+    /// A submitted round starts a turn of its own.
+    ReviewRound { review: ReviewId, thread: ThreadRef, text: String },
+    /// A tool comment joins other reviewer feedback before waking the author.
+    ReviewBatch { review: ReviewId, thread: ThreadRef, text: String },
     /// Tell `to` (one of the review's reviewers: the operator, or a bot; or
     /// the agent of a thread) about a review. For the operator, `text` is
     /// the notification's line.
@@ -291,13 +295,15 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
 /// and that it was updated, and a bot that it waits on them, with what
 /// whoever added them said. A comment on its conversation reaches everyone
 /// it concerns ([`commented`]). Resolving a thread wakes nobody.
-fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
+pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
     let mut effects = Vec::new();
     for (id, actor, news) in &applied.reviews {
         let Some(review) = tasks.review_records().find(|review| review.id == *id) else { continue };
         let requester = tasks.requester(*id);
         // An agent hears what it did itself as its tool's reply.
-        let to_requester = requester.filter(|thread| *actor != Actor::Agent { thread: thread.clone() });
+        let working = review.ticket().and_then(|id| tasks.get(id)).and_then(|task| task.threads.executing.as_ref());
+        let from_author = *actor != Actor::Operator && review.is_author(actor, working);
+        let to_requester = requester.filter(|_| !from_author);
         // Each of its reviewers but whoever did it.
         let reviewers: Vec<Actor> = review.reviewer_actors().into_iter().filter(|to| to != actor).collect();
         let bots = || reviewers.iter().filter(|to| matches!(to, Actor::Bot { .. }));
@@ -305,7 +311,7 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
         match news {
             ReviewNews::Answered { .. } => {
                 if let Some(thread) = to_requester {
-                    effects.push(Effect::ReviewDeliver { review: *id, thread, text: answer_message(*id, request) });
+                    effects.push(Effect::ReviewRound { review: *id, thread, text: answer_message(*id, request) });
                 }
             }
             ReviewNews::Said { thread: number, new } => {
@@ -316,7 +322,7 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 let name = format!("thread {number} of review {id} ({})", thread.place());
                 // A thread starting on both sides of the diff comes with its lines.
                 let lines = if *new { thread.excerpt_block("") } else { String::new() };
-                if matches!(actor, Actor::Agent { .. }) {
+                if from_author {
                     let text = format!("{} replied in {name}: {}{lines}", capitalised(&actor_name(actor)), said.text);
                     for to in &reviewers {
                         let text = if *to == Actor::Operator { "The agent replied".to_owned() } else { text.clone() };
@@ -328,7 +334,11 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                         capitalised(&actor_name(actor)),
                         said.text
                     );
-                    effects.push(Effect::ReviewDeliver { review: *id, thread, text });
+                    effects.push(if *actor == Actor::Operator {
+                        Effect::ReviewDeliver { review: *id, thread, text }
+                    } else {
+                        Effect::ReviewBatch { review: *id, thread, text }
+                    });
                 }
             }
             ReviewNews::Commented => {
@@ -400,7 +410,11 @@ fn commented(
     let author = requester.map(|thread| Actor::Agent { thread });
     if let Some(Actor::Agent { thread }) = &author {
         let text = format!("{said}\n\nAnswer with review_comment, naming no thread, if it needs an answer.");
-        effects.push(Effect::ReviewDeliver { review: id, thread: thread.clone(), text });
+        effects.push(if *actor == Actor::Operator {
+            Effect::ReviewDeliver { review: id, thread: thread.clone(), text }
+        } else {
+            Effect::ReviewBatch { review: id, thread: thread.clone(), text }
+        });
     }
     let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
     let assignee = ticket.and_then(|ticket| ticket.assignee.actor());
@@ -608,27 +622,40 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore) -> Option<Stri
 /// its number, file and line, and what to do next.
 pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
     let answer = request.timeline.iter().rev().find_map(|event| match &event.what {
-        ReviewChange::Submitted { verdict, comment, threads } => Some((verdict, comment, threads)),
+        ReviewChange::Submitted { verdict, comment, threads, round } => Some((verdict, comment, threads, round)),
         _ => None,
     });
-    let Some((verdict, comment, threads)) = answer else { return format!("Review {id} has no answer yet") };
+    let Some((verdict, comment, threads, round)) = answer else { return format!("Review {id} has no answer yet") };
     let mut text = format!("Review {id}: {}", verdict.label());
     if let Some(comment) = comment.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         let _ = write!(text, "\n\n{comment}");
     }
-    let started: Vec<_> = threads.iter().filter_map(|thread| request.thread(*thread)).collect();
-    let body = |thread: &crate::model::CommentThread| {
-        thread.comments.first().map_or_default(|comment| comment.text.trim().replace('\n', "\n  "))
-    };
-    for thread in started.iter().filter(|thread| thread.path.is_none()) {
-        let _ = write!(text, "\n\n{} (thread {})", body(thread), thread.id);
-    }
-    if started.iter().any(|thread| thread.path.is_some()) {
-        text.push('\n');
-    }
-    for thread in started.iter().filter(|thread| thread.path.is_some()) {
-        let lines = thread.excerpt_block("  ");
-        let _ = write!(text, "\n- {} (thread {}): {}{lines}", thread.place(), thread.id, body(thread));
+    if let Some(round) = round {
+        if !round.is_empty() {
+            text.push('\n');
+        }
+        for comment in round {
+            let Some(thread) = request.thread(comment.thread) else { continue };
+            let Some(said) = thread.comments.get(comment.index) else { continue };
+            let body = said.text.trim().replace('\n', "\n  ");
+            let lines = if comment.index == 0 { thread.excerpt_block("  ") } else { String::new() };
+            let _ = write!(text, "\n- {} (thread {}): {body}{lines}", thread.place(), thread.id);
+        }
+    } else {
+        let started: Vec<_> = threads.iter().filter_map(|thread| request.thread(*thread)).collect();
+        let body = |thread: &crate::model::CommentThread| {
+            thread.comments.first().map_or_default(|comment| comment.text.trim().replace('\n', "\n  "))
+        };
+        for thread in started.iter().filter(|thread| thread.path.is_none()) {
+            let _ = write!(text, "\n\n{} (thread {})", body(thread), thread.id);
+        }
+        if started.iter().any(|thread| thread.path.is_some()) {
+            text.push('\n');
+        }
+        for thread in started.iter().filter(|thread| thread.path.is_some()) {
+            let lines = thread.excerpt_block("  ");
+            let _ = write!(text, "\n- {} (thread {}): {}{lines}", thread.place(), thread.id, body(thread));
+        }
     }
     if verdict.merges()
         && request.merged.is_none()
@@ -638,7 +665,7 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
     } else if !verdict.ends() {
         let _ = write!(
             text,
-            "\n\nReply in a thread or resolve it with review_comment (review \"{id}\" and the thread's number). \
+            "\n\nReply in a thread when an answer is needed, or resolve it with review_comment (review \"{id}\" and the thread's number). \
              When the work is changed, commit it and call request_review again: it updates this review."
         );
     }
@@ -1260,7 +1287,7 @@ mod tests {
     }
 
     fn approval() -> ReviewAnswer {
-        ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: vec![] }
+        ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: vec![], replies: Vec::new() }
     }
 
     #[test]
@@ -1305,16 +1332,17 @@ mod tests {
                     Some("-let a = 1;\n-let b = 2;\n+let ab = (1, 2);".into()),
                 ),
             ],
+            replies: Vec::new(),
         };
         let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer }, 4).unwrap();
-        let text = "Review r1: changes requested\n\nClose, but not yet. (thread 1)\n\n\
-                    - src/login.rs:42 (thread 2): Check for None\n- README.md (thread 3): Say how\n\
-                    - src/user.rs:L45–R894 (thread 4): Why one?\n  ```diff\n  -let a = 1;\n  -let b = 2;\n  \
+        let text = "Review r1: changes requested\n\nClose, but not yet.\n\n\
+                    - src/login.rs:42 (thread 1): Check for None\n- README.md (thread 2): Say how\n\
+                    - src/user.rs:L45–R894 (thread 3): Why one?\n  ```diff\n  -let a = 1;\n  -let b = 2;\n  \
                     +let ab = (1, 2);\n  ```\n\n\
-                    Reply in a thread or resolve it with review_comment (review \"r1\" and the thread's number). \
+                    Reply in a thread when an answer is needed, or resolve it with review_comment (review \"r1\" and the thread's number). \
                     When the work is changed, commit it and call request_review again: it updates this review.";
         assert!(
-            effects_of(&tasks, &applied).contains(&Effect::ReviewDeliver {
+            effects_of(&tasks, &applied).contains(&Effect::ReviewRound {
                 review: id,
                 thread: thread("a"),
                 text: text.into()
@@ -1331,7 +1359,7 @@ mod tests {
         assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
         tasks.apply(&agent, review("Login fix"), 5).unwrap();
         let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer: approval() }, 6).unwrap();
-        assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewDeliver {
+        assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewRound {
             review: id,
             thread: thread("a"),
             text: "Review r1: approved".into()
@@ -1348,6 +1376,7 @@ mod tests {
             verdict: Verdict::ChangesRequested,
             comment: None,
             line_comments: vec![comment("src/login.rs", Some(42), "Check for None")],
+            replies: Vec::new(),
         };
         tasks.apply(&Role::Operator, Op::Answer { id, answer }, 4).unwrap();
 
@@ -1359,6 +1388,7 @@ mod tests {
             resolve,
             path: None,
             lines: None,
+            code: None,
         };
         let applied = tasks.apply(&agent, reply("It can't be None here", None), 5).unwrap();
         assert_eq!(
@@ -1377,8 +1407,15 @@ mod tests {
                     .into()
             }]
         );
-        let resolve =
-            Op::ReviewComment { id, thread: Some(1), text: None, resolve: Some(true), path: None, lines: None };
+        let resolve = Op::ReviewComment {
+            id,
+            thread: Some(1),
+            text: None,
+            resolve: Some(true),
+            path: None,
+            lines: None,
+            code: None,
+        };
         assert_eq!(effects_of(&tasks, &tasks.clone().apply(&agent, resolve, 7).unwrap()), []);
 
         // Asking again is the same review; the operator finds it waiting on them again.
@@ -1407,6 +1444,7 @@ mod tests {
             resolve: None,
             path: None,
             lines: None,
+            code: None,
         };
         let to_hubie =
             |text: &str| Effect::ReviewNotify { review: id, to: Actor::Bot { id: "hubie".into() }, text: text.into() };
@@ -1441,7 +1479,7 @@ mod tests {
         let effects = effects_of(&tasks, &applied);
         assert!(
             matches!(&effects[..], [
-                Effect::ReviewDeliver { thread: to, .. },
+                Effect::ReviewBatch { thread: to, .. },
                 Effect::ReviewNotify { to: Actor::Operator, .. },
             ] if *to == thread("a")),
             "{effects:?}"
@@ -1497,7 +1535,7 @@ mod tests {
         let agent = Role::Agent { thread: thread("a") };
         let id = tasks.apply(&agent, review_of_branch("Login fix"), 3).unwrap().review.unwrap();
         let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer: approval() }, 4).unwrap();
-        let [Effect::ReviewDeliver { thread: to, text, .. }] = &effects_of(&tasks, &applied)[..] else {
+        let [Effect::ReviewRound { thread: to, text, .. }] = &effects_of(&tasks, &applied)[..] else {
             panic!("the agent is told: {:?}", effects_of(&tasks, &applied))
         };
         assert_eq!(*to, thread("a"));
@@ -1523,7 +1561,7 @@ mod tests {
         let id = tasks.apply(&agent, review("Login fix"), 3).unwrap().review.unwrap();
         let answer = ReviewAnswer { comment: Some("\"Ok, ship it\"".into()), ..approval() };
         let applied = tasks.apply(&agent, Op::Answer { id, answer: answer.clone() }, 4).unwrap();
-        assert!(!effects_of(&tasks, &applied).iter().any(|effect| matches!(effect, Effect::ReviewDeliver { .. })));
+        assert!(!effects_of(&tasks, &applied).iter().any(|effect| matches!(effect, Effect::ReviewRound { .. })));
         // Another thread recording it tells the one that asked.
         let mut tasks = Tasks::default();
         started(&mut tasks, &Role::Operator, new("Fix login"), "a");
@@ -1533,7 +1571,7 @@ mod tests {
         assert!(
             effects_of(&tasks, &applied)
                 .iter()
-                .any(|effect| matches!(effect, Effect::ReviewDeliver { thread: to, .. } if *to == thread("a")))
+                .any(|effect| matches!(effect, Effect::ReviewRound { thread: to, .. } if *to == thread("a")))
         );
     }
 

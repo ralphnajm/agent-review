@@ -101,6 +101,8 @@ pub enum Origin {
     User,
     /// The user's answer to the agent's request for a review.
     Review,
+    /// A submitted code review, delivered in a turn of its own.
+    ReviewRound,
     /// From a task the thread works on.
     Task,
     /// A worker's report to the thread that started it.
@@ -295,6 +297,9 @@ impl Delivery {
     }
 
     pub fn queue_notice(&mut self, id: impl FnOnce() -> String, at: i64, notice: BotNotice) {
+        if notice.kind == NoticeKind::ReviewComment {
+            self.notices_ready = false;
+        }
         if let Some(batch) = &mut self.notices {
             batch.push(at, notice);
         } else {
@@ -375,7 +380,10 @@ impl Delivery {
             Event::TurnFinished { error } => {
                 self.refused = false;
                 self.session = if self.sent.is_empty() { Session::Idle } else { Session::Carried };
-                if error.is_none() && !self.paused && self.notices.is_some() {
+                if error.is_none()
+                    && !self.paused
+                    && self.notices.as_ref().is_some_and(|batch| !batch.waits_for_quiet())
+                {
                     self.notices_ready = true;
                 }
                 if error.is_some() {
@@ -622,6 +630,7 @@ impl Delivery {
             if self.session == Session::None {
                 steps.push(Step::Start);
             }
+            self.refused |= next.origin == Origin::ReviewRound;
             steps.push(Step::Send(next));
             self.session = Session::Busy;
         }
@@ -629,7 +638,7 @@ impl Delivery {
         if self.session == Session::Busy && self.steering != Steering::BetweenTurns && !self.refused && !merging {
             // Pause notices must be checked when they can go in, rather than left with
             // an adapter that may hold a steered message until its next point.
-            while self.queue.front().is_some_and(|next| next.pauses.is_empty()) {
+            while self.queue.front().is_some_and(|next| next.pauses.is_empty() && next.origin != Origin::ReviewRound) {
                 let next = self.queue.pop_front().expect("checked the head of the queue");
                 let notices = if next.origin.is_user() {
                     self.render_notices().map(|(batch, rendered)| SteeredNotices {

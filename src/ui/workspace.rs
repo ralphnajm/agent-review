@@ -160,6 +160,7 @@ pub struct WorkspaceView {
     pub(super) upcoming_open: HashSet<String>,
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
+    _review_feedback: Entity<Live<Vec<ar_tasks::review_delivery::Incoming>>>,
     pub(super) settings: Settings,
     pub(super) window: gpui::AnyWindowHandle,
     /// The sidebar's state, kept with the UI state.
@@ -302,11 +303,24 @@ impl WorkspaceView {
             }
         })
         .detach();
-        cx.subscribe(&reviews, |this: &mut Self, _, event: &ReviewEvent, cx| this.answer_review(event, cx)).detach();
+        cx.subscribe_in(&reviews, window, |this: &mut Self, _, event: &ReviewEvent, window, cx| {
+            this.answer_review(event, window, cx);
+        })
+        .detach();
         if let Some(changes) = app_settings::changes(cx) {
             cx.subscribe(&changes, |this: &mut Self, _, change: &Change, cx| this.settings_changed(change, cx))
                 .detach();
         }
+        let review_feedback = Live::new(
+            &[<ar_tasks::review_delivery::Incoming as ar_data::Entity>::KIND],
+            ar_tasks::review_delivery::incoming,
+            cx,
+        );
+        cx.observe(&review_feedback, |this: &mut Self, incoming, cx| {
+            let incoming = incoming.read(cx).get().clone();
+            this.receive_review_feedback(&incoming, cx);
+        })
+        .detach();
         let sidebar = places::store().read(|state| state.sidebar.clone());
         let sidebar_search = sidebar::search_inputs(&sidebar, window, cx);
         let history = super::conversation_history::History::new(&sidebar.history_query, window, cx);
@@ -334,6 +348,7 @@ impl WorkspaceView {
             automations,
             upcoming_open: HashSet::new(),
             reviews,
+            _review_feedback: review_feedback.clone(),
             settings,
             window: window.window_handle(),
             sidebar,
@@ -435,6 +450,7 @@ impl WorkspaceView {
         }
         this.resume_waiting(cx);
         this.resume_interrupted(cx);
+        this.receive_review_feedback(&review_feedback.read(cx).get().clone(), cx);
         // Bots' automations run while the app is open.
         Self::start_scheduler(cx);
         this.save_settings();

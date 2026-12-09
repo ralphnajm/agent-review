@@ -285,6 +285,7 @@ pub(crate) fn run(
         })
         .map_err(refused)?;
     write(tx, &before, &tasks, &applied)?;
+    crate::review_delivery::queue(tx, &tasks, &applied)?;
     crate::routing_history::follow_task(tx, &before, &tasks, &applied, op, thread_agent)?;
     Ok((applied, tasks))
 }

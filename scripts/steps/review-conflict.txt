@@ -19,6 +19,8 @@ text Open review
 click 700 131
 text Filter files
 click 1240 62                 # Approve
+text Approve
+click 818 511
 entity review id=r1 request.answer.verdict.type=approved
 within 30 item Couldn't merge: conflict-work doesn't apply to main.
 # Nothing landed, and the ticket is with its agent.

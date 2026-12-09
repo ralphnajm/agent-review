@@ -714,7 +714,7 @@ impl CommentThread {
         let (line, end_line, old_side, start_old_side) = LineRange::fields(lines);
         Self {
             id,
-            path: Some(path),
+            path: Some(path).filter(|path| !path.is_empty()),
             line,
             end_line,
             old_side,
@@ -724,6 +724,16 @@ impl CommentThread {
             resolved: false,
             outdated: false,
         }
+    }
+
+    /// Adds a reply (reopening a resolved thread), or resolves the thread.
+    /// Returns the new state if it changed.
+    pub(crate) fn reply(&mut self, said: Option<ThreadComment>, resolve: Option<bool>) -> Option<bool> {
+        let replied = said.is_some();
+        self.comments.extend(said);
+        let resolved = resolve.or(replied.then_some(false)).filter(|resolved| *resolved != self.resolved)?;
+        self.resolved = resolved;
+        Some(resolved)
     }
 
     /// Where it is: as [`LineComment::place`], or "the review" for one on the whole.
@@ -816,14 +826,16 @@ pub enum ReviewChange {
         /// The threads it started.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         threads: Vec<u64>,
+        /// The comments in this round, in order, including replies in existing threads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<Vec<SubmittedComment>>,
     },
     /// A thread on a file was started outside a reviewer's answer.
     Commented {
         thread: u64,
     },
-    /// A comment on the review's conversation, as on a pull request's: said
-    /// to everyone at once, not part of an answer, and not a thread, so
-    /// it's neither replied to nor resolved.
+    /// A single comment on the review's conversation. Answered with
+    /// another conversation comment and never resolved.
     Comment {
         text: String,
     },
@@ -882,6 +894,22 @@ pub struct ReviewAnswer {
     pub comment: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub line_comments: Vec<LineComment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<ReviewReply>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewReply {
+    pub thread: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolve: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmittedComment {
+    pub thread: u64,
+    pub index: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
