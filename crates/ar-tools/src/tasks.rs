@@ -335,25 +335,27 @@ impl TaskBase for HubTasks {
     }
 }
 
-/// Carries out `call` by `role`, from the thread `caller`, on `base`: what
-/// the tool answers. Asking for a review and reporting its merge need the
-/// work's repository; they come back as they are, for the app to carry out.
+/// Carries out `call` by `role`, from the thread `caller` working in `folder`,
+/// on `base`: what the tool answers. Review requests and merge reports come
+/// back as they are, for the app to carry out with the work's repository.
 pub fn carry_out(
     base: &mut impl TaskBase,
     role: &Role,
     caller: &ThreadRef,
+    folder: &Path,
     call: Call,
 ) -> std::result::Result<std::result::Result<String, String>, Box<Call>> {
     if matches!(call, Call::Review { .. } | Call::ReviewMerged { .. } | Call::WorkMerged { .. }) {
         return Err(Box::new(call));
     }
-    Ok(answer(base, role, caller, call))
+    Ok(answer(base, role, caller, folder, call))
 }
 
 fn answer(
     base: &mut impl TaskBase,
     role: &Role,
     caller: &ThreadRef,
+    folder: &Path,
     call: Call,
 ) -> std::result::Result<String, String> {
     let own = base.tasks().executed_by(caller).map(|task| task.id);
@@ -374,7 +376,7 @@ fn answer(
         Call::AddFile { id, path, comment } => {
             let id = resolve(id)?;
             base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
-            let path = if path.is_absolute() { path } else { caller.project.join(path) };
+            let path = folder.join(path);
             let store = base.files();
             let file = store
                 .add(id, &path, &role.actor(), 0)
@@ -404,7 +406,7 @@ fn answer(
         }
         Call::Create(mut new) => {
             let store = base.files();
-            let upload = upload(&store, &new.purpose, caller, None, role)?;
+            let upload = upload(&store, &new.purpose, folder, None, role)?;
             new.purpose.clone_from(&upload.text);
             new.files.clone_from(&upload.files);
             let created = base.apply(role, Op::Create(new)).map(|applied| applied.created);
@@ -440,7 +442,7 @@ fn answer(
                     uploads.push(None);
                     continue;
                 };
-                match upload(&store, text, caller, Some(id), role) {
+                match upload(&store, text, folder, Some(id), role) {
                     Ok(upload) => uploads.push(Some(upload)),
                     Err(err) => {
                         uploads.iter().flatten().for_each(|upload| upload.discard(&store));
@@ -508,17 +510,17 @@ fn answer(
     }
 }
 
-/// `text`, written by `role` from `caller`'s folder for task `id` (`None`
+/// `text`, written by `role` from `folder` for task `id` (`None`
 /// for one being made), with the local files it links copied to be kept
 /// with the task ([`FileStore::upload`]).
 fn upload(
     store: &FileStore,
     text: &str,
-    caller: &ThreadRef,
+    folder: &Path,
     id: Option<TaskId>,
     role: &Role,
 ) -> std::result::Result<ar_tasks::files::Upload, String> {
-    store.upload(text, &caller.project, id, &role.actor(), 0).map_err(|err| format!("{err}; nothing was changed"))
+    store.upload(text, folder, id, &role.actor(), 0).map_err(|err| format!("{err}; nothing was changed"))
 }
 
 /// Keeps the files of `upload`, whose text task `id` now has.
@@ -1773,7 +1775,7 @@ mod tests {
     // By value, to take a `json!` as it is written.
     #[allow(clippy::needless_pass_by_value)]
     fn call(base: &mut HubTasks, role: &Role, caller: &ThreadRef, tool: &str, args: Value) -> Result<String, String> {
-        carry_out(base, role, caller, parse(tool, &args).unwrap()).unwrap()
+        carry_out(base, role, caller, &caller.project, parse(tool, &args).unwrap()).unwrap()
     }
 
     #[test]
@@ -2017,7 +2019,9 @@ mod tests {
         assert_eq!(call(&mut base, &agent, &worker, "review_list", pending.clone()).unwrap(), "No reviews.");
         // Nor add one to its own review.
         let add = json!({"review": review, "reviewer": "operator", "note": "Look at the ranking"});
-        let refused = carry_out(&mut base, &agent, &worker, parse("review_add_reviewer", &add).unwrap()).unwrap();
+        let refused =
+            carry_out(&mut base, &agent, &worker, &worker.project, parse("review_add_reviewer", &add).unwrap())
+                .unwrap();
         assert!(refused.unwrap_err().contains("is yours"));
 
         // Its bot asks the operator: then it's pending for them, with the bot's note.
@@ -2183,8 +2187,9 @@ mod tests {
         }
         let mut base = HubTasks::new(hub.clone()).unwrap();
         let role = Role::Agent { thread: caller.clone() };
-        let call =
-            |base: &mut HubTasks, tool, args| carry_out(base, &role, &caller, parse(tool, &args).unwrap()).unwrap();
+        let call = |base: &mut HubTasks, tool, args| {
+            carry_out(base, &role, &caller, &caller.project, parse(tool, &args).unwrap()).unwrap()
+        };
         let new = NewTask {
             title: "Work here".into(),
             project: Some(caller.project.clone()),
@@ -2226,7 +2231,7 @@ mod tests {
         let (bot, home) =
             (Role::Bot { id: "hubie".into() }, ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() });
         let done = parse("task_update", &json!({"id": id, "status": "done"})).unwrap();
-        carry_out(&mut base, &bot, &home, done).unwrap().unwrap();
+        carry_out(&mut base, &bot, &home, &home.project, done).unwrap().unwrap();
         assert_eq!(base.tasks().get(id).unwrap().status, Status::Done);
     }
 
@@ -2273,7 +2278,9 @@ mod tests {
         let project = PathBuf::from("/p");
         let home = ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() };
         let bot = Role::Bot { id: "hubie".into() };
-        let call = |base: &mut HubTasks, tool, args| carry_out(base, &bot, &home, parse(tool, &args).unwrap()).unwrap();
+        let call = |base: &mut HubTasks, tool, args| {
+            carry_out(base, &bot, &home, &home.project, parse(tool, &args).unwrap()).unwrap()
+        };
         let option = |id: &str, model: &str| ar_agents::ModelOption {
             id: id.into(),
             model: Some(model.into()),
@@ -2370,7 +2377,9 @@ mod tests {
         let home = ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() };
         let bot = Role::Bot { id: "hubie".into() };
         let mut create = |args: Value| {
-            let made = carry_out(&mut base, &bot, &home, parse("task_create", &args).unwrap()).unwrap().unwrap();
+            let made = carry_out(&mut base, &bot, &home, &home.project, parse("task_create", &args).unwrap())
+                .unwrap()
+                .unwrap();
             let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
             (base.tasks().get(id).unwrap().watchers.clone(), id)
         };
@@ -2380,7 +2389,9 @@ mod tests {
         assert_eq!(watchers, []);
         let (watchers, _) = create(json!({"title": "Mine", "project": "/p", "review": "operator", "watch": true}));
         assert_eq!(watchers, [Party::Bot { id: "hubie".into() }, Party::operator()]);
-        let text = carry_out(&mut base, &bot, &home, parse("task_get", &json!({"id": id})).unwrap()).unwrap().unwrap();
+        let text = carry_out(&mut base, &bot, &home, &home.project, parse("task_get", &json!({"id": id})).unwrap())
+            .unwrap()
+            .unwrap();
         assert!(text.contains("Watched by: bot:planner"), "{text}");
     }
 
@@ -2447,11 +2458,13 @@ mod tests {
     /// `task_add_file` end to end on a data layer: the copy, the record, the
     /// comment showing it, and `task_get` giving its path.
     #[test]
-    fn an_agent_adds_a_file_to_its_task() {
+    fn an_agent_adds_a_file_from_its_worktree_to_its_task() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
-        std::fs::create_dir_all(project.join("shots")).unwrap();
-        std::fs::write(project.join("shots/after.png"), b"png").unwrap();
+        let worktree = dir.path().join("worktree");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir_all(worktree.join("shots")).unwrap();
+        std::fs::write(worktree.join("shots/after.png"), b"png").unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
         let mut base = HubTasks::new(hub.clone()).unwrap();
         let caller = ThreadRef { project: project.clone(), id: "worker".into() };
@@ -2467,7 +2480,7 @@ mod tests {
         let agent = Role::Agent { thread: caller.clone() };
         let call = |base: &mut HubTasks, tool: &str, arguments: Value| {
             let call = parse(tool, &arguments).unwrap();
-            carry_out(base, &agent, &caller, call).unwrap()
+            carry_out(base, &agent, &caller, &worktree, call).unwrap()
         };
 
         // From the folder it works in, onto its own task, in a comment.
@@ -2503,7 +2516,8 @@ mod tests {
         let log = dir.path().join("log.txt").display().to_string();
         call(&mut base, "task_add_file", json!({"id": id.to_string(), "path": log})).unwrap();
         assert_eq!(base.tasks().get(id).unwrap().files.len(), 2);
-        assert!(call(&mut base, "task_add_file", json!({"path": "nope.png"})).is_err());
+        let err = call(&mut base, "task_add_file", json!({"path": "nope.png"})).unwrap_err();
+        assert!(err.contains(&worktree.join("nope.png").display().to_string()), "{err}");
         assert!(parse("task_add_file", &json!({})).is_err());
         assert_eq!(base.tasks().get(id).unwrap().files.len(), 2);
     }

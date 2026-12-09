@@ -574,9 +574,9 @@ impl WorkspaceView {
         if tool.starts_with("thread_") {
             return self.thread_tool(&caller, tool, arguments, cx);
         }
+        let folder = runner.read(cx).folder().read(cx).path().to_path_buf();
         // Processes it starts are the app's to run.
         if tool.starts_with("process_") {
-            let folder = runner.read(cx).folder().read(cx).path().to_path_buf();
             return Self::process_tool(thread, &folder, &role, tool, arguments, cx);
         }
         // A bot's automations have tools of their own.
@@ -596,7 +596,7 @@ impl WorkspaceView {
             }
             _ => None,
         };
-        let call = match task_tools::carry_out(&mut Base { view: self, cx }, &role, &caller, call) {
+        let call = match task_tools::carry_out(&mut Base { view: self, cx }, &role, &caller, &folder, call) {
             Ok(Ok(answer)) => return Ok(self.go_on_with_task(develop, answer, cx)),
             Ok(Err(err)) => return Err(err),
             Err(call) => *call,

@@ -256,6 +256,7 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
+- Agents can attach files to tickets and link them in Markdown using paths relative to their worktree. If an attachment is missing, the error shows the full path Agent Hub tried.
 - Agent Hub upgrades data from older versions again when it still has a chat waiting on a review, instead of stopping at start because it doesn't know that chat's state.
 - The task board's columns run down to the status bar, each scrolling on its own until its last card is fully in view, instead of stopping short and cutting cards off. When the columns don't fit across, the board scrolls sideways again, and its scrollbar follows.
 - The status bar's usage button shows each agent's number right beside its logo, with the agents spaced apart, so it's clear which number belongs to which agent. It keeps its width as the numbers change.

@@ -656,7 +656,7 @@ mod tests {
                         let mut base = HubTasks::new(app_hub.clone()).unwrap();
                         let answered =
                             task_tools::parse(&tool, &arguments).map_err(|err| format!("{err:#}")).and_then(|call| {
-                                task_tools::carry_out(&mut base, &role, &caller, call)
+                                task_tools::carry_out(&mut base, &role, &caller, &app_project, call)
                                     .unwrap_or_else(|_| Err("not here".into()))
                             });
                         match answered {
