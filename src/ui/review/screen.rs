@@ -47,6 +47,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::lightbox::{self, Picture};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
+use ar_repo::diff::FileDiff;
 use ar_repo::files::{BranchChanges, FileChange};
 use ar_repo::git::{Commit, Repo};
 use ar_repo::pinned;
@@ -54,8 +55,8 @@ use ar_store::threads::relative_time;
 use ar_store::ui_state::ReviewLayout;
 use ar_syntax::Language;
 use ar_tasks::model::{
-    Actor, CommentThread, LineComment, ReviewChange, ReviewCommit, ReviewEvent, ReviewFile, ReviewItem, ReviewRequest,
-    ReviewSnapshot, Verdict,
+    Actor, CommentThread, LineComment, LineRange, ReviewChange, ReviewCommit, ReviewEvent, ReviewFile, ReviewItem,
+    ReviewRequest, ReviewSnapshot, Verdict,
 };
 use ar_tasks::{CodeReview, Party, ReviewId, TaskId, ThreadRef};
 
@@ -90,36 +91,44 @@ pub fn filter_files<'a>(files: &'a [FileChange], query: &str) -> Vec<&'a FileCha
     files.iter().filter(|file| query.is_empty() || file.path.to_lowercase().contains(&query)).collect()
 }
 
-/// Where a comment goes: lines of one side of a file, or the whole file.
+/// Where a comment goes: lines of a file, or the whole file. In Unified,
+/// a range can start on a removed line and end on an added one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub path: String,
-    /// The side, and the first and last line.
-    pub lines: Option<(DiffSide, u32, u32)>,
+    pub lines: Option<LineRange>,
 }
 
 impl Target {
-    /// The lines `range` selected, on the side it started on.
+    /// The lines `range` selected: on one side, from the first to the
+    /// last; across both, from where it started to where it ended.
     pub fn of_range(range: &DiffLineRange) -> Self {
         let (start, end) = (to_line(range.start()), to_line(range.end()));
-        let (first, last) =
-            if range.end_side() == range.side() { (start.min(end), start.max(end)) } else { (start, start) };
-        Self { path: range.path().to_string(), lines: Some((range.side(), first, last)) }
+        let lines = LineRange::new(is_old(range.side()), start, is_old(range.end_side()), end);
+        Self { path: range.path().to_string(), lines: Some(lines) }
     }
 
     pub fn of_comment(comment: &LineComment) -> Self {
-        let side = if comment.old_side { DiffSide::Original } else { DiffSide::Modified };
-        let lines = comment.line.map(|line| (side, line, comment.last_line().unwrap_or(line)));
-        Self { path: comment.path.clone(), lines }
+        Self { path: comment.path.clone(), lines: comment.lines() }
     }
 
     /// Where `thread` is, unless it's on the review as a whole. An outdated
     /// thread's lines aren't in the diff anymore: it's on its file.
     pub fn of_thread(thread: &CommentThread) -> Option<Self> {
-        let side = if thread.old_side { DiffSide::Original } else { DiffSide::Modified };
-        let lines = thread.line.filter(|_| !thread.outdated);
-        let lines = lines.map(|line| (side, line, thread.last_line().unwrap_or(line)));
+        let lines = thread.lines().filter(|_| !thread.outdated);
         Some(Self { path: thread.path.clone()?, lines })
+    }
+
+    /// Its lines in the order `diff` (its file's) shows them, a range across
+    /// both sides dragged upwards starting where it was let go.
+    fn in_order(mut self, diff: Option<&FileDiff>) -> Self {
+        if let (Some(lines), Some(diff)) = (self.lines, diff)
+            && lines.crosses_sides()
+            && diff.locate(lines.start_old_side, lines.start_line) > diff.locate(lines.old_side, lines.line)
+        {
+            self.lines = Some(LineRange::new(lines.old_side, lines.line, lines.start_old_side, lines.start_line));
+        }
+        self
     }
 
     /// As a comment's card says where it is: "line R67", "the file".
@@ -130,39 +139,58 @@ impl Target {
         }
     }
 
-    /// As the comment box says it: "Comment on lines R67–R72".
+    /// As the comment box says it: "Comment on lines R67–R72", or "Comment
+    /// on lines L45–R894" across both sides.
     pub fn label(&self) -> String {
         match self.lines {
             None => "Comment on the file".to_owned(),
-            Some((side, first, last)) => {
-                let letter = if side == DiffSide::Original { 'L' } else { 'R' };
-                if first == last {
-                    format!("Comment on line {letter}{first}")
-                } else {
-                    format!("Comment on lines {letter}{first}–{letter}{last}")
-                }
+            Some(lines) if lines.start_line == lines.line && !lines.crosses_sides() => {
+                format!("Comment on line {}", lines.label())
             }
+            Some(lines) => format!("Comment on lines {}", lines.label()),
         }
     }
 
     /// The comment `text` there, on lines that read `code`.
     pub fn comment(&self, text: String, code: Option<String>) -> LineComment {
-        let (line, end_line, old_side) = match self.lines {
-            Some((side, first, last)) => (Some(first), (last > first).then_some(last), side == DiffSide::Original),
-            None => (None, None, false),
-        };
-        LineComment { path: self.path.clone(), line, end_line, old_side, text, code, from: None }
+        LineComment::on(self.path.clone(), self.lines, text, code)
     }
 
-    /// The lines it's on, as the diff takes them.
-    fn range(&self) -> Option<DiffLineRange> {
-        self.lines.map(|(side, first, last)| DiffLineRange::new(self.path.clone(), side, first as usize, last as usize))
+    /// The lines it's on, as the diff marks them: a range across both sides
+    /// as the lines it covers on each (from `diff`, its file's), since the
+    /// diff would mark more.
+    fn ranges(&self, diff: Option<&FileDiff>) -> Vec<DiffLineRange> {
+        let Some(lines) = self.lines else { return Vec::new() };
+        let range = |old: bool, first: u32, last: u32| {
+            DiffLineRange::new(self.path.clone(), side(old), first as usize, last as usize)
+        };
+        if !lines.crosses_sides() {
+            return vec![range(lines.old_side, lines.start_line, lines.line)];
+        }
+        let covered =
+            diff.and_then(|diff| diff.covered((lines.start_old_side, lines.start_line), (lines.old_side, lines.line)));
+        match covered {
+            Some(sides) => (sides.into_iter().zip([true, false]))
+                .filter_map(|(span, old)| span.map(|(first, last)| range(old, first, last)))
+                .collect(),
+            None => vec![range(lines.start_old_side, lines.start_line, lines.line).with_end_side(side(lines.old_side))],
+        }
     }
 
     /// The line the comment shows under: its last.
     fn position(&self) -> Option<DiffLinePosition> {
-        self.lines.map(|(side, _, last)| DiffLinePosition::new(self.path.clone(), side, last as usize))
+        self.lines.map(|lines| DiffLinePosition::new(self.path.clone(), side(lines.old_side), lines.line as usize))
     }
+}
+
+/// Whether `side` is the old one: removed lines.
+fn is_old(side: DiffSide) -> bool {
+    side == DiffSide::Original
+}
+
+/// The diff's side for old (or new) lines.
+fn side(old: bool) -> DiffSide {
+    if old { DiffSide::Original } else { DiffSide::Modified }
 }
 
 /// How a diff is laid out in `layout`.
@@ -193,6 +221,8 @@ struct Loaded {
     commits: Vec<Commit>,
     range: Option<(String, String)>,
     live_threads: HashMap<u64, CommentThread>,
+    /// Each file's diff, by path: the lines a range across both sides is on.
+    diffs: HashMap<String, FileDiff>,
 }
 
 /// A comment not sent yet, a thread or the comment box, under a line or a file's header.
@@ -366,15 +396,18 @@ struct AddDrag {
 impl AddDrag {
     /// The pointer is over `line` now. While a press drags, the lines from
     /// where it started to `line` (none back on that one) are selected, if
-    /// it's on their side of the same file: whether they changed.
-    fn hover(&self, line: Option<&DiffLinePosition>) -> bool {
+    /// it's in the same file, and on their side unless the diff is
+    /// `unified`, which shows both sides' lines in one column: whether they changed.
+    fn hover(&self, line: Option<&DiffLinePosition>, unified: bool) -> bool {
         self.hovered.replace(line.cloned());
         let from = self.from.borrow();
         let (Some(from), Some(to)) = (from.as_ref(), line) else { return false };
-        if from.path() != to.path() || from.side() != to.side() {
+        if from.path() != to.path() || (from.side() != to.side() && !unified) {
             return false;
         }
-        let range = (from != to).then(|| DiffLineRange::new(from.path().clone(), from.side(), from.line(), to.line()));
+        let range = (from != to).then(|| {
+            DiffLineRange::new(from.path().clone(), from.side(), from.line(), to.line()).with_end_side(to.side())
+        });
         self.range.replace(range);
         true
     }
@@ -651,14 +684,22 @@ impl ReviewScreen {
                 }
                 threads.into_iter().map(|thread| (thread.id, thread)).collect()
             };
-            Ok(Some((changes, range, files, live_threads)))
+            let file_diffs: HashMap<String, FileDiff> =
+                ar_repo::diff::parse(&changes.patch).into_iter().map(|diff| (diff.path().to_owned(), diff)).collect();
+            Ok(Some((changes, range, files, live_threads, file_diffs)))
         });
         self.loading = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading_refs = false;
                 match result {
-                    Ok(Some((BranchChanges { files, patch, commits, .. }, range, versions, live_threads))) => {
+                    Ok(Some((
+                        BranchChanges { files, patch, commits, .. },
+                        range,
+                        versions,
+                        live_threads,
+                        file_diffs,
+                    ))) => {
                         let mut parsed: HashMap<String, DiffFile> = DiffFile::parse(&patch)
                             .unwrap_or_else(|err| {
                                 tracing::warn!("Couldn't read the review's diff: {err}");
@@ -681,7 +722,9 @@ impl ReviewScreen {
                         } else {
                             live_threads
                         };
-                        this.loaded = Some(Ok(Loaded { files, versions, commits, range: Some(range), live_threads }));
+                        let range = Some(range);
+                        let diffs = file_diffs;
+                        this.loaded = Some(Ok(Loaded { files, versions, commits, range, live_threads, diffs }));
                         this.sync_viewed(cx);
                     }
                     Ok(None) => return,
@@ -706,6 +749,11 @@ impl ReviewScreen {
 
     fn file_version(&self, path: &str) -> Option<&str> {
         self.loaded.as_ref()?.as_ref().ok()?.versions.get(path).map(String::as_str)
+    }
+
+    /// The diff of the file at `path`, as shown.
+    fn file_diff(&self, path: &str) -> Option<&FileDiff> {
+        self.loaded.as_ref()?.as_ref().ok()?.diffs.get(path)
     }
 
     /// Keep automatic folding in step with Viewed changes, preserving manual folds on other files.
@@ -792,6 +840,8 @@ impl ReviewScreen {
             input
         });
         input.update(cx, |input, cx| input.focus(window, cx));
+        let diff = self.file_diff(&target.path);
+        let target = target.in_order(diff);
         self.composer = Some(Composer { target, input, editing });
         // Its lines show tinted instead (see `render_files`).
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
@@ -813,13 +863,19 @@ impl ReviewScreen {
     }
 
     /// The lines `target` is on, as the review shows them: what its thread
-    /// is found by after an update, and shown with once it's outdated.
+    /// is found by after an update, and shown with once it's outdated. A
+    /// range across both sides is all the diff's lines from its start to
+    /// its end, marked removed, added or unchanged.
     fn code_of(&self, target: &Target) -> Option<String> {
-        let (side, first, last) = target.lines?;
+        let lines = target.lines?;
+        if lines.crosses_sides() {
+            let diff = self.file_diff(&target.path)?;
+            return diff.excerpt((lines.start_old_side, lines.start_line), (lines.old_side, lines.line));
+        }
         let (base, head) = self.loaded.as_ref()?.as_ref().ok()?.range.as_ref()?;
-        let commit = if side == DiffSide::Original { base } else { head };
+        let commit = if lines.old_side { base } else { head };
         let text = pinned::text(&self.root, commit, &target.path)?;
-        lines_of(&text, first, last)
+        lines_of(&text, lines.start_line, lines.line)
     }
 
     fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1517,13 +1573,16 @@ impl ReviewScreen {
             // The lines the comment box is on stay tinted while it's open, as are those
             // an add button is dragged over: the rows only, where the diff's own selection
             // would also mark their text, and goes when the box takes focus.
-            .decorations(
-                self.composer
-                    .as_ref()
-                    .and_then(|composer| composer.target.range())
-                    .or_else(|| self.add_drag.range.borrow().clone())
-                    .map(|range| DiffDecoration::new(range).with_background(cx.theme().selection)),
-            )
+            .decorations({
+                let target =
+                    self.composer.as_ref().map(|composer| composer.target.clone()).filter(|t| t.lines.is_some());
+                let target = target.or_else(|| self.add_drag.range.borrow().as_ref().map(Target::of_range));
+                let background = cx.theme().selection;
+                target
+                    .map_or_default(|target| target.ranges(self.file_diff(&target.path)))
+                    .into_iter()
+                    .map(move |range| DiffDecoration::new(range).with_background(background))
+            })
             .render_annotation({
                 let view = view.clone();
                 move |annotation, _, cx| {
@@ -1595,12 +1654,13 @@ impl ReviewScreen {
             })
             .when(open, |diff| {
                 let (add, hover) = (view.clone(), view.clone());
+                let unified = self.mode == DiffMode::Unified;
                 let drag = self.add_drag.clone();
                 diff.on_add_annotation(move |range, window, cx| {
                     let _ = add.update(cx, |this, cx| this.compose(Target::of_range(range), None, window, cx));
                 })
                 .on_line_hover(move |line, _, cx| {
-                    if drag.hover(line) {
+                    if drag.hover(line, unified) {
                         let _ = hover.update(cx, |_, cx| cx.notify());
                     }
                 })
@@ -2582,6 +2642,9 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
             card.border_color(theme.primary.opacity(0.6))
                 .child(
                     div()
+                        .id("comment-place")
+                        .role(gpui::Role::Label)
+                        .aria_value(label.clone())
                         .text(Text::Xs, cx)
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(label.clone())),
@@ -2692,29 +2755,76 @@ mod tests {
         let line = |side, line| DiffLinePosition::new("src/a.rs", side, line);
         let drag = AddDrag::default();
         // Hovering alone selects nothing.
-        assert!(!drag.hover(Some(&line(DiffSide::Modified, 4))));
+        assert!(!drag.hover(Some(&line(DiffSide::Modified, 4)), false));
         drag.from.replace(Some(line(DiffSide::Modified, 4)));
-        assert!(drag.hover(Some(&line(DiffSide::Modified, 2))));
+        assert!(drag.hover(Some(&line(DiffSide::Modified, 2)), false));
         assert_eq!(*drag.range.borrow(), Some(DiffLineRange::new("src/a.rs", DiffSide::Modified, 4, 2)));
         assert_eq!(Target::of_range(drag.range.borrow().as_ref().unwrap()).label(), "Comment on lines R2–R4");
         // Back on the line it started on: that line alone, as a click.
-        assert!(drag.hover(Some(&line(DiffSide::Modified, 4))));
+        assert!(drag.hover(Some(&line(DiffSide::Modified, 4)), false));
         assert_eq!(*drag.range.borrow(), None);
-        // The other side, another file, or no line keep what was selected.
-        drag.hover(Some(&line(DiffSide::Modified, 6)));
-        assert!(!drag.hover(Some(&line(DiffSide::Original, 6))));
-        assert!(!drag.hover(Some(&DiffLinePosition::new("src/b.rs", DiffSide::Modified, 6))));
-        assert!(!drag.hover(None));
+        // The other side side by side, another file, or no line keep what was selected.
+        drag.hover(Some(&line(DiffSide::Modified, 6)), false);
+        assert!(!drag.hover(Some(&line(DiffSide::Original, 6)), false));
+        assert!(!drag.hover(Some(&DiffLinePosition::new("src/b.rs", DiffSide::Modified, 6)), true));
+        assert!(!drag.hover(None, true));
         assert_eq!(*drag.range.borrow(), Some(DiffLineRange::new("src/a.rs", DiffSide::Modified, 4, 6)));
+        // In one column, it goes on to the other side's lines.
+        assert!(drag.hover(Some(&line(DiffSide::Original, 6)), true));
+        let across = DiffLineRange::new("src/a.rs", DiffSide::Modified, 4, 6).with_end_side(DiffSide::Original);
+        assert_eq!(*drag.range.borrow(), Some(across));
+    }
+
+    /// A file whose old L2 and L3 became R2, between unchanged lines.
+    const PATCH: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,4 +1,3 @@\n \
+                         use x;\n-let a = 1;\n-let b = 2;\n+let ab = (1, 2);\n fn main() {}\n";
+
+    #[test]
+    fn a_range_from_a_removed_line_to_an_added_one_is_on_both() {
+        let diff = &ar_repo::diff::parse(PATCH)[0];
+        let range = DiffLineRange::new("src/a.rs", DiffSide::Original, 2, 2).with_end_side(DiffSide::Modified);
+        let target = Target::of_range(&range).in_order(Some(diff));
+        assert_eq!(target.label(), "Comment on lines L2–R2");
+        assert_eq!(target.place(), "lines L2–R2");
+        // It shows under its last line, the added one.
+        assert_eq!(target.position(), Some(DiffLinePosition::new("src/a.rs", DiffSide::Modified, 2)));
+        // Dragged up from the added line, it still starts on the removed one.
+        let up = DiffLineRange::new("src/a.rs", DiffSide::Modified, 2, 2).with_end_side(DiffSide::Original);
+        assert_eq!(Target::of_range(&up).in_order(Some(diff)), target);
+        // Its code is the diff's lines from one to the other, both sides'.
+        let code = diff.excerpt((true, 2), (false, 2));
+        assert_eq!(code.as_deref(), Some("-let a = 1;\n-let b = 2;\n+let ab = (1, 2);"));
+        let comment = target.comment("One tuple?".to_owned(), code);
+        assert_eq!(comment.place(), "src/a.rs:L2–R2");
+        assert_eq!(Target::of_comment(&comment), target);
+        // Its lines are highlighted on each side: the old L2 and L3 and the new R2.
+        assert_eq!(
+            target.ranges(Some(diff)),
+            [
+                DiffLineRange::new("src/a.rs", DiffSide::Original, 2, 3),
+                DiffLineRange::new("src/a.rs", DiffSide::Modified, 2, 2)
+            ]
+        );
+        // From an unchanged line, the unchanged lines show on both sides.
+        let from_top = Target::of_range(
+            &DiffLineRange::new("src/a.rs", DiffSide::Modified, 1, 3).with_end_side(DiffSide::Original),
+        );
+        assert_eq!(
+            from_top.ranges(Some(diff)),
+            [
+                DiffLineRange::new("src/a.rs", DiffSide::Original, 1, 3),
+                DiffLineRange::new("src/a.rs", DiffSide::Modified, 1, 1)
+            ]
+        );
     }
 
     #[test]
     fn a_target_highlights_the_lines_it_is_on() {
         let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 72, 67);
-        assert_eq!(Target::of_range(&range).range(), Some(DiffLineRange::new("src/a.rs", DiffSide::Modified, 67, 72)));
+        assert_eq!(Target::of_range(&range).ranges(None), [DiffLineRange::new("src/a.rs", DiffSide::Modified, 67, 72)]);
         let one = DiffLineRange::new("src/a.rs", DiffSide::Original, 3, 3);
-        assert_eq!(Target::of_range(&one).range(), Some(one));
-        assert_eq!(Target { path: "a".into(), lines: None }.range(), None);
+        assert_eq!(Target::of_range(&one).ranges(None), [one]);
+        assert_eq!(Target { path: "a".into(), lines: None }.ranges(None), []);
     }
 
     fn thread(line: Option<u32>, outdated: bool) -> CommentThread {
@@ -2724,6 +2834,7 @@ mod tests {
             line,
             end_line: None,
             old_side: false,
+            start_old_side: None,
             code: Some("let a = 1;".into()),
             comments: Vec::new(),
             resolved: false,
@@ -2734,7 +2845,7 @@ mod tests {
     #[test]
     fn a_thread_is_under_its_lines_until_they_change() {
         let target = Target::of_thread(&thread(Some(4), false)).unwrap();
-        assert_eq!((target.place().as_str(), target.lines), ("line R4", Some((DiffSide::Modified, 4, 4))));
+        assert_eq!((target.place().as_str(), target.lines), ("line R4", Some(LineRange::one(false, 4))));
         // Outdated, its lines aren't in the diff anymore: it's shown on its file.
         assert_eq!(Target::of_thread(&thread(Some(4), true)).unwrap().lines, None);
         assert_eq!(Target::of_thread(&thread(None, false)).unwrap().place(), "the file");

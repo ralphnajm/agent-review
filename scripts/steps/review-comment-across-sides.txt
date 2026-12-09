@@ -1,0 +1,47 @@
+# In Unified, a drag from a removed line's number down to an added line's
+# comments on both, as on GitHub: every line between them is highlighted,
+# the box reads "Comment on lines L2–R3", and the comment keeps all its
+# lines, removed and added. Sent, its thread shows under the range's last line.
+# setup: printf 'fn main() {\n    let name = "you";\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
+text Approve
+text Filter files
+click 975 61                  # Unified
+textcount 1 fn main() {
+# The diff viewer prepares its highlights off the UI thread, and a click on a
+# line number while they arrive is lost (gpui-component); nothing tells when
+# they're in.
+wait 1000
+move 600 700
+mark
+# From the removed L2 to the added R3, over R2.
+drag 374 151 400 195
+text Comment on lines L2–R3
+move 600 700
+# All three rows are tinted; the unchanged line above them isn't.
+changed 880 142 400 62
+unchanged 880 120 400 18
+shot composer
+type Why both?
+key ctrl+Return
+text Request changes · 1
+sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"line":2,"end_line":3,"old_side":false,"start_old_side":true%' AND body LIKE '%-    println!(\"demo\");\n+    let name = \"you\";\n+    println!(\"hello {name}\");%' => 1
+shot kept
+# Sent, it's a thread on both sides, and the agent hears of it with its lines.
+click 1204 61                 # Request changes · 1
+sql SELECT json_extract(body, '$.request.threads[0].start_old_side') || json_extract(body, '$.request.threads[0].line') || json_extract(body, '$.request.threads[0].end_line') FROM entities WHERE kind = 'review' AND id = 'r1' => 123
+text Changes requested
+shot told
+# Opened again, its thread is under the range's last line.
+click 571 77                  # the review's card
+text Files
+click 170 61                  # Files
+text Thread on src/main.rs:L2–R3
+shot sent
+# Pressing the added R3's + and dragging up to the removed L2 selects the same
+# lines, read from where they start.
+move 600 700
+drag 424 195 424 151
+text Comment on lines L2–R3
+move 600 700
+shot plus-drag

@@ -239,11 +239,34 @@ impl FileDiff {
     /// The diff lines from `first` to `last` (numbered on one side), each
     /// prefixed with `+`, `-` or a space and joined with newlines.
     pub fn snippet(&self, old_side: bool, first: u32, last: u32) -> Option<String> {
-        let start = self.locate(old_side, first)?;
-        let end = self.locate(old_side, last)?;
-        let (start, end) = (start.min(end), start.max(end));
-        let lines: Vec<String> = self.lines().skip(start).take(end - start + 1).map(DiffLine::prefixed).collect();
+        self.excerpt((old_side, first), (old_side, last))
+    }
+
+    /// The diff lines from `start` to `end`, each a side (old or not) and a
+    /// line numbered on it, in either order and on either side, as a
+    /// unified diff shows them: prefixed and joined as in [`Self::snippet`].
+    pub fn excerpt(&self, start: (bool, u32), end: (bool, u32)) -> Option<String> {
+        let lines: Vec<String> = self.between(start, end)?.map(DiffLine::prefixed).collect();
         Some(lines.join("\n"))
+    }
+
+    /// The lines from `start` to `end` (as in [`Self::excerpt`]) cover on
+    /// each side: the first and last line numbered in the old file, and in
+    /// the new, if any.
+    pub fn covered(&self, start: (bool, u32), end: (bool, u32)) -> Option<[Option<(u32, u32)>; 2]> {
+        let lines: Vec<&DiffLine> = self.between(start, end)?.collect();
+        let span = |numbers: Vec<u32>| Some((*numbers.iter().min()?, *numbers.iter().max()?));
+        Some([
+            span(lines.iter().filter_map(|line| line.old_no).collect()),
+            span(lines.iter().filter_map(|line| line.new_no).collect()),
+        ])
+    }
+
+    fn between(&self, start: (bool, u32), end: (bool, u32)) -> Option<impl Iterator<Item = &DiffLine>> {
+        let start = self.locate(start.0, start.1)?;
+        let end = self.locate(end.0, end.1)?;
+        let (start, end) = (start.min(end), start.max(end));
+        Some(self.lines().skip(start).take(end - start + 1))
     }
 
     /// The diff as `git diff` writes it, for one that didn't come from git,
@@ -702,6 +725,21 @@ new mode 100755
         assert_eq!(main.locate(false, 3), Some(3));
         assert_eq!(main.locate(true, 2), Some(1));
         assert_eq!(main.snippet(false, 1, 3).unwrap(), " use std::io;\n-fn old() {}\n+fn new() {}\n+fn newer() {}");
+    }
+
+    #[test]
+    fn an_excerpt_runs_from_a_removed_line_to_an_added_one() {
+        let main = &parse(SAMPLE)[0];
+        // From the removed L2 to the added R3, both ways round.
+        assert_eq!(main.excerpt((true, 2), (false, 3)).unwrap(), "-fn old() {}\n+fn new() {}\n+fn newer() {}");
+        assert_eq!(main.excerpt((false, 3), (true, 2)), main.excerpt((true, 2), (false, 3)));
+        // It covers the old file's L2 and the new file's R2 and R3.
+        assert_eq!(main.covered((true, 2), (false, 3)), Some([Some((2, 2)), Some((2, 3))]));
+        // From an unchanged line, both sides.
+        assert_eq!(main.covered((false, 1), (true, 2)), Some([Some((1, 2)), Some((1, 1))]));
+        // A removed line isn't on the new side.
+        assert_eq!(main.excerpt((false, 2), (false, 3)).unwrap(), "+fn new() {}\n+fn newer() {}");
+        assert_eq!(main.excerpt((true, 9), (false, 3)), None);
     }
 
     #[test]

@@ -124,6 +124,7 @@ mod tests {
             line: path.map(|_| 3),
             end_line: None,
             old_side: false,
+            start_old_side: None,
             code: None,
             comments: said
                 .iter()

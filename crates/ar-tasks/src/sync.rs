@@ -257,21 +257,23 @@ fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     effects.push(Effect::ReviewDeliver { review: *id, thread, text: answer_message(*id, request) });
                 }
             }
-            ReviewNews::Said { thread: number, .. } => {
+            ReviewNews::Said { thread: number, new } => {
                 let said = request.thread(*number);
                 let Some((thread, said)) = said.and_then(|thread| Some((thread, thread.comments.last()?))) else {
                     continue;
                 };
                 let name = format!("thread {number} of review {id} ({})", thread.place());
+                // A thread starting on both sides of the diff comes with its lines.
+                let lines = if *new { thread.excerpt_block("") } else { String::new() };
                 if matches!(actor, Actor::Agent { .. }) {
-                    let text = format!("{} replied in {name}: {}", capitalised(&actor_name(actor)), said.text);
+                    let text = format!("{} replied in {name}: {}{lines}", capitalised(&actor_name(actor)), said.text);
                     for to in &reviewers {
                         let text = if *to == Actor::Operator { "The agent replied".to_owned() } else { text.clone() };
                         effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text });
                     }
                 } else if let Some(thread) = to_requester {
                     let text = format!(
-                        "{} said in {name}: {}\n\nReply there, or resolve it, with review_comment.",
+                        "{} said in {name}: {}{lines}\n\nReply there, or resolve it, with review_comment.",
                         capitalised(&actor_name(actor)),
                         said.text
                     );
@@ -515,7 +517,8 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
         text.push('\n');
     }
     for thread in started.iter().filter(|thread| thread.path.is_some()) {
-        let _ = write!(text, "\n- {} (thread {}): {}", thread.place(), thread.id, body(thread));
+        let lines = thread.excerpt_block("  ");
+        let _ = write!(text, "\n- {} (thread {}): {}{lines}", thread.place(), thread.id, body(thread));
     }
     if verdict.merges()
         && request.merged.is_none()
@@ -555,7 +558,9 @@ mod tests {
     use ar_agents::AgentKind;
 
     use super::*;
-    use crate::model::{AgentSpec, Assignee, LineComment, Party, ReviewAnswer, ReviewRequest, ReviewSnapshot, Verdict};
+    use crate::model::{
+        AgentSpec, Assignee, LineComment, LineRange, Party, ReviewAnswer, ReviewRequest, ReviewSnapshot, Verdict,
+    };
     use crate::permissions::Role;
     use crate::review::{NewReview, ReviewId};
     use crate::tasks::{AgentChange, NewTask};
@@ -1141,7 +1146,7 @@ mod tests {
 
     fn comment(path: &str, line: Option<u32>, text: &str) -> LineComment {
         let (path, text) = (path.into(), text.into());
-        LineComment { path, line, end_line: None, old_side: false, text, code: None, from: None }
+        LineComment { path, line, end_line: None, old_side: false, start_old_side: None, text, code: None, from: None }
     }
 
     fn approval() -> ReviewAnswer {
@@ -1182,11 +1187,20 @@ mod tests {
             line_comments: vec![
                 comment("src/login.rs", Some(42), "Check for None"),
                 comment("README.md", None, "Say how"),
+                // On removed lines and the one added for them, it comes with them.
+                LineComment::on(
+                    "src/user.rs".into(),
+                    Some(LineRange::new(true, 45, false, 894)),
+                    "Why one?".into(),
+                    Some("-let a = 1;\n-let b = 2;\n+let ab = (1, 2);".into()),
+                ),
             ],
         };
         let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer }, 4).unwrap();
         let text = "Review r1: changes requested\n\nClose, but not yet. (thread 1)\n\n\
-                    - src/login.rs:42 (thread 2): Check for None\n- README.md (thread 3): Say how\n\n\
+                    - src/login.rs:42 (thread 2): Check for None\n- README.md (thread 3): Say how\n\
+                    - src/user.rs:L45–R894 (thread 4): Why one?\n  ```diff\n  -let a = 1;\n  -let b = 2;\n  \
+                    +let ab = (1, 2);\n  ```\n\n\
                     Reply in a thread or resolve it with review_comment (review \"r1\" and the thread's number). \
                     When the work is changed, commit it and call request_review again: it updates this review.";
         assert!(
@@ -1234,7 +1248,7 @@ mod tests {
             text: Some(text.into()),
             resolve,
             path: None,
-            line: None,
+            lines: None,
         };
         let applied = tasks.apply(&agent, reply("It can't be None here", None), 5).unwrap();
         assert_eq!(
@@ -1254,7 +1268,7 @@ mod tests {
             }]
         );
         let resolve =
-            Op::ReviewComment { id, thread: Some(1), text: None, resolve: Some(true), path: None, line: None };
+            Op::ReviewComment { id, thread: Some(1), text: None, resolve: Some(true), path: None, lines: None };
         assert_eq!(effects_of(&tasks, &tasks.clone().apply(&agent, resolve, 7).unwrap()), []);
 
         // Asking again is the same review; the operator finds it waiting on them again.
@@ -1282,7 +1296,7 @@ mod tests {
             text: Some(text.into()),
             resolve: None,
             path: None,
-            line: None,
+            lines: None,
         };
         let to_hubie =
             |text: &str| Effect::ReviewNotify { review: id, to: Actor::Bot { id: "hubie".into() }, text: text.into() };

@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 
 use ar_agents::AgentKind;
 use ar_tasks::history::{Change as Changed, Entry};
-use ar_tasks::model::{LineComment, ReviewAnswer, ReviewChange, ReviewItem, ReviewRequest, ReviewState, Verdict};
+use ar_tasks::model::{
+    LineComment, LineRange, ReviewAnswer, ReviewChange, ReviewItem, ReviewRequest, ReviewState, Verdict,
+};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
     Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, FileStore, NewReview, NewTask, Op, Party,
@@ -169,7 +171,7 @@ pub enum Call {
         text: Option<String>,
         resolve: Option<bool>,
         path: Option<String>,
-        line: Option<u32>,
+        lines: Option<LineRange>,
     },
     /// Answer a review: a bot's own answer, or the user's as an agent heard it.
     ReviewAnswer {
@@ -465,10 +467,10 @@ fn answer(
         }
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), &filter)),
         Call::ReviewGet(name) => Ok(full_review(review_named(base.tasks(), name)?)),
-        Call::ReviewComment { review, thread, text, resolve, path, line } => {
+        Call::ReviewComment { review, thread, text, resolve, path, lines } => {
             let id = review_named(base.tasks(), review)?.id;
             if thread.is_none() && path.as_deref().is_none_or(|path| path.trim().is_empty()) {
-                base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, line })?;
+                base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, lines })?;
                 return Ok(format!("Commented on review {id}"));
             }
             let said = text.as_deref().is_some_and(|text| !text.trim().is_empty());
@@ -478,7 +480,7 @@ fn answer(
                 thread.and_then(|thread| request.thread(thread)).map(|thread| thread.resolved)
             };
             let before = resolved(base.tasks());
-            base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, line })?;
+            base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, lines })?;
             let changed = before.is_some() && resolved(base.tasks()) != before;
             let request = &base.tasks().review(id).ok_or("The review is gone")?.request;
             // A new thread is the last one.
@@ -742,7 +744,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             text: args.text("text").map(str::to_owned),
             resolve: args.flag("resolve"),
             path: args.text("path").map(str::to_owned),
-            line: line_of(arguments),
+            lines: lines_of(arguments)?,
         },
         "review_add_reviewer" => Call::ReviewAddReviewer {
             review: args.review("review")?,
@@ -774,15 +776,12 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 .iter()
                 .map(|comment| {
                     let args = Args(comment);
-                    Ok(LineComment {
-                        path: args.text("path").context("a comment's path is missing")?.to_owned(),
-                        line: line_of(comment),
-                        end_line: None,
-                        old_side: false,
-                        text: args.text("text").context("a comment's text is missing")?.to_owned(),
-                        code: None,
-                        from: None,
-                    })
+                    Ok(LineComment::on(
+                        args.text("path").context("a comment's path is missing")?.to_owned(),
+                        lines_of(comment)?,
+                        args.text("text").context("a comment's text is missing")?.to_owned(),
+                        None,
+                    ))
                 })
                 .collect::<Result<_>>()?;
             let comment = args.text("note").map(str::to_owned);
@@ -792,8 +791,29 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
     })
 }
 
-fn line_of(arguments: &Value) -> Option<u32> {
-    arguments.get("line").and_then(Value::as_u64).and_then(|line| u32::try_from(line).ok())
+/// The lines a comment names, as GitHub's API does: `line` on `side`
+/// (`RIGHT`, the new side, unless it's `LEFT`, the old), from `start_line`
+/// on `start_side` (`side` unless given) for a range.
+fn lines_of(arguments: &Value) -> Result<Option<LineRange>> {
+    let number = |key: &str| arguments.get(key).and_then(Value::as_u64).and_then(|line| u32::try_from(line).ok());
+    let old_side = |key: &str| match Args(arguments).text(key).map(str::to_ascii_uppercase).as_deref() {
+        None => Ok(None),
+        Some("LEFT") => Ok(Some(true)),
+        Some("RIGHT") => Ok(Some(false)),
+        Some(other) => bail!("{key} is LEFT (the old side) or RIGHT (the new side), not {other}"),
+    };
+    let side = old_side("side")?.unwrap_or(false);
+    let start_side = old_side("start_side")?.unwrap_or(side);
+    let Some(line) = number("line") else {
+        if number("start_line").is_some() {
+            bail!("line is missing: the last line of the range from start_line");
+        }
+        return Ok(None);
+    };
+    Ok(Some(match number("start_line") {
+        Some(start_line) => LineRange::new(start_side, start_line, side, line),
+        None => LineRange::one(side, line),
+    }))
 }
 
 /// The items of a `request_review` call.
@@ -1139,6 +1159,8 @@ fn full_review(review: &CodeReview) -> String {
         text.push_str("\n\nThreads:");
         for thread in &request.threads {
             let _ = write!(text, "\n- Thread {} · {} [{}]", thread.id, thread.place(), thread_state(thread));
+            // Across both sides of the diff, neither version of the file has all its lines.
+            text.push_str(&thread.excerpt_block("    "));
             for comment in &thread.comments {
                 let _ =
                     write!(text, "\n    {}: {}", actor_name(&comment.by), comment.text.trim().replace('\n', "\n    "));
@@ -1310,6 +1332,7 @@ fn actor_name(actor: &Actor) -> String {
 /// The definitions of `role`'s task tools, for `tools/list`.
 pub fn definitions(role: ToolRole) -> Vec<Value> {
     let id = |what: &str| json!({ "type": "string", "description": what });
+    let side_property = |what: &str| json!({ "type": "string", "enum": ["LEFT", "RIGHT"], "description": what });
     let own = "The task's id, such as t42; your own task (the one this conversation works on) when left out.";
     let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<name> or unassigned.";
     let agent = json!({
@@ -1551,7 +1574,10 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "text": id("What to say (markdown)."),
                 "resolve": { "type": "boolean", "description": "With a thread: true resolves it (with a reply, after saying it). A reply alone opens a resolved thread again." },
                 "path": id("For a new thread on a file: its path."),
-                "line": { "type": "integer", "minimum": 1, "description": "For a new thread on a file: the line." },
+                "line": { "type": "integer", "minimum": 1, "description": "For a new thread on a file: the line, or the last line of a range." },
+                "side": side_property("The side of the diff that line is on: RIGHT (the default) for an added or unchanged line, numbered in the file as it is, or LEFT for a removed line, numbered as it was."),
+                "start_line": { "type": "integer", "minimum": 1, "description": "For a range of lines: its first line, numbered on start_side." },
+                "start_side": side_property("The side start_line is on, when it isn't side's: a range from a removed line (LEFT) to an added line (RIGHT) covers the lines between them as a unified diff shows them."),
             },
             "required": ["review"],
         },
@@ -1573,7 +1599,10 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                         "type": "object",
                         "properties": {
                             "path": id("The file's path."),
-                            "line": { "type": "integer", "minimum": 1, "description": "The line; leave out for the whole file." },
+                            "line": { "type": "integer", "minimum": 1, "description": "The line, or the last line of a range; leave out for the whole file." },
+                            "side": side_property("The side of the diff that line is on: RIGHT (the default) for an added or unchanged line, numbered in the file as it is, or LEFT for a removed line, numbered as it was."),
+                            "start_line": { "type": "integer", "minimum": 1, "description": "For a range of lines: its first line, numbered on start_side." },
+                            "start_side": side_property("The side start_line is on, when it isn't side's: a range from a removed line (LEFT) to an added line (RIGHT) covers the lines between them as a unified diff shows them."),
                             "text": id("The comment (markdown)."),
                         },
                         "required": ["path", "text"],
@@ -1728,6 +1757,7 @@ mod tests {
             line: Some(2),
             end_line: Some(4),
             old_side: false,
+            start_old_side: None,
             text: "Cover the redirect".into(),
             code: None,
             from: None,
@@ -1867,6 +1897,50 @@ mod tests {
         let refused = call(&mut base, &agent, &caller, "review_comment", missing).unwrap_err();
         assert!(refused.contains("has no thread 9"), "{refused}");
         assert!(parse("review_comment", &json!({"thread": 1})).is_err());
+    }
+
+    #[test]
+    fn a_comment_can_start_on_a_removed_line_and_end_on_an_added_one() {
+        let (_dir, mut base, caller, review) = base_with_review();
+        let agent = Role::Agent { thread: caller.clone() };
+        let across = json!({
+            "review": review, "text": "Both of these?", "path": "login.rs",
+            "start_line": 45, "start_side": "LEFT", "line": 894, "side": "RIGHT"
+        });
+        call(&mut base, &agent, &caller, "review_comment", across).unwrap();
+        let thread = base.tasks().review(review).unwrap().request.threads.last().unwrap().clone();
+        assert_eq!(thread.lines(), Some(LineRange::new(true, 45, false, 894)));
+        // The side of a range's start is its end's unless said; one line has one side.
+        let Call::ReviewComment { lines, .. } =
+            parse("review_comment", &json!({"review": "r1", "path": "a", "start_line": 9, "line": 3, "side": "left"}))
+                .unwrap()
+        else {
+            panic!("a comment")
+        };
+        assert_eq!(lines, Some(LineRange::new(true, 3, true, 9)));
+        let Call::ReviewComment { lines, .. } =
+            parse("review_comment", &json!({"review": "r1", "path": "a", "line": 3, "start_side": "LEFT"})).unwrap()
+        else {
+            panic!("a comment")
+        };
+        assert_eq!(lines, Some(LineRange::one(false, 3)));
+        assert!(parse("review_comment", &json!({"review": "r1", "path": "a", "line": 3, "side": "UP"})).is_err());
+        assert!(parse("review_comment", &json!({"review": "r1", "path": "a", "start_line": 3})).is_err());
+
+        // review_get shows a range across both sides with the lines it was written on.
+        let comment = LineComment::on(
+            "login.rs".into(),
+            Some(LineRange::new(true, 2, false, 3)),
+            "One check?".into(),
+            Some("-if a {}\n-if b {}\n+if a || b {}".into()),
+        );
+        let answer = ReviewAnswer { verdict: Verdict::ChangesRequested, comment: None, line_comments: vec![comment] };
+        base.apply(&Role::Operator, Op::Answer { id: review, answer }).unwrap();
+        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let expected = "- Thread 2 · login.rs:L2–R3 [open]\n    ```diff\n    -if a {}\n    -if b {}\n    +if a || b {}\n    \
+                        ```\n    the operator: One check?";
+        assert!(detail.contains(expected), "{detail}");
+        assert!(detail.contains("- Thread 1 · login.rs:L45–R894 [open]\n    the agent"), "{detail}");
     }
 
     #[test]

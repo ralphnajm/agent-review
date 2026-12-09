@@ -663,10 +663,15 @@ pub struct CommentThread {
     /// The last line, when it's on a range of lines from `line`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_line: Option<u32>,
-    /// Whether it's on the old side of a diff: a removed line.
+    /// Whether its last line is on the old side of a diff: a removed line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub old_side: bool,
-    /// The lines it was written on, as they were then.
+    /// The side `line` is on, for a range that starts on the other side
+    /// from where it ends (see [`LineRange`]); none for the same side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_old_side: Option<bool>,
+    /// The lines it was written on, as they were then; for a range across
+    /// both sides, the diff's lines with their markers (see [`LineRange::crosses_sides`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// What was said, oldest first; never empty.
@@ -679,15 +684,71 @@ pub struct CommentThread {
 }
 
 impl CommentThread {
+    /// Thread `id`, started with `comment` on `lines` of `path` (none: the
+    /// whole file) that read `code`.
+    pub fn start(
+        id: u64,
+        path: String,
+        lines: Option<LineRange>,
+        code: Option<String>,
+        comment: ThreadComment,
+    ) -> Self {
+        let (line, end_line, old_side, start_old_side) = LineRange::fields(lines);
+        Self {
+            id,
+            path: Some(path),
+            line,
+            end_line,
+            old_side,
+            start_old_side,
+            code,
+            comments: vec![comment],
+            resolved: false,
+            outdated: false,
+        }
+    }
+
     /// Where it is: as [`LineComment::place`], or "the review" for one on the whole.
     pub fn place(&self) -> String {
         let Some(path) = &self.path else { return "the review".into() };
-        place(path, self.line, self.end_line, self.old_side)
+        place(path, self.lines())
     }
 
     /// The last line it's on: `end_line`, or else `line`.
     pub fn last_line(&self) -> Option<u32> {
         self.end_line.or(self.line)
+    }
+
+    /// The lines it's on; none for a whole file or the review.
+    pub fn lines(&self) -> Option<LineRange> {
+        LineRange::stored(self.line, self.end_line, self.old_side, self.start_old_side)
+    }
+
+    /// Puts it on `lines`, or (none) on its whole file.
+    pub fn set_lines(&mut self, lines: Option<LineRange>) {
+        (self.line, self.end_line, self.old_side, self.start_old_side) = LineRange::fields(lines);
+    }
+
+    /// The diff's lines it's on, with their markers, when they cross both
+    /// sides: neither version of the file has them all.
+    pub fn diff_excerpt(&self) -> Option<&str> {
+        self.code.as_deref().filter(|_| self.lines().is_some_and(LineRange::crosses_sides))
+    }
+
+    /// [`Self::diff_excerpt`] as a block for an agent to read, starting on a
+    /// line of its own, each line after `indent`; empty without one.
+    pub fn excerpt_block(&self, indent: &str) -> String {
+        let Some(code) = self.diff_excerpt() else { return String::new() };
+        let mut block = format!("\n{indent}```diff");
+        for line in code.lines() {
+            block.push('\n');
+            block.push_str(indent);
+            block.push_str(line);
+        }
+        block.push('\n');
+        block.push_str(indent);
+        block.push_str("```");
+        block
     }
 
     /// Resolved, or outdated: shown folded away.
@@ -855,11 +916,16 @@ pub struct LineComment {
     /// The last line, when it's on a range of lines from `line`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_line: Option<u32>,
-    /// Whether it's on the old side of a diff: a removed line.
+    /// Whether its last line is on the old side of a diff: a removed line.
     #[serde(default)]
     pub old_side: bool,
+    /// The side `line` is on, for a range that starts on the other side
+    /// from where it ends (see [`LineRange`]); none for the same side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_old_side: Option<bool>,
     pub text: String,
-    /// The lines it's on, as they were when it was written.
+    /// The lines it's on, as they were when it was written; for a range
+    /// across both sides, the diff's lines with their markers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// The review it was first made in, when it was carried over from one
@@ -869,25 +935,108 @@ pub struct LineComment {
 }
 
 impl LineComment {
+    /// A comment on `lines` of `path`, or (none) on the whole file.
+    pub fn on(path: String, lines: Option<LineRange>, text: String, code: Option<String>) -> Self {
+        let (line, end_line, old_side, start_old_side) = LineRange::fields(lines);
+        Self { path, line, end_line, old_side, start_old_side, text, code, from: None }
+    }
+
     /// Where it is: `path:line`, `path:first-last`, `path (removed line n)`,
-    /// `path (removed lines n-m)`, or the path.
+    /// `path (removed lines n-m)`, `path:L45–R894` across both sides, or the path.
     pub fn place(&self) -> String {
-        place(&self.path, self.line, self.end_line, self.old_side)
+        place(&self.path, self.lines())
     }
 
     /// The last line it's on: `end_line`, or else `line`.
     pub fn last_line(&self) -> Option<u32> {
         self.end_line.or(self.line)
     }
+
+    /// The lines it's on; none for a whole file.
+    pub fn lines(&self) -> Option<LineRange> {
+        LineRange::stored(self.line, self.end_line, self.old_side, self.start_old_side)
+    }
 }
 
-fn place(path: &str, line: Option<u32>, end_line: Option<u32>, old_side: bool) -> String {
-    let Some(line) = line else { return path.to_owned() };
-    match (end_line.filter(|end| *end != line), old_side) {
-        (None, false) => format!("{path}:{line}"),
-        (Some(end), false) => format!("{path}:{line}-{end}"),
-        (None, true) => format!("{path} (removed line {line})"),
-        (Some(end), true) => format!("{path} (removed lines {line}-{end})"),
+/// The lines a comment is on, as GitHub's API gives them: from `start_line`
+/// on its start side to `line` on its side, each side old (a removed line,
+/// numbered in the file as it was) or new (any other, numbered as it is).
+/// A range on one side reads from its first line to its last; one across
+/// both, from where it starts to where it ends as a unified diff shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineRange {
+    pub start_old_side: bool,
+    pub start_line: u32,
+    pub old_side: bool,
+    pub line: u32,
+}
+
+impl LineRange {
+    /// One line.
+    pub fn one(old_side: bool, line: u32) -> Self {
+        Self { start_old_side: old_side, start_line: line, old_side, line }
+    }
+
+    /// From `start_line` on its side to `line` on its side; on one side,
+    /// whichever of them comes first starts it.
+    pub fn new(start_old_side: bool, start_line: u32, old_side: bool, line: u32) -> Self {
+        let range = Self { start_old_side, start_line, old_side, line };
+        if range.crosses_sides() || start_line <= line {
+            range
+        } else {
+            Self { start_line: line, line: start_line, ..range }
+        }
+    }
+
+    /// Whether it starts on one side of the diff and ends on the other.
+    pub fn crosses_sides(self) -> bool {
+        self.start_old_side != self.old_side
+    }
+
+    /// Whether any of its lines are on the new side: the file as it is.
+    pub fn has_new_side(self) -> bool {
+        !self.old_side || !self.start_old_side
+    }
+
+    /// As a comment box says it: "R4", "R67–R72", "L45–R894".
+    pub fn label(self) -> String {
+        let letter = |old: bool| if old { 'L' } else { 'R' };
+        let (start, end) = (letter(self.start_old_side), letter(self.old_side));
+        if self.start_line == self.line && !self.crosses_sides() {
+            format!("{end}{}", self.line)
+        } else {
+            format!("{start}{}–{end}{}", self.start_line, self.line)
+        }
+    }
+
+    /// The range a comment's fields store: `line` is where it starts and
+    /// `end_line` where it ends, on `old_side`, and `start_old_side` the
+    /// side it starts on when that's the other. Stored before ranges
+    /// crossed sides, a comment has no start side: it starts on its side.
+    fn stored(line: Option<u32>, end_line: Option<u32>, old_side: bool, start_old_side: Option<bool>) -> Option<Self> {
+        let start_line = line?;
+        let start_old_side = start_old_side.unwrap_or(old_side);
+        Some(Self { start_old_side, start_line, old_side, line: end_line.unwrap_or(start_line) })
+    }
+
+    /// The fields that store `lines`, as [`Self::stored`] reads them.
+    fn fields(lines: Option<Self>) -> (Option<u32>, Option<u32>, bool, Option<bool>) {
+        let Some(lines) = lines else { return (None, None, false, None) };
+        let crosses = lines.crosses_sides();
+        let end_line = (crosses || lines.line != lines.start_line).then_some(lines.line);
+        (Some(lines.start_line), end_line, lines.old_side, crosses.then_some(lines.start_old_side))
+    }
+}
+
+fn place(path: &str, lines: Option<LineRange>) -> String {
+    let Some(lines) = lines else { return path.to_owned() };
+    let LineRange { start_line: line, line: end, old_side, .. } = lines;
+    match (lines.crosses_sides(), end != line, old_side) {
+        (true, _, _) => format!("{path}:{}", lines.label()),
+        (false, false, false) => format!("{path}:{line}"),
+        (false, true, false) => format!("{path}:{line}-{end}"),
+        (false, false, true) => format!("{path} (removed line {line})"),
+        (false, true, true) => format!("{path} (removed lines {line}-{end})"),
     }
 }
 
@@ -955,6 +1104,7 @@ mod tests {
             line,
             end_line,
             old_side,
+            start_old_side: None,
             text: "x".into(),
             code: None,
             from: None,
@@ -968,6 +1118,47 @@ mod tests {
         // Written before ranges, a comment is on one line.
         let old: LineComment = serde_json::from_str(r#"{"path":"a","line":2,"text":"x"}"#).unwrap();
         assert_eq!(old.end_line, None);
+    }
+
+    #[test]
+    fn a_range_can_start_on_the_old_side_and_end_on_the_new() {
+        let across = LineRange::new(true, 45, false, 894);
+        assert!(across.crosses_sides());
+        assert_eq!(across.label(), "L45–R894");
+        let code = "-let a = 1;\n-let b = 2;\n+let ab = (1, 2);";
+        let comment = LineComment::on("src/a.rs".into(), Some(across), "x".into(), Some(code.into()));
+        assert_eq!(comment.lines(), Some(across));
+        assert_eq!(comment.place(), "src/a.rs:L45–R894");
+        // Its lines go in its fields, and come back from them through JSON.
+        let json = serde_json::to_value(&comment).unwrap();
+        assert_eq!((json["line"].clone(), json["end_line"].clone()), (45.into(), 894.into()));
+        assert_eq!((json["old_side"].clone(), json["start_old_side"].clone()), (false.into(), true.into()));
+        assert_eq!(serde_json::from_value::<LineComment>(json).unwrap(), comment);
+        // Across sides, a range keeps its order, and its end on the same number.
+        assert_eq!(LineRange::new(false, 9, true, 3).label(), "R9–L3");
+        assert_eq!(LineRange::new(true, 7, false, 7).label(), "L7–R7");
+        // On one side, it reads from its first line, as before.
+        assert_eq!(LineRange::new(false, 72, false, 67).label(), "R67–R72");
+        assert_eq!(LineRange::one(true, 3).label(), "L3");
+        let same = LineComment::on("a".into(), Some(LineRange::new(false, 72, false, 67)), "x".into(), None);
+        assert_eq!((same.line, same.end_line, same.start_old_side), (Some(67), Some(72), None));
+        assert_eq!(serde_json::to_value(&same).unwrap().get("start_old_side"), None);
+    }
+
+    #[test]
+    fn a_thread_stored_before_ranges_crossed_sides_starts_on_its_side() {
+        let old: CommentThread = serde_json::from_str(
+            r#"{"id":1,"path":"a.rs","line":3,"end_line":5,"old_side":true,"code":"x\ny\nz",
+                "comments":[{"by":{"type":"operator"},"at":1,"text":"Why?"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.lines(), Some(LineRange::new(true, 3, true, 5)));
+        assert_eq!(old.place(), "a.rs (removed lines 3-5)");
+        assert_eq!(old.diff_excerpt(), None);
+        let mut across = old.clone();
+        across.set_lines(Some(LineRange::new(true, 3, false, 4)));
+        assert_eq!(across.place(), "a.rs:L3–R4");
+        assert_eq!(across.diff_excerpt(), Some("x\ny\nz"));
     }
 
     #[test]

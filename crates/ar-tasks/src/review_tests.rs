@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use ar_agents::AgentKind;
 
 use crate::model::{
-    Actor, AgentSpec, Assignee, LineComment, Party, ReviewAnswer, ReviewChange, ReviewFile, ReviewRequest,
+    Actor, AgentSpec, Assignee, LineComment, LineRange, Party, ReviewAnswer, ReviewChange, ReviewFile, ReviewRequest,
     ReviewSnapshot, ReviewState, Status, Task, TaskId, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
@@ -100,6 +100,7 @@ fn on_line(path: &str, line: u32, code: &str, text: &str) -> LineComment {
         line: Some(line),
         end_line: None,
         old_side: false,
+        start_old_side: None,
         text: text.into(),
         code: Some(code.into()),
         from: None,
@@ -123,7 +124,7 @@ fn state(tasks: &Tasks, id: ReviewId) -> ReviewState {
 }
 
 fn say(id: ReviewId, thread: Option<u64>, text: Option<&str>, resolve: Option<bool>) -> Op {
-    Op::ReviewComment { id, thread, text: text.map(str::to_owned), resolve, path: None, line: None }
+    Op::ReviewComment { id, thread, text: text.map(str::to_owned), resolve, path: None, lines: None }
 }
 
 fn events(tasks: &Tasks, id: ReviewId) -> Vec<&ReviewChange> {
@@ -231,7 +232,7 @@ fn approving_and_closing_end_the_review() {
         text: Some("Late".into()),
         resolve: None,
         path: Some("a.rs".into()),
-        line: Some(1),
+        lines: Some(LineRange::one(false, 1)),
     };
     assert!(tasks.apply(&Role::Operator, on_file, 5).is_err());
     // A closing comment isn't a thread to answer in.
@@ -347,7 +348,7 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
         text: Some("This moved".into()),
         resolve: None,
         path: Some("b.rs".into()),
-        line: Some(9),
+        lines: Some(LineRange::one(false, 9)),
     };
     tasks.apply(&worker(), on_file, 7).unwrap();
     assert_eq!(review(&tasks, id).threads.len(), 2);
@@ -403,6 +404,36 @@ fn a_thread_whose_lines_changed_in_an_update_is_outdated() {
     // Outdated, it still takes replies and is resolved.
     tasks.apply(&worker(), say(id, Some(1), Some("Fixed"), Some(true)), 6).unwrap();
     assert!(review(&tasks, id).thread(1).unwrap().is_settled());
+}
+
+#[test]
+fn a_range_across_both_sides_moves_with_its_new_lines_or_is_outdated() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let first = snapshot("h1", &[("a.rs", "a1"), ("b.rs", "b1")]);
+    let id = ask(&mut tasks, "Fixed", Some(first), &[], 3);
+    let across = |path: &str, code: &str| {
+        let lines = LineRange::new(true, 2, false, 2);
+        LineComment::on(path.into(), Some(lines), "Why both?".into(), Some(code.into()))
+    };
+    let comments = vec![
+        across("a.rs", "-let total = count;\n+let total = count + 1;"),
+        across("b.rs", "-fn old() {}\n+fn new() {}"),
+    ];
+    tasks
+        .apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::ChangesRequested, None, comments) }, 4)
+        .unwrap();
+    assert_eq!(review(&tasks, id).threads[0].place(), "a.rs:L2–R2");
+
+    // The update moves the first range's added line down, and rewrites the second's.
+    let second = snapshot("h2", &[("a.rs", "a2"), ("b.rs", "b2")]);
+    let a = "use x;\n// why\nlet total = count + 1;\n";
+    ask(&mut tasks, "Fixed again", Some(second), &[("a.rs", a), ("b.rs", "use y;\nfn newer() {}\n")], 5);
+    let threads = &review(&tasks, id).threads;
+    assert!(!threads[0].outdated, "its added line is as it was");
+    assert_eq!(threads[0].lines(), Some(LineRange::new(true, 2, false, 3)), "its new side moved with it");
+    assert!(threads[1].outdated, "its added line changed");
+    assert_eq!(threads[1].diff_excerpt(), Some("-fn old() {}\n+fn new() {}"), "shown with the lines it was on");
 }
 
 #[test]

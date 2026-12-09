@@ -246,6 +246,7 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
                     line: None,
                     end_line: None,
                     old_side: false,
+                    start_old_side: None,
                     code: None,
                     comments: said(comment),
                     // What was said on the whole of an earlier round was about that round.
@@ -264,6 +265,7 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
                     line: comment.line,
                     end_line: comment.end_line.filter(|end| Some(*end) != comment.line),
                     old_side: comment.old_side,
+                    start_old_side: None,
                     code: comment.code.clone(),
                     comments: said(&comment.text),
                     resolved: false,

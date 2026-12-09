@@ -126,8 +126,9 @@ impl WorkspaceView {
         if let (Some(pinned), Some(root)) = (&pinned, &info.root) {
             let reviews = self.tasks.tasks().reviews().filter(|review| review.on == on);
             let threads = reviews.flat_map(|review| &review.request.threads);
-            for path in
-                threads.filter(|thread| thread.line.is_some() && !thread.old_side).filter_map(|t| t.path.as_ref())
+            for path in threads
+                .filter(|thread| thread.lines().is_some_and(ar_tasks::model::LineRange::has_new_side))
+                .filter_map(|t| t.path.as_ref())
             {
                 if !texts.contains_key(path)
                     && let Some(text) = pinned::text(root, &pinned.head, path)
@@ -312,7 +313,7 @@ impl WorkspaceView {
             },
             ReviewEvent::Comment { id, thread, text, resolve } => {
                 let (thread, text, resolve) = (Some(*thread), text.clone(), *resolve);
-                let comment = Op::ReviewComment { id: *id, thread, text, resolve, path: None, line: None };
+                let comment = Op::ReviewComment { id: *id, thread, text, resolve, path: None, lines: None };
                 if let Err(err) = self.apply_task(&Role::Operator, comment, cx) {
                     tracing::error!("Couldn't comment on review {id}: {err}");
                 }
@@ -324,7 +325,7 @@ impl WorkspaceView {
                     text: Some(text.clone()),
                     resolve: None,
                     path: None,
-                    line: None,
+                    lines: None,
                 };
                 if let Err(err) = self.apply_task(&Role::Operator, comment, cx) {
                     tracing::error!("Couldn't comment on review {id}: {err}");
@@ -452,6 +453,7 @@ impl WorkspaceView {
                     line: line.or(Some(1)),
                     end_line: None,
                     old_side: false,
+                    start_old_side: None,
                     text: "Handle the empty list here too.".to_owned(),
                     code: None,
                     from: None,

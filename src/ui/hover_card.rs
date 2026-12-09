@@ -1032,6 +1032,7 @@ mod tests {
             line: Some(3),
             end_line: None,
             old_side: false,
+            start_old_side: None,
             text: "Handle no name".into(),
             code: None,
             from: None,

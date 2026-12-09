@@ -418,6 +418,7 @@ mod tests {
             line: Some(3),
             end_line: Some(5),
             old_side: false,
+            start_old_side: None,
             text: text.into(),
             code: None,
             from: None,

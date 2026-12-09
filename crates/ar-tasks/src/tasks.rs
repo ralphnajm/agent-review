@@ -32,9 +32,9 @@ use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
 use crate::history::{Cause, Change, Entry, Field};
 use crate::model::{
-    Actor, AgentSpec, Assignee, CommentThread, MergeCommit, Party, Priority, ReviewAnswer, ReviewChange, ReviewEvent,
-    ReviewRequest, ReviewSnapshot, Status, Task, TaskFile, TaskId, TaskThreads, ThreadComment, ThreadRef, Verdict,
-    WaitingOn,
+    Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, Priority, ReviewAnswer, ReviewChange,
+    ReviewEvent, ReviewRequest, ReviewSnapshot, Status, Task, TaskFile, TaskId, TaskThreads, ThreadComment, ThreadRef,
+    Verdict, WaitingOn,
 };
 use crate::permissions::{self, Role};
 use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
@@ -235,7 +235,7 @@ pub enum Op {
         answer: ReviewAnswer,
     },
     /// Says `text` in thread `thread` of review `id`, starts a thread with
-    /// it on `path` (and its `line`), or, naming neither, posts it on the
+    /// it on `path` (and its `lines`), or, naming neither, posts it on the
     /// review's conversation: a comment, said at once to everyone it
     /// concerns, which is no thread and so neither replied to nor resolved.
     /// `resolve: true` resolves the thread. A reply to a resolved thread
@@ -246,7 +246,7 @@ pub enum Op {
         text: Option<String>,
         resolve: Option<bool>,
         path: Option<String>,
-        line: Option<u32>,
+        lines: Option<LineRange>,
     },
     /// The thread working on it goes on with another agent or model
     /// (`with`, as shown), which becomes the task's; `reason` says why.
@@ -662,8 +662,8 @@ impl Run<'_> {
             }
             Op::ReviewMerged { id, commit, subject } => self.review_merged(id, &commit, &subject),
             Op::WorkMerged { id, outcome } => self.work_merged(id, &outcome),
-            Op::ReviewComment { id, thread, text, resolve, path, line } => {
-                self.review_comment(id, thread, text, resolve, path, line)
+            Op::ReviewComment { id, thread, text, resolve, path, lines } => {
+                self.review_comment(id, thread, text, resolve, path, lines)
             }
             Op::Delete { id, with_subtasks } => {
                 self.delete(id, with_subtasks);
@@ -1232,7 +1232,7 @@ impl Run<'_> {
         text: Option<String>,
         resolve: Option<bool>,
         path: Option<String>,
-        line: Option<u32>,
+        lines: Option<LineRange>,
     ) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let text = text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
@@ -1244,17 +1244,10 @@ impl Run<'_> {
         let Some(number) = thread else {
             let text = text.ok_or_else(|| Refused::Invalid("Say which thread, or what to say in a new one".into()))?;
             let number = request.next_thread();
-            request.threads.push(CommentThread {
-                id: number,
-                line: line.filter(|_| path.is_some()),
-                path,
-                end_line: None,
-                old_side: false,
-                code: None,
-                comments: vec![ThreadComment { by: by.clone(), at, text }],
-                resolved: false,
-                outdated: false,
-            });
+            // Naming no thread, it names a file: on neither, it went on the conversation.
+            let path = path.unwrap_or_default();
+            let said = ThreadComment { by: by.clone(), at, text };
+            request.threads.push(CommentThread::start(number, path, lines, None, said));
             request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Commented { thread: number } });
             self.tell(id, ReviewNews::Said { thread: number, new: true });
             return Ok(());
@@ -1604,7 +1597,7 @@ impl Run<'_> {
             started.push(thread.id);
             request.threads.push(thread);
         };
-        let said = |text: String| vec![ThreadComment { by: by.clone(), at, text }];
+        let said = |text: String| ThreadComment { by: by.clone(), at, text };
         match comment {
             Some(comment) if verdict.ends() => closing = Some(comment),
             Some(comment) => {
@@ -1614,8 +1607,9 @@ impl Run<'_> {
                     line: None,
                     end_line: None,
                     old_side: false,
+                    start_old_side: None,
                     code: None,
-                    comments: said(comment),
+                    comments: vec![said(comment)],
                     resolved: false,
                     outdated: false,
                 };
@@ -1624,17 +1618,9 @@ impl Run<'_> {
             None => {}
         }
         for comment in line_comments {
-            let thread = CommentThread {
-                id: request.next_thread(),
-                path: Some(comment.path),
-                line: comment.line,
-                end_line: comment.end_line.filter(|end| Some(*end) != comment.line),
-                old_side: comment.old_side,
-                code: comment.code,
-                comments: said(comment.text),
-                resolved: false,
-                outdated: false,
-            };
+            let lines = comment.lines();
+            let thread =
+                CommentThread::start(request.next_thread(), comment.path, lines, comment.code, said(comment.text));
             start(request, thread);
         }
         // Work on a branch of its own is done once it's merged, not when it's approved.
