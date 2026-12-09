@@ -56,6 +56,12 @@ impl SettingsPage {
         self.project.clone().filter(|project| projects.contains(project)).or_else(|| projects.first().cloned())
     }
 
+    /// Opens the Repos tab on `repo`.
+    pub fn open_repo(&mut self, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(Tab::Projects, window, cx);
+        self.choose_project(repo, cx);
+    }
+
     /// Picks `project` in the Projects tab.
     fn choose_project(&mut self, project: PathBuf, cx: &mut Context<Self>) {
         self.project = Some(project);

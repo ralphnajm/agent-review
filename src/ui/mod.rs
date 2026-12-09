@@ -34,6 +34,7 @@ mod process_tools;
 pub(crate) mod processes;
 mod project_settings;
 mod repo_init;
+mod repos;
 mod requests;
 mod resize_handle;
 mod review;

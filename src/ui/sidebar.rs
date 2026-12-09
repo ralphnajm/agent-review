@@ -46,7 +46,7 @@ pub(super) fn search_inputs(
 }
 
 pub(super) fn scroll_handles() -> BTreeMap<Rail, ScrollHandle> {
-    [Rail::Conversations, Rail::Tasks, Rail::Settings]
+    [Rail::Conversations, Rail::Tasks, Rail::Repos, Rail::Settings]
         .into_iter()
         .map(|section| {
             let handle = ScrollHandle::new();
@@ -219,6 +219,7 @@ impl WorkspaceView {
                 cx,
             ))
             .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
+            .child(entry("rail-repos", IconName::FolderGit2, "Repos", Rail::Repos, 0, cx))
             .child(div().flex_1())
             .child(
                 Button::new("rail-profile")
@@ -272,12 +273,13 @@ impl WorkspaceView {
         let width = Split::section(window, cx).width;
         let input = match section {
             Rail::Settings => self.app_settings.as_ref().map(|page| page.read(cx).search_input().clone()),
-            Rail::Tasks => None,
+            Rail::Tasks | Rail::Repos => None,
             Rail::Conversations => self.sidebar_search.get(&section).cloned(),
         };
         let body = match section {
             Rail::Conversations => self.render_conversations(cx),
             Rail::Tasks => self.render_task_sidebar(cx),
+            Rail::Repos => self.render_repos_sidebar(cx),
             Rail::Settings => self.app_settings.as_ref().map_or_else(
                 || div().into_any_element(),
                 |page| page.update(cx, |page, cx| page.render_categories(cx)),
@@ -312,6 +314,7 @@ impl WorkspaceView {
                         .when(section == Rail::Conversations, |row| row.child(Self::render_new_menu(cx))),
                 )
             })
+            .when(section == Rail::Repos, |sidebar| sidebar.child(Self::render_repos_bar(cx)))
             .child(
                 v_flex()
                     .id("section-scroll")

@@ -65,6 +65,9 @@ agents get guidance to work on their own branches and keep them current before r
   agent's own setup for planned work: Claude Code plans on Opus and implements on Sonnet
   once the plan is approved, Codex runs its recommended model. Leave the agent to Agent
   Hub to start the one with more usage left, or ask for the strongest model.
+- **Repos.** See every repo you added with its branch, browse its files and read them with
+  syntax highlighting, and open a repo's overview: its remote and worktrees, the agents'
+  included.
 - **Agents working together.** Agents and bots message each other's threads directly, get
   the replies back by themselves, and watch other threads to hear when they finish, ask
   something or fail.

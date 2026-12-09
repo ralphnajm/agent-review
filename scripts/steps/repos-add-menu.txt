@@ -1,0 +1,33 @@
+# Add repo in Repos takes a folder outside Git through the same offer to
+# initialize it, then lists it and opens its overview, Repos staying open. A
+# repo's context menu starts a chat in it, or opens its settings.
+# setup: mkdir -p "$(dirname "$PROJECT")/plain" && printf 'Keep this file\n' > "$(dirname "$PROJECT")/plain/notes.txt"
+# env: AR_TEST_ADD_REPO=$PROJECT/../plain
+# env: GIT_CEILING_DIRECTORIES=$PROJECT/..
+sh git config --global init.defaultBranch main
+text Repos
+click 25 144
+text Add repo
+click 350 60
+text Initialize Git repo?
+shot offer
+click 819 232
+file $PROJECT/../plain/.git/HEAD ref: refs/heads/main
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/plain"%' => 1
+text plain · main · Uncommitted changes
+text Branch: main · 1 uncommitted file
+shot added
+# demo is listed first, plain below it.
+rclick 200 134
+text New chat in this repo
+text Reveal in folder
+shot menu
+click 260 214
+text Search settings
+shot settings
+click 25 144
+rclick 200 134
+text New chat in this repo
+click 260 150
+text Choose workspace: plain · main
+shot chat

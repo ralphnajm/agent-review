@@ -1,0 +1,39 @@
+# Repos, after Tasks in the rail, lists the repos by name, each with the branch
+# of its main checkout and a mark for uncommitted changes. A repo's row opens its
+# overview; its disclosure shows its files, without what git ignores, and a file
+# opens in the main area. Repos, the repo open, its open folders and the file
+# come back after a restart.
+# setup: printf 'target/\n.claude/\n' > "$PROJECT/.gitignore" && mkdir -p "$PROJECT/target" && printf 'built\n' > "$PROJECT/target/built.txt"
+# setup: git -C "$PROJECT" worktree add -q -b worktree-fix "$PROJECT/.claude/worktrees/fix"
+# setup: alpha="$(dirname "$PROJECT")/alpha" && mkdir -p "$alpha" && printf 'alpha\n' > "$alpha/notes.txt" && git -C "$alpha" init -q -b trunk && git -C "$alpha" -c user.name=Demo -c user.email=demo@example.com add -A && git -C "$alpha" -c user.name=Demo -c user.email=demo@example.com commit -qm Start
+# setup: sed -i "s|\"projects\": \[|\"projects\": [\"$(dirname "$PROJECT")/alpha\", |" "$XDG/config/agent-hub/settings.json"
+text Repos
+click 25 144
+text Add repo
+# By name: alpha first, though added after demo.
+text alpha · trunk
+text demo · main · Uncommitted changes
+shot list
+click 200 134
+text Branch: main · 1 uncommitted file
+text Remote: None
+text worktree-fix · .claude/worktrees/fix · Agent
+shot overview
+click 72 134
+text src
+text README.md
+# Ignored by git, as in the file viewer.
+notext target
+click 140 168
+text main.rs
+click 160 198
+text src/main.rs
+shot file
+restart
+text src/main.rs
+text main.rs
+shot restored
+# Esc, or the way back, leads to the repo's overview.
+key Escape
+text Remote: None
+notext src/main.rs

@@ -284,7 +284,7 @@ pub fn restore(main: &Path, folder: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
-/// A worktree in one of the agents' folders ([`AGENT_FOLDERS`]).
+/// A worktree of a repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     pub folder: PathBuf,
@@ -293,21 +293,16 @@ pub struct Listed {
     pub lock: Option<String>,
 }
 
-/// The worktrees of the repository whose main checkout is `main` that the
-/// agents made, in [`AGENT_FOLDERS`]; none outside a repository.
-pub fn agent_worktrees(main: &Path) -> Vec<Listed> {
+/// Every worktree of the repository whose main checkout is `main`, the main
+/// checkout first, then by folder as git lists them; none outside a repository.
+pub fn all_worktrees(main: &Path) -> Vec<Listed> {
     let Ok(main) = main.canonicalize() else { return Vec::new() };
-    let folders: Vec<PathBuf> = AGENT_FOLDERS.iter().map(|folder| main.join(folder)).collect();
     let Some(out) = git_out(&main, &["worktree", "list", "--porcelain"]) else { return Vec::new() };
     let mut listed = Vec::new();
     for entry in out.split("\n\n") {
         let mut lines = entry.lines();
         let Some(folder) = lines.next().and_then(|line| line.strip_prefix("worktree ")) else { continue };
-        let folder = PathBuf::from(folder);
-        if !folders.iter().any(|agents| folder.starts_with(agents) && folder != *agents) {
-            continue;
-        }
-        let mut worktree = Listed { folder, branch: None, lock: None };
+        let mut worktree = Listed { folder: PathBuf::from(folder), branch: None, lock: None };
         for line in lines {
             if let Some(branch) = line.strip_prefix("branch ") {
                 worktree.branch = Some(branch.strip_prefix("refs/heads/").unwrap_or(branch).to_owned());
@@ -320,6 +315,19 @@ pub fn agent_worktrees(main: &Path) -> Vec<Listed> {
         listed.push(worktree);
     }
     listed
+}
+
+/// Whether `folder` is in one of the agents' folders ([`AGENT_FOLDERS`]) of
+/// the repository whose main checkout is `main`.
+pub fn is_agents(main: &Path, folder: &Path) -> bool {
+    let main = main.canonicalize().unwrap_or_else(|_| main.to_path_buf());
+    AGENT_FOLDERS.iter().map(|agents| main.join(agents)).any(|agents| folder.starts_with(&agents) && folder != agents)
+}
+
+/// The worktrees of the repository whose main checkout is `main` that the
+/// agents made, in [`AGENT_FOLDERS`]; none outside a repository.
+pub fn agent_worktrees(main: &Path) -> Vec<Listed> {
+    all_worktrees(main).into_iter().filter(|worktree| is_agents(main, &worktree.folder)).collect()
 }
 
 /// Whether the agent that locked a worktree, saying so in `reason` (Claude

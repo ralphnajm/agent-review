@@ -410,6 +410,8 @@ pub enum SidebarSection {
     #[default]
     Conversations,
     Tasks,
+    /// The repos added, each opening onto its files.
+    Repos,
     Settings,
 }
 
@@ -418,6 +420,7 @@ impl SidebarSection {
         match self {
             Self::Conversations => "sidebar:conversations",
             Self::Tasks => "sidebar:tasks",
+            Self::Repos => "sidebar:repos",
             Self::Settings => "sidebar:settings",
         }
     }
@@ -429,6 +432,19 @@ impl SidebarSection {
 pub enum SidebarGroup {
     /// A bot's task threads, under its row.
     Bot(String),
+    /// A repo's files, under its row in Repos.
+    Repo(PathBuf),
+    /// A folder of a repo's files in Repos: the repo, and the folder's path in it.
+    RepoFolder(PathBuf, String),
+}
+
+/// What Repos shows in the main area: a repo's overview, or one of its files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoPage {
+    pub repo: PathBuf,
+    /// The file open, relative to the repo; none for its overview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// The window-width ranges that have independent pane preferences.
@@ -466,6 +482,8 @@ pub struct SidebarState {
     pub history_query: String,
     /// The bot's task thread open in its place: its project and id.
     pub bot_worker: Option<(PathBuf, String)>,
+    /// What Repos shows in the main area, once a repo or file was opened.
+    pub repo_page: Option<RepoPage>,
 }
 
 impl Default for SidebarState {
@@ -478,6 +496,7 @@ impl Default for SidebarState {
             history_open: false,
             history_query: String::new(),
             bot_worker: None,
+            repo_page: None,
         }
     }
 }
@@ -859,13 +878,19 @@ mod tests {
         let path = dir.path().join("ui-state.json");
         let project = PathBuf::from("/work/demo");
         let sidebar = SidebarState {
-            section: SidebarSection::Tasks,
+            section: SidebarSection::Repos,
             visible: false,
             searches: [(SidebarSection::Tasks, "export".into())].into(),
-            expanded: [SidebarGroup::Bot("scout".into())].into(),
+            expanded: [
+                SidebarGroup::Bot("scout".into()),
+                SidebarGroup::Repo(project.clone()),
+                SidebarGroup::RepoFolder(project.clone(), "src".into()),
+            ]
+            .into(),
             history_open: true,
             history_query: "export".into(),
-            bot_worker: Some((project, "t1".into())),
+            bot_worker: Some((project.clone(), "t1".into())),
+            repo_page: Some(RepoPage { repo: project, file: Some("src/main.rs".into()) }),
         };
         let store = open(&path);
         store.update(|state| state.sidebar = sidebar.clone());

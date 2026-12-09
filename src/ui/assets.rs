@@ -46,6 +46,7 @@ gpui_kit_assets::icon_assets!(
         Eye,
         FileDiff,
         FoldVertical,
+        FolderGit2,
         FolderPlus,
         FolderTree,
         FolderX,

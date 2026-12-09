@@ -347,7 +347,15 @@ struct OpenFile {
     line: Option<u32>,
 }
 
-/// A thread's file viewer.
+/// What a [`FilesPanel`] tells whoever shows it.
+pub enum FileEvent {
+    /// The user opened the file at this path, from the panel's lists.
+    Opened(String),
+}
+
+impl gpui::EventEmitter<FileEvent> for FilesPanel {}
+
+/// A thread's file viewer, or a repo's in Repos.
 pub struct FilesPanel {
     folder: Entity<Folder>,
     /// The project the thread belongs to, which commit authors are looked up in.
@@ -371,6 +379,8 @@ pub struct FilesPanel {
     authors_of: Vec<String>,
     /// Highlighting the open file, off the UI thread.
     highlighting: Option<Task<()>>,
+    /// Where the open file's way back leads, as its tooltip says.
+    back: &'static str,
 }
 
 impl FilesPanel {
@@ -392,6 +402,7 @@ impl FilesPanel {
             subscription,
             authors_of: Vec::new(),
             highlighting: None,
+            back: "Back to the chat  Esc",
         };
         this.look_up_authors(cx);
         this
@@ -418,6 +429,22 @@ impl FilesPanel {
         self.listings.clear();
         self.expanded.clear();
         self.open = None;
+        cx.notify();
+    }
+
+    /// Says where the open file's way back leads, as its tooltip.
+    pub fn set_back(&mut self, tooltip: &'static str) {
+        self.back = tooltip;
+    }
+
+    /// The folders open in the tree, by their paths.
+    pub fn expanded(&self) -> &BTreeSet<String> {
+        &self.expanded
+    }
+
+    /// Opens the folders `paths` in the tree.
+    pub fn expand(&mut self, paths: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+        self.expanded.extend(paths);
         cx.notify();
     }
 
@@ -482,6 +509,7 @@ impl FilesPanel {
             super::lightbox::open_file(&absolute, &[], window, cx);
         } else {
             self.reveal(path.to_owned(), None, cx);
+            cx.emit(FileEvent::Opened(path.to_owned()));
         }
     }
 
@@ -614,7 +642,7 @@ impl FilesPanel {
     }
 
     /// The open file's path.
-    fn open_path(&self) -> Option<&str> {
+    pub fn open_path(&self) -> Option<&str> {
         self.open.as_ref().map(|open| open.path.as_str())
     }
 
@@ -737,15 +765,24 @@ impl FilesPanel {
     }
 
     fn render_files(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let mut rows = Vec::new();
-        self.tree("", 0, &mut rows, cx);
+        let rows = self.render_tree(0, true, cx);
         if rows.is_empty() {
             let hint = "The workspace folder has no files yet.";
             return empty_state(IconName::FolderTree, "No files", hint, None, cx).into_any_element();
         }
+        v_flex().id("tree").size_full().overflow_y_scroll().children(rows).into_any_element()
+    }
+
+    /// The rows of the file tree, its open folders' entries under them,
+    /// indented from `depth`: a folder's row opens or closes it, a file's
+    /// opens it. `mark_open` marks the open file's row. Folders are read
+    /// when first shown, without what git ignores.
+    pub fn render_tree(&mut self, depth: usize, mark_open: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let mut rows = Vec::new();
+        self.tree("", depth, &mut rows, cx);
         let changes = self.folder.read(cx).changes.clone();
-        let open = self.open_path().map(str::to_owned);
+        let open = self.open_path().filter(|_| mark_open).map(str::to_owned);
         let items = rows.into_iter().enumerate().map(|(index, (depth, entry))| {
             let expanded = self.expanded.contains(&entry.path);
             let kind = changes.kind_of(&entry.path);
@@ -762,6 +799,8 @@ impl FilesPanel {
             let indent = px(8. + depth as f32 * 14.);
             h_flex()
                 .id(("file", index))
+                .role(gpui::Role::TreeItem)
+                .aria_label(SharedString::from(entry.name.clone()))
                 .pl(indent)
                 .pr_2()
                 .h_7()
@@ -788,8 +827,9 @@ impl FilesPanel {
                         .child(SharedString::from(entry.name.clone())),
                 )
                 .when_some(kind, |this, kind| this.child(kind_badge(kind, cx)))
+                .into_any_element()
         });
-        v_flex().id("tree").size_full().overflow_y_scroll().children(items.collect::<Vec<_>>()).into_any_element()
+        items.collect()
     }
 
     /// The open file, in the chat's place: a header with the way back, the
@@ -916,7 +956,7 @@ impl FilesPanel {
                     .icon(icon(IconName::ArrowLeft, IconSize::Md))
                     .ghost()
                     .small()
-                    .tooltip("Back to the chat  Esc")
+                    .tooltip(self.back)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
@@ -927,6 +967,9 @@ impl FilesPanel {
                     .gap_1p5()
                     .child(
                         div()
+                            .id("open-file-name")
+                            .role(gpui::Role::Heading)
+                            .aria_label(SharedString::from(open.path.clone()))
                             .flex_shrink_0()
                             .max_w_full()
                             .truncate()

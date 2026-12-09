@@ -172,6 +172,9 @@ fn the_agents_worktrees_are_listed_with_their_locks() {
     assert_eq!(listed[1].lock, None);
     assert!(last_used(&claude).is_some());
     assert!(disk_use(&claude) > 0);
+    // All of them, the main checkout first, the others as git lists them.
+    let all: Vec<_> = all_worktrees(&main).into_iter().map(|worktree| worktree.branch.unwrap()).collect();
+    assert_eq!(all, ["main", "worktree-fix", "codex-notes", "work"]);
 }
 
 #[test]

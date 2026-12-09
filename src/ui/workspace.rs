@@ -31,7 +31,7 @@ use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
 use crate::ui::chat::VoiceSource;
 use crate::ui::copy_button::CopyFeedback;
-use crate::ui::files::Folder;
+use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::hover_card::HoverCards;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
@@ -184,6 +184,10 @@ pub struct WorkspaceView {
     pub(super) open: HashMap<PathBuf, String>,
     /// The workspace folders threads work in, shared by the threads in the same one.
     pub(super) folders: HashMap<PathBuf, Entity<Folder>>,
+    /// Each repo's file tree and open file in Repos, once shown.
+    pub(super) repo_files: HashMap<PathBuf, Entity<FilesPanel>>,
+    /// Each repo's remote and worktrees, as last read for its overview.
+    pub(super) repo_facts: HashMap<PathBuf, super::repos::RepoFacts>,
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
     /// What each thread and chat is listened to with, by thread id.
@@ -232,6 +236,17 @@ pub struct WorkspaceView {
     /// The review open on its own screen, over the rest of the main area.
     pub(super) review_screen: Option<Entity<crate::ui::review::ReviewScreen>>,
     pub(super) review_events: Option<Subscription>,
+}
+
+/// Where a repo just added shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Added {
+    /// In Conversations, its chat open.
+    Open,
+    /// As where the new chat works.
+    NewChat,
+    /// In Repos, its overview open.
+    Repos,
 }
 
 impl WorkspaceView {
@@ -364,6 +379,8 @@ impl WorkspaceView {
             policy: HashMap::new(),
             open: HashMap::new(),
             folders: HashMap::new(),
+            repo_files: HashMap::new(),
+            repo_facts: HashMap::new(),
             app_socket: None,
             subscriptions: HashMap::new(),
             project_settings: None,
@@ -437,6 +454,7 @@ impl WorkspaceView {
         if this.rail() == Rail::Settings {
             this.ensure_app_settings(window, cx);
         }
+        this.restore_repos(cx);
         // A test hook for screenshots: open the settings on the tab `AR_TEST_SETTINGS`.
         #[cfg(debug_assertions)]
         if let Ok(tab) = std::env::var("AR_TEST_SETTINGS") {
@@ -455,7 +473,7 @@ impl WorkspaceView {
         Self::start_scheduler(cx);
         this.save_settings();
         if let Some(path) = to_add {
-            cx.defer_in(window, move |_, window, cx| Self::project_picked(path, false, window, cx));
+            cx.defer_in(window, move |_, window, cx| Self::project_picked(path, Added::Open, window, cx));
         }
         this
     }
@@ -494,7 +512,7 @@ impl WorkspaceView {
         let shown = window.update(cx, |_, window, cx| {
             window.activate_window();
             let Some(project) = project.filter(|project| project.is_dir()) else { return };
-            let _ = this.update(cx, |_, cx| Self::project_picked(project, false, window, cx));
+            let _ = this.update(cx, |_, cx| Self::project_picked(project, Added::Open, window, cx));
         });
         match shown {
             Ok(()) => ipc::Response::Done,
@@ -1116,19 +1134,24 @@ impl WorkspaceView {
 
     /// Asks for a folder to add as a repo, and opens it.
     pub(super) fn add_project(window: &mut Window, cx: &mut Context<Self>) {
-        Self::pick_project(false, window, cx);
+        Self::pick_project(Added::Open, window, cx);
     }
 
     /// Asks for a folder to add as a repo, and moves the new chat to it.
     pub(super) fn add_repo_to_new_chat(window: &mut Window, cx: &mut Context<Self>) {
-        Self::pick_project(true, window, cx);
+        Self::pick_project(Added::NewChat, window, cx);
     }
 
-    fn pick_project(move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for a folder to add as a repo, and shows it in Repos.
+    pub(super) fn add_repo_to_repos(window: &mut Window, cx: &mut Context<Self>) {
+        Self::pick_project(Added::Repos, window, cx);
+    }
+
+    fn pick_project(then: Added, window: &mut Window, cx: &mut Context<Self>) {
         // A test hook, as headless there's no folder chooser to answer: the folder `AR_TEST_ADD_REPO` is picked.
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("AR_TEST_ADD_REPO") {
-            Self::project_picked(PathBuf::from(path), move_new_chat, window, cx);
+            Self::project_picked(PathBuf::from(path), then, window, cx);
             return;
         }
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -1140,7 +1163,7 @@ impl WorkspaceView {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |_, window, cx| Self::project_picked(path, move_new_chat, window, cx));
+            let _ = this.update_in(cx, |_, window, cx| Self::project_picked(path, then, window, cx));
         })
         .detach();
     }
@@ -1167,23 +1190,32 @@ impl WorkspaceView {
     }
 
     /// Checks the picked folder before adding it, then opens it or moves the new chat there.
-    fn project_picked(path: PathBuf, move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn project_picked(path: PathBuf, then: Added, window: &mut Window, cx: &mut Context<Self>) {
         let path = path.canonicalize().unwrap_or(path);
         cx.spawn_in(window, async move |this, cx| {
             if super::repo_init::ensure_repo(path.clone(), cx).await.is_some() {
-                let _ = this.update_in(cx, |this, window, cx| this.open_added_repo(&path, move_new_chat, window, cx));
+                let _ = this.update_in(cx, |this, window, cx| this.open_added_repo(&path, then, window, cx));
             }
         })
         .detach();
     }
 
-    fn open_added_repo(&mut self, path: &Path, move_new_chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_added_repo(&mut self, path: &Path, then: Added, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(folder) = self.folders.get(path) {
             folder.update(cx, Folder::refresh);
         }
         let from = self.workspace.active().map(Path::to_path_buf);
         self.workspace.add_project(path.to_path_buf());
-        if let Some(from) = from.filter(|_| move_new_chat) {
+        if then == Added::Repos {
+            // Repos stays, on the repo; the chats stay where they were.
+            if let Some(from) = from {
+                self.workspace.select(&from);
+            }
+            self.save_settings();
+            self.open_repo_overview(path, cx);
+            return;
+        }
+        if let Some(from) = from.filter(|_| then == Added::NewChat) {
             // Back to where the chat is before it moves.
             self.workspace.select(&from);
             self.move_new_chat(path, window, cx);
@@ -1420,12 +1452,14 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_history(cx);
+        self.prepare_repos(cx);
         self.clear_visible_unread(cx);
         self.note_places(cx);
         let theme = cx.theme().clone();
         let app_settings = self.app_settings.clone();
         let section = self.rail();
         let tasks = section == Rail::Tasks;
+        let repos = section == Rail::Repos;
         let history = section == Rail::Conversations && self.sidebar.history_open;
         let bots = section == Rail::Conversations && !history && self.bot_side();
         let threads = section == Rail::Conversations && !history && !bots;
@@ -1443,6 +1477,7 @@ impl Render for WorkspaceView {
                     .and_then(|id| self.render_task_page_header(id, cx))
                     .unwrap_or_else(|| self.render_tasks_header(cx)),
             ),
+            _ if repos => Some(self.render_repos_header(cx)),
             _ if history => Some(Self::render_history_header(cx)),
             _ if bots => Some(self.render_bots_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
@@ -1461,6 +1496,7 @@ impl Render for WorkspaceView {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
             _ if tasks => self.render_tasks_main(window, cx),
+            _ if repos => self.render_repos_main(window, cx),
             _ if history => self.render_history(cx),
             _ if bots => h_flex()
                 .flex_1()
@@ -1507,6 +1543,9 @@ impl Render for WorkspaceView {
                 if this.review_screen.is_some() {
                     // The global Stop Turn binding matches Escape before the review's key handler.
                     cx.propagate();
+                } else if this.rail() == Rail::Repos {
+                    // Back from the file open to its repo's overview.
+                    this.close_repo_file(cx);
                 } else if let Some(chat) = this.visible_chat().cloned() {
                     chat.update(cx, |chat, cx| {
                         if !chat.voice_cancel(cx) && !chat.close_find(window, cx) {

@@ -192,6 +192,17 @@ impl Repo {
         (output.status.success() && !branch.is_empty()).then_some(branch)
     }
 
+    /// The URL of the remote `origin`, or else of the first remote; `None` without one.
+    pub fn remote_url(&self) -> Option<String> {
+        let out = |args: &[&str]| {
+            let output = self.command().args(args).output().ok()?;
+            output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        };
+        let remotes = out(&["remote"])?;
+        let name = remotes.lines().find(|name| *name == "origin").or_else(|| remotes.lines().next())?;
+        out(&["remote", "get-url", name]).filter(|url| !url.is_empty())
+    }
+
     /// Whether there are changes not committed yet, untracked files included.
     pub fn has_uncommitted_changes(&self) -> Result<bool> {
         Ok(!self.run(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty())
@@ -509,6 +520,19 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn the_remote_is_origin_or_else_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        let repo = Repo::discover(root).unwrap();
+        assert_eq!(repo.remote_url(), None);
+        git(root, &["remote", "add", "fork", "https://example.com/fork.git"]);
+        assert_eq!(repo.remote_url().as_deref(), Some("https://example.com/fork.git"));
+        git(root, &["remote", "add", "origin", "https://example.com/demo.git"]);
+        assert_eq!(repo.remote_url().as_deref(), Some("https://example.com/demo.git"));
     }
 
     #[test]
