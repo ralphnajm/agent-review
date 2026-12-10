@@ -24,6 +24,8 @@ mod general_comments_as_comments;
 mod interrupted_usage_pauses;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
+#[path = "2026_12_10_review_pins_and_claims_numbered.rs"]
+mod review_pins_and_claims_numbered;
 #[path = "2026_12_09_review_request_versions.rs"]
 mod review_request_versions;
 #[path = "2026_12_08_reviews_as_branch_pairs.rs"]
@@ -68,6 +70,8 @@ pub const SCRIPTS: &[Script] = &[
     reviews_as_their_own_entities::SCRIPT,
     // Before anything rewrites a review whole, so none loses its reviewer.
     reviews_have_reviewers::SCRIPT,
+    // Before the legacy pins, so it doesn't take a review waiting on its pin for an old one.
+    review_pins_and_claims_numbered::SCRIPT,
     reviews_as_branch_pairs::SCRIPT,
     reviews_merge_into_local_branches::SCRIPT,
     bots_without_access::SCRIPT,

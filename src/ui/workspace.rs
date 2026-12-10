@@ -167,11 +167,12 @@ pub struct WorkspaceView {
     _review_feedback: Entity<Live<Vec<ar_tasks::review_delivery::Incoming>>>,
     /// What the git connector found of the reviews' work, which merges follow.
     review_git: Entity<Live<ar_tasks::review_git::Book>>,
-    /// The merge claim the tool call being answered made, if it made one.
-    pub(super) claimed: Option<ar_tasks::review_git::Claimed>,
+    /// The merge claim the tool call being answered made (its id), if it made one.
+    pub(super) claimed: Option<String>,
     /// The answers of tool calls that claimed a merge, waiting on the git
     /// connector's check (for [`MERGE_ANSWER_WAIT`] at most).
-    pub(super) merge_answers: Vec<(ar_tasks::review_git::Claimed, async_channel::Sender<ipc::Response>)>,
+    /// By claim id: a corrected claim about the same work has its own.
+    pub(super) merge_answers: Vec<(String, async_channel::Sender<ipc::Response>)>,
     pub(super) settings: Settings,
     pub(super) window: gpui::AnyWindowHandle,
     /// The sidebar's state, kept with the UI state.
@@ -555,8 +556,8 @@ impl WorkspaceView {
     ) -> Option<ipc::Response> {
         if let ipc::Request::Task { thread, tool, arguments } = &request {
             let result = self.task_tool(thread, tool, arguments, cx);
-            if let (Ok(checking), Some(of)) = (&result, self.claimed.take()) {
-                self.wait_for_merge_check(of, checking.clone(), answer.clone(), cx);
+            if let (Ok(checking), Some(claim)) = (&result, self.claimed.take()) {
+                self.wait_for_merge_check(claim, checking.clone(), answer.clone(), cx);
                 return None;
             }
             return Some(match result {
@@ -589,22 +590,22 @@ impl WorkspaceView {
         })
     }
 
-    /// Answers a tool call that claimed `of` merged once the git connector
-    /// checked it (`follow_review_git`), or with `checking` (the agent hears
-    /// the outcome in a message then) if that takes longer than the tool
-    /// server waits.
+    /// Answers a tool call that made merge claim `claim` once the git
+    /// connector checked it (`follow_review_git`), or with `checking` (the
+    /// agent hears the outcome in a message then) if that takes longer than
+    /// the tool server waits.
     fn wait_for_merge_check(
         &mut self,
-        of: ar_tasks::review_git::Claimed,
+        claim: String,
         checking: String,
         answer: async_channel::Sender<ipc::Response>,
         cx: &mut Context<Self>,
     ) {
-        self.merge_answers.push((of.clone(), answer.clone()));
+        self.merge_answers.push((claim.clone(), answer.clone()));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MERGE_ANSWER_WAIT).await;
             let _ = this.update(cx, |this, _| {
-                let waiting = this.merge_answers.iter().position(|(o, a)| *o == of && a.same_channel(&answer));
+                let waiting = this.merge_answers.iter().position(|(id, _)| *id == claim);
                 if let Some(index) = waiting {
                     this.merge_answers.remove(index);
                     let _ = answer.try_send(ipc::Response::Text { text: checking });

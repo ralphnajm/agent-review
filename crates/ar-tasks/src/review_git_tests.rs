@@ -59,6 +59,11 @@ impl Fixture {
         let new = NewTask { title: "Fix it".into(), project: Some(main.clone()), ready: true, ..NewTask::default() };
         let ticket = apply(&hub, &Role::Operator, Op::Create(new)).created.unwrap();
         apply(&hub, &Role::Operator, Op::Attach { id: ticket, thread: worker.clone(), executing: true });
+        let claude = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
+        let agent = crate::AgentChange::Set(Some(claude));
+        apply(&hub, &Role::Operator, Op::Assign { id: ticket, assignee: None, agent });
+        let start = Op::SetStatus { id: ticket, status: crate::Status::InDevelopment, comment: None };
+        apply(&hub, &Role::Operator, start);
         Self { _dir: dir, cache: tempfile::tempdir().unwrap(), main, worktree, hub, worker, ticket }
     }
 
@@ -76,7 +81,7 @@ impl Fixture {
 
     /// The agent asks for a review of its worktree's work, as `request_review` does.
     fn ask(&self, target: Option<&str>) -> ReviewId {
-        let pin = Some(PinAsk { folder: self.worktree.clone(), target: target.map(str::to_owned), threads: 0 });
+        let pin = Some(PinAsk { folder: self.worktree.clone(), target: target.map(str::to_owned), threads: 0, ask: 0 });
         let request = ReviewRequest { summary: "Fixed line 3".into(), ..ReviewRequest::default() };
         let new = NewReview { title: "Fix it".into(), request, pin, ..NewReview::default() };
         let role = Role::Agent { thread: self.worker.clone() };
@@ -92,11 +97,11 @@ impl Fixture {
                 match pin(&review, asked, self.cache.path(), 10) {
                     Ok(Pinned { git, snapshot, texts }) => ReviewGitAction::Pinned {
                         git: Box::new(git),
-                        snapshot: Some(Box::new(snapshot)),
+                        snapshot: Box::new(snapshot),
                         texts,
-                        asked_at: request.at,
+                        ask: asked.ask,
                     },
-                    Err(error) => ReviewGitAction::PinFailed { review: review.id, error, asked_at: request.at },
+                    Err(error) => ReviewGitAction::PinFailed { review: review.id, error, ask: asked.ask },
                 }
             } else {
                 let kept = self.hub.read(|read| of(read, review.id)).unwrap();
@@ -278,7 +283,7 @@ fn a_pin_that_fails_tells_the_agent_why() {
     let review = fixture.review(id);
     let error = pin(&review, request.pin.as_ref().unwrap(), fixture.cache.path(), 10).err().unwrap();
     assert!(error.contains("nowhere"), "{error}");
-    let failed = ReviewGitAction::PinFailed { review: id, error, asked_at: request.at };
+    let failed = ReviewGitAction::PinFailed { review: id, error, ask: request.pin.as_ref().unwrap().ask };
     let committed = fixture.hub.apply(&connector(), &failed).unwrap();
     let told: Vec<_> = committed.effects.iter().map(|effect| effect.payload["text"].as_str().unwrap()).collect();
     assert_eq!(told.len(), 1);
@@ -288,71 +293,86 @@ fn a_pin_that_fails_tells_the_agent_why() {
     assert!(!fixture.hub.read(book).unwrap().is_updating(id));
 }
 
-#[test]
-fn a_merge_claim_is_checked_by_the_connector_and_followed_by_the_app() {
-    let fixture = Fixture::new();
-    let id = fixture.ask(None);
-    fixture.connector_pins();
-    apply(
-        &fixture.hub,
-        &Role::Operator,
-        Op::Answer {
-            id,
-            answer: crate::model::ReviewAnswer {
-                verdict: Verdict::Approved,
-                comment: None,
-                line_comments: Vec::new(),
-                replies: Vec::new(),
-            },
-        },
-    );
-    let agent = DataActor::Agent { thread: "w".into() };
-    let claim = |commit: &str| MergeClaim {
-        of: Claimed::Review { review: id },
+fn claim(fixture: &Fixture, id: &str, of: Claimed, commit: &str) -> MergeClaim {
+    MergeClaim {
+        id: id.to_owned(),
+        of,
         commit: commit.to_owned(),
         by: Actor::Agent { thread: fixture.worker.clone() },
         thread: fixture.worker.clone(),
         folder: fixture.worktree.clone(),
         at: 0,
         outcome: None,
+    }
+}
+
+fn agent() -> DataActor {
+    DataActor::Agent { thread: "w".into() }
+}
+
+/// What the connector does for claim `id`, with the review it's about.
+fn check_claim(fixture: &Fixture, id: &str) -> Option<ClaimOutcome> {
+    let claim = fixture.hub.read(claims).unwrap().into_iter().find(|claim| claim.id == id).unwrap();
+    let review = match claim.of {
+        Claimed::Review { review } => Some(fixture.review(review)),
+        Claimed::Work { .. } => None,
     };
-    let check_claim = || {
-        let claim = fixture.hub.read(claims).unwrap().remove(0);
-        let outcome = check(&claim, Some(&fixture.review(id)));
-        let checked = ReviewGitAction::Checked { of: claim.of.clone(), at: claim.at, outcome: outcome.clone() };
-        assert!(fixture.hub.apply(&DataActor::App, &checked).is_err());
-        fixture.hub.apply(&connector(), &checked).unwrap();
-        outcome
-    };
+    let outcome = check(&claim, review.as_ref())?;
+    let checked = ReviewGitAction::Checked { claim: id.to_owned(), outcome: outcome.clone() };
+    assert!(fixture.hub.apply(&DataActor::App, &checked).is_err());
+    fixture.hub.apply(&connector(), &checked).unwrap();
+    Some(outcome)
+}
+
+/// What the app does with claim `id` once it's checked.
+fn settle(fixture: &Fixture, id: &str) -> Settlement {
+    let settle = SettleClaim::new(id.to_owned());
+    fixture.hub.apply(&DataActor::App, &settle).unwrap();
+    settle.take().unwrap()
+}
+
+#[test]
+fn a_merge_claim_is_checked_by_the_connector_and_followed_by_the_app() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(None);
+    fixture.connector_pins();
+    approve(&fixture, id).unwrap();
+    let of = Claimed::Review { review: id };
     // The branch's own head isn't on main.
     let head = git(&fixture.worktree, &["rev-parse", "HEAD"]);
     let started = started_here();
-    fixture.hub.apply(&agent, &ReviewGitAction::Claim(claim(&head))).unwrap();
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "c1", of.clone(), &head))).unwrap();
     // Recording the claim ran no git: the connector checks it.
     assert_eq!(started_here(), started);
-    let ClaimOutcome::Rejected { message } = check_claim() else { panic!("not on main") };
+    let Some(ClaimOutcome::Rejected { message }) = check_claim(&fixture, "c1") else { panic!("not on main") };
     assert!(message.contains("isn't on main"), "{message}");
-    // The app follows it, and only the app settles it.
-    let settled = ReviewGitAction::Settled { of: Claimed::Review { review: id } };
-    assert!(fixture.hub.apply(&agent, &settled).is_err());
-    fixture.hub.apply(&DataActor::App, &settled).unwrap();
+    // The app follows it, and only the app settles it, once.
+    assert!(fixture.hub.apply(&agent(), &SettleClaim::new("c1".into())).is_err());
+    assert_eq!(settle(&fixture, "c1").result.err(), Some(message));
+    assert!(fixture.hub.apply(&DataActor::App, &SettleClaim::new("c1".into())).is_err());
     assert_eq!(fixture.hub.read(claims).unwrap(), []);
 
     // A squash merge on main is verified.
     git(&fixture.main, &["merge", "--squash", "-q", "work"]);
     git(&fixture.main, &["commit", "-qm", "Merge the work"]);
     let squash = git(&fixture.main, &["rev-parse", "HEAD"]);
-    fixture.hub.apply(&agent, &ReviewGitAction::Claim(claim(&squash[..9]))).unwrap();
-    let outcome = check_claim();
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "c2", of, &squash[..9]))).unwrap();
+    let outcome = check_claim(&fixture, "c2");
     let short = squash[..7].to_owned();
     let expected =
-        ClaimOutcome::Verified { commit: squash, short, subject: "Merge the work".into(), base: "main".into() };
-    assert_eq!(outcome, expected);
+        ClaimOutcome::Verified { commit: squash.clone(), short, subject: "Merge the work".into(), base: "main".into() };
+    assert_eq!(outcome.as_ref(), Some(&expected));
     assert_eq!(fixture.hub.read(claims).unwrap()[0].outcome, Some(expected));
     // While its claim waits, the app doesn't take it as found by itself.
     fixture.connector_reads(id);
     assert!(fixture.git_of(id).landed.is_some());
     assert_eq!(found_merges(&fixture.tasks(), &fixture.hub.read(book).unwrap()), []);
+    // Settled, the review is merged and its ticket done in the same write.
+    assert!(settle(&fixture, "c2").result.is_ok());
+    let merged = fixture.review(id).request.merged.unwrap();
+    assert_eq!(merged.commit, squash);
+    assert_eq!(fixture.tasks().get(fixture.ticket).unwrap().status, crate::Status::Done);
+    assert_eq!(fixture.hub.read(claims).unwrap(), []);
 }
 
 #[test]
@@ -379,4 +399,186 @@ fn a_thread_started_before_the_pin_of_an_update_is_on_the_work_as_updated() {
     let threads = fixture.review(id).request.threads;
     let outdated: Vec<(u64, bool)> = threads.iter().map(|thread| (thread.id, thread.outdated)).collect();
     assert_eq!(outdated, [(1, true), (2, false)]);
+}
+
+fn answer(fixture: &Fixture, id: ReviewId, verdict: Verdict) -> Result<(), Error> {
+    let answer = crate::model::ReviewAnswer { verdict, comment: None, line_comments: Vec::new(), replies: Vec::new() };
+    let action = TaskAction::new(Role::Operator, Op::Answer { id, answer });
+    fixture.hub.apply(&data::actor(&Role::Operator), &action).map(drop)
+}
+
+fn approve(fixture: &Fixture, id: ReviewId) -> Result<(), Error> {
+    answer(fixture, id, Verdict::Approved)
+}
+
+#[test]
+fn a_review_waiting_on_its_pin_cant_be_approved_or_merged() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(Some("main"));
+    assert!(fixture.review(id).request.unpinned());
+    // Approved before the pin, with no branch pair yet, it would look like work with nothing to merge.
+    let refused = approve(&fixture, id).unwrap_err().to_string();
+    assert!(refused.contains("still pinning its diff"), "{refused}");
+    assert!(answer(&fixture, id, Verdict::Merge).is_err());
+    let merged = TaskAction::new(Role::App, Op::ReviewMerged { id, commit: "abc".into(), subject: "Merged".into() });
+    assert!(fixture.hub.apply(&DataActor::App, &merged).is_err());
+    // Asking for changes or commenting needs no pin.
+    answer(&fixture, id, Verdict::ChangesRequested).unwrap();
+    fixture.ask(Some("main"));
+    assert_eq!(fixture.tasks().get(fixture.ticket).unwrap().status, crate::Status::InReview);
+
+    fixture.connector_pins();
+    assert!(!fixture.review(id).request.unpinned());
+    approve(&fixture, id).unwrap();
+    // Work on a branch of its own is done once it's merged.
+    assert_eq!(fixture.tasks().get(fixture.ticket).unwrap().status, crate::Status::InReview);
+    assert!(fixture.review(id).request.awaits_merge());
+}
+
+#[test]
+fn a_failed_pin_keeps_the_review_unpinned_until_its_author_asks_again() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(Some("nowhere"));
+    fixture.connector_pins();
+    let request = fixture.review(id).request;
+    assert!(request.unpinned());
+    assert!(request.pin_error().unwrap().contains("nowhere"));
+    let refused = approve(&fixture, id).unwrap_err().to_string();
+    assert!(refused.contains("couldn't be pinned"), "{refused}");
+    // Asked again with the right target, it's pinned against that one.
+    fixture.ask(Some("main"));
+    let pin = fixture.review(id).request.pin.unwrap();
+    assert_eq!((pin.ask, pin.target.as_deref(), pin.error), (2, Some("main"), None));
+    fixture.connector_pins();
+    let request = fixture.review(id).request;
+    assert_eq!(request.snapshot.as_ref().unwrap().base_branch.as_deref(), Some("main"));
+    assert!(!request.unpinned());
+}
+
+#[test]
+fn a_stale_pin_result_is_dropped_and_the_newest_fills_its_own_request() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(Some("main"));
+    let first = fixture.hub.read(requests).unwrap().remove(0).pin.unwrap();
+    assert_eq!(first.ask, 1);
+    let stale = pin(&fixture.review(id), &first, fixture.cache.path(), 10).unwrap();
+    // The agent moves the branch and asks again (in the same second) while the first pin runs.
+    let head = commit(&fixture.worktree, "a.txt", "l1\nl2\nthree\nl4\nl5\n", "Lowercase");
+    fixture.ask(Some("main"));
+    let Pinned { git: read, snapshot, texts } = stale;
+    let late = ReviewGitAction::Pinned { git: Box::new(read), snapshot: Box::new(snapshot), texts, ask: first.ask };
+    fixture.hub.apply(&connector(), &late).unwrap();
+    // It changed nothing: the review still waits on the newer request's pin.
+    assert_eq!(fixture.review(id).request.snapshot, None);
+    assert!(fixture.hub.read(book).unwrap().is_updating(id));
+    // A late failure of the first is stale too: the agent hears nothing of it.
+    let failed = ReviewGitAction::PinFailed { review: id, error: "Gone".into(), ask: first.ask };
+    assert_eq!(fixture.hub.apply(&connector(), &failed).unwrap().effects, []);
+    assert_eq!(fixture.review(id).request.pin_error(), None);
+
+    fixture.connector_pins();
+    let request = fixture.review(id).request;
+    assert_eq!(request.snapshot.unwrap().head, head);
+    // Each request's event has the version it compared: the first none, the update the new head.
+    let versions: Vec<&str> =
+        request.timeline.iter().filter_map(|event| event.version()).map(|version| version.head.as_str()).collect();
+    assert_eq!(versions, [head.as_str()]);
+    assert_eq!(fixture.git_of(id).range.unwrap().head, head);
+}
+
+#[test]
+fn a_merge_claim_before_the_pin_waits_for_it_and_is_checked_against_it() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(Some("main"));
+    // The worktree's own head, not merged anywhere.
+    let head = git(&fixture.worktree, &["rev-parse", "HEAD"]);
+    let of = Claimed::Review { review: id };
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "c1", of, &head))).unwrap();
+    // No branch pair yet: the claim waits.
+    assert_eq!(check_claim(&fixture, "c1"), None);
+    assert_eq!(fixture.hub.read(claims).unwrap()[0].outcome, None);
+    fixture.connector_pins();
+    let Some(ClaimOutcome::Rejected { message }) = check_claim(&fixture, "c1") else { panic!("not on main") };
+    assert!(message.contains("isn't on main"), "{message}");
+    assert!(settle(&fixture, "c1").result.is_err());
+    assert_eq!(fixture.review(id).request.merged, None);
+    assert_eq!(fixture.tasks().get(fixture.ticket).unwrap().status, crate::Status::InReview);
+}
+
+#[test]
+fn two_claims_about_one_review_each_get_their_own_check() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(Some("main"));
+    fixture.connector_pins();
+    approve(&fixture, id).unwrap();
+    git(&fixture.main, &["merge", "--squash", "-q", "work"]);
+    git(&fixture.main, &["commit", "-qm", "Merge the work"]);
+    let squash = git(&fixture.main, &["rev-parse", "HEAD"]);
+    let head = git(&fixture.worktree, &["rev-parse", "HEAD"]);
+    let of = Claimed::Review { review: id };
+    // A wrong commit, then the right one, in the same second, before the connector checks the first.
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "wrong", of.clone(), &head))).unwrap();
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "right", of.clone(), &squash))).unwrap();
+    // Each claim has an id of its own.
+    let again = ReviewGitAction::Claim(claim(&fixture, "right", of, &squash));
+    assert!(fixture.hub.apply(&agent(), &again).is_err());
+    assert!(matches!(check_claim(&fixture, "wrong"), Some(ClaimOutcome::Rejected { .. })));
+    let right = fixture.hub.read(claims).unwrap().into_iter().find(|claim| claim.id == "right").unwrap();
+    assert_eq!(right.outcome, None);
+    assert!(matches!(check_claim(&fixture, "right"), Some(ClaimOutcome::Verified { .. })));
+    // Each is followed as its own check says.
+    assert!(settle(&fixture, "wrong").result.is_err());
+    let settled = settle(&fixture, "right");
+    assert_eq!(settled.claim.commit, squash);
+    assert!(settled.result.is_ok());
+    assert_eq!(fixture.review(id).request.merged.unwrap().commit, squash);
+}
+
+#[test]
+fn a_verified_merge_is_recorded_in_the_write_that_settles_its_claim() {
+    let fixture = Fixture::new();
+    // The ticket's work is squash-merged without a review.
+    git(&fixture.main, &["merge", "--squash", "-q", "work"]);
+    git(&fixture.main, &["commit", "-qm", "Merge the work"]);
+    let squash = git(&fixture.main, &["rev-parse", "HEAD"]);
+    let of = Claimed::Work { task: fixture.ticket };
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "c1", of, &squash))).unwrap();
+    assert!(matches!(check_claim(&fixture, "c1"), Some(ClaimOutcome::Verified { .. })));
+    // Checked, it stays until the app has followed it, however long that takes (the app closed meanwhile).
+    assert!(fixture.hub.read(claims).unwrap()[0].outcome.is_some());
+    assert_eq!(fixture.tasks().get(fixture.ticket).unwrap().status, crate::Status::InDevelopment);
+    let settled = settle(&fixture, "c1");
+    let (_, tasks) = settled.result.unwrap();
+    let task = tasks.get(fixture.ticket).unwrap();
+    assert_eq!(task.status, crate::Status::Done);
+    assert_eq!(task.outcome.as_deref(), Some(format!("Merged into main as {}", &squash[..7]).as_str()));
+    // Both landed: the claim is gone, the ticket done.
+    assert_eq!(fixture.hub.read(claims).unwrap(), []);
+    assert_eq!(fixture.tasks().get(fixture.ticket).unwrap().status, crate::Status::Done);
+}
+
+#[test]
+fn a_merge_seen_first_is_checked_and_its_claim_goes_through() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(Some("main"));
+    fixture.connector_pins();
+    approve(&fixture, id).unwrap();
+    git(&fixture.main, &["merge", "--squash", "-q", "work"]);
+    git(&fixture.main, &["commit", "-qm", "Merge the work"]);
+    let squash = git(&fixture.main, &["rev-parse", "HEAD"]);
+    // Agent Hub sees the work on main and closes the review as merged before the agent says so.
+    fixture.connector_reads(id);
+    let (_, landed) = found_merges(&fixture.tasks(), &fixture.hub.read(book).unwrap()).remove(0);
+    apply(&fixture.hub, &Role::App, Op::ReviewMerged { id, commit: landed.commit, subject: landed.subject });
+    // Its claim is still checked against the pinned branches, and settles as gone through.
+    let of = Claimed::Review { review: id };
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "c1", of.clone(), &squash[..9]))).unwrap();
+    assert!(matches!(check_claim(&fixture, "c1"), Some(ClaimOutcome::Verified { .. })));
+    let settled = settle(&fixture, "c1");
+    assert_eq!(settled.result.map(|(applied, _)| applied), Ok(Applied::default()));
+    assert_eq!(fixture.review(id).request.merged.unwrap().commit, squash);
+    // A wrong commit is still rejected.
+    let head = git(&fixture.worktree, &["rev-parse", "HEAD"]);
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "c2", of, &head))).unwrap();
+    assert!(matches!(check_claim(&fixture, "c2"), Some(ClaimOutcome::Rejected { .. })));
 }

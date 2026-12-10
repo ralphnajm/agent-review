@@ -31,9 +31,9 @@ use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
 use crate::history::{Cause, Change, Entry, Field};
 use crate::model::{
-    Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, Priority, ReviewAnswer, ReviewChange,
-    ReviewEvent, ReviewRequest, ReviewSnapshot, Status, SubmittedComment, Task, TaskFile, TaskId, TaskThreads,
-    ThreadComment, ThreadRef, Verdict, WaitingOn,
+    Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, PinState, Priority, ReviewAnswer,
+    ReviewChange, ReviewEvent, ReviewRequest, ReviewSnapshot, Status, SubmittedComment, Task, TaskFile, TaskId,
+    TaskThreads, ThreadComment, ThreadRef, Verdict, WaitingOn,
 };
 use crate::permissions::{self, Role};
 use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
@@ -218,13 +218,23 @@ pub enum Op {
     /// with threads on their lines as they are at its head). Threads after
     /// `threads` (the last when it was asked) were started on the work as
     /// it's pinned now, and stay as they are. `version` is what the request
-    /// compared, for its timeline event.
+    /// compared, for its timeline event. `ask` is the request it answers
+    /// ([`crate::model::PinState::ask`]): a result for an earlier one is stale
+    /// and changes nothing.
     ReviewPinned {
         id: ReviewId,
+        ask: u64,
         snapshot: ReviewSnapshot,
         version: crate::model::ReviewVersion,
         texts: Texts,
         threads: u64,
+    },
+    /// The git connector couldn't pin what request `ask` of review `id`
+    /// asked for, for `error`: it stays unpinned until its author asks again.
+    ReviewPinFailed {
+        id: ReviewId,
+        ask: u64,
+        error: String,
     },
     /// The agent of `thread` takes over review `id` from the thread that
     /// asked for it, which is gone: it hears its answer (the app, as a new
@@ -303,6 +313,7 @@ impl Op {
             | Self::AddReviewer { .. }
             | Self::PinReview { .. }
             | Self::ReviewPinned { .. }
+            | Self::ReviewPinFailed { .. }
             | Self::ReviewRequester { .. }
             | Self::ReviewMerged { .. }
             | Self::Answer { .. } => None,
@@ -338,6 +349,7 @@ impl Op {
             | Self::AddReviewer { id, .. }
             | Self::PinReview { id, .. }
             | Self::ReviewPinned { id, .. }
+            | Self::ReviewPinFailed { id, .. }
             | Self::ReviewRequester { id, .. }
             | Self::ReviewMerged { id, .. }
             | Self::Answer { id, .. } => Some(*id),
@@ -701,8 +713,15 @@ impl Run<'_> {
                 self.review_mut(id)?.request.snapshot.get_or_insert(snapshot);
                 Ok(())
             }
-            Op::ReviewPinned { id, snapshot, version, texts, threads } => {
-                self.review_pinned(id, snapshot, version, &texts, threads)
+            Op::ReviewPinned { id, ask, snapshot, version, texts, threads } => {
+                self.review_pinned(id, ask, snapshot, version, &texts, threads)
+            }
+            Op::ReviewPinFailed { id, ask, error } => {
+                if let Some(pin) = self.review_mut(id)?.request.pin.as_mut().filter(|pin| pin.ask == ask && !pin.pinned)
+                {
+                    pin.error = Some(error);
+                }
+                Ok(())
             }
             Op::ReviewRequester { id, thread } => {
                 let review = self.review_mut(id)?;
@@ -1093,10 +1112,12 @@ impl Run<'_> {
                 return Err(Refused::Invalid("Name the ticket whose work to review".into()));
             }
         };
+        // What the git connector pins for it, once it's recorded.
+        let pin = new.pin.take();
         if let Some(current) = self.tasks.review_for_request(&on) {
             let id = current.id;
             let request = std::mem::take(&mut new.request);
-            self.update_review(id, request, new.version, texts);
+            self.update_review(id, request, new.version, pin.as_ref(), texts);
             return Ok(());
         }
         let reviewer = self.first_reviewer(ticket, thread.as_ref(), thread_meta)?;
@@ -1108,6 +1129,7 @@ impl Run<'_> {
             choices: std::mem::take(&mut new.request.choices),
             snapshot: new.request.snapshot.take(),
             timeline: vec![asked],
+            pin: pin.map(|pin| PinState { ask: 1, target: pin.target, ..PinState::default() }),
             ..ReviewRequest::default()
         };
         let id = ReviewId(self.tasks.next_review);
@@ -1188,11 +1210,14 @@ impl Run<'_> {
     /// The author of review `id` changed the work and asks again: it shows
     /// the work as it is now, the threads whose lines changed are outdated,
     /// and it waits on its reviewer (an approval not merged yet is void).
+    /// With `pin`, the git connector pins the work for it as that asks:
+    /// until then it's unpinned.
     fn update_review(
         &mut self,
         id: ReviewId,
         update: ReviewRequest,
         version: Option<crate::model::ReviewVersion>,
+        pin: Option<&crate::review_git::PinAsk>,
         texts: &Texts,
     ) {
         let (at, by) = (self.now, self.actor.clone());
@@ -1200,6 +1225,10 @@ impl Run<'_> {
         review.status = ReviewStatus::Open;
         let request = &mut review.request;
         request.answer = None;
+        if let Some(target) = pin.map(|pin| pin.target.clone()) {
+            let ask = request.pin.as_ref().map_or(0, |pin| pin.ask) + 1;
+            request.pin = Some(PinState { ask, target, ..PinState::default() });
+        }
         let mut changed = Vec::new();
         if let Some(snapshot) = update.snapshot {
             changed = review_threads::changed_paths(request.changed_files(), &snapshot.files);
@@ -1226,10 +1255,12 @@ impl Run<'_> {
     /// What review `id` shows was pinned, after its request: the threads
     /// follow the work to it, and the update it was asked with says which
     /// files changed since what it showed before. A review merged by then
-    /// keeps what it showed.
+    /// keeps what it showed, and one asked for again since `ask` waits for
+    /// the pin of its newer request: this one is stale.
     fn review_pinned(
         &mut self,
         id: ReviewId,
+        ask: u64,
         snapshot: ReviewSnapshot,
         version: crate::model::ReviewVersion,
         texts: &Texts,
@@ -1237,6 +1268,8 @@ impl Run<'_> {
     ) -> Result<(), Refused> {
         let review = self.review_mut(id)?;
         let request = &mut review.request;
+        let Some(pin) = request.pin.as_mut().filter(|pin| pin.ask == ask && !pin.pinned) else { return Ok(()) };
+        *pin = PinState { pinned: true, error: None, ..pin.clone() };
         if request.merged.is_some() {
             return Ok(());
         }
@@ -1281,6 +1314,9 @@ impl Run<'_> {
         }
         if !review.is_open() && !review.request.answer.as_ref().is_some_and(|answer| answer.verdict.merges()) {
             return Err(Refused::Invalid(format!("Review {id} is {}", review.state().label().to_lowercase())));
+        }
+        if let Some(reason) = review.request.unpinned_reason(id) {
+            return Err(Refused::Invalid(reason));
         }
         let commit = non_empty(commit, "Say which commit it was merged as")?;
         let (open, ticket) = (review.is_open(), review.ticket());
@@ -1766,6 +1802,12 @@ impl Run<'_> {
         let comment = comment.map(|comment| comment.trim().to_owned()).filter(|comment| !comment.is_empty());
         if verdict == Verdict::Commented && comment.is_none() && line_comments.is_empty() && replies.is_empty() {
             return Err(Refused::Invalid("There's no comment to send".into()));
+        }
+        // Until what it shows is pinned, there's no telling whether it has a branch to merge.
+        if verdict.merges()
+            && let Some(reason) = request.unpinned_reason(id)
+        {
+            return Err(Refused::Invalid(reason));
         }
         if verdict == Verdict::Merge && request.merges().is_none() {
             return Err(Refused::Invalid(format!("Review {id} has no branch of its own to merge")));

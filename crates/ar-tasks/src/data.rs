@@ -223,6 +223,7 @@ impl Action for TaskAction {
             Op::RequestReview { .. } => "task.request_review",
             Op::PinReview { .. } => "task.pin_review",
             Op::ReviewPinned { .. } => "task.review_pinned",
+            Op::ReviewPinFailed { .. } => "task.review_pin_failed",
             Op::ReviewRequester { .. } => "task.review_requester",
             Op::ReviewMerged { .. } => "task.review_merged",
             Op::WorkMerged { .. } => "task.work_merged",
@@ -282,20 +283,42 @@ pub(crate) fn run_as(
     op: &Op,
     thread_agent: Option<&crate::AgentSpec>,
 ) -> Result<(Applied, Tasks), DataRefused> {
+    applied_as(tx, role, op, thread_agent)?.map_err(refused)
+}
+
+/// [`run_as`], with the rules' refusal as a value: nothing is written then,
+/// and the transaction can go on (an error of the data layer is still one).
+pub(crate) fn try_run_as(
+    tx: &mut Tx<'_>,
+    role: &Role,
+    op: &Op,
+) -> Result<Result<(Applied, Tasks), Refused>, DataRefused> {
+    applied_as(tx, role, op, None)
+}
+
+fn applied_as(
+    tx: &mut Tx<'_>,
+    role: &Role,
+    op: &Op,
+    thread_agent: Option<&crate::AgentSpec>,
+) -> Result<Result<(Applied, Tasks), Refused>, DataRefused> {
     // Nothing changes while the tasks from before aren't in.
     ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
     let mut tasks = load(&tx.read()).map_err(invalid)?;
     let before = tasks.clone();
-    let applied = tasks
-        .apply_with_threads(role, op.clone(), tx.now(), |thread| {
-            Ok(tx
-                .read()
-                .get::<StoredThread>(&thread.id)
-                .map_err(|err| Refused::Invalid(err.to_string()))?
-                .filter(|stored| stored.project_key == project_key(&thread.project))
-                .map(|stored| stored.meta))
-        })
-        .map_err(refused)?;
+    let applied = tasks.apply_with_threads(role, op.clone(), tx.now(), |thread| {
+        Ok(tx
+            .read()
+            .get::<StoredThread>(&thread.id)
+            .map_err(|err| Refused::Invalid(err.to_string()))?
+            .filter(|stored| stored.project_key == project_key(&thread.project))
+            .map(|stored| stored.meta))
+    });
+    // Refused by the rules, it wrote nothing.
+    let applied = match applied {
+        Ok(applied) => applied,
+        Err(refused) => return Ok(Err(refused)),
+    };
     write(tx, &before, &tasks, &applied)?;
     // What the review shows is the git connector's to pin, once it's recorded.
     if let (Op::RequestReview { review: crate::NewReview { pin: Some(pin), .. }, .. }, Some(review)) =
@@ -305,7 +328,7 @@ pub(crate) fn run_as(
     }
     crate::review_delivery::queue(tx, &tasks, &applied)?;
     crate::routing_history::follow_task(tx, &before, &tasks, &applied, op, thread_agent)?;
-    Ok((applied, tasks))
+    Ok(Ok((applied, tasks)))
 }
 
 /// Writes what changed from `before` to `tasks`, with the history `applied` added.

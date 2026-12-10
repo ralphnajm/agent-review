@@ -6,7 +6,7 @@
 //! short session there, and a project's setup, from the agent's files.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -460,38 +460,43 @@ impl GitConnector {
         let (tasks, book) = ctx.read(|read| Ok((ar_tasks::data::load(read)?, review_git::book(read)?)))?;
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
         let mut done = Vec::new();
+        // The reviews pinned now, as they will be: the claims about them waited for it.
+        let mut pinned_now: HashMap<ReviewId, CodeReview> = HashMap::new();
         for request in ctx.read(review_git::requests)? {
             let Some(review) = tasks.review(request.review) else { continue };
             if ctx.is_stopping() {
                 return Ok(actions);
             }
             done.push(review.id);
-            let asked_at = request.at;
             actions.push(if let Some(asked) = &request.pin {
                 match review_git::pin(review, asked, &self.cache, started) {
                     Ok(review_git::Pinned { git, snapshot, texts }) => {
                         tracing::info!("Pinned review {}", review.id);
-                        let (git, snapshot) = (Box::new(git), Some(Box::new(snapshot)));
-                        Box::new(ReviewGitAction::Pinned { git, snapshot, texts, asked_at })
+                        if let Some(pinned) = review_git::pinned_as(review, asked.ask, &snapshot.0) {
+                            pinned_now.insert(review.id, pinned);
+                        }
+                        let (git, snapshot) = (Box::new(git), Box::new(snapshot));
+                        Box::new(ReviewGitAction::Pinned { git, snapshot, texts, ask: asked.ask })
                     }
                     Err(error) => {
                         tracing::info!("Couldn't pin review {}: {error}", review.id);
-                        Box::new(ReviewGitAction::PinFailed { review: review.id, error, asked_at })
+                        Box::new(ReviewGitAction::PinFailed { review: review.id, error, ask: asked.ask })
                     }
                 }
             } else {
                 let git = review_git::read(review, book.get(review.id), &self.cache, started);
-                Box::new(ReviewGitAction::Read { git: Box::new(git), asked_at })
+                Box::new(ReviewGitAction::Read { git: Box::new(git), asked_at: request.at })
             });
         }
         for claim in book.claims.iter().filter(|claim| claim.outcome.is_none()) {
             let review = match &claim.of {
-                review_git::Claimed::Review { review } => tasks.review(*review),
+                review_git::Claimed::Review { review } => pinned_now.get(review).or_else(|| tasks.review(*review)),
                 review_git::Claimed::Work { .. } => None,
             };
-            let outcome = review_git::check(claim, review);
+            // A claim about a review waiting on its pin waits too.
+            let Some(outcome) = review_git::check(claim, review) else { continue };
             tracing::info!("Checked the merge of {:?} as {}: {outcome:?}", claim.of, claim.commit);
-            actions.push(Box::new(ReviewGitAction::Checked { of: claim.of.clone(), at: claim.at, outcome }));
+            actions.push(Box::new(ReviewGitAction::Checked { claim: claim.id.clone(), outcome }));
         }
         let all = self.reviews_read.get().is_none_or(|at| at.elapsed() + Duration::from_secs(1) >= REVIEWS_EVERY);
         let moved = |review: &CodeReview| {

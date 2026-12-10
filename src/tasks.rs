@@ -143,6 +143,19 @@ impl TaskBook {
         self.done(committed.changes.seq, action.take())
     }
 
+    /// Follows checked merge claim `id` as the app: what it verified is
+    /// recorded in the write that settles it. Refused once it's settled.
+    pub fn settle_claim(&mut self, id: &str) -> Result<ar_tasks::review_git::Settlement, TaskError> {
+        let action = ar_tasks::review_git::SettleClaim::new(id.to_owned());
+        let committed = self.hub.apply(&ar_data::Actor::App, &action)?;
+        let settled = action.take().ok_or_else(|| TaskError::Data("the claim wasn't settled".into()))?;
+        if let Ok((_, tasks)) = &settled.result {
+            let people = std::mem::take(&mut self.snapshot.people);
+            self.snapshot = Snapshot { seq: committed.changes.seq, tasks: tasks.clone(), people };
+        }
+        Ok(settled)
+    }
+
     fn done(&mut self, seq: i64, done: Option<(Applied, Tasks)>) -> Result<Applied, TaskError> {
         let (applied, tasks) = done.ok_or_else(|| TaskError::Data("the change wasn't made".into()))?;
         let people = std::mem::take(&mut self.snapshot.people);

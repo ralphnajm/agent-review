@@ -188,6 +188,11 @@ impl ActionKind {
                 Some(review) if review.state() == crate::model::ReviewState::Approved => ActionState::Done("Approved"),
                 Some(review) if review.request.merged.is_some() => ActionState::Done("Merged"),
                 Some(_) if open_review(of).is_none() => ActionState::Unavailable("Review closed"),
+                // Not before what it shows is pinned: until then there's no telling what approving merges.
+                Some(review) if review.request.pin_error().is_some() => {
+                    ActionState::Unavailable("Couldn't pin the diff")
+                }
+                Some(review) if review.request.unpinned() => ActionState::Unavailable("Pinning the diff…"),
                 Some(_) => ActionState::Ready,
             },
             Self::RequestChanges(of) => match of.review(tasks) {
@@ -754,5 +759,41 @@ mod tests {
         assert_eq!(ActionKind::Open(Open::Ticket(id)).state(&tasks), ActionState::Ready);
         tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Done, comment: None }, 3).unwrap();
         assert_eq!(ActionKind::Continue(id).state(&tasks), ActionState::Unavailable("Done"));
+    }
+
+    #[test]
+    fn approve_waits_for_the_pin() {
+        let mut tasks = Tasks::default();
+        let id = ticket(&mut tasks, "Fix login");
+        let thread = ThreadRef { project: PathBuf::from("/work/app"), id: "a".into() };
+        tasks.apply(&Role::Operator, Op::Start { id, thread: thread.clone() }, 2).unwrap();
+        let ask = |tasks: &mut Tasks| {
+            let pin = crate::review_git::PinAsk {
+                folder: thread.project.clone(),
+                target: Some("main".into()),
+                threads: 0,
+                ask: 0,
+            };
+            let review = crate::NewReview { title: "Fix login".into(), pin: Some(pin), ..crate::NewReview::default() };
+            let op = Op::RequestReview { review, texts: crate::review_threads::Texts::new() };
+            tasks.apply(&Role::Agent { thread: thread.clone() }, op, 3).unwrap().review.unwrap()
+        };
+        let review = ask(&mut tasks);
+        let approve = ActionKind::Approve(ReviewOf::Ticket(id));
+        assert_eq!(approve.state(&tasks), ActionState::Unavailable("Pinning the diff…"));
+        let failed = Op::ReviewPinFailed { id: review, ask: 1, error: "No branch named main".into() };
+        tasks.apply(&Role::App, failed, 4).unwrap();
+        assert_eq!(approve.state(&tasks), ActionState::Unavailable("Couldn't pin the diff"));
+        ask(&mut tasks);
+        let snapshot = crate::model::ReviewSnapshot {
+            branch: Some("work".into()),
+            base_branch: Some("main".into()),
+            ..crate::model::ReviewSnapshot::default()
+        };
+        let version = crate::model::ReviewVersion { target_tip: "t".into(), merge_base: "b".into(), head: "h".into() };
+        let texts = crate::review_threads::Texts::new();
+        let pinned = Op::ReviewPinned { id: review, ask: 2, snapshot, version, texts, threads: 0 };
+        tasks.apply(&Role::App, pinned, 5).unwrap();
+        assert_eq!(approve.state(&tasks), ActionState::Ready);
     }
 }

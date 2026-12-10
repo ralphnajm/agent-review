@@ -531,6 +531,11 @@ pub struct ReviewRequest {
     /// The commit its work became on the base branch, once it was merged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<MergeCommit>,
+    /// The git connector's pin of the work its last request asked for:
+    /// none for a review that came with its snapshot. Until it's pinned,
+    /// the review can't be approved or merged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<PinState>,
     /// The task ids it had when reviews were tasks: its own and those of
     /// the follow-ups made part of it. They still name it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -579,6 +584,32 @@ impl ReviewRequest {
         self.branches().filter(|(branch, base)| branch != base)
     }
 
+    /// Whether what it shows waits on the git connector's pin of its last
+    /// request, or that failed: it can't be approved or merged until it's pinned.
+    pub fn unpinned(&self) -> bool {
+        self.pin.as_ref().is_some_and(|pin| !pin.pinned)
+    }
+
+    /// Why its last request couldn't be pinned, when it couldn't.
+    pub fn pin_error(&self) -> Option<&str> {
+        self.pin.as_ref().filter(|pin| !pin.pinned).and_then(|pin| pin.error.as_deref())
+    }
+
+    /// Why review `id` can't be approved or merged yet, when that's because
+    /// its last request isn't pinned.
+    pub fn unpinned_reason(&self, id: impl fmt::Display) -> Option<String> {
+        if !self.unpinned() {
+            return None;
+        }
+        Some(match self.pin_error() {
+            Some(error) => format!(
+                "Review {id}'s diff couldn't be pinned ({error}): it can't be approved or merged until its author \
+                 calls request_review again"
+            ),
+            None => format!("Review {id} is still pinning its diff: approve or merge it once it's pinned"),
+        })
+    }
+
     /// Whether it was approved (or its merge asked for) and its work isn't merged yet.
     pub fn awaits_merge(&self) -> bool {
         self.merged.is_none() && self.merges().is_some() && self.answer.as_ref().is_some_and(|a| a.verdict.merges())
@@ -596,6 +627,23 @@ impl ReviewRequest {
     pub(crate) fn next_thread(&self) -> u64 {
         self.threads.iter().map(|thread| thread.id).max().unwrap_or(0) + 1
     }
+}
+
+/// Where the git connector's pin of a review's last request is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinState {
+    /// Which request it is, counting the review's requests that asked for a
+    /// pin from 1: the connector's result for any other is stale.
+    pub ask: u64,
+    /// The branch the work merges into, as the request named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Whether it's pinned: the snapshot is the request's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Why it couldn't be pinned, when it couldn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Who an open review waits on.

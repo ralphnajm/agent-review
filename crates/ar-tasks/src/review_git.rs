@@ -17,13 +17,17 @@
 //!   a folder of its repository is read (the watcher saw its refs move) and
 //!   once a minute, comparing two commit ids first.
 //! - **Pinning** ([`PinAsk`]): `request_review` records the request with
-//!   what to pin, in the same action; the connector pins the branch's head
-//!   ([`pin`]) and applies [`crate::Op::ReviewPinned`], or tells the agent
-//!   why it couldn't.
+//!   what to pin, numbered ([`crate::model::PinState`]), in the same action;
+//!   the connector pins the branch's head ([`pin`]) and applies
+//!   [`crate::Op::ReviewPinned`], or tells the agent why it couldn't, for
+//!   that request alone: a result for one asked again since is dropped.
+//!   Until then the review can't be approved or merged.
 //! - **Merges** ([`MergeClaim`]): an agent reporting a squash merge records
-//!   its claim, which the connector checks ([`check`]); the app follows the
-//!   outcome, as it follows [`ReviewGit::landed`] (work found on its base
-//!   branch, whoever merged it) with `ReviewMerged`.
+//!   its claim, under an id of its own, which the connector checks against
+//!   the pinned branches ([`check`]); the app follows the outcome
+//!   ([`SettleClaim`], which records the merge in the same write), as it
+//!   follows [`ReviewGit::landed`] (work found on its base branch, whoever
+//!   merged it) with `ReviewMerged`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -214,6 +218,10 @@ pub struct PinAsk {
     /// started on the work as it's pinned.
     #[serde(default)]
     pub threads: u64,
+    /// Which of the review's requests it is ([`crate::model::PinState::ask`]):
+    /// what's pinned for it answers that request alone.
+    #[serde(default)]
+    pub ask: u64,
 }
 
 /// A review to read again (or pin), until the connector has.
@@ -259,6 +267,9 @@ pub enum ClaimOutcome {
 /// has followed what the connector found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeClaim {
+    /// Tells it from every other claim, about the same work too: its check,
+    /// and the tool call waiting on it, follow it alone.
+    pub id: String,
     pub of: Claimed,
     pub commit: String,
     /// Who said so, and the thread it said so in.
@@ -272,19 +283,10 @@ pub struct MergeClaim {
     pub outcome: Option<ClaimOutcome>,
 }
 
-impl MergeClaim {
-    fn key(of: &Claimed) -> String {
-        match of {
-            Claimed::Review { review } => review.key(),
-            Claimed::Work { task } => task.key(),
-        }
-    }
-}
-
 impl Entity for MergeClaim {
     const KIND: &'static str = "merge_claim";
     fn id(&self) -> String {
-        Self::key(&self.of)
+        self.id.clone()
     }
 }
 
@@ -363,17 +365,28 @@ pub fn found_merges(tasks: &Tasks, book: &Book) -> Vec<(ReviewId, Landed)> {
         .values()
         .filter_map(|git| {
             let review = tasks.review(git.review)?;
-            let landed = git.landed.clone().filter(|_| follows(review) && !claimed(review.id))?;
+            // Not while it waits on a pin: then it's merged as the pinned branches say.
+            let landed =
+                git.landed.clone().filter(|_| follows(review) && !review.request.unpinned() && !claimed(review.id))?;
             Some((review.id, landed))
         })
         .collect()
 }
 
-/// Asks for review `id` to be pinned as `pin` says, in the request's action.
+/// Asks for review `id` to be pinned as `pin` says, in the request's action,
+/// for the request it recorded last.
 pub(crate) fn ask_pin(tx: &mut Tx<'_>, review: &CodeReview, pin: &PinAsk) {
     let threads = review.request.threads.iter().map(|thread| thread.id).max().unwrap_or_default();
-    let pin = PinAsk { threads, ..pin.clone() };
+    let ask = review.request.pin.as_ref().map_or(0, |pin| pin.ask);
+    let pin = PinAsk { threads, ask, ..pin.clone() };
     tx.put(&ReviewGitRequest { review: review.id, at: tx.now(), pin: Some(pin) });
+}
+
+/// Whether a pin result for request `ask` of review `id` is still wanted:
+/// it's that review's last request, and isn't pinned yet.
+fn pin_wanted(tx: &Tx<'_>, id: ReviewId, ask: u64) -> Result<bool, Refused> {
+    let review = crate::data::review(&tx.read(), id).map_err(invalid)?;
+    Ok(review.and_then(|review| review.request.pin).is_some_and(|pin| pin.ask == ask && !pin.pinned))
 }
 
 /// The changes to what's read of reviews' git.
@@ -385,15 +398,15 @@ pub enum ReviewGitAction {
     Claim(MergeClaim),
     /// What the connector read of a review, for a read started at `asked_at`.
     Read { git: Box<ReviewGit>, asked_at: i64 },
-    /// The connector pinned what review `git.review` shows as asked: its
-    /// snapshot (none when there's no commit to show) and its threads' files.
-    Pinned { git: Box<ReviewGit>, snapshot: Option<Box<(ReviewSnapshot, ReviewVersion)>>, texts: Texts, asked_at: i64 },
-    /// The connector couldn't pin review `review`, for `error`: its agent hears why.
-    PinFailed { review: ReviewId, error: String, asked_at: i64 },
-    /// What the connector found of the claim made at `at` about `of`.
-    Checked { of: Claimed, at: i64, outcome: ClaimOutcome },
-    /// The app followed the claim about `of`.
-    Settled { of: Claimed },
+    /// The connector pinned what review `git.review` shows as its request
+    /// `ask` asked: its snapshot and its threads' files. Stale, for a
+    /// request asked again since, it's dropped.
+    Pinned { git: Box<ReviewGit>, snapshot: Box<(ReviewSnapshot, ReviewVersion)>, texts: Texts, ask: u64 },
+    /// The connector couldn't pin review `review` as its request `ask` asked,
+    /// for `error`: its agent hears why, unless it's asked again since.
+    PinFailed { review: ReviewId, error: String, ask: u64 },
+    /// What the connector found of claim `claim`.
+    Checked { claim: String, outcome: ClaimOutcome },
 }
 
 impl Action for ReviewGitAction {
@@ -405,7 +418,6 @@ impl Action for ReviewGitAction {
             Self::Pinned { .. } => "review_git.pinned",
             Self::PinFailed { .. } => "review_git.pin_failed",
             Self::Checked { .. } => "review_git.checked",
-            Self::Settled { .. } => "review_git.settled",
         }
     }
 
@@ -425,6 +437,9 @@ impl Action for ReviewGitAction {
                 if connector {
                     return Err(Refused::NotAllowed("The git connector checks claims, it doesn't make them".into()));
                 }
+                if claim.id.trim().is_empty() || tx.read().get::<MergeClaim>(&claim.id).map_err(invalid)?.is_some() {
+                    return Err(Refused::Invalid("A merge claim needs an id of its own".into()));
+                }
                 tx.put(&MergeClaim { at: tx.now(), outcome: None, ..claim.clone() });
             }
             Self::Read { git, asked_at } => {
@@ -432,34 +447,39 @@ impl Action for ReviewGitAction {
                     return Err(only_git());
                 }
                 keep(tx, git)?;
-                retire(tx, git.review, *asked_at, false)?;
+                retire(tx, git.review, *asked_at)?;
             }
-            Self::Pinned { git, snapshot, texts, asked_at } => {
+            Self::Pinned { git, snapshot, texts, ask } => {
                 if !connector {
                     return Err(only_git());
                 }
                 let id = git.review;
-                if crate::data::review(&tx.read(), id).map_err(invalid)?.is_some() {
-                    keep(tx, git)?;
-                    if let Some(snapshot) = snapshot {
-                        let asked = tx.read().get::<ReviewGitRequest>(&id.key()).map_err(invalid)?;
-                        let threads = asked.and_then(|asked| asked.pin).map_or(u64::MAX, |pin| pin.threads);
-                        let (snapshot, version) = snapshot.as_ref().clone();
-                        let op = Op::ReviewPinned { id, snapshot, version, texts: texts.clone(), threads };
-                        crate::data::run_as(tx, &Role::App, &op, None)?;
-                    }
+                // A result for a request asked again since is stale: the newer one's pin follows.
+                if !pin_wanted(tx, id, *ask)? {
+                    return retire_pin(tx, id, *ask);
                 }
-                retire(tx, id, *asked_at, true)?;
+                keep(tx, git)?;
+                let asked = tx.read().get::<ReviewGitRequest>(&id.key()).map_err(invalid)?;
+                let threads = asked.and_then(|asked| asked.pin).map_or(u64::MAX, |pin| pin.threads);
+                let (snapshot, version) = snapshot.as_ref().clone();
+                let pinned = Op::ReviewPinned { id, ask: *ask, snapshot, version, texts: texts.clone(), threads };
+                crate::data::run_as(tx, &Role::App, &pinned, None)?;
+                retire_pin(tx, id, *ask)?;
             }
-            Self::PinFailed { review, error, asked_at } => {
+            Self::PinFailed { review, error, ask } => {
                 if !connector {
                     return Err(only_git());
+                }
+                if !pin_wanted(tx, *review, *ask)? {
+                    return retire_pin(tx, *review, *ask);
                 }
                 let mut git = of(&tx.read(), *review).map_err(invalid)?.unwrap_or_else(|| ReviewGit::new(*review, 0));
                 git.error = Some(error.clone());
                 git.at = tx.now();
                 tx.put(&git);
-                retire(tx, *review, *asked_at, true)?;
+                let failed = Op::ReviewPinFailed { id: *review, ask: *ask, error: error.clone() };
+                crate::data::run_as(tx, &Role::App, &failed, None)?;
+                retire_pin(tx, *review, *ask)?;
                 let tasks = crate::data::load(&tx.read()).map_err(invalid)?;
                 if let Some(thread) = tasks.requester(*review) {
                     let text = format!(
@@ -469,24 +489,93 @@ impl Action for ReviewGitAction {
                     crate::review_delivery::deliver(tx, *review, thread, text)?;
                 }
             }
-            Self::Checked { of, at, outcome } => {
+            Self::Checked { claim, outcome } => {
                 if !connector {
                     return Err(only_git());
                 }
-                let key = MergeClaim::key(of);
-                let claim = tx.read().get::<MergeClaim>(&key).map_err(invalid)?;
-                // A claim made again since is checked again.
-                if let Some(claim) = claim.filter(|claim| claim.at == *at) {
+                let claim = tx.read().get::<MergeClaim>(claim).map_err(invalid)?;
+                if let Some(claim) = claim.filter(|claim| claim.outcome.is_none()) {
                     tx.put(&MergeClaim { outcome: Some(outcome.clone()), ..claim });
                 }
             }
-            Self::Settled { of } => {
-                if !matches!(tx.actor(), ar_data::Actor::App) {
-                    return Err(Refused::NotAllowed("Only the app follows merge claims".into()));
-                }
-                tx.delete::<MergeClaim>(&MergeClaim::key(of));
-            }
         }
+        Ok(())
+    }
+}
+
+/// What following a checked claim came to: the claim, and what was done
+/// (the merge recorded, with the tasks after it) or why not.
+#[derive(Debug)]
+pub struct Settlement {
+    pub claim: MergeClaim,
+    pub result: Result<(crate::Applied, Tasks), String>,
+}
+
+/// The app follows checked claim `id`: a verified merge is recorded (the
+/// review merged, or the ticket's work), in the same write that settles the
+/// claim, so a merge verified is never lost between the two; a rejected one
+/// is settled with its message, for its agent. Only one pass carries a claim
+/// out: it's refused once settled.
+#[derive(Debug)]
+pub struct SettleClaim {
+    pub id: String,
+    done: std::sync::Mutex<Option<Settlement>>,
+}
+
+impl SettleClaim {
+    pub fn new(id: String) -> Self {
+        Self { id, done: std::sync::Mutex::default() }
+    }
+
+    /// What it came to, once it applied.
+    pub fn take(&self) -> Option<Settlement> {
+        self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+}
+
+impl Action for SettleClaim {
+    fn name(&self) -> &'static str {
+        "review_git.settled"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if !matches!(tx.actor(), ar_data::Actor::App) {
+            return Err(Refused::NotAllowed("Only the app follows merge claims".into()));
+        }
+        let claim = tx.read().get::<MergeClaim>(&self.id).map_err(invalid)?;
+        let Some(claim) = claim.filter(|claim| claim.outcome.is_some()) else {
+            return Err(Refused::Invalid(format!("Merge claim {} isn't checked, or is settled", self.id)));
+        };
+        tx.delete::<MergeClaim>(&self.id);
+        let (role, op) = match (claim.outcome.clone(), &claim.of) {
+            // Agent Hub saw this merge on the base branch first and closed the review as merged:
+            // the claim, verified, went through.
+            (Some(ClaimOutcome::Verified { commit, .. }), Claimed::Review { review })
+                if crate::data::review(&tx.read(), *review)
+                    .map_err(invalid)?
+                    .and_then(|review| review.request.merged)
+                    .is_some_and(|merged| merged.commit == commit) =>
+            {
+                let tasks = crate::data::load(&tx.read()).map_err(invalid)?;
+                *self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Settlement { claim, result: Ok((crate::Applied::default(), tasks)) });
+                return Ok(());
+            }
+            (Some(ClaimOutcome::Verified { commit, subject, .. }), Claimed::Review { review }) => {
+                (Role::of(&claim.by), Op::ReviewMerged { id: *review, commit, subject })
+            }
+            (Some(ClaimOutcome::Verified { short, base, .. }), Claimed::Work { task }) => {
+                (Role::App, Op::WorkMerged { id: *task, outcome: format!("Merged into {base} as {short}") })
+            }
+            (Some(ClaimOutcome::Rejected { message }), _) => {
+                *self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Settlement { claim, result: Err(message) });
+                return Ok(());
+            }
+            (None, _) => unreachable!("checked above"),
+        };
+        let result = crate::data::try_run_as(tx, &role, &op)?.map_err(|refused| refused.to_string());
+        *self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Settlement { claim, result });
         Ok(())
     }
 }
@@ -511,11 +600,22 @@ fn keep(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
 }
 
 /// Retires review `id`'s request once a read started at `asked_at` answered
-/// it: not one asked again since, nor one asking for a pin unless this was it.
-fn retire(tx: &mut Tx<'_>, id: ReviewId, asked_at: i64, pinned: bool) -> Result<(), Refused> {
+/// it: not one asked again since, nor one asking for a pin.
+fn retire(tx: &mut Tx<'_>, id: ReviewId, asked_at: i64) -> Result<(), Refused> {
     let key = id.key();
     let request = tx.read().get::<ReviewGitRequest>(&key).map_err(invalid)?;
-    if request.is_some_and(|request| request.at <= asked_at && (pinned || request.pin.is_none())) {
+    if request.is_some_and(|request| request.at <= asked_at && request.pin.is_none()) {
+        tx.delete::<ReviewGitRequest>(&key);
+    }
+    Ok(())
+}
+
+/// Retires review `id`'s request once the pin of its request `ask` is
+/// done with: not a newer request's.
+fn retire_pin(tx: &mut Tx<'_>, id: ReviewId, ask: u64) -> Result<(), Refused> {
+    let key = id.key();
+    let request = tx.read().get::<ReviewGitRequest>(&key).map_err(invalid)?;
+    if request.is_some_and(|request| request.pin.is_some_and(|pin| pin.ask == ask)) {
         tx.delete::<ReviewGitRequest>(&key);
     }
     Ok(())
@@ -700,14 +800,31 @@ pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<
     Ok(Pinned { git, snapshot: (snapshot, version), texts })
 }
 
+/// `review` as it is once the pin of its request `ask` shows `snapshot`;
+/// none when that result is stale (it was asked for again since).
+pub fn pinned_as(review: &CodeReview, ask: u64, snapshot: &ReviewSnapshot) -> Option<CodeReview> {
+    let pin = review.request.pin.as_ref().filter(|pin| pin.ask == ask && !pin.pinned)?;
+    let mut pinned = review.clone();
+    pinned.request.pin = Some(crate::model::PinState { pinned: true, error: None, ..pin.clone() });
+    if pinned.request.merged.is_none() {
+        pinned.request.snapshot = Some(snapshot.clone());
+    }
+    Some(pinned)
+}
+
 /// Checks `claim`: the commit is in the repository, one commit (not a
 /// merge), on the branch the work merges into, and squash-merges the work's
-/// branch there. `review` is the review it's about, if it's about one.
-pub fn check(claim: &MergeClaim, review: Option<&CodeReview>) -> ClaimOutcome {
-    match verify(claim, review) {
+/// branch there. `review` is the review it's about, if it's about one. None
+/// while that review waits on the pin of its last request: the claim waits
+/// too, to be checked against the branches pinned.
+pub fn check(claim: &MergeClaim, review: Option<&CodeReview>) -> Option<ClaimOutcome> {
+    if matches!(claim.of, Claimed::Review { .. }) && review.is_some_and(|review| review.request.unpinned()) {
+        return None;
+    }
+    Some(match verify(claim, review) {
         Ok(outcome) => outcome,
         Err(message) => ClaimOutcome::Rejected { message },
-    }
+    })
 }
 
 fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcome, String> {
@@ -716,17 +833,20 @@ fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcom
     match &claim.of {
         Claimed::Review { review: id } => {
             let review = review.ok_or_else(|| format!("There's no review {id}"))?;
-            let branches = review.request.branches();
-            let found = verified_merge(&repo, commit, branches.map(|(_, target)| target))?;
-            if let Some((branch, target)) = branches {
-                let head = repo.resolve(&format!("refs/heads/{branch}")).map_err(|err| err.to_string())?;
-                if !repo.matches_squash(&found.id, &head) {
-                    return Err(format!("{} doesn't squash-merge {branch} into {target}", found.short_id()));
-                }
+            if let Some(reason) = review.request.unpinned_reason(id) {
+                return Err(reason);
             }
-            let base = branches.map_or_else(String::new, |(_, target)| target.to_owned());
+            let (branch, target) = review
+                .request
+                .merges()
+                .ok_or_else(|| format!("Review {id} has no branch of its own to merge into another"))?;
+            let found = verified_merge(&repo, commit, Some(target))?;
+            let head = repo.resolve(&format!("refs/heads/{branch}")).map_err(|err| err.to_string())?;
+            if !repo.matches_squash(&found.id, &head) {
+                return Err(format!("{} doesn't squash-merge {branch} into {target}", found.short_id()));
+            }
             let short = found.short_id().to_owned();
-            Ok(ClaimOutcome::Verified { commit: found.id, short, subject: found.subject, base })
+            Ok(ClaimOutcome::Verified { commit: found.id, short, subject: found.subject, base: target.to_owned() })
         }
         Claimed::Work { task } => {
             let info = WorkspaceInfo::of(&claim.folder);

@@ -365,9 +365,18 @@ review, as it does every ticket.
   answers at once with the review's id, saying the diff is being pinned; the connector pins
   it (`ReviewGitAction::Pinned`, which applies `Op::ReviewPinned`: the snapshot, the request's
   version, the threads started before the request followed to it, the files the update
-  changed), or tells the agent why it couldn't (`PinFailed`, a message to its thread). A new
-  review that names no target is refused with the repository's local branches, as the folder's
-  last read lists them (`GitState::branches`).
+  changed), or tells the agent why it couldn't (`PinFailed`, which applies `Op::ReviewPinFailed`
+  and sends a message to its thread). A new review that names no target is refused with the
+  repository's local branches, as the folder's last read lists them (`GitState::branches`).
+  Each request that asks for a pin is numbered (`ReviewRequest::pin`, a `PinState`, and
+  `PinAsk::ask`): a result applies only to the request it was asked for, so a stale one (the
+  agent asked again meanwhile) is dropped and the newest fills its own timeline event. Until the
+  pin of the last request lands the review is unpinned: it can't be approved or merged, from the
+  screen, a card or a tool (the rules refuse `Verdict::Approved`, `Verdict::Merge` and
+  `Op::ReviewMerged` with a message saying so, and the screen shows "Pinning the diff…" with
+  Approve and Merge disabled), and a merge claim about it waits to be checked against the
+  branches pinned. A failed pin keeps it unpinned, showing why, until its author asks again,
+  with the target it names then (or the one asked for before).
 - **Merging.** The git connector checks the live target and head commits with
   [`git merge-tree --write-tree`](https://git-scm.com/docs/git-merge-tree), using a temporary
   object store, as it reads the review (`ReviewGit::conflicts`). When either tip moves it checks again. The Overview lists conflicting files
@@ -377,11 +386,14 @@ review, as it does every ticket.
   as one commit (no merge commit, no push) and to report the commit with `review_answer`
   (`verdict: "merged"`). The app records the claim (`report_merge` in
   [`src/ui/review/mod.rs`](../src/ui/review/mod.rs): a `merge_claim`); the git connector
-  checks that the commit is on the target and matches a squash of the head branch
-  (`review_git::check`) and writes what it found, and the app, following that data, applies
-  `Op::ReviewMerged`: the review is over, the ticket done, and the timeline says "Merged as
-  <short id>: <subject>". The tool call waits for that check without holding the UI (its
-  answer is parked, `WorkspaceView::merge_answers`) and answers with the outcome; past 8
+  checks that the commit is on the target and matches a squash of the pinned head branch
+  (`review_git::check`) and writes what it found, and the app, following that data, settles the
+  claim (`review_git::SettleClaim`), which applies `Op::ReviewMerged` in the same write: the
+  review is over, the ticket done, and the timeline says "Merged as <short id>: <subject>". A
+  claim checked while the app was closed is settled when it starts. Each claim has an id of its
+  own, so a corrected claim about the same work is checked and answered apart. When Agent Hub saw the merge on the base branch first and closed the review itself, the agent's word is still claimed and checked against the pinned branches, and a claim of the same commit settles as gone through. The tool call
+  waits for that check without holding the UI (its answer is parked by claim id,
+  `WorkspaceView::merge_answers`) and answers with the outcome; past 8
   seconds (the tool server waits 10) it says the check goes on, and a claim that doesn't hold
   then reaches the agent as a message. When the branch doesn't apply, the agent doesn't merge: it rebases,
   commits and calls `request_review` again, which voids the approval, so the reviewer sees the

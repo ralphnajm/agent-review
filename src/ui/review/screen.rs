@@ -853,6 +853,18 @@ impl ReviewScreen {
         self.reviews.read(cx).is_open(self.id)
     }
 
+    /// What shows while the git connector hasn't pinned what the review's
+    /// last request asked for (it can't be approved or merged then): that
+    /// it's pinning, or why it couldn't.
+    fn pinning(&self, cx: &App) -> Option<String> {
+        let request = self.reviews.read(cx).request(self.id).filter(|request| request.unpinned())?;
+        Some(
+            request
+                .pin_error()
+                .map_or_else(|| "Pinning the diff…".to_owned(), |error| format!("Couldn't pin the diff: {error}")),
+        )
+    }
+
     /// Marks the version of `path` now there viewed, folding it, or takes the mark back.
     pub fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
         let Some(blob) = self.file_version(path).map(str::to_owned) else { return };
@@ -1105,6 +1117,7 @@ impl ReviewScreen {
                     || !screen.overall.read(cx).value().trim().is_empty()
                     || !summary.read(cx).value().trim().is_empty()
             });
+            let pinning = view.upgrade().is_some_and(|view| view.read(cx).pinning(cx).is_some());
             let button = |label: &'static str, verdict: Verdict, primary, disabled| {
                 let view = view.clone();
                 Button::new(label)
@@ -1120,7 +1133,7 @@ impl ReviewScreen {
                 DialogFooter::new()
                     .child(button("Comment", Verdict::Commented, false, !has_feedback))
                     .child(button("Request changes", Verdict::ChangesRequested, has_feedback, false))
-                    .child(button("Approve", Verdict::Approved, !has_feedback, false)),
+                    .child(button("Approve", Verdict::Approved, !has_feedback && !pinning, pinning)),
             )
         });
     }
@@ -1131,6 +1144,7 @@ impl ReviewScreen {
             || self.composer.is_some()
             || self.reply.is_some()
             || (verdict == Verdict::Merge && self.conflicts().is_some())
+            || (verdict.merges() && self.pinning(cx).is_some())
         {
             return;
         }
@@ -1354,11 +1368,28 @@ impl ReviewScreen {
         let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some())
             && self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).is_some_and(|loaded| loaded.commits > 0);
         let busy = self.composer.is_some() || self.reply.is_some();
-        let conflict_reason = self.conflicts().map(|(reason, _)| SharedString::from(reason));
+        let pinning = self.pinning(cx).map(SharedString::from);
+        let merge_blocked = pinning.clone().or_else(|| self.conflicts().map(|(reason, _)| SharedString::from(reason)));
         let task = reviews.get(self.id).cloned();
+        let theme = cx.theme().clone();
         h_flex()
             .flex_none()
             .gap_2()
+            .when_some(pinning.filter(|_| open), |this, pinning| {
+                let tip = pinning.clone();
+                this.child(
+                    div()
+                        .id("review-pinning")
+                        .role(gpui::Role::Status)
+                        .aria_label(pinning.clone())
+                        .max_w(px(320.))
+                        .truncate()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(pinning.clone()),
+                )
+            })
             .children(self.thread.clone().map(|(thread, title)| {
                 let target = Link::Thread(thread.clone());
                 let button = Button::new("review-thread")
@@ -1377,8 +1408,8 @@ impl ReviewScreen {
                             .label("Merge")
                             .outline()
                             .small()
-                            .disabled(busy || conflict_reason.is_some())
-                            .tooltip(conflict_reason.unwrap_or_else(|| "Merge without review".into()))
+                            .disabled(busy || merge_blocked.is_some())
+                            .tooltip(merge_blocked.unwrap_or_else(|| "Merge without review".into()))
                             .on_click(cx.listener(|this, _, _, cx| this.answer(Verdict::Merge, cx))),
                     )
                 })

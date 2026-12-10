@@ -41,6 +41,21 @@ fn missing_review_target(branches: &[String]) -> String {
     format!("request_review requires target for a new review.{choices} Include {example} in the call.")
 }
 
+/// The branch a request for review `current` (none for a new one) pins its
+/// work against, given the `asked` one. A pinned review keeps the branch it
+/// merges into. One not pinned yet, or whose pin failed, is asked again: the
+/// branch asked for now, else the one its last request named. A new review
+/// names it. Older reviews without one follow the repository's default, as
+/// the connector reads it.
+fn pin_target(current: Option<&CodeReview>, asked: Option<&str>) -> Option<String> {
+    let Some(request) = current.map(|review| &review.request) else { return asked.map(str::to_owned) };
+    let pinned = request.snapshot.as_ref().filter(|_| !request.unpinned());
+    match pinned {
+        Some(snapshot) => snapshot.base_branch.as_deref().or(asked).map(str::to_owned),
+        None => asked.map(str::to_owned).or_else(|| request.pin.as_ref().and_then(|pin| pin.target.clone())),
+    }
+}
+
 impl WorkspaceView {
     /// The tasks changed: the reviews follow.
     pub(crate) fn tasks_changed(&mut self, cx: &mut Context<Self>) {
@@ -100,13 +115,9 @@ impl WorkspaceView {
             Some(ticket) => ReviewOn::Ticket { ticket },
             None => ReviewOn::Thread { thread: caller.clone() },
         };
-        // An update keeps the branch it merges into; a new review names it. Older
-        // reviews without one follow the repository's default, as the connector reads it.
         let current = self.tasks.tasks().review_for_request(&on);
-        let stored = current
-            .and_then(|review| review.request.snapshot.as_ref())
-            .and_then(|snapshot| snapshot.base_branch.as_deref());
-        let target = stored.or(target);
+        let target = pin_target(current, target);
+        let target = target.as_deref();
         // The folder as git was last read there.
         let state = crate::data::hub(cx).read(|read| ar_store::git_data::state(read, &folder)).ok().flatten();
         if current.is_none() && target.is_none() {
@@ -118,7 +129,7 @@ impl WorkspaceView {
                 ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
             }
         }
-        new.pin = Some(PinAsk { folder: folder.clone(), target: target.map(str::to_owned), threads: 0 });
+        new.pin = Some(PinAsk { folder: folder.clone(), target: target.map(str::to_owned), threads: 0, ask: 0 });
         let op = Op::RequestReview { review: new, texts: Texts::new() };
         let applied = self.apply_task(role, op, cx).map_err(|err| err.to_string())?;
         let id = applied.review.ok_or("The review wasn't made")?;
@@ -161,14 +172,13 @@ impl WorkspaceView {
         let (id, request) = (review.id, &review.request);
         if let Some(merged) = &request.merged {
             // Agent Hub can see the commit on the base branch, and close the review
-            // as merged, before its agent says it merged it.
+            // as merged, before its agent says it merged it: its word is still
+            // checked, as any claim is, and hears it went through.
             let claimed = commit.trim();
-            if claimed.len() >= 7 && merged.commit.starts_with(claimed) {
-                return Ok(merged_answer(id, merged.short_id(), &merged.subject, review.ticket()));
+            if claimed.len() < 7 || !merged.commit.starts_with(claimed) {
+                return Err(format!("Review {id} is already merged as {}", merged.short_id()));
             }
-            return Err(format!("Review {id} is already merged as {}", merged.short_id()));
-        }
-        if !review.is_open() && !request.awaits_merge() {
+        } else if !review.is_open() && !request.awaits_merge() {
             return Err(format!("Review {id} is {}", review.state().label().to_lowercase()));
         }
         let commit = commit.trim();
@@ -216,6 +226,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let claim = MergeClaim {
+            id: uuid::Uuid::new_v4().to_string(),
             of,
             commit: commit.to_owned(),
             by: role.actor(),
@@ -227,13 +238,13 @@ impl WorkspaceView {
         let actor = ar_tasks::data::actor(role);
         crate::data::hub(cx).apply(&actor, &ReviewGitAction::Claim(claim.clone())).map_err(|err| err.to_string())?;
         // The tool answers once it's checked.
-        self.claimed = Some(claim.of);
+        self.claimed = Some(claim.id);
         Ok(())
     }
 
-    /// The tool call waiting on the check of the claim `of`, to answer it.
-    fn merge_answer(&mut self, of: &Claimed) -> Option<async_channel::Sender<ar_tools::ipc::Response>> {
-        let index = self.merge_answers.iter().position(|(claimed, _)| claimed == of)?;
+    /// The tool call waiting on the check of claim `id`, to answer it.
+    fn merge_answer(&mut self, id: &str) -> Option<async_channel::Sender<ar_tools::ipc::Response>> {
+        let index = self.merge_answers.iter().position(|(claim, _)| claim == id)?;
         Some(self.merge_answers.remove(index).1)
     }
 
@@ -241,31 +252,30 @@ impl WorkspaceView {
     /// `ar_tasks::review_git`): a merge claim it checked is carried out, or its
     /// agent hears why not; work it found on its base branch, whoever merged
     /// it, closes its review as merged. No git here, and no polling: this
-    /// runs as the connector's data changes.
+    /// runs as the connector's data changes, and at the start, for what was
+    /// checked while the app was closed.
     pub(crate) fn follow_review_git(&mut self, book: &review_git::Book, cx: &mut Context<Self>) {
-        let hub = crate::data::hub(cx);
         for claim in book.claims.iter().filter(|claim| claim.outcome.is_some()) {
-            // Settled first: only one pass carries it out.
-            if hub.apply(&ar_data::Actor::App, &ReviewGitAction::Settled { of: claim.of.clone() }).is_err() {
-                continue;
+            let ticket = match &claim.of {
+                Claimed::Review { review } => self.tasks.tasks().review(*review).and_then(CodeReview::ticket),
+                Claimed::Work { .. } => None,
+            };
+            // Settled with what it records, in one write: only one pass carries it out.
+            let Ok(settled) = self.tasks.settle_claim(&claim.id) else { continue };
+            if let Ok((applied, _)) = &settled.result {
+                self.applied_task(applied, cx);
             }
-            let answer = self.merge_answer(&claim.of);
-            let answered = match (claim.outcome.clone(), &claim.of) {
-                (Some(ClaimOutcome::Verified { commit, short, subject, .. }), Claimed::Review { review }) => {
+            let answer = self.merge_answer(&claim.id);
+            let answered = match (settled.result, claim.outcome.clone(), &claim.of) {
+                (Err(message), ..) => Err(message),
+                (Ok(_), Some(ClaimOutcome::Verified { commit, short, subject, .. }), Claimed::Review { review }) => {
                     tracing::info!("The merge of review {review} as {commit} is verified");
-                    let ticket = self.tasks.tasks().review(*review).and_then(CodeReview::ticket);
-                    let merged = Op::ReviewMerged { id: *review, commit, subject: subject.clone() };
-                    self.apply_task(&role_of(&claim.by), merged, cx)
-                        .map_err(|err| err.to_string())
-                        .map(|_| merged_answer(*review, &short, &subject, ticket))
+                    Ok(merged_answer(*review, &short, &subject, ticket))
                 }
-                (Some(ClaimOutcome::Verified { short, base, .. }), Claimed::Work { task }) => {
-                    let outcome = format!("Merged into {base} as {short}");
-                    let merged = Op::WorkMerged { id: *task, outcome: outcome.clone() };
-                    self.apply_task(&Role::App, merged, cx).map_err(|err| err.to_string()).map(|_| outcome)
+                (Ok(_), Some(ClaimOutcome::Verified { short, base, .. }), Claimed::Work { .. }) => {
+                    Ok(format!("Merged into {base} as {short}"))
                 }
-                (Some(ClaimOutcome::Rejected { message }), _) => Err(message),
-                (None, _) => continue,
+                (Ok(_), ..) => continue,
             };
             match (answered, answer) {
                 (Ok(text), Some(answer)) => {
@@ -583,6 +593,10 @@ pub(crate) fn state_icon(review: &CodeReview, cx: &App) -> (IconName, Hsla) {
 pub(crate) fn state_words(review: &CodeReview) -> String {
     if review.request.merged.is_some() {
         ReviewState::Merged.label()
+    } else if review.is_open() && review.request.pin_error().is_some() {
+        "Couldn't pin the diff".to_owned()
+    } else if review.is_open() && review.request.unpinned() {
+        "Pinning the diff…".to_owned()
     } else if review.awaits_operator() {
         "Waiting on you".to_owned()
     } else {
@@ -614,16 +628,6 @@ fn merged_answer(review: ReviewId, short: &str, subject: &str, ticket: Option<Ta
 }
 
 /// `path` relative to `folder`, as agents may give it absolute or with `./`.
-/// The role an actor of the tasks acts in.
-fn role_of(actor: &Actor) -> Role {
-    match actor {
-        Actor::Operator => Role::Operator,
-        Actor::App => Role::App,
-        Actor::Bot { id } => Role::Bot { id: id.clone() },
-        Actor::Agent { thread } => Role::Agent { thread: thread.clone() },
-    }
-}
-
 fn relative(folder: &Path, path: &str) -> String {
     let path = Path::new(path.trim());
     let path = path.strip_prefix(folder).unwrap_or(path);
@@ -641,6 +645,33 @@ mod tests {
         assert_eq!(relative(folder, "/work/app/src/a.rs"), "src/a.rs");
         assert_eq!(relative(folder, "./src/a.rs"), "src/a.rs");
         assert_eq!(relative(folder, "src/a.rs"), "src/a.rs");
+    }
+
+    #[test]
+    fn a_request_pins_against_the_target_asked_for_until_its_review_is_pinned() {
+        use ar_tasks::model::{PinState, ReviewSnapshot};
+        let mut review = review(Party::operator());
+        // New: the one asked for.
+        assert_eq!(pin_target(None, Some("release")).as_deref(), Some("release"));
+        // Its pin failed: asked again, the one asked for now, else the one asked for before.
+        let failed =
+            PinState { ask: 1, target: Some("nowhere".into()), error: Some("No branch".into()), pinned: false };
+        review.request.pin = Some(failed);
+        assert_eq!(pin_target(Some(&review), Some("release")).as_deref(), Some("release"));
+        assert_eq!(pin_target(Some(&review), None).as_deref(), Some("nowhere"));
+        // Even with what an older request pinned kept (or a legacy pin to the default branch).
+        let snapshot = ReviewSnapshot {
+            branch: Some("work".into()),
+            base_branch: Some("main".into()),
+            ..ReviewSnapshot::default()
+        };
+        review.request.snapshot = Some(snapshot);
+        assert_eq!(pin_target(Some(&review), Some("release")).as_deref(), Some("release"));
+        // Pinned, an update keeps the branch it merges into.
+        review.request.pin = Some(PinState { ask: 1, target: Some("main".into()), pinned: true, error: None });
+        assert_eq!(pin_target(Some(&review), Some("release")).as_deref(), Some("main"));
+        review.request.pin = None;
+        assert_eq!(pin_target(Some(&review), None).as_deref(), Some("main"));
     }
 
     fn review(reviewer: Party) -> CodeReview {

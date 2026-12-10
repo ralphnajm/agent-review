@@ -43,6 +43,16 @@ impl Role {
             Self::Agent { thread } => Actor::Agent { thread: thread.clone() },
         }
     }
+
+    /// The role `actor` acts in.
+    pub fn of(actor: &Actor) -> Self {
+        match actor {
+            Actor::Operator => Self::Operator,
+            Actor::App => Self::App,
+            Actor::Bot { id } => Self::Bot { id: id.clone() },
+            Actor::Agent { thread } => Self::Agent { thread: thread.clone() },
+        }
+    }
 }
 
 /// `op` as `role` may apply it (an agent's new task gets its project and
@@ -80,7 +90,13 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
                 .into(),
         )),
         Role::Bot { .. }
-            if matches!(op, Op::PinReview { .. } | Op::ReviewPinned { .. } | Op::ReviewRequester { .. }) =>
+            if matches!(
+                op,
+                Op::PinReview { .. }
+                    | Op::ReviewPinned { .. }
+                    | Op::ReviewPinFailed { .. }
+                    | Op::ReviewRequester { .. }
+            ) =>
         {
             Err(only_the_app())
         }
@@ -131,7 +147,9 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         }
         Op::Create(new) => Ok(Op::Create(agents_task(tasks, thread, new))),
         Op::RequestReview { review, texts } => Ok(Op::RequestReview { review: agents_review(thread, review), texts }),
-        Op::PinReview { .. } | Op::ReviewPinned { .. } | Op::ReviewRequester { .. } => Err(only_the_app()),
+        Op::PinReview { .. } | Op::ReviewPinned { .. } | Op::ReviewPinFailed { .. } | Op::ReviewRequester { .. } => {
+            Err(only_the_app())
+        }
         Op::Start { .. } => {
             Err(Refused::NotAllowed("Agents start a task by moving it into development, with task_update".into()))
         }
