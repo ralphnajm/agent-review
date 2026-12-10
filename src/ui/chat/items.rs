@@ -187,21 +187,27 @@ pub(super) fn render_agent(
     cx: &App,
 ) -> gpui::AnyElement {
     let chat = view.read(cx);
-    let markdown = chat.find_document(index).map_or_else(
+    // While chat search has it, its ticket and review links stay links of
+    // the text, which the search marks.
+    let (markdown, extensions) = chat.find_document(index).map_or_else(
         || {
             let folder = chat.folder.read(cx);
             let linked = link_markdown(text, folder.path(), |path| folder.has_file(path));
-            TextView::markdown(("agent", index), SharedString::from(linked))
+            (TextView::markdown(("agent", index), SharedString::from(linked)), Some(links::extensions()))
         },
-        TextView::new,
+        |document| (TextView::new(document), None),
     );
     let feedback = chat.copy_feedback.clone();
     // Its widget blocks show as cards.
-    let markdown = if text.contains(ar_tasks::widgets::LANGUAGE) {
+    let extensions = if text.contains(ar_tasks::widgets::LANGUAGE) {
         let cards = super::cards::CardsPlugin { view: view.clone(), index, message: text.into() };
-        markdown.markdown_extensions(MarkdownExtensions::default().parser_revision(1).plugin(cards))
+        Some(extensions.unwrap_or_else(|| MarkdownExtensions::default().parser_revision(1)).plugin(cards))
     } else {
-        markdown
+        extensions
+    };
+    let markdown = match extensions {
+        Some(extensions) => markdown.markdown_extensions(extensions),
+        None => markdown,
     };
     let markdown = chat_links(markdown, view)
         .selectable(true)

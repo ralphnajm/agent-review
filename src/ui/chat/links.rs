@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, ElementId, HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, Rgba, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, UnderlineStyle, Window, prelude::FluentBuilder as _, px,
+    App, ElementId, HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, ParentElement as _, Rgba,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, UnderlineStyle, Window,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::text::{
@@ -20,7 +21,7 @@ use markdown::mdast;
 
 use self::references::Reference;
 use super::ChatView;
-use crate::ui::hover_card::{self, Place, Target};
+use crate::ui::hover_card::{self, HoverCardExt as _, Place, Target};
 use crate::ui::workspace::WorkspaceView;
 use crate::ui::{
     attachments,
@@ -257,10 +258,73 @@ pub(super) fn selectable_links(
     let (markdown, chips) = message_markdown(text, links, marks);
     let chips = ChipPlugin { id: id.clone(), chips: chips.into(), view: view.clone(), gallery: gallery.clone() };
     let text = TextView::markdown(id, markdown)
-        .markdown_extensions(MarkdownExtensions::default().parser_revision(1).plugin(chips))
+        .markdown_extensions(extensions().plugin(chips))
         .selectable(true)
         .selection_format(SelectionFormat::Plain);
     chat_links_with_images(text, view, gallery)
+}
+
+/// The Markdown extensions of chat text: its ticket and review links drawn
+/// by [`ReferencePlugin`]. Add a message's own plugins to them.
+pub(super) fn extensions() -> MarkdownExtensions {
+    MarkdownExtensions::default().parser_revision(2).plugin(ReferencePlugin)
+}
+
+/// Draws each link to a ticket or review as an object of its own, named as it
+/// reads (`Review CR-1`, `AH-1`) so assistive tools find it, with the face,
+/// click and hover card of the other links; plain text while what it points
+/// at isn't there. Only a link of plain text: one with a find mark or code
+/// inside stays a link of the text.
+struct ReferencePlugin;
+
+impl MarkdownPlugin for ReferencePlugin {
+    fn name(&self) -> &'static str {
+        "reference"
+    }
+
+    fn parse(&self, node: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let mdast::Node::Link(link) = node else { return None };
+        Reference::from_url(&link.url)?;
+        let [mdast::Node::Text(shown)] = link.children.as_slice() else { return None };
+        Some(MarkdownNode::new("reference", link.url.clone()).text(shown.value.clone()))
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        context: &InlineRenderContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let url = node.data::<String>()?.clone();
+        let target = hover_target(&url, Path::new(""))?;
+        let shown = SharedString::from(node.as_text().to_owned());
+        let style = context.text_style();
+        let live = hover_card::workspace(cx).is_some_and(|workspace| is_live(&url, workspace.read(cx)));
+        if !live {
+            return Some(InlineElement::new(StyledText::new(shown).with_default_highlights(style, [])));
+        }
+        let link = cx.theme().link;
+        let face = HighlightStyle {
+            color: Some(link),
+            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(link.opacity(0.4)), wavy: false }),
+            ..Default::default()
+        };
+        let text = StyledText::new(shown.clone()).with_default_highlights(style, [(0..shown.len(), face)]);
+        let element = gpui::div()
+            .id("reference")
+            .role(gpui::Role::Link)
+            .aria_label(shown.clone())
+            .cursor_pointer()
+            .child(text)
+            .hover_card(target)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                hover_card::dismiss(cx);
+                open_internal(&url, window, cx);
+            });
+        Some(InlineElement::new(element))
+    }
 }
 
 /// The link scheme of a chip in a sent message's Markdown, its number following.

@@ -117,7 +117,8 @@ pub(super) fn render(
         let body = THREAD_ID.replace_all(card.text.trim(), "the thread");
         let folder = chat.folder.read(cx);
         let body = link_markdown(&body, folder.path(), |_| false);
-        let markdown = chat_links(TextView::markdown(("update-body", number), SharedString::from(body)), &view)
+        let body = TextView::markdown(("update-body", number), SharedString::from(body));
+        let markdown = chat_links(body.markdown_extensions(super::links::extensions()), &view)
             .selectable(open)
             .selection_format(SelectionFormat::Plain);
         v_flex().w_full().items_start().child(header).child(

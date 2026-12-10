@@ -23,6 +23,8 @@ in the window, from its top left, in pixels:
     click 120 40              left button; `rclick` right, `dclick` double
     click Release check       ... in the middle of the one visible accessible node with that
                               name, once there is one (where a layout may move it)
+    click last Review CR-1    ... of the lowest of the visible nodes with that name, as the
+                              newest message's link where earlier ones read the same
     drag 100 200 300 200      press, move, release
     scroll 600 400 3          wheel down 3 notches (negative: up)
     hscroll 600 400 3         wheel right 3 notches (negative: left)
@@ -486,8 +488,9 @@ def accessible_labels(button_enabled=None):
     return None if nodes is None else [node.name for node in nodes]
 
 
-def center_of(name):
-    """The center of the one visible node named `name`, in the window, or why there's none."""
+def center_of(name, lowest=False):
+    """The center of the one visible node named `name` (the lowest of them with
+    `lowest`), in the window, or why there's none."""
     import pyatspi
     from gi.repository import GLib
 
@@ -495,10 +498,12 @@ def center_of(name):
         nodes = accessible_nodes()
         if nodes is None:
             return "the app's accessibility tree isn't available"
-        named = [node for node in nodes if node.name == name]
+        named = [node.queryComponent().getExtents(pyatspi.WINDOW_COORDS) for node in nodes if node.name == name]
+        if lowest and named:
+            named = [max(named, key=lambda extents: extents[1])]
         if len(named) != 1:
             return f"{len(named)} visible nodes are named {name!r}"
-        x, y, width, height = named[0].queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+        x, y, width, height = named[0]
     except GLib.Error as err:
         # Views can be replaced while traversing the accessibility tree.
         return str(err)
@@ -642,8 +647,9 @@ def run(steps, window, out, name):
                 if len(args) != 2 or not all(arg.lstrip("-").isdigit() for arg in args):
                     # By name: the middle of the one visible node with it, once there is one.
                     found = []
+                    last = rest.startswith("last ")
                     def check():
-                        at = center_of(rest)
+                        at = center_of(rest.removeprefix("last "), lowest=last)
                         if isinstance(at, str):
                             return at
                         found[:] = at

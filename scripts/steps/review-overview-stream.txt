@@ -34,10 +34,7 @@ sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check
 sql SELECT json_extract(body, '$.request.timeline[4].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Added a line.
 # Then it starts a thread on a line.
 sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Is this line too long?","path":"README.md","line":3}' "Said in thread 1 of review CR-1"
-type Look at Review r1
-key Return
-item OK: Look at Review r1
-click 600 679                 # the reply's Review CR-1
+click Review CR-1             # in the reply to the bot's comment
 text Submit review
 click 102 61                  # Overview
 text Demo pushed 1 commit
@@ -57,9 +54,9 @@ shot stream
 scroll 670 500 10
 shot stream-end
 # The comment box posts at once.
-click 693 775                 # the comment box
+click Add a comment…
 type Agreed, ship it.
-click 890 839                 # Add single comment
+click Add single comment
 within 10 sql SELECT json_extract(body, '$.request.timeline[6].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Agreed, ship it.
 text You commented: Agreed, ship it.
 notext Resolve
@@ -86,7 +83,7 @@ within 30 entity review id=r1 request.answer.verdict.type=approved
 within 30 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
 item Merge the work of work. AH-1 is done.
 settled 460 620 735 101
-click 677 654                 # the inline Review CR-1 link in the merge reply
+click last Review CR-1        # in the merge reply
 text Filter files
 click 102 61                  # Overview
 text You approved
