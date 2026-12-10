@@ -151,7 +151,16 @@ pub struct ItemsPrepended(pub usize);
 #[derive(Debug, Clone, Copy)]
 pub struct ItemsChanged(pub usize);
 
+/// The operator approved the plan the agent asked about in request
+/// `request`, or had it keep planning: its ticket's Plan records it.
+#[derive(Debug, Clone)]
+pub struct PlanAnswered {
+    pub request: String,
+    pub approve: bool,
+}
+
 impl EventEmitter<SaveThread> for ThreadRunner {}
+impl EventEmitter<PlanAnswered> for ThreadRunner {}
 impl EventEmitter<MoveWorkspace> for ThreadRunner {}
 impl EventEmitter<ItemsChanged> for ThreadRunner {}
 impl EventEmitter<ItemsPrepended> for ThreadRunner {}
@@ -2883,7 +2892,19 @@ impl ThreadRunner {
         if self.task_party.is_none() {
             self.join(Participant::Operator, cx);
         }
+        let plan = match self.transcript.items.get(index) {
+            Some(Item::Tool(tool)) => match &tool.status {
+                ToolStatus::Asking(request) if matches!(request.prompt, Some(ar_agents::Prompt::Plan { .. })) => {
+                    Some(request.id.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         self.reply(index, &Reply::Prompt(answer.clone()), cx);
+        if let Some(request) = plan {
+            cx.emit(PlanAnswered { request, approve: *answer == PromptAnswer::Approve });
+        }
     }
 
     /// Passes `reply` on to the agent for the request of the tool call at `index`.

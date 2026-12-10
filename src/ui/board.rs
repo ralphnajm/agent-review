@@ -100,6 +100,8 @@ pub struct Board {
     pub party_picker: Option<super::mentions::PartyPicker>,
     /// The ticket whose comment box blocks it on whoever it mentions.
     pub blocking: Option<TaskId>,
+    /// The Plan on the task page: the version shown, and what's being written.
+    pub plan: super::task_plan::PlanView,
 }
 
 impl Board {

@@ -204,7 +204,13 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         )
         .when(!open, |this| this.children(run.and_then(|run| subagent::render_progress(run, cx))))
         .children(body.filter(|_| open || (asking && prompt.is_none())))
-        .when_some(prompt, |this, prompt| this.children(prompt::render_prompt(&prompt, index, view, cx)))
+        .when_some(prompt, |this, prompt| {
+            let request = match &tool.status {
+                ToolStatus::Asking(request) => Some(request.id.as_str()),
+                _ => None,
+            };
+            this.children(prompt::render_prompt(&prompt, request, index, view, cx))
+        })
         .when(asking && !matches!(&tool.status, ToolStatus::Asking(request) if request.prompt.is_some()), |this| {
             let (allow_view, always_view, deny_view) = (view.clone(), view.clone(), view.clone());
             let always = matches!(&tool.status, ToolStatus::Asking(request) if request.always.is_some());

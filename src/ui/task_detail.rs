@@ -447,6 +447,7 @@ impl WorkspaceView {
                                 .text_color(theme.muted_foreground)
                                 .small()
                                 .min_h_7()
+                                .accessibility_label(if deleted { "Back to Recently deleted" } else { "Back to tasks" })
                                 .tooltip("Back to tasks (Esc)")
                                 .on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx))),
                         )
@@ -570,6 +571,7 @@ impl WorkspaceView {
         let files = self.render_attachments(&task, cx);
         // Without files, Attach files sits beside Add subtask.
         let attach = files.is_none().then(|| Self::attach_files_button(task.id, cx));
+        let add_plan = self.add_plan_button(task.id, cx);
 
         let text = v_flex()
             .w_full()
@@ -580,7 +582,7 @@ impl WorkspaceView {
             .pb_12()
             .gap_6()
             .text(Text::Base, cx)
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+            .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
                 if this
                     .board
                     .editing
@@ -589,6 +591,9 @@ impl WorkspaceView {
                 {
                     cx.stop_propagation();
                     this.cancel_editing(window, cx);
+                } else if this.plan_open(id) {
+                    cx.stop_propagation();
+                    this.close_plan(id, window, cx);
                 } else if this.board.subtask.take().is_some() {
                     cx.stop_propagation();
                     this.focus_board(window, cx);
@@ -620,6 +625,7 @@ impl WorkspaceView {
                     .children(review)
                     .child(purpose),
             )
+            .children(self.plan_section(&task, cx))
             .children(files)
             .child(
                 v_flex()
@@ -629,7 +635,7 @@ impl WorkspaceView {
                         this.child(section_heading(format!("Subtasks {done}/{total}"), cx)).children(subtasks)
                     })
                     .children(subtask_box)
-                    .when(self.board.subtask.is_none() || attach.is_some(), |this| {
+                    .when(self.board.subtask.is_none() || attach.is_some() || add_plan.is_some(), |this| {
                         this.child(
                             h_flex()
                                 .gap_1()
@@ -643,6 +649,7 @@ impl WorkspaceView {
                                             .on_click(cx.listener(|this, _, window, cx| this.open_subtask(window, cx))),
                                     )
                                 })
+                                .children(add_plan)
                                 .children(attach),
                         )
                     }),
@@ -918,6 +925,8 @@ impl WorkspaceView {
                 let opened = thread.clone();
                 h_flex()
                     .id(("task-thread", index))
+                    .role(gpui::Role::Link)
+                    .aria_label(SharedString::from(format!("Open thread {title}")))
                     .hover_card(Link::Thread(thread.clone()))
                     .gap_2()
                     .px_2()
@@ -1521,6 +1530,16 @@ pub fn describe(change: &Change) -> String {
         Change::FileRemoved { name, .. } => format!("removed the attachment {name}"),
         Change::Continued { with, reason: Some(reason) } => format!("continued with {with}: {reason}"),
         Change::Continued { with, reason: None } => format!("continued with {with}"),
+        Change::Plan { version, event } => {
+            use ar_tasks::history::PlanEvent;
+            match event {
+                PlanEvent::Proposed => format!("proposed version {version} of the plan"),
+                PlanEvent::Written => format!("wrote version {version} of the plan"),
+                PlanEvent::Approved => format!("approved version {version} of the plan"),
+                PlanEvent::Rejected { note: Some(note) } => format!("sent back version {version} of the plan: {note}"),
+                PlanEvent::Rejected { note: None } => format!("sent back version {version} of the plan"),
+            }
+        }
     }
 }
 

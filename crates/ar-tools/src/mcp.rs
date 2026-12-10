@@ -53,6 +53,9 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     match tool {
         "set_plan" => Some(Described::Hidden),
         "task_get" => shown("Read a task", None),
+        "task_plan" if input.get("decision").is_some() => shown("Decided a task's plan", None),
+        "task_plan" if input.get("plan").is_some() => shown("Wrote a task's plan", None),
+        "task_plan" => shown("Read a task's plan", None),
         "task_list" => shown("Listed the tasks", None),
         "task_create" => shown("Made a task", None),
         "task_delete" => shown("Deleted a task", None),

@@ -17,8 +17,9 @@
 use std::fmt::Write as _;
 
 use crate::files::FileStore;
-use crate::history::{Cause, Change, Entry};
+use crate::history::{Cause, Change, Entry, PlanEvent};
 use crate::model::{Actor, ReviewChange, ReviewRequest, Status, Task, TaskId, ThreadRef};
+use crate::plan::{PlanState, PlanVersion};
 use crate::review::{ReviewId, ReviewNews};
 use crate::tasks::{Applied, Op, Tasks};
 
@@ -74,6 +75,10 @@ pub enum Effect {
     Stalled { task: TaskId, thread: ThreadRef, to: Actor, text: String },
     /// Start the task's agent on it: the task was moved into development.
     Start(TaskId),
+    /// Answer request `request`, which the agent of `thread` waits on with
+    /// the version of the task's Plan it proposed (plan mode's): the version
+    /// was approved or sent back (with `note`) on the ticket.
+    AnswerPlan { task: TaskId, thread: ThreadRef, request: String, approve: bool, note: Option<String> },
     /// Send a message about a review to the agent of the thread that asked
     /// for it, as soon as it can take it.
     ReviewDeliver { review: ReviewId, thread: ThreadRef, text: String },
@@ -96,6 +101,8 @@ pub enum Notice {
     Comment,
     /// This party, whom it was blocked waiting on, answered: it waits on its owner.
     Answered(crate::model::Party),
+    /// A version of its Plan waits on their approval.
+    Plan,
 }
 
 /// The ops that follow from `event` in `thread`: none unless the thread
@@ -280,12 +287,110 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 let recipients = recipients.into_iter().filter(|to| !mentioned.contains(to));
                 tell(&mut effects, task.id, recipients, &text, &Notice::Comment);
             }
+            Change::Plan { version, event } => effects.extend(plan_effects(tasks, task, *version, event, &entry.actor)),
             _ => {}
         }
     }
     effects.extend(review_effects(tasks, applied));
     effects.extend(applied.start.iter().map(|id| Effect::Start(*id)));
     dedup(effects)
+}
+
+/// What follows from `event` on version `version` of `task`'s Plan, by
+/// `actor`. A proposal reaches its assignee, unless it came as a request,
+/// which reaches them as requests do. A decision on the ticket answers the
+/// request it came as; on a version its worker proposed otherwise, the
+/// worker hears it. A plan approved by someone else reaches the worker on it.
+fn plan_effects(tasks: &Tasks, task: &Task, version: u32, event: &PlanEvent, actor: &Actor) -> Vec<Effect> {
+    let Some(written) = tasks.plan(task.id).and_then(|plan| plan.version(version)) else { return Vec::new() };
+    let executing = task.threads.executing.clone().filter(|_| task.is_open());
+    let worker = executing.clone().map(|thread| Actor::Agent { thread });
+    let mut effects = Vec::new();
+    match event {
+        PlanEvent::Proposed => {
+            let to = task.assignee.actor().unwrap_or(Actor::Operator);
+            if written.request.is_none() && to != *actor {
+                let text = format!(
+                    "{} proposed version {version} of the plan of {} ({}). Read it with task_plan, then approve it \
+                     with task_plan (decision approve) or send it back with what to change (decision reject, note).",
+                    capitalised(&actor_name(actor)),
+                    task.id,
+                    task.title
+                );
+                tell(&mut effects, task.id, [to], &text, &Notice::Plan);
+            }
+        }
+        PlanEvent::Approved | PlanEvent::Rejected { .. } => {
+            let approve = matches!(event, PlanEvent::Approved);
+            let note = match event {
+                PlanEvent::Rejected { note } => note.clone(),
+                _ => None,
+            };
+            // Decided as its request was answered: the agent has its answer.
+            if *actor == Actor::App {
+                return effects;
+            }
+            if let (Some(request), Actor::Agent { thread }) = (&written.request, &written.author) {
+                let request = request.clone();
+                effects.push(Effect::AnswerPlan { task: task.id, thread: thread.clone(), request, approve, note });
+            } else if let Some(thread) = executing.clone().filter(|_| worker.as_ref() == Some(&written.author)) {
+                let by = actor_name(actor);
+                let text = if approve {
+                    format!("Version {version} of your plan for {} was approved by {by}: go on with it.", task.id)
+                } else {
+                    let said = note.map_or_default(|note| format!(": {note}"));
+                    format!(
+                        "Version {version} of your plan for {} was sent back by {by}{said}\n\nPropose a new version \
+                         with task_plan, and end your turn until it's approved.",
+                        task.id
+                    )
+                };
+                effects.push(Effect::Deliver { task: task.id, thread, text });
+            } else if approve {
+                effects.extend(plan_changed(tasks, task, written, executing, actor));
+            }
+        }
+        PlanEvent::Written => effects.extend(plan_changed(tasks, task, written, executing, actor)),
+    }
+    effects
+}
+
+/// The worker on `task` hears that `actor` (not itself) approved `written`,
+/// the plan to work to from now on; a plan of its own it waits on the
+/// approval of (plan mode's), which `written` superseded, is approved first,
+/// so it goes on to work to this one.
+fn plan_changed(
+    tasks: &Tasks,
+    task: &Task,
+    written: &PlanVersion,
+    executing: Option<ThreadRef>,
+    actor: &Actor,
+) -> Vec<Effect> {
+    let Some(thread) = executing.filter(|thread| *actor != Actor::Agent { thread: thread.clone() }) else {
+        return Vec::new();
+    };
+    if task.status != Status::InDevelopment {
+        return Vec::new();
+    }
+    let worker = Actor::Agent { thread: thread.clone() };
+    let mut effects: Vec<Effect> = tasks
+        .plan(task.id)
+        .into_iter()
+        .flat_map(|plan| &plan.versions)
+        .filter(|version| version.state == PlanState::Superseded && version.decided.is_none())
+        .filter(|version| version.author == worker)
+        .filter_map(|version| version.request.clone())
+        .map(|request| Effect::AnswerPlan { task: task.id, thread: thread.clone(), request, approve: true, note: None })
+        .collect();
+    let text = format!(
+        "{} approved a new plan for {} (version {}): work to it from now on.\n\n## Approved plan\n\n{}",
+        capitalised(&actor_name(actor)),
+        task.id,
+        written.n,
+        written.text.trim()
+    );
+    effects.push(Effect::Deliver { task: task.id, thread, text });
+    effects
 }
 
 /// What follows on threads from what happened to reviews in `applied`: its
@@ -615,6 +720,9 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore) -> Option<Stri
             let size = crate::files::size_label(file.size);
             let _ = write!(text, "\n- {} ({}, {size}): {}", file.name, file.media_type, files.path(id, file).display());
         }
+    }
+    if let Some(brief) = tasks.plan(id).and_then(crate::plan::brief) {
+        let _ = write!(text, "\n\n{brief}");
     }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
         let _ = write!(text, "\n\nIt's part of {}: {}.", parent.id, parent.title);

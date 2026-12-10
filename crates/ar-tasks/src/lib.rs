@@ -13,6 +13,7 @@
 //! - [`history`]: what happened to a task.
 //! - [`mentions`]: the parties a comment mentions, asking them to respond.
 //! - [`people`]: the people tasks are for and watched by.
+//! - [`plan`]: a ticket's Plan, a document kept in versions and approved by its assignee.
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
 //! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
 //! - [`review_threads`]: a review's comment threads through its updates.
@@ -34,6 +35,7 @@ pub mod model;
 pub mod participants;
 pub mod people;
 pub mod permissions;
+pub mod plan;
 pub mod query;
 pub mod review;
 pub mod review_delivery;
@@ -49,6 +51,8 @@ pub mod widgets;
 
 #[cfg(test)]
 mod data_tests;
+#[cfg(test)]
+mod plan_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

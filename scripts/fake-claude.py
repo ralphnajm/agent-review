@@ -74,6 +74,9 @@ Each user message plays a recorded turn picked by a word in it:
     whichsetup         the reply "Model: <--model>; mode: <--permission-mode>; agents:
                        <names, with their models, of --agents>.", "default" for
                        what it wasn't given, "none" without agents
+    planfirst          asks to approve its plan (PLAN) as plan mode's ExitPlanMode does
+                       (question.jsonl's turn, asking that instead); approved, the
+                       reply "Going ahead with the plan."
     anything else     the reply "OK: <the message>"
 
 Asked to continue a turn cut short by its usage limit, it replies "Back at it."
@@ -118,6 +121,9 @@ FIXTURES = os.environ.get("AR_FAKE_CLAUDE_FIXTURES", os.path.join(ROOT, "crates/
 FORWARDED = "A thread working for you waits on you."
 # Its account's connector, loaded by itself unless started with --strict-mcp-config.
 CONNECTOR = "claude.ai Demo"
+# The plan the `planfirst` turn asks to approve.
+PLAN = "1. Read the README\n2. Fix the typo in its first line"
+
 # What the `questions` turn asks: one question that takes one answer, then one that takes any.
 QUESTIONS = [
     {"question": "Which color should the theme use?", "header": "Color", "multiSelect": False,
@@ -610,6 +616,51 @@ class Session:
                 return self.end()
         return None
 
+    def plan_first(self):
+        """question.jsonl's turn asking to approve PLAN with ExitPlanMode instead of its question:
+        approved, the reply "Going ahead with the plan.\""""
+        lines = [line for line in load("question")
+                 if line.get("event", {}).get("delta", {}).get("type") != "input_json_delta"]
+        for line in [line for line in lines if line.get("type") == "control_request"]:
+            for previous in (line["request_id"], line["request"]["tool_use_id"]):
+                replacement = str(uuid.uuid4())
+                lines = [json.loads(json.dumps(entry).replace(previous, replacement)) for entry in lines]
+        recorded = next((line.get("session_id") for line in lines if line.get("session_id")), None)
+        approved = False
+        reply = "Going ahead with the plan."
+        for line in lines:
+            if line.get("type") == "control_response":
+                continue
+            line = self.own(line, recorded)
+            if line.get("type") == "control_request":
+                line["request"]["tool_name"] = "ExitPlanMode"
+                line["request"]["input"] = {"plan": PLAN}
+            elif line.get("type") == "assistant":
+                for block in line["message"]["content"]:
+                    if block.get("type") == "tool_use":
+                        block["name"] = "ExitPlanMode"
+                        block["input"] = {"plan": PLAN}
+                    elif block.get("type") == "text" and approved:
+                        block["text"] = reply
+            elif approved and line.get("type") == "user":
+                line["message"]["content"][0]["content"] = "User has approved your plan."
+                line.pop("tool_use_result", None)
+            elif approved and line.get("event", {}).get("delta", {}).get("type") == "text_delta":
+                line["event"]["delta"]["text"] = reply
+            elif approved and isinstance(line.get("result"), str):
+                line["result"] = reply
+            self.emit(line)
+            if line.get("type") == "control_request":
+                answer = self.wait_for(line["request_id"])
+                if answer is None:
+                    return self.end()
+                if answer.get("response", {}).get("response", {}).get("behavior") == "deny":
+                    return self.denied(line)
+                approved = True
+            elif self.interrupted(0.02):
+                return self.end()
+        return None
+
     def denied(self, request):
         """The rest of a turn whose tool the app denied: the tool's error, then a short reply."""
         tool_id = request.get("request", {}).get("tool_use_id") or "toolu_denied"
@@ -757,6 +808,8 @@ class Session:
             return self.call_through(called.group(1), called.group(2), {"text": called.group(3).strip()})
         if "whichsetup" in lowered:
             return self.reply(self.setup.split(), 0.01)
+        if "planfirst" in lowered:
+            return self.plan_first()
         if "serveit" in lowered:
             # A small server, started through Agent Hub's process_start as an agent would.
             started = self.call_tool("process_start", {

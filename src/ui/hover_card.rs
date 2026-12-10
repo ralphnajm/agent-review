@@ -564,6 +564,12 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
         };
         facts.push(fact("Review", format!("{} · {}{threads}", review.id, state.label())));
     }
+    // Whether its plan waits on approval, or is approved.
+    if let Some(plan) = tasks.plan(id)
+        && let Some(version) = plan.proposed().or_else(|| plan.approved())
+    {
+        facts.push(fact("Plan", format!("{} · v{}", version.state.label(), version.n)));
+    }
     Card {
         kind: Kind::Ticket,
         id: Some(id.to_string()),

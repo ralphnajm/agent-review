@@ -30,6 +30,7 @@ mod notifications;
 #[allow(dead_code)]
 mod orb;
 mod places;
+mod plans;
 mod process_tools;
 pub(crate) mod processes;
 mod project_settings;
@@ -49,6 +50,7 @@ mod task_detail;
 mod task_files;
 mod task_filters;
 mod task_picker;
+mod task_plan;
 mod tasks;
 mod terminal;
 mod theme;

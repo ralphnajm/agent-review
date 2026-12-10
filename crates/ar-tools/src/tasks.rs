@@ -15,11 +15,12 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use ar_agents::AgentKind;
-use ar_tasks::history::{Cause, Change as Changed, Entry};
+use ar_tasks::history::{Cause, Change as Changed, Entry, PlanEvent};
 use ar_tasks::mentions::{self, Mentionable};
 use ar_tasks::model::{
     LineComment, LineRange, ReviewAnswer, ReviewChange, ReviewItem, ReviewReply, ReviewRequest, ReviewState, Verdict,
 };
+use ar_tasks::plan::{PlanState, PlanVersion};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
     Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, FileStore, NewReview, NewTask, Op, Party,
@@ -64,6 +65,7 @@ const AGENT_TOOLS: &[&str] = &[
     "task_get",
     "task_list",
     "task_create",
+    "task_plan",
     "task_update",
     "task_comment",
     "task_add_file",
@@ -98,6 +100,7 @@ const BOT_TOOLS: &[&str] = &[
     "task_get",
     "task_list",
     "task_create",
+    "task_plan",
     "task_update",
     "task_comment",
     "task_add_file",
@@ -213,6 +216,22 @@ pub enum Call {
     Resume {
         id: Option<TaskId>,
     },
+    /// Read a task's Plan, write its next version, or decide the one proposed.
+    Plan {
+        id: Option<TaskId>,
+        act: PlanCall,
+    },
+}
+
+/// What `task_plan` does with a task's Plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanCall {
+    /// Read it: version `version`, or the one that matters now.
+    Get { version: Option<u32> },
+    /// Write its next version.
+    Write(String),
+    /// Approve version `version` (the one proposed when `None`), or send it back with `note`.
+    Decide { version: Option<u32>, approve: bool, note: Option<String> },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -504,6 +523,10 @@ fn answer(
             Err("Only the app opens reviews and verifies merges".into())
         }
         Call::Pause { .. } | Call::Resume { .. } => Err("Only the app pauses and resumes work".into()),
+        Call::Plan { id, act } => {
+            let id = resolve(id)?;
+            plan_answer(base, role, caller, id, act)
+        }
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), &filter)),
         Call::ReviewGet(name) => Ok(full_review(review_named(base.tasks(), name)?)),
         Call::ReviewComment { review, thread, text, resolve, path, lines } => {
@@ -545,6 +568,86 @@ fn answer(
             Ok(ar_tasks::sync::answer_message(id, request))
         }
     }
+}
+
+/// What `task_plan` answers for `act` on task `id`'s Plan, by `role` from `caller`.
+fn plan_answer(
+    base: &mut impl TaskBase,
+    role: &Role,
+    caller: &ThreadRef,
+    id: TaskId,
+    act: PlanCall,
+) -> std::result::Result<String, String> {
+    let task = base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
+    let assignee = assignee_name(&task.assignee);
+    match act {
+        PlanCall::Get { version } => {
+            let Some(plan) = base.tasks().plan(id) else {
+                return Ok(format!("{id} has no plan yet. Write one with task_plan (plan)."));
+            };
+            let shown = match version {
+                Some(n) => plan.version(n).ok_or(format!("{id}'s plan has no version {n}"))?,
+                None => plan.current().ok_or(format!("{id} has no plan yet"))?,
+            };
+            let mut text =
+                format!("Plan of {id} ({}), {}\n\n{}", task.title, plan_version_line(shown), shown.text.trim());
+            if plan.versions.len() > 1 {
+                text.push_str("\n\nVersions:");
+                for version in &plan.versions {
+                    let _ = write!(text, "\n- {}", plan_version_line(version));
+                }
+            }
+            Ok(text)
+        }
+        PlanCall::Write(text) => {
+            base.apply(role, Op::WritePlan { id, text, request: None })?;
+            let plan = base.tasks().plan(id).ok_or("The plan wasn't written")?;
+            let written = plan.latest().ok_or("The plan wasn't written")?;
+            if written.state == PlanState::Approved {
+                return Ok(format!("Wrote version {} of {id}'s plan, approved as you wrote it.", written.n));
+            }
+            let working = base.tasks().executed_by(caller).is_some_and(|task| task.id == id);
+            let wait = if working {
+                " End your turn now and don't work to it yet: you'll get a message once it's approved or sent back."
+            } else {
+                ""
+            };
+            Ok(format!("Proposed version {} of {id}'s plan: it waits on {assignee} to approve it.{wait}", written.n))
+        }
+        PlanCall::Decide { version, approve, note } => {
+            let decided = match version {
+                Some(n) => n,
+                None => base
+                    .tasks()
+                    .plan(id)
+                    .and_then(ar_tasks::plan::Plan::proposed)
+                    .map(|version| version.n)
+                    .ok_or(format!("No version of {id}'s plan waits on approval: give its version"))?,
+            };
+            base.apply(role, Op::DecidePlan { id, version: Some(decided), approve, note, by: None })?;
+            Ok(if approve {
+                format!("Approved version {decided} of {id}'s plan. Whoever works on it goes on with it.")
+            } else {
+                format!("Sent back version {decided} of {id}'s plan: its author hears what you said.")
+            })
+        }
+    }
+}
+
+/// A version of a Plan in a line: its number, where it stands, and by whom.
+fn plan_version_line(version: &PlanVersion) -> String {
+    let by = actor_name(&version.author);
+    let mut line = format!("version {}: {} (written by {by})", version.n, version.state.label().to_lowercase());
+    if let Some(decided) = &version.decided
+        && decided.by != version.author
+    {
+        let how = if decided.approved { "approved" } else { "sent back" };
+        let _ = write!(line, ", {how} by {}", actor_name(&decided.by));
+    }
+    if let Some(note) = version.decided.as_ref().and_then(|decided| decided.note.as_deref()) {
+        let _ = write!(line, ": {note}");
+    }
+    line
 }
 
 /// `text`, written by `role` from `folder` for task `id` (`None`
@@ -684,6 +787,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 watchers: args.text("review").map(review).transpose()?.into_iter().flatten().collect(),
                 ready: args.flag("ready").unwrap_or(true),
                 watch: args.watch()?.unwrap_or(false),
+                plan: arguments.get("plan").and_then(Value::as_str).map(str::to_owned),
                 ..NewTask::default()
             })
         }
@@ -744,6 +848,34 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             Call::Pause { id, reason: args.text("reason").map(str::to_owned), until: pause_until(arguments, now())? }
         }
         "task_resume" => Call::Resume { id },
+        "task_plan" => {
+            let version = match arguments.get("version") {
+                None | Some(Value::Null) => None,
+                Some(version) => Some(
+                    version
+                        .as_u64()
+                        .and_then(|version| u32::try_from(version).ok())
+                        .filter(|version| *version > 0)
+                        .context("version is a version's number, such as 2")?,
+                ),
+            };
+            let text = arguments.get("plan").and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+            let act = match (text, args.text("decision")) {
+                (Some(_), Some(_)) => bail!("Write a plan or decide one, not both"),
+                (Some(text), None) => PlanCall::Write(text.to_owned()),
+                (None, Some(decision)) => PlanCall::Decide {
+                    version,
+                    approve: match decision {
+                        "approve" => true,
+                        "reject" => false,
+                        _ => bail!("decision is approve or reject"),
+                    },
+                    note: args.text("note").map(str::to_owned),
+                },
+                (None, None) => PlanCall::Get { version },
+            };
+            Call::Plan { id, act }
+        }
         "task_add_file" => Call::AddFile {
             id,
             path: PathBuf::from(args.text("path").context("path is missing")?),
@@ -1352,6 +1484,10 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
             let _ = write!(text, "\n- {} ({}, {size}, added by {by}): {}", file.name, file.media_type, path.display());
         }
     }
+    if let Some(plan) = tasks.plan(task.id) {
+        let shown = [plan.approved(), plan.proposed()].into_iter().flatten().map(plan_version_line);
+        let _ = write!(text, "\nPlan: {} (read it with task_plan)", shown.collect::<Vec<_>>().join("; "));
+    }
     if let Some(review) = tasks.review_of(task.id) {
         let _ = write!(text, "\nReview: {}", review_heading(review));
     }
@@ -1397,6 +1533,13 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::Unlinked { thread } => format!("unlinked thread {}", thread.id),
         Changed::Continued { with, reason: Some(reason) } => format!("continued with {with}: {reason}"),
         Changed::Continued { with, reason: None } => format!("continued with {with}"),
+        Changed::Plan { version, event } => match event {
+            PlanEvent::Proposed => format!("proposed version {version} of the plan"),
+            PlanEvent::Written => format!("wrote version {version} of the plan, approved"),
+            PlanEvent::Approved => format!("approved version {version} of the plan"),
+            PlanEvent::Rejected { note: Some(note) } => format!("sent back version {version} of the plan: {note}"),
+            PlanEvent::Rejected { note: None } => format!("sent back version {version} of the plan"),
+        },
     };
     Some(format!("- {who} {what}"))
 }
@@ -1508,8 +1651,23 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                         ToolRole::Bot => "The repo's folder; none by default.",
                     }),
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
+                    "plan": id("The ticket's Plan (markdown), when you already know how the work should go: the approach and its steps. Written by the ticket's assignee (or the operator) it's approved at once, and its agent starts implementing it without planning first; anyone else's waits on the assignee's approval. Leave it out to have the agent plan first, for the assignee to approve."),
                 },
                 "required": ["title"],
+            },
+        }),
+        json!({
+            "name": "task_plan",
+            "description": "Reads, writes or decides a ticket's Plan: a Markdown document on the ticket, kept in versions, that says how the work goes. Its agent works to the approved version: a ticket that starts with one skips planning and implements it. With plan, it writes the next version: approved as written when you're the ticket's assignee (or the operator), else proposed, waiting on the assignee, who hears of it. With decision, the assignee approves the proposed version (or the one given) or sends it back with a note saying what to change; a version a worker proposed in plan mode is answered too. With neither, it reads the plan (the version that matters now, or the one given) and its versions. Use it to give a ticket its plan when you know how the work should go, and, working on a ticket whose approach has to change, to propose a new version; then end your turn: the work waits until it's approved.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": id(own),
+                    "plan": id("The plan's next version, in full (markdown)."),
+                    "decision": { "type": "string", "enum": ["approve", "reject"], "description": "Approve the proposed version, or send it back (reject) with a note. Only the ticket's assignee (or the operator) decides." },
+                    "version": { "type": "integer", "description": "The version to read or decide; the one that matters now (the proposed one, else the approved one) when left out." },
+                    "note": id("With reject, what to change; with approve, anything to keep in mind."),
+                },
             },
         }),
         json!({
@@ -2524,6 +2682,25 @@ mod tests {
         }
         assert!(ToolRole::Bot.tools().iter().chain(ToolRole::Agent.tools()).all(|tool| *tool != "task_start"));
         assert_eq!(ToolRole::parse("bot"), Some(ToolRole::Bot));
+    }
+
+    #[test]
+    fn task_plan_reads_writes_or_decides() {
+        let plan = |fields: Value| parse("task_plan", &fields);
+        let act = |fields: Value| match plan(fields).unwrap() {
+            Call::Plan { act, .. } => act,
+            call => panic!("{call:?}"),
+        };
+        assert_eq!(act(json!({"id": "t1"})), PlanCall::Get { version: None });
+        assert_eq!(act(json!({"id": "t1", "version": 2})), PlanCall::Get { version: Some(2) });
+        assert_eq!(act(json!({"id": "t1", "plan": "1. Do it"})), PlanCall::Write("1. Do it".into()));
+        assert_eq!(
+            act(json!({"id": "t1", "decision": "reject", "note": "Smaller"})),
+            PlanCall::Decide { version: None, approve: false, note: Some("Smaller".into()) }
+        );
+        assert!(plan(json!({"id": "t1", "plan": "x", "decision": "approve"})).is_err());
+        assert!(plan(json!({"id": "t1", "decision": "maybe"})).is_err());
+        assert!(plan(json!({"id": "t1", "version": 0})).is_err());
     }
 
     #[test]

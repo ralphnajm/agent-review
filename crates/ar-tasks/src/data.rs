@@ -15,6 +15,7 @@ use ar_store::thread_data::{StoredThread, project_key};
 use crate::history::Entry;
 use crate::model::{Status, Task, TaskId};
 use crate::permissions::Role;
+use crate::plan::Plan;
 use crate::query::{AssigneeFilter, Filter};
 use crate::review::{CodeReview, ReviewId};
 use crate::tasks::{Applied, Op, Refused, Tasks};
@@ -76,16 +77,25 @@ impl Entity for ReviewCounter {
     }
 }
 
-/// The kinds a view of the tasks follows: their reviews and the people they're for too.
+impl Entity for Plan {
+    const KIND: &'static str = "task_plan";
+    fn id(&self) -> String {
+        self.task.key()
+    }
+}
+
+/// The kinds a view of the tasks follows: their reviews, Plans and the people they're for too.
 pub const KINDS: &[&str] =
-    &[Task::KIND, Counter::KIND, CodeReview::KIND, ReviewCounter::KIND, crate::people::Person::KIND];
+    &[Task::KIND, Counter::KIND, CodeReview::KIND, ReviewCounter::KIND, Plan::KIND, crate::people::Person::KIND];
 
 /// Every task (the deleted ones too, for restoring) and every review, and
 /// the numbers the next of each get.
 pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
     let next = read.get::<Counter>("next")?.map_or(1, |counter| counter.next);
     let next_review = read.get::<ReviewCounter>("next")?.map_or(1, |counter| counter.next);
-    Ok(Tasks::new(read.all::<Task>()?, next).with_reviews(read.all::<CodeReview>()?, next_review))
+    Ok(Tasks::new(read.all::<Task>()?, next)
+        .with_reviews(read.all::<CodeReview>()?, next_review)
+        .with_plans(read.all::<Plan>()?))
 }
 
 /// Review `id`, if it's kept.
@@ -250,6 +260,8 @@ impl Action for TaskAction {
             Op::Answer { .. } => "task.answer",
             Op::Continue { .. } => "task.continue",
             Op::SetIdle { .. } => "task.set_idle",
+            Op::WritePlan { .. } => "task.write_plan",
+            Op::DecidePlan { .. } => "task.decide_plan",
         }
     }
 
@@ -370,6 +382,11 @@ fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> R
     }
     if tasks.next_review_number() != before.next_review_number() {
         tx.put(&ReviewCounter { next: tasks.next_review_number() });
+    }
+    for plan in tasks.plan_records() {
+        if before.plan_records().find(|old| old.task == plan.task) != Some(plan) {
+            tx.put(plan);
+        }
     }
     Ok(())
 }

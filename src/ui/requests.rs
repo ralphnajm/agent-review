@@ -101,6 +101,10 @@ impl WorkspaceView {
             ));
         }
         runner.update(cx, |runner, cx| runner.decide(request, decision, cx))?;
+        if let Decision::Plan { approve } = decision {
+            let said = note.map(str::trim).filter(|note| !note.is_empty()).map(str::to_owned);
+            self.plan_answered(&target, request, *approve, role.actor(), said, cx);
+        }
         if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
             let from = match &role {
                 Role::Bot { id, .. } => {

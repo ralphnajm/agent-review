@@ -78,6 +78,27 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Something happened to version `version` of its Plan ([`crate::plan`]).
+    Plan {
+        version: u32,
+        event: PlanEvent,
+    },
+}
+
+/// What happened to a version of a task's Plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PlanEvent {
+    /// Written for its assignee to approve.
+    Proposed,
+    /// Written by its assignee or the operator, so approved as written.
+    Written,
+    Approved,
+    /// Sent back, with what to change.
+    Rejected {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 /// The fields a [`Change::Set`] names.

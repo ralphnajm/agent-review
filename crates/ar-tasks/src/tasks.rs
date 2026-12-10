@@ -31,13 +31,14 @@ use serde_json::Value;
 
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
-use crate::history::{Cause, Change, Entry, Field};
+use crate::history::{Cause, Change, Entry, Field, PlanEvent};
 use crate::model::{
     Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, PinState, Priority, ReviewAnswer,
     ReviewChange, ReviewEvent, ReviewRequest, ReviewSnapshot, Status, SubmittedComment, Task, TaskFile, TaskId,
     TaskThreads, ThreadComment, ThreadRef, Verdict, WaitingOn,
 };
 use crate::permissions::{self, Role};
+use crate::plan::Plan;
 use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
 use crate::review_threads::{self, Texts};
 
@@ -64,6 +65,8 @@ pub struct NewTask {
     /// The files its purpose embeds, kept with it ([`crate::files`]); each
     /// is added by its creator as it's made.
     pub files: Vec<TaskFile>,
+    /// Its Plan's first version (Markdown), if it comes with one ([`crate::plan`]).
+    pub plan: Option<String>,
 }
 
 /// Changes to a task's own fields; `None` leaves a field as it is.
@@ -289,6 +292,25 @@ pub enum Op {
         id: TaskId,
         idle: bool,
     },
+    /// Writes `text` as the next version of the task's Plan
+    /// ([`crate::plan`]): approved as written when the operator or its
+    /// assignee writes it, else proposed. `request` is the request of the
+    /// writer's agent it came as (plan mode's), which deciding it answers.
+    WritePlan {
+        id: TaskId,
+        text: String,
+        request: Option<String>,
+    },
+    /// Approves version `version` of the task's Plan (the one proposed when
+    /// `None`), or sends it back with `note`: the operator or its assignee
+    /// may. The app records it `by` whoever answered the request it came as.
+    DecidePlan {
+        id: TaskId,
+        version: Option<u32>,
+        approve: bool,
+        note: Option<String>,
+        by: Option<Actor>,
+    },
 }
 
 impl Op {
@@ -325,7 +347,9 @@ impl Op {
             | Self::RemoveFile { id, .. }
             | Self::Complete { id, .. }
             | Self::Continue { id, .. }
-            | Self::SetIdle { id, .. } => Some(*id),
+            | Self::SetIdle { id, .. }
+            | Self::WritePlan { id, .. }
+            | Self::DecidePlan { id, .. } => Some(*id),
         }
     }
 
@@ -409,7 +433,7 @@ impl Applied {
     }
 }
 
-/// Every task, by id, and every code review.
+/// Every task, by id, every code review, and the tasks' Plans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tasks {
     tasks: BTreeMap<TaskId, Task>,
@@ -418,6 +442,7 @@ pub struct Tasks {
     reviews: BTreeMap<ReviewId, CodeReview>,
     /// The number the next review gets.
     next_review: u64,
+    plans: BTreeMap<TaskId, Plan>,
 }
 
 impl Default for Tasks {
@@ -432,7 +457,24 @@ impl Tasks {
     pub fn new(tasks: impl IntoIterator<Item = Task>, next: u64) -> Self {
         let tasks: BTreeMap<TaskId, Task> = tasks.into_iter().map(|task| (task.id, task)).collect();
         let past_highest = tasks.keys().next_back().map_or(1, |id| id.0 + 1);
-        Self { tasks, next: next.max(past_highest), reviews: BTreeMap::new(), next_review: 1 }
+        Self { tasks, next: next.max(past_highest), reviews: BTreeMap::new(), next_review: 1, plans: BTreeMap::new() }
+    }
+
+    /// These tasks with their `plans`.
+    #[must_use]
+    pub fn with_plans(mut self, plans: impl IntoIterator<Item = Plan>) -> Self {
+        self.plans = plans.into_iter().map(|plan| (plan.task, plan)).collect();
+        self
+    }
+
+    /// The Plan of task `id`, if it has one.
+    pub fn plan(&self, id: TaskId) -> Option<&Plan> {
+        self.plans.get(&id).filter(|plan| !plan.versions.is_empty())
+    }
+
+    /// Every Plan kept, those of deleted tasks too.
+    pub fn plan_records(&self) -> impl Iterator<Item = &Plan> {
+        self.plans.values()
     }
 
     /// These tasks with `reviews`, new ones numbered from `next` (or past the highest there).
@@ -812,7 +854,59 @@ impl Run<'_> {
                 self.task_mut_checked(id)?.idle = idle;
                 Ok(())
             }
+            Op::WritePlan { id, text, request } => {
+                self.task(id)?;
+                self.write_plan(id, &text, request)
+            }
+            Op::DecidePlan { id, version, approve, note, by } => self.decide_plan(id, version, approve, note, by),
         }
+    }
+
+    /// Writes `text` as the next version of `id`'s Plan, by the actor: approved
+    /// when it's the operator or the task's assignee. A request already written
+    /// (asked again, as after a restart) changes nothing.
+    fn write_plan(&mut self, id: TaskId, text: &str, request: Option<String>) -> Result<(), Refused> {
+        let text = non_empty(text, "The plan is empty")?;
+        let plan = self.tasks.plans.entry(id).or_insert_with(|| Plan::new(id));
+        if request.as_deref().is_some_and(|request| plan.for_request(request).is_some()) {
+            return Ok(());
+        }
+        let assignee = &self.tasks.tasks[&id].assignee;
+        let approved = self.actor == Actor::Operator || assignee.is(&self.actor);
+        let plan = self.tasks.plans.get_mut(&id).expect("the plan was made");
+        let version = plan.write(text, self.actor.clone(), approved, request, self.now);
+        let event = if approved { PlanEvent::Written } else { PlanEvent::Proposed };
+        self.record(id, Change::Plan { version, event });
+        Ok(())
+    }
+
+    /// Approves version `version` of `id`'s Plan (the one proposed when
+    /// `None`), or sends it back with `note`, as `by` (the app's, for whoever
+    /// answered its request) or the actor.
+    fn decide_plan(
+        &mut self,
+        id: TaskId,
+        version: Option<u32>,
+        approve: bool,
+        note: Option<String>,
+        by: Option<Actor>,
+    ) -> Result<(), Refused> {
+        self.task(id)?;
+        let plan = self.tasks.plans.get_mut(&id).filter(|plan| !plan.versions.is_empty());
+        let plan = plan.ok_or_else(|| Refused::Invalid(format!("{id} has no plan")))?;
+        let n = match version {
+            Some(n) => n,
+            None => plan.proposed().map(|version| version.n).ok_or_else(|| {
+                Refused::Invalid(format!("No version of {id}'s plan waits on approval: give its version"))
+            })?,
+        };
+        let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
+        let by = by.unwrap_or_else(|| self.actor.clone());
+        plan.decide(n, approve, by.clone(), note.clone(), self.now).map_err(Refused::Invalid)?;
+        let event = if approve { PlanEvent::Approved } else { PlanEvent::Rejected { note } };
+        self.task_mut(id).updated = self.now;
+        self.applied.entries.push((id, Entry { at: self.now, actor: by, change: Change::Plan { version: n, event } }));
+        Ok(())
     }
 
     /// Hides `id` (and its subtasks) with its links kept, so a restore brings
@@ -1043,6 +1137,9 @@ impl Run<'_> {
         self.record(id, Change::Created);
         if new.watch {
             self.record(id, Change::Watching { watch: true, party: None });
+        }
+        if let Some(plan) = new.plan.filter(|plan| !plan.trim().is_empty()) {
+            self.write_plan(id, &plan, None)?;
         }
         Ok(())
     }

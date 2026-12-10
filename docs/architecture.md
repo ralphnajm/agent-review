@@ -744,6 +744,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
 | `task_get`, `task_list` | Read tasks, of every repo, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
 | `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
+| `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise), or approves or sends back the proposed version (`decision`, with a `note`), which only its assignee or the operator may. `task_create` takes `plan` too. |
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
@@ -815,6 +816,42 @@ with open blockers. Whoever plans the work hears when a task is done and
 decides when to start other tasks. Tickets from the older Blocked column (no
 `unblocks_to`) moved to To do and kept their stored reasons as comments.
 
+### Plans
+
+A ticket has at most one Plan: a Markdown document with versions, kept in `hub.db` as a
+`task_plan` entity (`ar_tasks::plan::Plan`, its id the task's) that loads and saves with
+the tasks and changes only through `Op::WritePlan` and `Op::DecidePlan`, so permissions,
+history (`Change::Plan`) and effects are the tasks' own. Each version keeps its text, its
+author (the operator, a bot or a thread's agent), when it was written, and its state:
+proposed, approved (by whom and when), sent back (with the note) or superseded.
+
+- Written by the ticket's assignee or the operator (`task_create`'s `plan`, `task_plan`'s
+  `plan`, or the ticket page's editor), a version is approved as it's written and
+  supersedes the versions before it. Written by anyone else, it's proposed: it supersedes
+  only an earlier proposal, the approved version stays in force, and the assignee hears of
+  it (`Notice::Plan`: a bot's message, the operator's notification) and decides with
+  `task_plan` (`decision`) or the page's Approve and Send back. Only the assignee or the
+  operator may decide (`admit_plan_decision`).
+- Plan mode writes it: the ticket thread's `ExitPlanMode` becomes the next version,
+  proposed, linked to its request id (`plan_requested` in `src/ui/plans.rs`, as the request
+  reaches the app, idempotent on the request). Deciding the request in the thread
+  (`thread_plan`, or the plan card) marks that version approved or sent back on behalf of
+  who decided (`plan_answered`, through `Op::DecidePlan`'s `by`); deciding the version on the
+  ticket answers the thread's request (`Effect::AnswerPlan`) when it still waits. The plan
+  card in the thread links to its version on the ticket.
+- A ticket whose Plan has an approved version starts without plan mode
+  (`StartOptions::plan_first` off, so Claude Code gets no `--permission-mode plan` and its
+  `opusplan` runs Sonnet from the start), with the plan in its first message under
+  "Approved plan" (`plan::brief`, after the ticket's files). A version proposed and not
+  approved yet goes there as such, and the agent plans first as before.
+- When a worker's approach has to change, it proposes a new version with `task_plan` and
+  ends its turn: the answer tells it the work waits for approval, and the approval or the
+  note reaches it as a message. A new version approved by someone else while the ticket is
+  in development reaches its worker too ("work to it from now on"), answering a plan-mode
+  request of its own that the new version replaced.
+
+Existing tickets have no plan; nothing was converted.
+
 ### Routing
 
 - A ticket starts on the agent set through its picker, `task_create` or `task_assign`.
@@ -840,9 +877,9 @@ decides when to start other tasks. Tickets from the older Blocked column (no
     executing a task) gets `--agents` with an `Explore` subagent on Haiku with
     read-only tools, per session like its MCP servers: the user's agent files are
     never written. The ticket's first session (`StartOptions::plan_first`, not a
-    resumed one nor one carrying the ticket on from another agent) starts with
-    `--permission-mode plan`; its plan goes to the ticket's assignee as plans do, and
-    approving it answers `ExitPlanMode` with a `setMode` permission update to the
+    resumed one nor one carrying the ticket on from another agent, nor a ticket whose
+    [Plan](#plans) has an approved version) starts with `--permission-mode plan`; its
+    plan goes to the ticket's assignee as plans do, and approving it answers `ExitPlanMode` with a `setMode` permission update to the
     app's permission mode (with `--allow-dangerously-skip-permissions` at launch when
     that's Full access).
   - Codex: no model and no effort, so Codex runs its recommended model at its default

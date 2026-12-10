@@ -639,6 +639,14 @@ pub fn bot_prompt(
          (thread_continue_with) or wait. Ask for the strongest model only for work that's genuinely hard or ambiguous.",
     );
     text.push_str(
+        "\n\nA ticket has a Plan: a document on it, in versions, saying how the work goes. When you already know \
+         how it should go, give it as you create the ticket, or write it later: on your own ticket it's approved \
+         as you write it, and its agent starts implementing it without planning first (on Claude Code, on \
+         Sonnet). Otherwise the agent plans first, and its plan becomes the ticket's next version, which you \
+         approve in its thread or on the ticket. A version someone else proposes on your ticket waits on you too: \
+         approve it, or send it back with a note saying what to change.",
+    );
+    text.push_str(
         "\n\nWhen the user asks you to stop or pause work, do it with the tools, not messages: a message reaches a \
          thread only after its current turn ends, which can be a long time. thread_stop ends a thread's turn now \
          (its running commands too); pausing a ticket's work stops its thread and keeps it stopped until you \

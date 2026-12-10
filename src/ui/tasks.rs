@@ -308,6 +308,13 @@ impl WorkspaceView {
                         self.notify_task(task, reason, cx);
                     }
                 }
+                Effect::NotifyOperator { task, notice: Notice::Plan } => {
+                    self.notify_task(task, "A plan waits on your approval", cx);
+                }
+                // Decided on the ticket: the agent waiting on it hears.
+                Effect::AnswerPlan { task, thread, request, approve, note } => {
+                    self.answer_plan(task, &thread, &request, approve, note, cx);
+                }
                 // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
                     if let Err(err) = self.start_task(&Role::App, id, None, cx) {
@@ -527,6 +534,7 @@ impl WorkspaceView {
         let files = FileStore::app();
         let message =
             sync::task_message(self.tasks.tasks(), id, &files).ok_or_else(|| format!("There's no task {id}"))?;
+        let plan_approved = self.tasks.tasks().plan(id).is_some_and(|plan| plan.approved().is_some());
         // Its images go along as images, for the agents that take them.
         let images: Vec<PathBuf> =
             task.files.iter().filter(|file| file.is_image()).map(|file| files.path(id, file)).collect();
@@ -580,8 +588,9 @@ impl WorkspaceView {
             runner.update(cx, |runner, _| {
                 runner.choose(kind, model, effort);
                 runner.in_worktree = worktree;
-                // A ticket's first session plans first, where its agent can.
-                runner.plan_first = true;
+                // A ticket's first session plans first, where its agent can, unless its plan is
+                // approved: then it implements it, its plan in its first message.
+                runner.plan_first = !plan_approved;
             });
             runner
         };

@@ -186,6 +186,8 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let reason = prompt_reason(request.prompt.as_ref());
+        // A ticket's plan is kept on the ticket as it's asked about.
+        self.plan_requested(thread, request, cx);
         let bot_thread = self.route_request(runner, thread, request, cx);
         self.mark_unread(thread, cx);
         if bot_thread.is_none() && !self.thread_visible(thread, cx) {

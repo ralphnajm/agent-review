@@ -1,0 +1,47 @@
+# A ticket's Plan, on its page under the description. A bot's plan for a ticket of the
+# operator's is proposed: the operator hears of it and approves it there. The operator
+# edits it into a new version, approved as written, which supersedes the first; the
+# versions show above it, the earlier one a click away, and the history says what happened.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+click Conversations
+text Start a chat
+click Hubie
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => hubie
+click Message Claude Code
+type hello hubie
+key Return
+within 15 item OK: hello hubie
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Export the board\", \"purpose\": \"Teams paste the board into spreadsheets by hand.\", \"project\": \"$PROJECT\", \"assignee\": \"operator\", \"plan\": \"1. Add **Export** to the board's menu\n2. Write the tasks shown as CSV, subtasks after their parent\n3. Check that it opens in a spreadsheet\"}" "Made"
+entity task_plan task=t1 versions.0.state=proposed versions.0.author.type=bot versions.0.author.id=hubie
+log Desktop notification: AH-1: Export the board: A plan waits on your approval
+sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1"}' "version 1: proposed (written by bot:hubie)"
+# Only the assignee approves it.
+sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1", "decision": "approve"}' 2>&1 | grep -q "the operator's"
+click Tasks
+text Search tasks
+click AH-1 Export the board
+text Plan v1 Proposed
+text Approve the plan
+text proposed version 1 of the plan
+shot proposed
+click Approve the plan
+entity task_plan task=t1 versions.0.state=approved versions.0.decided.by.type=operator
+text Plan v1 Approved
+notext Approve the plan
+text approved version 1 of the plan
+# The operator writes a new version from it: approved as written, it supersedes the first.
+click Edit plan
+text Save version
+key ctrl+End Return
+type 4. Note it in the changelog
+key ctrl+Return
+entity task_plan task=t1 versions.0.state=superseded versions.1.state=approved versions.1.author.type=operator
+text Plan v2 Approved
+text wrote version 2 of the plan
+text Plan version 1
+settled
+shot approved
+click Plan version 1
+text Plan v1 Superseded
+shot history
+sh python3 scripts/mcp-call.py "hello hubie" task_get '{"id": "t1"}' "Plan: version 2: approved (written by the operator)"

@@ -74,6 +74,9 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     for id in referenced(&op) {
         tasks.get(id).ok_or(Refused::NotFound(id))?;
     }
+    if let Op::DecidePlan { id, by, .. } = &op {
+        admit_plan_decision(tasks, role, *id, by.as_ref())?;
+    }
     match role {
         Role::Operator | Role::App => Ok(op),
         _ if matches!(op, Op::SetIdle { .. }) => {
@@ -96,6 +99,30 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
         Role::Bot { .. } => Ok(op),
         Role::Agent { thread } => admit_agent(tasks, thread, op),
     }
+}
+
+/// Whether `role` may approve a version of task `id`'s Plan or send it back:
+/// the operator and its assignee may; the app records the decision of
+/// whoever answered the request it came as (`by`), which only it gives.
+fn admit_plan_decision(tasks: &Tasks, role: &Role, id: TaskId, by: Option<&Actor>) -> Result<(), Refused> {
+    if by.is_some() {
+        return if *role == Role::App {
+            Ok(())
+        } else {
+            Err(Refused::NotAllowed("Only Agent Hub records a decision for someone else".into()))
+        };
+    }
+    let actor = role.actor();
+    let assignee = tasks.get(id).map(|task| &task.assignee);
+    if matches!(role, Role::Operator | Role::App) || assignee.is_some_and(|assignee| assignee.is(&actor)) {
+        return Ok(());
+    }
+    let whose = match assignee.and_then(crate::model::Assignee::party) {
+        Some(party) if party.is_operator() => "the operator's".to_owned(),
+        Some(crate::model::Party::Bot { id }) => format!("its assignee's, bot {id}"),
+        _ => "the operator's".to_owned(),
+    };
+    Err(Refused::NotAllowed(format!("Approving {id}'s plan is {whose}: propose a new version instead")))
 }
 
 /// Other tasks `op` names, which must exist.
@@ -199,6 +226,8 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         | Op::SetParent { .. }
         | Op::Block { .. }
         | Op::Unblock { .. }
-        | Op::Complete { .. } => Ok(op),
+        | Op::Complete { .. }
+        | Op::WritePlan { .. }
+        | Op::DecidePlan { .. } => Ok(op),
     }
 }
