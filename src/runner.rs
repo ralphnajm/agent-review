@@ -295,6 +295,21 @@ pub struct ThreadRunner {
     routed: HashMap<String, String>,
 }
 
+/// What a thread was before it went on with another agent, to go back to if that agent can't start.
+struct Handing {
+    pause: Option<Pause>,
+    active: usize,
+    model_choice: Option<String>,
+    effort_choice: Option<String>,
+    in_worktree: bool,
+    session_folder: Option<PathBuf>,
+    interrupted: bool,
+    restart_message: Option<String>,
+    limit_shown: bool,
+    /// The session's id, checkpoint, model and effort, as the transcript had them.
+    session: (Option<String>, Option<String>, Option<String>, Option<String>),
+}
+
 /// What came of asking a thread to go on past a usage limit's pause ([`ThreadRunner::go_on_if_free`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GoOn {
@@ -670,7 +685,12 @@ impl ThreadRunner {
                     }
                     _ => None,
                 })
-                .or_else(|| self.title.clone())?
+                .or_else(|| self.title.clone())
+                // A first message that waits, such as a ticket's held for its agent to free up.
+                .or_else(|| {
+                    let first = self.delivery.pending().find(|message| message.origin != Origin::Handoff)?;
+                    Some(title_from(&first.text)).filter(|title| !title.is_empty())
+                })?
         } else {
             self.title.clone()?
         };
@@ -1304,6 +1324,24 @@ impl ThreadRunner {
         cx.notify();
     }
 
+    /// Holds a ticket's work that hasn't started in the usage pause, as routing
+    /// found every agent out: until `until` (when the agent picked frees up, if
+    /// known) and its agent takes new work again by routing's rules. What's sent
+    /// to it waits until then.
+    pub fn wait_for_vendor(&mut self, until: Option<i64>, cx: &mut Context<Self>) {
+        if self.pause.is_some() {
+            return;
+        }
+        let until = until.filter(|until| *until > now());
+        self.pause = Some(Pause { routed: true, ..Pause::limit(now(), until, false) });
+        tracing::info!(thread = %self.id, ?until, "Waiting for its agent to take work");
+        let steps = self.delivery.stopped();
+        self.run(steps, cx);
+        self.arm_pause(cx);
+        cx.emit(SaveThread);
+        cx.notify();
+    }
+
     /// Pauses the thread for someone (`by`, such as a bot pausing a ticket's
     /// work): stops its turn if one runs, as Stop does, and holds it and what's
     /// sent to it until it's resumed ([`Self::resume_pause`]) or `until`
@@ -1317,7 +1355,7 @@ impl ThreadRunner {
         self.end_pause(cx);
         tracing::info!(thread = %self.id, ?until, by = %by.name, "Paused");
         self.pause =
-            Some(Pause { since: now(), until: until.filter(|until| *until > now()), interrupted, by: Some(by) });
+            Some(Pause { by: Some(by), ..Pause::limit(now(), until.filter(|until| *until > now()), interrupted) });
         let steps = self.delivery.stopped();
         self.run(steps, cx);
         self.arm_pause(cx);
@@ -1409,6 +1447,9 @@ impl ThreadRunner {
     /// time has come and a fresh read of the agent's usage doesn't say
     /// otherwise, or a read since the pause says the agent takes work again.
     fn limit_gone(&self, pause: &Pause, now: i64, cx: &App) -> bool {
+        if pause.routed {
+            return pause.until.is_none_or(|until| now >= until) && self.takes_new_work(now, cx);
+        }
         let status = UsageBook::global(cx)
             .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()))
             .filter(|status| status.read_at > pause.since);
@@ -1420,6 +1461,20 @@ impl ThreadRunner {
             Some(_) => takes_work && self.auto_resumes == 0,
             None => takes_work,
         }
+    }
+
+    /// Whether the thread's agent takes new work at `now` by routing's rules: not
+    /// at or near its limit, nor cooling down, as the app's usage book has it.
+    fn takes_new_work(&self, now: i64, cx: &App) -> bool {
+        let Some(agent) = self.agent_kind() else { return true };
+        let book = UsageBook::global(cx);
+        let book = book.as_ref().map(|book| book.read(cx));
+        let vendor = ar_tasks::routing::Vendor {
+            agent,
+            usage: book.and_then(|book| book.status(agent)).cloned(),
+            cooldown_until: book.and_then(|book| book.cooldown_until(agent)),
+        };
+        ar_tasks::routing::pick(&[vendor], now).is_some_and(|pick| !pick.waits())
     }
 
     fn ready_after_limit(&self, pause: &Pause, now: i64, cx: &App) -> bool {
@@ -1494,9 +1549,11 @@ impl ThreadRunner {
             .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()))
             // What the agent said as the limit stopped it, or since.
             .filter(|status| status.read_at >= pause.since);
-        let limited = status
-            .as_ref()
-            .map_or_else(|| pause.until.is_none_or(|until| until > now), |status| status.is_limited(now));
+        let limited = if pause.routed {
+            !self.limit_gone(&pause, now, cx)
+        } else {
+            status.as_ref().map_or_else(|| pause.until.is_none_or(|until| until > now), |status| status.is_limited(now))
+        };
         if limited {
             self.refresh_usage(cx);
             let until =
@@ -1530,7 +1587,8 @@ impl ThreadRunner {
                 pauses: Vec::new(),
             })
         } else {
-            self.limit_reset_note = self.has_queued_limit_work();
+            // Work a routing hold kept from starting never met a limit to say has reset.
+            self.limit_reset_note = !pause.routed && self.has_queued_limit_work();
             self.delivery.release_after_limit()
         };
         tracing::info!(thread = %self.id, "Usage limit pause lifted");
@@ -2603,8 +2661,8 @@ impl ThreadRunner {
     /// old session is ended and its usage limit's pause forgotten, so it
     /// never goes on by itself beside the new one. What waited goes after
     /// the handoff. Returns the mark; refused, changing nothing, during a
-    /// turn, before the thread's first message, or for an agent or model
-    /// that isn't there.
+    /// turn, before the thread's first message, while someone's pause holds
+    /// it ([`Self::pause_for`]), or for an agent or model that isn't there.
     /// `ticket_model` is the model it goes on with when `to` names none: the
     /// agent's setup for its ticket's work ([`agents::ticket_model`]), if it
     /// works on one.
@@ -2623,6 +2681,13 @@ impl ThreadRunner {
         }
         if self.transcript.busy {
             return Err("The thread is in a turn: stop it, or wait for the turn to end".into());
+        }
+        // Someone's pause holds it until it's resumed: another agent doesn't go on in its place.
+        if let Some(pause) = self.pause.as_ref().filter(|pause| !pause.is_limit()) {
+            return Err(format!(
+                "The thread is paused ({}): resume it first (task_resume, or Resume in the thread)",
+                pause.label()
+            ));
         }
         let name = to.agent.name();
         let Some(index) = self.agents.iter().position(|agent| agent.kind == to.agent) else {
@@ -2676,6 +2741,24 @@ impl ThreadRunner {
             },
             HANDOFF_CAP,
         );
+        // What it was, to go back to if the new agent can't start.
+        let before = Handing {
+            pause: self.pause.clone(),
+            active: self.active,
+            model_choice: self.model_choice.clone(),
+            effort_choice: self.effort_choice.clone(),
+            in_worktree: self.in_worktree,
+            session_folder: self.session_folder.clone(),
+            interrupted: self.interrupted,
+            restart_message: self.restart_message.clone(),
+            limit_shown: self.limit_shown,
+            session: (
+                self.transcript.session_id.clone(),
+                self.transcript.checkpoint.clone(),
+                self.transcript.model.clone(),
+                self.transcript.effort.clone(),
+            ),
+        };
         // The old session ends, asked to finish; its exit isn't news, so stop listening first.
         self.stop_listening();
         if let Some(session) = self.session.take() {
@@ -2731,9 +2814,60 @@ impl ThreadRunner {
             cards: Vec::new(),
             pauses: Vec::new(),
         };
+        let handoff_id = message.id.clone();
         let steps = self.delivery.deliver_first(message);
-        self.run(steps, cx);
+        if !self.run(steps, cx) {
+            return Err(self.hand_back(before, &handoff_id, at, &mark, cx));
+        }
         Ok(mark)
+    }
+
+    /// The agent a thread was to go on with couldn't start ([`Self::continue_with`]):
+    /// the thread goes back to what it was, with the agent it had, its session (to resume
+    /// later) and its pause, waiting again as it did; the line saying it changed hands
+    /// goes, and the error stays. What to tell whoever asked.
+    fn hand_back(
+        &mut self,
+        before: Handing,
+        handoff: &str,
+        mark_at: usize,
+        mark: &Continued,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let error = self.transcript.items[mark_at..]
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                Item::Error { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "it didn't start".to_owned());
+        tracing::warn!(thread = %self.id, with = %mark.with, "The agent to go on with couldn't start: {error}");
+        // The handoff was for the agent that didn't start.
+        let _ = self.delivery.take(handoff);
+        if matches!(self.transcript.items.get(mark_at), Some(Item::FreshSession { continued: Some(_), .. })) {
+            self.transcript.items.remove(mark_at);
+        }
+        self.active = before.active;
+        self.model_choice = before.model_choice;
+        self.effort_choice = before.effort_choice;
+        self.in_worktree = before.in_worktree;
+        self.session_folder = before.session_folder;
+        self.interrupted = before.interrupted;
+        self.restart_message = before.restart_message;
+        self.limit_shown = before.limit_shown;
+        (self.transcript.session_id, self.transcript.checkpoint, self.transcript.model, self.transcript.effort) =
+            before.session;
+        if let (Some(bot), Some(kind)) = (&self.bot, self.agent_kind()) {
+            bot.set_agent(kind, self.model_choice.clone(), self.effort_choice.clone());
+        }
+        // What waits stays held (the failed start held it), as while the thread waited.
+        self.pause = before.pause;
+        self.arm_pause(cx);
+        self.changed(mark_at, cx);
+        self.save_queue();
+        cx.emit(SaveThread);
+        format!("{} couldn't start, so the thread stays with {} as it was: {error}", mark.with, mark.from)
     }
 
     /// The agent's last reply in the conversation.
@@ -4494,5 +4628,123 @@ mod continue_tests {
         assert!(bench.read(|runner| runner.pause().is_none()));
         // Not cut off, so not told to carry on.
         assert!(!bench.lines().iter().any(|line| line.contains("Your work was paused")));
+    }
+
+    /// Whether the agent ever got to the end of its slow reply.
+    fn finished_slowly(runner: &ThreadRunner) -> bool {
+        runner.transcript.items.iter().any(|item| matches!(item, Item::Agent { text, .. } if text.contains("step 39.")))
+    }
+
+    #[test]
+    fn a_codex_ticket_paused_and_resumed_before_codex_stops_carries_on() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        bench.send("go slow");
+        bench.wait("the slow turn", |runner| {
+            runner.transcript.busy && runner.transcript.items.iter().any(|item| matches!(item, Item::Agent { .. }))
+        });
+        // Paused and resumed at once, before Codex answers the interrupt.
+        let resumed = bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.pause_for(hubie("pausing all work"), None, cx);
+            runner.deliver("Then add the changelog.".into(), Origin::Task, cx);
+            runner.resume_pause(cx)
+        });
+        assert!(resumed);
+        // The interrupted turn's end doesn't hold it again: the agent carries on, then gets what waited.
+        bench.wait("the agent to carry on", |runner| answered(runner, "OK: Your work was paused"));
+        bench.wait("what waited", |runner| answered(runner, "OK: Then add the changelog."));
+        assert!(bench.read(|runner| runner.pause().is_none() && !runner.is_held()));
+        assert!(!bench.read(finished_slowly));
+        // The stop's line, then the agent told to carry on.
+        let (stopped, carried_on) = bench.read(|runner| {
+            let items = &runner.transcript.items;
+            let at = |which: &dyn Fn(&Item) -> bool| items.iter().position(which);
+            (
+                at(&|item| matches!(item, Item::Notice { text } if text == "Stopped by Hubie: pausing all work")),
+                at(&|item| matches!(item, Item::User { text, .. } if text.starts_with("Your work was paused"))),
+            )
+        });
+        assert!(
+            stopped.is_some_and(|stopped| carried_on.is_some_and(|carried| stopped < carried)),
+            "{:#?}",
+            bench.lines()
+        );
+        // Nothing left to resume.
+        assert!(!bench.runner.update(&mut bench.cx, ThreadRunner::resume_pause));
+    }
+
+    #[test]
+    fn a_stop_right_after_a_message_is_sent_stops_its_turn() {
+        // Codex says a turn's id only once it has started; Claude Code takes the stop after the message.
+        for agent in [AgentKind::Codex, AgentKind::Claude] {
+            let mut bench = Bench::new(agent, "");
+            let stopped = bench.runner.update(&mut bench.cx, |runner, cx| {
+                assert!(runner.send_user("go slow".into(), Vec::new(), Vec::new(), cx));
+                runner.stop_for("Hubie", Some("pausing all work"), cx)
+            });
+            assert!(stopped, "{agent:?}");
+            bench.wait("the turn to stop", |runner| !runner.transcript.busy);
+            assert_eq!(bench.read(stop_line).as_deref(), Some("Stopped by Hubie: pausing all work"), "{agent:?}");
+            assert!(!bench.read(finished_slowly), "{agent:?} went on after the stop");
+            // The session goes on with the next message.
+            bench.send("after the stop");
+            bench.wait("the next turn", |runner| answered(runner, "OK: after the stop"));
+        }
+    }
+
+    #[test]
+    fn a_thread_someone_paused_doesnt_go_on_with_another_agent() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("go slow");
+        bench.wait("the slow turn", |runner| runner.transcript.busy && runner.transcript.session_id.is_some());
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.pause_for(hubie("pausing all work"), None, cx));
+        bench.wait("the turn to stop", |runner| !runner.transcript.busy);
+        let session = bench.session_id();
+        // Refused, changing nothing: the hold stays until it's resumed.
+        let err = bench.continue_with(&to(AgentKind::Codex), None).unwrap_err();
+        assert!(err.contains("Paused by Hubie: pausing all work") && err.contains("task_resume"), "{err}");
+        let pause = bench.read(|runner| runner.pause().cloned()).expect("still paused");
+        assert!(!pause.is_limit() && pause.interrupted);
+        assert_eq!(bench.meta().agent, AgentKind::Claude);
+        assert_eq!(bench.session_id(), session);
+        assert!(!bench.lines().iter().any(|line| line.starts_with("Continued with")));
+        // Resumed, it goes on with its own agent.
+        assert!(bench.runner.update(&mut bench.cx, ThreadRunner::resume_pause));
+        bench.wait("the agent to carry on", |runner| answered(runner, "OK: Your work was paused"));
+    }
+
+    #[test]
+    fn an_agent_that_cant_start_leaves_the_thread_waiting_as_it_was() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        bench.send("write the notes");
+        bench.wait("Codex's reply", |runner| answered(runner, "OK: write the notes"));
+        let codex_session = bench.session_id();
+        bench.send("hit the limit");
+        bench.wait("the pause", |runner| runner.pause().is_some() && !runner.transcript.busy);
+        let paused = bench.read(|runner| runner.pause().cloned()).unwrap();
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.deliver("Then add the changelog.".into(), Origin::Task, cx);
+        });
+        // Claude Code's program is gone: it can't be started.
+        let gone = bench.folder.join("no-such-claude");
+        bench.runner.update(&mut bench.cx, |runner, _| {
+            runner.agents.iter_mut().find(|agent| agent.kind == AgentKind::Claude).unwrap().path = gone;
+        });
+        let err = bench.continue_with(&to(AgentKind::Claude), None).unwrap_err();
+        assert!(err.starts_with("Claude Code couldn't start, so the thread stays with Codex as it was: "), "{err}");
+        // Still Codex's, waiting for its limit with what waited, to resume its own session.
+        assert_eq!(bench.read(|runner| runner.pause().cloned()), Some(paused));
+        assert!(bench.read(|runner| runner.resume_timer.is_some()));
+        let meta = bench.meta();
+        assert_eq!((meta.agent, meta.state), (AgentKind::Codex, ThreadState::Paused));
+        assert!(meta.paused.is_some());
+        assert_eq!(bench.session_id(), codex_session);
+        let waiting: Vec<(Origin, String)> =
+            bench.read(|runner| runner.delivery.pending().map(|queued| (queued.origin, queued.text.clone())).collect());
+        assert_eq!(waiting, [(Origin::Task, "Then add the changelog.".to_owned())]);
+        assert!(bench.read(ThreadRunner::is_held));
+        // No line says it changed hands; the error says why it didn't.
+        let lines = bench.lines();
+        assert!(!lines.iter().any(|line| line.starts_with("Continued with")), "{lines:#?}");
+        assert!(lines.last().is_some_and(|line| line.starts_with("Error: ")), "{lines:#?}");
     }
 }

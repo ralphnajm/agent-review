@@ -543,8 +543,9 @@ A thread can go on with another agent, or with another model of the same one, in
 "Continue with…" in the thread's menu (the picker in
 [`src/ui/continue_with.rs`](../src/ui/continue_with.rs), which shows what each agent can still
 take, from the usage book) or with the `thread_continue_with` tool. It's refused during a
-turn, before the thread's first message, on a thread marked done, and for an agent that isn't
-on or a model it doesn't have.
+turn, before the thread's first message, on a thread marked done, on a thread someone paused
+(`task_pause`: it waits to be resumed, and another agent doesn't go on in its place), and for
+an agent that isn't on or a model it doesn't have.
 
 1. The runner builds the handoff
    ([`ar_agents::handoff::continuation_prompt`](../crates/ar-agents/src/handoff.rs)): that the
@@ -572,6 +573,12 @@ on or a model it doesn't have.
    does: its first message, ahead of what waited, not shown in the conversation.
 5. The ticket the thread works on follows (`WorkspaceView::continue_thread`): `Op::Continue`
    sets its `agent` and records `Change::Continued` in its history, as whoever asked.
+
+When the new agent's session can't be started (its CLI fails to launch), the thread goes back
+to what it was (`ThreadRunner::hand_back`): its agent, model, folder and session id, so a later
+turn resumes the old session, and its pause, waiting for the limit again with what waited
+held. The mark goes, the launch error stays in the conversation, and `continue_with` fails, so
+the ticket doesn't follow; at a usage limit, a comment on the ticket says why it didn't move.
 
 The tool is for whoever the thread works for (`ar_tasks::participants::may_continue`): the
 operator, the bot among its participants (its ticket's assignee) and whoever moved its ticket
@@ -768,9 +775,11 @@ the only choice Agent Hub makes is which agent takes a ticket that names none.
   the tightest window's percent; an agent whose usage isn't known after those that say,
   Claude Code on a tie); within 10 points, the one whose weekly window resets sooner,
   as unused weekly usage is lost then. With every agent out, it starts on the one that
-  frees up first (its limit, windows and cooldown all over), whose thread waits in the
-  usage pause, and a comment on the ticket says so ("Waiting for Claude Code's limit at
-  14:30."). The pick is applied as an `Op::Route` (only the app may) with its reason in
+  frees up first (its limit, windows and cooldown all over), and a comment on the ticket
+  says so ("Waiting for Claude Code's limit at 14:30."). Its thread is made and holds the
+  ticket's message in the usage pause (`ThreadRunner::wait_for_vendor`, `Pause::routed`):
+  nothing starts until that time has come and the agent takes new work by `pick`'s rules,
+  whatever a read of its usage says before (an agent near its limit still takes turns). The pick is applied as an `Op::Route` (only the app may) with its reason in
   words, kept as `Task::picked_because` and shown under the ticket's agent (display
   only). A thread keeps its agent: a ticket that already has one isn't routed again.
   Naming an agent (`Op::Assign`, `Op::Continue` by hand) clears `any_agent` (a pin,

@@ -143,6 +143,11 @@ pub struct Pause {
     /// Who paused it and why, when someone did rather than its agent's usage limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<PausedBy>,
+    /// A ticket's work that hasn't started: every agent was out (at or near its limit, or
+    /// cooling down) as it was routed, and it waits for its agent to take new work again,
+    /// until `until` at least, whatever a read of its usage says before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub routed: bool,
 }
 
 /// Who paused a thread, and why.
@@ -161,7 +166,7 @@ fn paused_turn() -> bool {
 impl Pause {
     /// A pause of its agent's usage limit.
     pub fn limit(since: i64, until: Option<i64>, interrupted: bool) -> Self {
-        Self { since, until, interrupted, by: None }
+        Self { since, until, interrupted, by: None, routed: false }
     }
 
     /// Whether its agent's usage limit holds it, rather than someone.
@@ -195,7 +200,7 @@ impl ThreadMeta {
             return self.state;
         }
         let held = match (limited, &self.paused) {
-            (_, Some(pause)) if !pause.is_limit() => pause.until.is_none_or(|until| until > now),
+            (_, Some(pause)) if !pause.is_limit() || pause.routed => pause.until.is_none_or(|until| until > now),
             (Some(limited), _) => limited,
             (None, Some(Pause { until: Some(until), .. })) => *until > now,
             (None, _) => true,
@@ -607,7 +612,7 @@ mod tests {
     #[test]
     fn someones_pause_holds_until_resumed_or_its_time_whatever_the_usage() {
         let by = PausedBy { name: "Hubie".into(), reason: Some("pausing all work".into()) };
-        let pause = Pause { since: 100, until: None, interrupted: true, by: Some(by) };
+        let pause = Pause { since: 100, until: None, interrupted: true, by: Some(by), routed: false };
         assert_eq!(pause.label(), "Paused by Hubie: pausing all work");
         let paused = ThreadMeta { state: ThreadState::Paused, paused: Some(pause.clone()), ..meta("p", 100) };
         assert_eq!(paused.state_now(Some(false), 9_999), ThreadState::Paused);

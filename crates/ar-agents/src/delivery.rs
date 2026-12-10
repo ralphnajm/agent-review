@@ -217,6 +217,11 @@ pub struct Delivery {
     refused: bool,
     /// The caller has the session for a turn of its own: nothing is sent until it gives it back.
     reserved: bool,
+    /// The running turn is being stopped ([`Self::stopped`]): nothing more goes into it, and its
+    /// end holds what waits only if nothing released it meanwhile.
+    stopping: bool,
+    /// The next turn is one message's alone ([`Self::deliver_alone`] while a turn was ending).
+    alone: bool,
     prepare_pauses: Option<fn(Queued) -> Option<Queued>>,
     request_waits: Option<fn(&WorkerRequest) -> bool>,
     notices: Option<NoticeBatch>,
@@ -234,6 +239,8 @@ impl Default for Delivery {
             paused: false,
             refused: false,
             reserved: false,
+            stopping: false,
+            alone: false,
             prepare_pauses: None,
             request_waits: None,
             notices: None,
@@ -361,9 +368,9 @@ impl Delivery {
     pub fn deliver_alone(&mut self, message: Queued) -> Vec<Step> {
         self.paused = false;
         self.queue.push_front(message);
-        // It starts a turn that nothing else goes into.
-        if matches!(self.session, Session::None | Session::Idle) && !self.reserved {
-            self.refused = true;
+        // It starts a turn that nothing else goes into: now, or once the turn being stopped ends.
+        if self.stopping || matches!(self.session, Session::None | Session::Idle) {
+            self.alone = true;
         }
         self.flush()
     }
@@ -379,6 +386,8 @@ impl Delivery {
         match event {
             Event::TurnFinished { error } => {
                 self.refused = false;
+                // A stopped turn ends with an error; released meanwhile, what waits goes on.
+                let released = std::mem::take(&mut self.stopping) && !self.paused;
                 self.session = if self.sent.is_empty() { Session::Idle } else { Session::Carried };
                 if error.is_none()
                     && !self.paused
@@ -386,14 +395,16 @@ impl Delivery {
                 {
                     self.notices_ready = true;
                 }
-                if error.is_some() {
+                if error.is_some() && !released {
                     self.paused = true;
                     steps.extend(self.recall_where(|_| true, Recall::Hold));
                 }
             }
             Event::Exited { .. } => {
-                // A session that ends during a turn didn't finish it.
-                if self.session == Session::Busy {
+                // A session that ends during a turn didn't finish it, unless that turn was
+                // stopped and released meanwhile.
+                let released = self.stopping && !self.paused;
+                if self.session == Session::Busy && !released {
                     self.paused = true;
                 }
                 self.ended();
@@ -411,6 +422,7 @@ impl Delivery {
         self.session = Session::None;
         self.refused = false;
         self.reserved = false;
+        self.stopping = false;
         for sent in std::mem::take(&mut self.sent).into_iter().rev() {
             self.return_steered_notices(sent.notices);
             if sent.recall != Some(Recall::Drop) {
@@ -424,6 +436,8 @@ impl Delivery {
     /// do now, before stopping the turn.
     pub fn stopped(&mut self) -> Vec<Step> {
         self.paused = true;
+        // The turn's end answers the stop: released before it comes, what waits goes on then.
+        self.stopping |= self.session == Session::Busy;
         self.recall_where(|_| true, Recall::Hold)
     }
 
@@ -630,12 +644,18 @@ impl Delivery {
             if self.session == Session::None {
                 steps.push(Step::Start);
             }
-            self.refused |= next.origin == Origin::ReviewRound;
+            self.refused |= next.origin == Origin::ReviewRound || std::mem::take(&mut self.alone);
             steps.push(Step::Send(next));
             self.session = Session::Busy;
         }
         let merging = self.sent.iter().any(|sent| sent.recall == Some(Recall::Merge));
-        if self.session == Session::Busy && self.steering != Steering::BetweenTurns && !self.refused && !merging {
+        // Nothing goes into a turn being stopped: it waits for the next.
+        if self.session == Session::Busy
+            && self.steering != Steering::BetweenTurns
+            && !self.refused
+            && !merging
+            && !self.stopping
+        {
             // Pause notices must be checked when they can go in, rather than left with
             // an adapter that may hold a steered message until its next point.
             while self.queue.front().is_some_and(|next| next.pauses.is_empty() && next.origin != Origin::ReviewRound) {
@@ -854,6 +874,36 @@ mod tests {
         assert_eq!(delivery.deliver_alone(go.clone()), [Step::Send(go)]);
         let after = delivery.observe(&finished(None));
         assert_eq!(after, [Step::Send(from("t1", Origin::Task)), Step::Steer(from("t2", Origin::Task))]);
+    }
+
+    #[test]
+    fn a_release_before_the_stopped_turn_ends_goes_once_it_has() {
+        let mut delivery = Delivery::default();
+        delivery.set_steering(Steering::AtOnce);
+        delivery.deliver(message("a"));
+        assert_eq!(delivery.stopped(), []);
+        // Resumed before the agent answers the stop: nothing goes into the turn it ends.
+        let go = from("go", Origin::App);
+        assert_eq!(delivery.deliver_alone(go.clone()), []);
+        assert_eq!(delivery.deliver(from("t", Origin::Task)), []);
+        assert!(!delivery.is_paused());
+        // The stopped turn's end doesn't hold it again: the message goes alone, then what waited.
+        assert_eq!(delivery.observe(&finished(Some("Interrupted"))), [Step::Send(go)]);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Send(from("t", Origin::Task))]);
+
+        // Stopped again and not released, its end holds what waits.
+        delivery.stopped();
+        assert_eq!(delivery.deliver(message("b")), []);
+        assert_eq!(delivery.observe(&finished(Some("Interrupted"))), []);
+        assert!(delivery.is_paused());
+        // Released before the session ends with the stopped turn: it starts again for it.
+        assert_eq!(delivery.release(), [Step::Send(message("b"))]);
+        delivery.stopped();
+        assert_eq!(delivery.release(), []);
+        assert_eq!(delivery.observe(&Event::Exited { error: None }), []);
+        assert!(!delivery.is_paused());
+        let go = from("go again", Origin::App);
+        assert_eq!(delivery.deliver_alone(go.clone()), [Step::Start, Step::Send(go)]);
     }
 
     #[test]

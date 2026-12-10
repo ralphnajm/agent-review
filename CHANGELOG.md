@@ -269,6 +269,11 @@ same on Linux, macOS and Windows.
 - Agent Hub watches all its repos' folders with one file watcher instead of one per folder, so many open repos and worktrees no longer use up the system's watchers, which kept other apps (and Agent Hub itself) from noticing changes. When the system has none left, it looks for changes every few seconds instead.
 - An agent that reports the merge of an approved review is told it went through, instead of that the review is "already merged", when Agent Hub saw the merge on the base branch first and closed the review itself.
 - An Upcoming row's schedule stays on one line, so a long day name such as "tomorrow" no longer pushes the rows below it down.
+- A ticket paused and then resumed before its agent had stopped carries on with its work. It used to stay stuck, with a second `task_resume` saying it wasn't paused.
+- Stopping or pausing a Codex conversation right after a message was sent now stops its turn as soon as Codex starts it. The turn used to run on while the stop said it had ended.
+- Continue with now refuses a conversation someone paused with `task_pause`: resume it first. It used to lift the pause and start the other agent.
+- A ticket that starts while every agent is at or near its usage limit, or cooling down after one, now waits in the usage pause until the agent picked frees up, as its comment says. It used to start at once.
+- When the agent a ticket's conversation moves to at a usage limit can't be started, the conversation stays with its own agent, waiting for the limit, and the ticket says why it didn't move. It used to be marked as moved while nothing ran.
 - Agents can attach files to tickets and link them in Markdown using paths relative to their worktree. If an attachment is missing, the error shows the full path Agent Hub tried.
 - Agent Hub upgrades data from older versions again when it still has a chat waiting on a review, instead of stopping at start because it doesn't know that chat's state.
 - The task board's columns run down to the status bar, each scrolling on its own until its last card is fully in view, instead of stopping short and cutting cards off. When the columns don't fit across, the board scrolls sideways again, and its scrollbar follows.

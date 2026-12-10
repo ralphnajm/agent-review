@@ -216,6 +216,9 @@ pub struct Codex {
     thread: Option<String>,
     /// The turn running, to interrupt it.
     turn: Option<String>,
+    /// Asked to stop a turn that was sent but whose id hadn't come yet: it's
+    /// interrupted as soon as it does.
+    interrupt_pending: bool,
     reported_tokens: Option<u64>,
     /// Messages sent before the thread was open, to start turns with once it is.
     waiting: Vec<Vec<Value>>,
@@ -373,6 +376,8 @@ impl Codex {
         if let Some(error) = line.error {
             match asked {
                 Asked::Thread | Asked::Turn | Asked::Initialize => {
+                    // No turn started: there's nothing left to stop.
+                    self.interrupt_pending = false;
                     decoded.events.push(Event::TurnFinished { error: Some(error.message) });
                 }
                 Asked::Models | Asked::Skills | Asked::McpStatus | Asked::Steer | Asked::Other => {
@@ -450,8 +455,31 @@ impl Codex {
                 self.servers = list.data;
                 decoded.events.push(Event::Capabilities(self.capabilities()));
             }
-            Asked::Turn | Asked::Steer | Asked::Other => {}
+            Asked::Turn => {
+                // The turn's id comes with the answer, ahead of `turn/started`.
+                let started: wire::TurnEvent = serde_json::from_value(result).unwrap_or_default();
+                if !matches!(started.turn.status.as_str(), "completed" | "interrupted" | "failed") {
+                    self.turn_started(started.turn.id, decoded);
+                }
+            }
+            Asked::Steer | Asked::Other => {}
         }
+    }
+
+    /// The running turn is `id`: interrupted at once when a stop came before it was known.
+    fn turn_started(&mut self, id: String, decoded: &mut Decoded) {
+        if id.is_empty() {
+            return;
+        }
+        self.turn = Some(id);
+        if std::mem::take(&mut self.interrupt_pending) {
+            decoded.replies.extend(self.interrupt());
+        }
+    }
+
+    /// Whether a turn was asked for that hasn't started or been refused yet.
+    fn turn_coming(&self) -> bool {
+        !self.waiting.is_empty() || self.pending.values().any(|asked| *asked == Asked::Turn)
     }
 
     /// What the session offers: Codex's skills (used with `$name` or the
@@ -505,11 +533,14 @@ impl Codex {
         match method {
             "turn/started" => {
                 let started: wire::TurnEvent = serde_json::from_value(params).unwrap_or_default();
-                self.turn = Some(started.turn.id);
+                if self.turn.as_ref() != Some(&started.turn.id) {
+                    self.turn_started(started.turn.id, decoded);
+                }
             }
             "turn/completed" => {
                 let completed: wire::TurnEvent = serde_json::from_value(params).unwrap_or_default();
                 self.turn = None;
+                self.interrupt_pending = false;
                 // A turn the plan's limit refused: the app pauses the thread until it resets.
                 if let Some(limit) = completed.turn.error.as_ref().and_then(usage::from_turn_error) {
                     events.push(Event::Usage(limit));
@@ -851,7 +882,11 @@ impl Protocol for Codex {
     }
 
     fn interrupt(&mut self) -> Vec<String> {
-        let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return Vec::new() };
+        let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else {
+            // Sent, but its id isn't known yet: it's stopped once it is.
+            self.interrupt_pending = self.turn_coming();
+            return Vec::new();
+        };
         vec![self.request(Asked::Other, "turn/interrupt", &json!({"threadId": thread, "turnId": turn}))]
     }
 
@@ -1239,6 +1274,47 @@ mod tests {
         }
         notify("turn/completed", json!({"turn": {"id": "turn"}}));
         assert_eq!(notify("thread/tokenUsage/updated", usage(160, 20)), []);
+    }
+
+    #[test]
+    fn a_stop_before_the_turn_has_its_id_interrupts_it_once_it_does() {
+        let mut codex = Codex::default();
+        // Nothing sent: nothing to stop, and nothing stopped later.
+        assert_eq!(codex.interrupt(), Vec::<String>::new());
+        assert!(!codex.interrupt_pending);
+        // Sent before the thread is open, and stopped before Codex says the turn's id.
+        assert_eq!(codex.user_message("go slow", &[]), Vec::<String>::new());
+        assert_eq!(codex.interrupt(), Vec::<String>::new());
+        let opened = json!({"jsonrpc": "2.0", "id": 9, "result": {"thread": {"id": "t"}}});
+        codex.pending.insert(9, Asked::Thread);
+        let replies = codex.decode(&opened.to_string()).replies;
+        let start: Value = serde_json::from_str(replies.last().unwrap()).unwrap();
+        assert_eq!(start["method"], "turn/start");
+        // The answer to turn/start says the id: interrupted then, once.
+        let answer =
+            json!({"jsonrpc": "2.0", "id": start["id"], "result": {"turn": {"id": "u1", "status": "inProgress"}}});
+        let replies = codex.decode(&answer.to_string()).replies;
+        let interrupt: Value = serde_json::from_str(&replies[0]).unwrap();
+        assert_eq!(interrupt["method"], "turn/interrupt");
+        assert_eq!(interrupt["params"]["turnId"], "u1");
+        let started =
+            json!({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "t", "turn": {"id": "u1"}}});
+        assert_eq!(codex.decode(&started.to_string()).replies, Vec::<String>::new());
+        // Stopped as `turn/started` comes, when the answer didn't say.
+        let completed = json!({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "u1", "status": "interrupted"}}});
+        codex.decode(&completed.to_string());
+        let start: Value = serde_json::from_str(&codex.user_message("again", &[])[0]).unwrap();
+        assert_eq!(codex.interrupt(), Vec::<String>::new());
+        let answer = json!({"jsonrpc": "2.0", "id": start["id"], "result": {}});
+        assert_eq!(codex.decode(&answer.to_string()).replies, Vec::<String>::new());
+        let started =
+            json!({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "t", "turn": {"id": "u2"}}});
+        let replies = codex.decode(&started.to_string()).replies;
+        let interrupt: Value = serde_json::from_str(&replies[0]).unwrap();
+        assert_eq!(
+            (interrupt["method"].as_str(), interrupt["params"]["turnId"].as_str()),
+            (Some("turn/interrupt"), Some("u2"))
+        );
     }
 
     #[test]

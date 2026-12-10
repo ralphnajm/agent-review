@@ -497,28 +497,29 @@ impl WorkspaceView {
 
     /// Gives task `id`, when it names no agent and has no thread yet, the
     /// agent with the most usage left (`ar_tasks::routing`), saying why on
-    /// the ticket. When every agent is out it starts on the one that frees
-    /// up first, its thread waiting in the usage pause, and says so in a
-    /// comment.
-    fn route_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> Result<(), String> {
-        let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
+    /// the ticket. When every agent is out it goes to the one that frees up
+    /// first and says so in a comment; the pick is returned then, for its
+    /// thread to wait in the usage pause until that agent frees up.
+    fn route_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> Result<Option<ar_tasks::routing::Pick>, String> {
+        let Some(task) = self.tasks.tasks().get(id) else { return Ok(None) };
         let at = now();
         let pick = ar_tasks::routing::pick(&self.vendors(cx), at);
         if task.any_agent && task.threads.executing.is_none() && pick.is_none() {
             return Err(format!("None of your agents can take {id}: turn one on and sign in"));
         }
         let why = |pick: &ar_tasks::routing::Pick| pick.why.text(pick.agent, |time| clock_time(time, at));
-        let Some(op) = ar_tasks::routing::route_op(task, pick.as_ref(), why) else { return Ok(()) };
+        let Some(op) = ar_tasks::routing::route_op(task, pick.as_ref(), why) else { return Ok(None) };
         if let Op::Route { agent, why: Some(why), .. } = &op {
             tracing::info!("Routing {id} to {}: {why}", agent.kind.name());
         }
         self.apply_task(&Role::App, op, cx).map_err(|err| err.to_string())?;
-        if let Some(pick) = pick.filter(ar_tasks::routing::Pick::waits)
-            && let Err(err) = self.apply_task(&Role::App, Op::Comment { id, text: format!("{}.", why(&pick)) }, cx)
+        let waits = pick.filter(ar_tasks::routing::Pick::waits);
+        if let Some(pick) = &waits
+            && let Err(err) = self.apply_task(&Role::App, Op::Comment { id, text: format!("{}.", why(pick)) }, cx)
         {
             tracing::warn!("Couldn't say on {id} that it waits for a limit: {err}");
         }
-        Ok(())
+        Ok(waits)
     }
 
     /// Moves the thread of a ticket naming no agent to another agent with
@@ -569,7 +570,19 @@ impl WorkspaceView {
                     tracing::warn!("Couldn't say on {} that it moved: {err}", task.id);
                 }
             }
-            Err(err) => tracing::warn!("Couldn't move task {} to {} at its limit: {err}", task.id, to.name()),
+            Err(err) => {
+                // Not moved: it waits for its agent's limit, and the ticket says why.
+                tracing::warn!("Couldn't move task {} to {} at its limit: {err}", task.id, to.name());
+                let text = format!(
+                    "Couldn't move to {}, so it waits for {}'s limit: {}.",
+                    to.name(),
+                    from.name(),
+                    err.trim_end_matches('.')
+                );
+                if let Err(err) = self.apply_task(&Role::App, Op::Comment { id: task.id, text }, cx) {
+                    tracing::warn!("Couldn't say on {} that it didn't move: {err}", task.id);
+                }
+            }
         }
     }
 
@@ -583,7 +596,7 @@ impl WorkspaceView {
         start: &StartTask,
         cx: &mut Context<Self>,
     ) -> Result<ThreadRef, String> {
-        self.route_task(id, cx)?;
+        let waits = self.route_task(id, cx)?;
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
         let spec = task.agent.clone().ok_or_else(|| format!("Assign {id} to an agent first"))?;
         // The agent's own setup for a ticket's work, unless the ticket names a model.
@@ -656,7 +669,13 @@ impl WorkspaceView {
             runner
         };
         self.follow_task_party(&runner, cx);
-        runner.update(cx, |runner, cx| runner.deliver_images(message, images, Origin::Task, cx));
+        runner.update(cx, |runner, cx| {
+            // Every agent is out: the work waits in the usage pause until the one picked frees up.
+            if let Some(pick) = &waits {
+                runner.wait_for_vendor(pick.waits_until(), cx);
+            }
+            runner.deliver_images(message, images, Origin::Task, cx);
+        });
         Ok(thread)
     }
 
