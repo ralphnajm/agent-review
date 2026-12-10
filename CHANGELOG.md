@@ -272,6 +272,9 @@ same on Linux, macOS and Windows.
 - Expanding folders in Repos and in a conversation's Files panel keeps the app responsive while it reads their files.
 - Open reviews keep following their branches during steady background updates, even when file watching misses a branch move.
 - Removing an unused repo releases its file watches without restarting Agent Hub.
+- A worktree's files stop being watched once nothing shows it any more (its conversation deleted or moved back to the repo, its panel closed), instead of until Agent Hub quits. Watching costs nothing while files don't change: it waits on the system rather than checking ten times a second.
+- When the system had no file watcher left, Agent Hub looked for changes every few seconds for as long as it ran, rereading the repo each time. It now rereads only when something changed, and switches to a watcher as soon as one is free.
+- When the system's queue of file changes overflows, every repo and folder Agent Hub watches is read again, instead of missing those changes.
 - Screen readers can identify bot rows in Conversations and the threads they open from the bot’s tasks panel.
 - Screen readers can identify the categories of Settings, and tell a repo's Settings button in Repos from its menu's Settings.
 - Agent Hub watches all its repos' folders with one file watcher instead of one per folder, so many open repos and worktrees no longer use up the system's watchers, which kept other apps (and Agent Hub itself) from noticing changes. When the system has none left, it looks for changes every few seconds instead.

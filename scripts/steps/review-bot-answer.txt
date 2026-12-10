@@ -18,6 +18,8 @@ noentity review id=r1 reviewers.1.party.id=operator
 within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Review CR-1 (Check the demo) is ready for you.%' => 1
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review CR-1 on AH-1 is updated"
 entity review id=r1 reviewers.0.party.id=watcher
+# The update is pinned again before it can be approved.
+within 15 sql SELECT json_extract(body, '$.request.pin.pinned') FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 sh python3 scripts/mcp-call.py "Watcher chat" review_answer '{"review":"r1","verdict":"approve"}' "Review CR-1: approved"
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed

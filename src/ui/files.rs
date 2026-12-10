@@ -15,8 +15,8 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, canvas, div,
-    prelude::FluentBuilder as _, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+    canvas, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -42,6 +42,51 @@ use ar_repo::watcher::{self, WatchHandle};
 use ar_store::git_data::{self, GitAction, GitState};
 use ar_syntax::Language;
 use ar_syntax::rows::{self as syntax_row, RowHighlights, cached_rows, highlight_rows};
+
+/// The workspace folders made so far, by path. A repo's own folder is kept
+/// while the repo is open; any other (a thread's worktree, a chat's own
+/// folder) lives only while something shows or uses it (a thread, a file
+/// panel, a review), and its watch goes with it.
+#[derive(Default)]
+pub struct Folders {
+    by_path: HashMap<PathBuf, HeldFolder>,
+}
+
+struct HeldFolder {
+    folder: WeakEntity<Folder>,
+    /// Set for a repo's own folder.
+    kept: Option<Entity<Folder>>,
+}
+
+impl Folders {
+    /// The folder `path`, while something has it.
+    pub fn get(&self, path: &Path) -> Option<Entity<Folder>> {
+        self.by_path.get(path)?.folder.upgrade()
+    }
+
+    /// The folder `path`, made when first needed or again once let go; with
+    /// `keep`, kept until [`Self::release`].
+    pub fn folder(&mut self, path: &Path, keep: bool, cx: &mut App) -> Entity<Folder> {
+        self.by_path.retain(|_, held| held.kept.is_some() || held.folder.upgrade().is_some());
+        let folder = self.get(path).unwrap_or_else(|| cx.new(|cx| Folder::new(path, cx)));
+        let held = self
+            .by_path
+            .entry(path.to_path_buf())
+            .or_insert_with(|| HeldFolder { folder: folder.downgrade(), kept: None });
+        held.folder = folder.downgrade();
+        if keep {
+            held.kept = Some(folder.clone());
+        }
+        folder
+    }
+
+    /// No longer keeps the folder `path`: it goes once nothing uses it.
+    pub fn release(&mut self, path: &Path) {
+        if let Some(held) = self.by_path.get_mut(path) {
+            held.kept = None;
+        }
+    }
+}
 
 /// A workspace folder, its branch and what changed there, kept up to date:
 /// as the git connector last read them (`ar_store::git_data`), read again when
@@ -1481,5 +1526,72 @@ mod tests {
     fn splits_paths_into_folder_and_name() {
         assert_eq!(split_path("src/ui/chat.rs"), ("src/ui".into(), "chat.rs".into()));
         assert_eq!(split_path("README.md"), (String::new(), "README.md".into()));
+    }
+
+    /// Waits up to a few seconds for `done`.
+    fn wait_until(done: impl Fn() -> bool) -> bool {
+        let start = std::time::Instant::now();
+        while !done() {
+            if start.elapsed() > std::time::Duration::from_secs(5) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
+    }
+
+    #[test]
+    fn a_folder_nothing_uses_goes_with_its_watch() {
+        let mut cx = gpui::TestAppContext::single();
+        let dir = tempfile::tempdir().unwrap();
+        // A repo, kept while it's open, and a thread's worktree, used only by its thread.
+        let repos = ["repo", "worktree"].map(|name| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            Repo::init(&path).unwrap()
+        });
+        let mut folders = Folders::default();
+        let [repo, worktree] = [(&repos[0], true), (&repos[1], false)].map(|(repo, keep)| {
+            let folder = cx.update(|cx| folders.folder(&repo.root, keep, cx));
+            // Git said where the repository is: the folder watches it.
+            let state = GitState {
+                folder: repo.root.clone(),
+                info: WorkspaceInfo {
+                    folder: repo.root.clone(),
+                    root: Some(repo.root.clone()),
+                    worktree_of: None,
+                    branch: None,
+                    base_branch: None,
+                },
+                changes: Changes::default(),
+                git_dir: Some(repo.git_dir.clone()),
+                branches: Vec::new(),
+                removal: None,
+                at: 0,
+            };
+            folder.update(&mut cx, |folder, cx| folder.take(state, cx));
+            folder
+        });
+        // Watched with the notifier, or by looking every few seconds when there's none.
+        let watched = |repo: &Repo| watcher::is_followed(&repo.root);
+        assert!(wait_until(|| repos.iter().all(watched)), "both are watched");
+
+        // The thread closes: its worktree's folder goes, and its watch with it; the repo's stays.
+        drop((repo, worktree));
+        cx.update(|_| {});
+        assert!(folders.get(&repos[1].root).is_none());
+        assert!(wait_until(|| !watched(&repos[1])), "the worktree is still watched");
+        assert!(folders.get(&repos[0].root).is_some());
+        assert!(watched(&repos[0]));
+
+        // Asked for again, it's made again.
+        let again = cx.update(|cx| folders.folder(&repos[1].root, false, cx));
+        assert_eq!(folders.get(&repos[1].root).map(|folder| folder.entity_id()), Some(again.entity_id()));
+
+        // The repo removed, its folder goes too.
+        folders.release(&repos[0].root);
+        cx.update(|_| {});
+        assert!(folders.get(&repos[0].root).is_none());
+        assert!(wait_until(|| !watched(&repos[0])), "the removed repo is still watched");
     }
 }

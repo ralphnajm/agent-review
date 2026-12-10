@@ -69,8 +69,10 @@ impl WorkspaceView {
                 }
             }
         }
+        let mut folders = Vec::with_capacity(watched.len());
         for project in watched {
             let folder = self.folder(&project, cx);
+            folders.push(folder.clone());
             let changed: Vec<String> = folder.read(cx).changes.files.iter().map(|file| file.path.clone()).collect();
             let before = self.seen_changes.insert(project.clone(), changed.clone());
             // The first look only notes what's there.
@@ -83,6 +85,8 @@ impl WorkspaceView {
                 );
             }
         }
+        // Folders no automation watches any more go once nothing else uses them.
+        self.watched_folders = folders;
     }
 
     /// Sets off the automations `event` matches: those of the bot `of`, or of every bot.

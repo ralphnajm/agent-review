@@ -32,7 +32,7 @@ use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
 use crate::ui::chat::VoiceSource;
 use crate::ui::copy_button::CopyFeedback;
-use crate::ui::files::{FilesPanel, Folder};
+use crate::ui::files::{FilesPanel, Folder, Folders};
 use crate::ui::hover_card::HoverCards;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::project_settings::ProjectSettingsView;
@@ -196,7 +196,7 @@ pub struct WorkspaceView {
     /// The thread open in each project.
     pub(super) open: HashMap<PathBuf, String>,
     /// The workspace folders threads work in, shared by the threads in the same one.
-    pub(super) folders: HashMap<PathBuf, Entity<Folder>>,
+    pub(super) folders: Folders,
     /// Each repo's file tree and open file in Repos, once shown.
     pub(super) repo_files: HashMap<PathBuf, Entity<FilesPanel>>,
     /// Each repo's remote and worktrees, as last read for its overview.
@@ -239,6 +239,8 @@ pub struct WorkspaceView {
     pub(super) bot_settings: Option<BotSettings>,
     /// What the bots' file watchers saw changed last, by project.
     pub(super) seen_changes: SeenChanges,
+    /// The folders the bots' file watchers look at, held while they do.
+    pub(super) watched_folders: Vec<Entity<Folder>>,
     /// An automation being added or changed in a bot's settings.
     pub(super) automation_form: Option<AutomationForm>,
     /// The bar along the bottom: the agents' usage.
@@ -400,7 +402,7 @@ impl WorkspaceView {
             link_guard: ar_store::links::Guard::default(),
             policy: HashMap::new(),
             open: HashMap::new(),
-            folders: HashMap::new(),
+            folders: Folders::default(),
             repo_files: HashMap::new(),
             repo_facts: HashMap::new(),
             app_socket: None,
@@ -422,6 +424,7 @@ impl WorkspaceView {
             bot_form: None,
             bot_settings: None,
             seen_changes: SeenChanges::default(),
+            watched_folders: Vec::new(),
             automation_form: None,
             review_screen: None,
             review_events: None,
@@ -1151,9 +1154,11 @@ impl WorkspaceView {
         }
     }
 
-    /// The model of the workspace `path`, made when first needed.
+    /// The model of the workspace `path`, made when first needed: a repo's
+    /// is kept while it's open, any other only while something uses it.
     pub(super) fn folder(&mut self, path: &Path, cx: &mut Context<Self>) -> Entity<Folder> {
-        self.folders.entry(path.to_path_buf()).or_insert_with(|| cx.new(|cx| Folder::new(path, cx))).clone()
+        let keep = self.workspace.projects().iter().any(|repo| repo == path);
+        self.folders.folder(path, keep, cx)
     }
 
     /// Saves the thread's record through a thread action (made the first
@@ -1313,7 +1318,7 @@ impl WorkspaceView {
         self.subscriptions.retain(|id, _| self.runners.contains_key(id));
         self.repo_files.remove(project);
         // Release the cache's ownership; any other view using it keeps it alive.
-        self.folders.remove(project);
+        self.folders.release(project);
         if let Some(active) = self.workspace.active().map(Path::to_path_buf) {
             self.show_project(&active, window, cx);
             self.offer_repo_init(&active, window, cx);

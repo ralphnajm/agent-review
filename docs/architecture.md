@@ -157,7 +157,9 @@ written by the `git` connector on the sync engine ([`src/connectors.rs`](../src/
 which reads the folders the app asks for (`GitAction::Ask`, a `git_request`): as a folder
 opens and whenever its repository's files change (the watcher, on its own thread, once the
 first read named the git folder; it watches the shared refs too, so a branch moved anywhere,
-checked out or not, reads again). The same connector reads reviews (see Reviews, Git through
+checked out or not, reads again). A repo's `Folder` is kept while the repo is open; any other
+(a worktree, a chat's own folder) only while a thread, panel or review holds it, and its watch
+goes with it (`ui::files::Folders`). The same connector reads reviews (see Reviews, Git through
 the connector). The `Folder` model follows its folder's entity through a
 `Live` query, so the changes panel, the header's and message box's branch chips and the
 commits list show what was read last at once, offline too.

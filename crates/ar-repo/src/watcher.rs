@@ -7,9 +7,13 @@
 //! Every watch shares one notifier (on Linux, one inotify instance: a
 //! per-user resource, 128 by default, that every other program on the desktop
 //! draws on too), whatever the number of repositories open. When none can be
-//! had, a watch looks again every few seconds instead.
+//! had, a watch looks every few seconds instead (at its files' times and
+//! sizes, reporting only what changed) and takes the notifier once it can.
+//! When the notifier's queue overflows, every watch reports a change.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -25,82 +29,250 @@ use crate::git::Repo;
 const SETTLE: Duration = Duration::from_millis(250);
 /// …but never delay a report longer than this while changes keep coming.
 const MAX_DELAY: Duration = Duration::from_secs(1);
-/// How often a watch reports a possible change when it has no notifier.
+/// How often a watch with no notifier looks again, and asks for one again.
 const POLL: Duration = Duration::from_secs(3);
 
-/// Stops watching when dropped.
+/// Stops watching when dropped: the watch's thread ends and its paths are let go.
 pub struct WatchHandle {
     stop: Arc<AtomicBool>,
+    wake: Sender<Heard>,
 }
 
 impl Drop for WatchHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let _ = self.wake.send(Heard::Stop);
     }
+}
+
+/// What a watch's thread hears: the notifier, or its handle let go.
+enum Heard {
+    Event(notify::Result<Event>),
+    Stop,
 }
 
 /// Starts watching `repo`; `on_change` is called from a background thread.
 pub fn watch(repo: Repo, common_dir: Option<PathBuf>, on_change: impl Fn() + Send + 'static) -> WatchHandle {
-    let stop = Arc::new(AtomicBool::new(false));
-    let handle = WatchHandle { stop: Arc::clone(&stop) };
-    std::thread::Builder::new()
-        .name("repo-watcher".into())
-        .spawn(move || run(&repo, common_dir.as_deref(), &stop, &on_change))
-        .ok();
-    handle
+    watch_on(&HUB, repo, common_dir, on_change)
 }
 
 /// Starts watching the files directly inside `dir`, creating it if needed;
 /// `on_change` is called from a background thread.
 pub fn watch_dir(dir: PathBuf, on_change: impl Fn() + Send + 'static) -> WatchHandle {
-    let stop = Arc::new(AtomicBool::new(false));
-    let handle = WatchHandle { stop: Arc::clone(&stop) };
-    std::thread::Builder::new()
-        .name("dir-watcher".into())
-        .spawn(move || {
-            if let Err(err) = std::fs::create_dir_all(&dir) {
-                tracing::warn!("Not watching {}: {err}", dir.display());
-                return;
-            }
-            let (mut watches, rx) = Watches::new();
-            match watches.add(&dir, RecursiveMode::NonRecursive) {
-                Ok(()) => debounce(&rx, &stop, &on_change, |event| is_write(event.kind)),
-                Err(err) => {
-                    tracing::warn!("Looking at {} every {}s, not watching it: {err}", dir.display(), POLL.as_secs());
-                    poll(&stop, &on_change);
-                }
-            }
-        })
-        .ok();
-    handle
+    watch_dir_on(&HUB, dir, on_change)
 }
 
-fn run(repo: &Repo, common_dir: Option<&Path>, stop: &AtomicBool, on_change: &dyn Fn()) {
-    let (mut watches, rx) = Watches::new();
-    let mut watched_dirs = BTreeSet::new();
+/// Whether a watch follows `path` (a repository's root, or a folder), with
+/// the notifier or by looking.
+pub fn is_followed(path: &Path) -> bool {
+    lock(&HUB.following).contains_key(path)
+}
 
-    // HEAD and index changes (commits, staging, checkouts) live in the git dir.
-    if let Err(err) = watches.add(&repo.git_dir, RecursiveMode::NonRecursive) {
-        tracing::warn!("Looking at {} every {}s, not watching it: {err}", repo.root.display(), POLL.as_secs());
-        drop(watches);
-        poll(stop, on_change);
-        return;
+fn watch_on(
+    hub: &'static Hub,
+    repo: Repo,
+    common_dir: Option<PathBuf>,
+    on_change: impl Fn() + Send + 'static,
+) -> WatchHandle {
+    let mut target = RepoWatch { repo, common_dir, dirs: BTreeSet::new(), polled: None, looked: None };
+    spawn(hub, "repo-watcher", move |thread| thread.follow(&mut target, &on_change))
+}
+
+fn watch_dir_on(hub: &'static Hub, dir: PathBuf, on_change: impl Fn() + Send + 'static) -> WatchHandle {
+    spawn(hub, "dir-watcher", move |thread| {
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("Not watching {}: {err}", dir.display());
+            return;
+        }
+        thread.follow(&mut DirWatch { dir }, &on_change);
+    })
+}
+
+fn spawn(hub: &'static Hub, name: &str, run: impl FnOnce(&WatchThread) + Send + 'static) -> WatchHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (wake, heard) = channel();
+    let thread = WatchThread { hub, stop: Arc::clone(&stop), wake: wake.clone(), heard };
+    std::thread::Builder::new().name(name.into()).spawn(move || run(&thread)).ok();
+    WatchHandle { stop, wake }
+}
+
+/// What a watch follows.
+trait Watched {
+    /// What's watched, for the log.
+    fn name(&self) -> &Path;
+    /// Asks `watches` for the paths to watch; fails when the first can't be.
+    fn register(&mut self, watches: &mut Watches) -> notify::Result<()>;
+    /// Whether `event` may have changed what's watched; it may watch more paths.
+    fn accept(&mut self, watches: &mut Watches, event: &Event) -> bool;
+    /// Events may have been missed (the notifier's queue overflowed): looks
+    /// again for paths to watch.
+    fn rescan(&mut self, _watches: &mut Watches) {}
+    /// A cheap summary of what's watched, compared between looks while
+    /// there's no notifier.
+    fn look(&mut self) -> u64;
+}
+
+/// A watch's own thread: it waits on the notifier, or looks every [`Hub::poll`]
+/// while there's none, until its handle is let go.
+struct WatchThread {
+    hub: &'static Hub,
+    stop: Arc<AtomicBool>,
+    wake: Sender<Heard>,
+    heard: Receiver<Heard>,
+}
+
+impl WatchThread {
+    fn follow(&self, target: &mut dyn Watched, on_change: &dyn Fn()) {
+        let _following = Following::new(self.hub, target.name());
+        let mut watches = Watches::new(self.hub, self.wake.clone());
+        if let Err(err) = target.register(&mut watches) {
+            drop(watches);
+            let (name, every) = (target.name().display(), self.hub.poll.as_secs_f32());
+            tracing::warn!("Looking at {name} every {every}s, not watching it: {err}");
+            let Some(got) = self.poll(target, on_change) else { return };
+            tracing::info!("Watching {} now", target.name().display());
+            watches = got;
+        }
+        self.debounce(target, &mut watches, on_change);
     }
-    // The reflog is appended on every commit, even when the index is untouched.
-    let _ = watches.add(&repo.git_dir.join("logs"), RecursiveMode::NonRecursive);
-    if let Some(common_dir) = common_dir {
-        let _ = watches.add(common_dir, RecursiveMode::NonRecursive);
-        let _ = watches.add(&common_dir.join("refs"), RecursiveMode::Recursive);
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
-    for dir in repo.watched_dirs().unwrap_or_default() {
-        if watches.add(&dir, RecursiveMode::NonRecursive).is_ok() {
-            watched_dirs.insert(dir);
+
+    /// Calls `on_change` once accepted events settle, until stopped.
+    fn debounce(&self, target: &mut dyn Watched, watches: &mut Watches, on_change: &dyn Fn()) {
+        let mut first_pending: Option<Instant> = None;
+        let mut last_event = Instant::now();
+        loop {
+            // Nothing pending, it sleeps until it hears something.
+            let heard = match first_pending {
+                None => self.heard.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(first) => {
+                    let due = (last_event + SETTLE).min(first + MAX_DELAY);
+                    self.heard.recv_timeout(due.saturating_duration_since(Instant::now()))
+                }
+            };
+            if self.stopped() {
+                return;
+            }
+            let changed = match heard {
+                Ok(Heard::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => false,
+                Ok(Heard::Event(Ok(event))) if event.need_rescan() => {
+                    target.rescan(watches);
+                    true
+                }
+                Ok(Heard::Event(Ok(event))) => target.accept(watches, &event),
+                // The notifier failed: what it would have said is lost.
+                Ok(Heard::Event(Err(_))) => true,
+            };
+            if changed {
+                last_event = Instant::now();
+                first_pending.get_or_insert(last_event);
+            }
+            if let Some(first) = first_pending
+                && (last_event.elapsed() >= SETTLE || first.elapsed() >= MAX_DELAY)
+            {
+                first_pending = None;
+                on_change();
+            }
         }
     }
 
-    debounce(&rx, stop, on_change, |event| {
+    /// Without a notifier: every [`Hub::poll`], calls `on_change` when what's
+    /// watched looks different, and asks for a notifier again; returns the
+    /// watches once it has one, or `None` once stopped.
+    fn poll(&self, target: &mut dyn Watched, on_change: &dyn Fn()) -> Option<Watches> {
+        let mut seen = target.look();
+        loop {
+            let due = Instant::now() + self.hub.poll;
+            loop {
+                match self.heard.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok(Heard::Stop) | Err(RecvTimeoutError::Disconnected) => return None,
+                    Err(RecvTimeoutError::Timeout) => break,
+                    // Left from a registration that failed.
+                    Ok(Heard::Event(_)) => {}
+                }
+            }
+            if self.stopped() {
+                return None;
+            }
+            let mut watches = Watches::new(self.hub, self.wake.clone());
+            let watches = target.register(&mut watches).is_ok().then_some(watches);
+            // Once watched, a change since the last look would go unheard otherwise.
+            let now = target.look();
+            if now != seen {
+                seen = now;
+                on_change();
+            }
+            if watches.is_some() {
+                return watches;
+            }
+        }
+    }
+}
+
+/// Counts a watch's thread in [`Hub::following`] while it runs.
+struct Following {
+    hub: &'static Hub,
+    path: PathBuf,
+}
+
+impl Following {
+    fn new(hub: &'static Hub, path: &Path) -> Self {
+        *lock(&hub.following).entry(path.to_path_buf()).or_default() += 1;
+        Self { hub, path: path.to_path_buf() }
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let mut following = lock(&self.hub.following);
+        if let Some(count) = following.get_mut(&self.path) {
+            *count -= 1;
+            if *count == 0 {
+                following.remove(&self.path);
+            }
+        }
+    }
+}
+
+/// A repository: its files, outside what git ignores, and its HEAD, index and refs.
+struct RepoWatch {
+    repo: Repo,
+    common_dir: Option<PathBuf>,
+    /// The work tree's folders watched.
+    dirs: BTreeSet<PathBuf>,
+    /// The work tree's folders looked at while there's no notifier, listed
+    /// again when what's looked at changes.
+    polled: Option<BTreeSet<PathBuf>>,
+    /// What the last look saw.
+    looked: Option<u64>,
+}
+
+impl Watched for RepoWatch {
+    fn name(&self) -> &Path {
+        &self.repo.root
+    }
+
+    fn register(&mut self, watches: &mut Watches) -> notify::Result<()> {
+        // HEAD and index changes (commits, staging, checkouts) live in the git dir.
+        watches.add(&self.repo.git_dir, RecursiveMode::NonRecursive)?;
+        // The reflog is appended on every commit, even when the index is untouched.
+        let _ = watches.add(&self.repo.git_dir.join("logs"), RecursiveMode::NonRecursive);
+        if let Some(common_dir) = &self.common_dir {
+            let _ = watches.add(common_dir, RecursiveMode::NonRecursive);
+            let _ = watches.add(&common_dir.join("refs"), RecursiveMode::Recursive);
+        }
+        self.dirs.clear();
+        self.rescan(watches);
+        Ok(())
+    }
+
+    fn accept(&mut self, watches: &mut Watches, event: &Event) -> bool {
         if is_write(event.kind)
-            && common_dir.is_some_and(|dir| {
+            && self.common_dir.as_deref().is_some_and(|dir| {
                 event.paths.iter().any(|path| {
                     path.strip_prefix(dir).is_ok_and(|inside| {
                         inside == Path::new("packed-refs")
@@ -111,56 +283,111 @@ fn run(repo: &Repo, common_dir: Option<&Path>, stop: &AtomicBool, on_change: &dy
         {
             return true;
         }
-        if !is_relevant(repo, event) {
+        if !is_relevant(&self.repo, event) {
             return false;
         }
         if matches!(event.kind, EventKind::Create(CreateKind::Folder | CreateKind::Any)) {
             for path in &event.paths {
-                watch_new_dir(repo, &mut watches, &mut watched_dirs, path);
+                watch_new_dir(&self.repo, watches, &mut self.dirs, path);
             }
         }
         true
-    });
+    }
+
+    fn rescan(&mut self, watches: &mut Watches) {
+        for dir in self.repo.watched_dirs().unwrap_or_default() {
+            if !self.dirs.contains(&dir) && watches.add(&dir, RecursiveMode::NonRecursive).is_ok() {
+                self.dirs.insert(dir);
+            }
+        }
+    }
+
+    fn look(&mut self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let git_dir = &self.repo.git_dir;
+        for file in ["HEAD", "index", "packed-refs", "logs/HEAD"] {
+            stamp(&git_dir.join(file), &mut hasher);
+        }
+        if let Some(common_dir) = &self.common_dir {
+            stamp(&common_dir.join("packed-refs"), &mut hasher);
+            stamp_tree(&common_dir.join("refs"), &mut hasher);
+        }
+        let repo = &self.repo;
+        let with_dirs = |dirs: &BTreeSet<PathBuf>| {
+            let mut hasher = hasher.clone();
+            for dir in dirs {
+                stamp_dir(dir, &mut hasher);
+            }
+            hasher.finish()
+        };
+        let mut look = with_dirs(self.polled.get_or_insert_with(|| repo.watched_dirs().unwrap_or_default()));
+        // Something changed, maybe a folder made or removed: they're listed again.
+        if self.looked.is_some_and(|looked| looked != look) {
+            look = with_dirs(self.polled.insert(repo.watched_dirs().unwrap_or_default()));
+        }
+        self.looked = Some(look);
+        look
+    }
 }
 
-/// Calls `on_change` once events accepted by `accept` settle, until `stop` is set.
-fn debounce(
-    rx: &Receiver<notify::Result<Event>>,
-    stop: &AtomicBool,
-    on_change: &dyn Fn(),
-    mut accept: impl FnMut(&Event) -> bool,
-) {
-    let mut first_pending: Option<Instant> = None;
-    let mut last_event = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(Ok(event)) => {
-                if !accept(&event) {
-                    continue;
-                }
-                last_event = Instant::now();
-                first_pending.get_or_insert(last_event);
-            }
-            Ok(Err(_)) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-        if let Some(first) = first_pending
-            && (last_event.elapsed() >= SETTLE || first.elapsed() >= MAX_DELAY)
-        {
-            first_pending = None;
-            on_change();
+/// The files directly inside a folder.
+struct DirWatch {
+    dir: PathBuf,
+}
+
+impl Watched for DirWatch {
+    fn name(&self) -> &Path {
+        &self.dir
+    }
+
+    fn register(&mut self, watches: &mut Watches) -> notify::Result<()> {
+        watches.add(&self.dir, RecursiveMode::NonRecursive)
+    }
+
+    fn accept(&mut self, _: &mut Watches, event: &Event) -> bool {
+        is_write(event.kind)
+    }
+
+    fn look(&mut self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        stamp_dir(&self.dir, &mut hasher);
+        hasher.finish()
+    }
+}
+
+/// Adds `path`'s size and time of change to `hasher`, or that it's missing.
+fn stamp(path: &Path, hasher: &mut DefaultHasher) {
+    path.hash(hasher);
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        (meta.len(), meta.modified().ok()).hash(hasher);
+    }
+}
+
+/// Stamps the files directly inside `dir`, and its folders' names (a folder
+/// is looked into only if it's watched too).
+fn stamp_dir(dir: &Path, hasher: &mut DefaultHasher) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            entry.file_name().hash(hasher);
+        } else {
+            stamp(&entry.path(), hasher);
         }
     }
 }
 
-/// Without a notifier: calls `on_change` every [`POLL`], until `stop` is set.
-fn poll(stop: &AtomicBool, on_change: &dyn Fn()) {
-    let mut last = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(100));
-        if last.elapsed() >= POLL {
-            last = Instant::now();
-            on_change();
+/// Stamps every file under `dir`.
+fn stamp_tree(dir: &Path, hasher: &mut DefaultHasher) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            stamp_tree(&entry.path(), hasher);
+        } else {
+            stamp(&entry.path(), hasher);
         }
     }
 }
@@ -202,11 +429,45 @@ fn is_relevant(repo: &Repo, event: &Event) -> bool {
         })
 }
 
-/// The process's one notifier and what it watches for whom. Two locks, never
-/// taken the other way round: the notifier's thread hands events over while
-/// holding [`ROUTES`], and adding a path to the notifier may wait on that thread.
-static NOTIFIER: LazyLock<Mutex<Notifier>> = LazyLock::new(Mutex::default);
-static ROUTES: LazyLock<Mutex<Routes>> = LazyLock::new(Mutex::default);
+/// The process's one notifier and what it watches for whom.
+static HUB: LazyLock<Hub> = LazyLock::new(|| Hub::new(make_watcher, POLL));
+
+/// Makes a notifier that hands its events to `routes`.
+type MakeWatcher = dyn Fn(Arc<Mutex<Routes>>) -> notify::Result<Box<dyn Watcher + Send>> + Send + Sync;
+
+/// A notifier shared by watches, and what it watches for whom. Two locks,
+/// never taken the other way round: the notifier's thread hands events over
+/// while holding `routes`, and adding a path to the notifier may wait on that
+/// thread.
+struct Hub {
+    notifier: Mutex<Notifier>,
+    routes: Arc<Mutex<Routes>>,
+    make: Box<MakeWatcher>,
+    /// How often a watch with no notifier looks again.
+    poll: Duration,
+    /// How many watches' threads follow each path.
+    following: Mutex<HashMap<PathBuf, usize>>,
+}
+
+impl Hub {
+    fn new(
+        make: impl Fn(Arc<Mutex<Routes>>) -> notify::Result<Box<dyn Watcher + Send>> + Send + Sync + 'static,
+        poll: Duration,
+    ) -> Self {
+        Self {
+            notifier: Mutex::default(),
+            routes: Arc::default(),
+            make: Box::new(make),
+            poll,
+            following: Mutex::default(),
+        }
+    }
+
+    #[cfg(test)]
+    fn is_watching(&self, path: &Path) -> bool {
+        lock(&self.notifier).watching.contains_key(path)
+    }
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -223,13 +484,13 @@ struct Notifier {
     made: usize,
 }
 
-fn make_watcher() -> notify::Result<Box<dyn Watcher + Send>> {
+fn make_watcher(routes: Arc<Mutex<Routes>>) -> notify::Result<Box<dyn Watcher + Send>> {
     // Headless checks exercise registrations even if the kernel has no free instances.
     #[cfg(debug_assertions)]
     if std::env::var_os("AR_TEST_NULL_WATCHER").is_some() {
         return Ok(Box::new(notify::NullWatcher));
     }
-    let watcher = notify::recommended_watcher(|event| lock(&ROUTES).route(event))?;
+    let watcher = notify::recommended_watcher(move |event| lock(&routes).route(event))?;
     Ok(Box::new(watcher))
 }
 
@@ -239,7 +500,7 @@ struct Routes {
     /// Each watched path (as asked for, and as the system names it), with the
     /// watches that asked for it and how.
     by_path: HashMap<PathBuf, Vec<(u64, RecursiveMode)>>,
-    senders: HashMap<u64, Sender<notify::Result<Event>>>,
+    senders: HashMap<u64, Sender<Heard>>,
 }
 
 impl Routes {
@@ -247,7 +508,7 @@ impl Routes {
     fn route(&self, event: notify::Result<Event>) {
         let Ok(event) = event else {
             for sender in self.senders.values() {
-                let _ = sender.send(Err(notify::Error::generic("the notifier failed")));
+                let _ = sender.send(Heard::Event(Err(notify::Error::generic("the notifier failed"))));
             }
             return;
         };
@@ -263,13 +524,14 @@ impl Routes {
             }
         }
         // Where a system names paths otherwise than they were asked for, and for
-        // events with no path (a rescan), every watch hears it rather than none.
+        // events with no path (a rescan, after the queue every watch shares
+        // overflowed), every watch hears it rather than none.
         if to.is_empty() && (event.paths.is_empty() || cfg!(not(target_os = "linux"))) {
             to.extend(self.senders.keys());
         }
         for id in to {
             if let Some(sender) = self.senders.get(&id) {
-                let _ = sender.send(Ok(event.clone()));
+                let _ = sender.send(Heard::Event(Ok(event.clone())));
             }
         }
     }
@@ -277,33 +539,33 @@ impl Routes {
 
 /// One watch's paths on the shared notifier; they're let go when it drops.
 struct Watches {
+    hub: &'static Hub,
     id: u64,
     paths: Vec<PathBuf>,
 }
 
 impl Watches {
-    fn new() -> (Self, Receiver<notify::Result<Event>>) {
-        let (tx, rx) = channel();
-        let mut routes = lock(&ROUTES);
+    fn new(hub: &'static Hub, sender: Sender<Heard>) -> Self {
+        let mut routes = lock(&hub.routes);
         routes.next += 1;
         let id = routes.next;
-        routes.senders.insert(id, tx);
-        (Self { id, paths: Vec::new() }, rx)
+        routes.senders.insert(id, sender);
+        Self { hub, id, paths: Vec::new() }
     }
 
     /// Watches `path` too; fails when the notifier can't watch it, or there's none.
     fn add(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
         let names = names_of(path);
-        let mut notifier = lock(&NOTIFIER);
+        let mut notifier = lock(&self.hub.notifier);
         {
-            let mut routes = lock(&ROUTES);
+            let mut routes = lock(&self.hub.routes);
             for name in &names {
                 routes.by_path.entry(name.clone()).or_default().push((self.id, mode));
             }
         }
         self.paths.push(path.to_path_buf());
         if notifier.watcher.is_none() {
-            notifier.watcher = Some(make_watcher()?);
+            notifier.watcher = Some((self.hub.make)(Arc::clone(&self.hub.routes))?);
             #[cfg(test)]
             {
                 notifier.made += 1;
@@ -328,10 +590,10 @@ impl Watches {
 impl Drop for Watches {
     fn drop(&mut self) {
         // Serialize route removal and native unwatching with additions.
-        let mut notifier = lock(&NOTIFIER);
+        let mut notifier = lock(&self.hub.notifier);
         let mut unwatched = Vec::new();
         {
-            let mut routes = lock(&ROUTES);
+            let mut routes = lock(&self.hub.routes);
             routes.senders.remove(&self.id);
             for path in &self.paths {
                 for name in names_of(path) {
@@ -373,9 +635,58 @@ fn names_of(path: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    use std::sync::atomic::AtomicUsize;
+
+    use notify::event::Flag;
+
     /// The next event `rx` gets within a few seconds, if any.
-    fn next(rx: &Receiver<notify::Result<Event>>) -> Option<Event> {
-        rx.recv_timeout(Duration::from_secs(5)).ok().and_then(Result::ok)
+    fn next(rx: &Receiver<Heard>) -> Option<Event> {
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Heard::Event(Ok(event))) => Some(event),
+            _ => None,
+        }
+    }
+
+    /// The events `rx` got so far.
+    fn got(rx: &Receiver<Heard>) -> Vec<Event> {
+        rx.try_iter()
+            .filter_map(|heard| match heard {
+                Heard::Event(Ok(event)) => Some(event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Waits up to a few seconds for `done`.
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A hub of its own, looking every 50ms without a notifier, with one
+    /// (that never hears anything by itself) while `free` is set.
+    fn test_hub(free: &Arc<AtomicBool>) -> &'static Hub {
+        let free = Arc::clone(free);
+        let make = move |_| -> notify::Result<Box<dyn Watcher + Send>> {
+            if free.load(Ordering::Relaxed) {
+                Ok(Box::new(notify::NullWatcher))
+            } else {
+                Err(notify::Error::generic("no notifier left"))
+            }
+        };
+        Box::leak(Box::new(Hub::new(make, Duration::from_millis(50))))
+    }
+
+    /// Counts the calls of the `on_change` it gives.
+    fn counter() -> (Arc<AtomicUsize>, impl Fn() + Send + 'static) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&count);
+        (count, move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        })
     }
 
     fn written(path: &str) -> Event {
@@ -396,9 +707,7 @@ mod tests {
         routes.route(Ok(written("/repo/README.md")));
         routes.route(Ok(written("/repo/meta/refs/heads/work/branch")));
         routes.route(Ok(written("/repo/src/main.rs")));
-        let paths = |rx: &Receiver<notify::Result<Event>>| {
-            rx.try_iter().filter_map(Result::ok).flat_map(|event| event.paths).collect::<Vec<_>>()
-        };
+        let paths = |rx: &Receiver<Heard>| got(rx).into_iter().flat_map(|event| event.paths).collect::<Vec<_>>();
         assert_eq!(paths(&shallow), [PathBuf::from("/repo/README.md")]);
         assert_eq!(paths(&deep), [PathBuf::from("/repo/meta/refs/heads/work/branch")]);
 
@@ -415,15 +724,17 @@ mod tests {
         std::fs::create_dir_all(first.join("deep")).unwrap();
         std::fs::create_dir_all(&second).unwrap();
 
-        let (mut one, heard_one) = Watches::new();
+        let (tx, heard_one) = channel();
+        let mut one = Watches::new(&HUB, tx);
         if let Err(err) = one.add(&first, RecursiveMode::Recursive) {
             // Every inotify instance the user may have is taken, by other programs.
             eprintln!("No notifier to test with: {err}");
             return;
         }
-        let (mut two, heard_two) = Watches::new();
+        let (tx, heard_two) = channel();
+        let mut two = Watches::new(&HUB, tx);
         two.add(&second, RecursiveMode::NonRecursive).unwrap();
-        assert_eq!(lock(&NOTIFIER).made, 1, "one notifier for every watch");
+        assert_eq!(lock(&HUB.notifier).made, 1, "one notifier for every watch");
 
         std::fs::write(first.join("deep/file"), "x").unwrap();
         let event = next(&heard_one).expect("the recursive watch hears a change deep inside");
@@ -436,22 +747,107 @@ mod tests {
                 .iter()
                 .all(|path| path.starts_with(second.canonicalize().unwrap()) || path.starts_with(&second))
         );
-        assert!(
-            heard_one
-                .try_iter()
-                .filter_map(Result::ok)
-                .all(|event| { event.paths.iter().all(|path| !path.starts_with(&second)) })
-        );
+        assert!(got(&heard_one).iter().all(|event| event.paths.iter().all(|path| !path.starts_with(&second))));
 
         // Let go, a watch's paths leave the notifier, unless another watch still wants them.
-        let (mut three, _heard_three) = Watches::new();
+        let mut three = Watches::new(&HUB, channel().0);
         three.add(&second, RecursiveMode::NonRecursive).unwrap();
         drop(two);
-        assert!(lock(&NOTIFIER).watching.contains_key(&second));
+        assert!(lock(&HUB.notifier).watching.contains_key(&second));
         drop(three);
-        assert!(!lock(&NOTIFIER).watching.contains_key(&second));
+        assert!(!lock(&HUB.notifier).watching.contains_key(&second));
         drop(one);
-        assert!(!lock(&NOTIFIER).watching.contains_key(&first));
-        assert!(!lock(&ROUTES).by_path.keys().any(|path| path.starts_with(dir.path())));
+        assert!(!lock(&HUB.notifier).watching.contains_key(&first));
+        assert!(!lock(&HUB.routes).by_path.keys().any(|path| path.starts_with(dir.path())));
+    }
+
+    #[test]
+    fn polling_switches_to_the_notifier_once_one_is_free_and_is_quiet_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let free = Arc::new(AtomicBool::new(false));
+        let hub = test_hub(&free);
+        let (changes, on_change) = counter();
+        let handle = watch_dir_on(hub, dir.path().to_path_buf(), on_change);
+
+        // Nothing changes: nothing is reported, however many looks.
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(changes.load(Ordering::Relaxed), 0, "an idle folder costs nothing");
+        // A file written is seen at the next look, once.
+        std::fs::write(dir.path().join("file"), "x").unwrap();
+        wait_until("a look sees the file", || changes.load(Ordering::Relaxed) == 1);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(changes.load(Ordering::Relaxed), 1);
+        assert!(!hub.is_watching(dir.path()));
+
+        // A notifier comes free: the watch takes it, and says nothing as nothing changed.
+        free.store(true, Ordering::Relaxed);
+        wait_until("the watch takes the notifier", || hub.is_watching(dir.path()));
+        assert_eq!(lock(&hub.notifier).made, 1);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(changes.load(Ordering::Relaxed), 1, "no looks once watched");
+        // What the notifier hears is reported now.
+        let written = Event::new(EventKind::Create(CreateKind::File)).add_path(dir.path().join("other"));
+        lock(&hub.routes).route(Ok(written));
+        wait_until("the notifier's event is reported", || changes.load(Ordering::Relaxed) == 2);
+
+        // Let go, the watch's thread ends and its path leaves the notifier.
+        assert!(lock(&hub.following).contains_key(dir.path()));
+        drop(handle);
+        wait_until("the thread ends", || Arc::strong_count(&changes) == 1);
+        assert!(!lock(&hub.following).contains_key(dir.path()));
+        assert!(!hub.is_watching(dir.path()));
+        assert!(lock(&hub.routes).senders.is_empty());
+    }
+
+    #[test]
+    fn a_rescan_reaches_every_watch_as_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (files, repo_root) = (dir.path().join("files"), dir.path().join("repo"));
+        std::fs::create_dir_all(&repo_root).unwrap();
+        let repo = Repo::init(&repo_root).unwrap();
+        let git_dir = repo.git_dir.clone();
+        let hub = test_hub(&Arc::new(AtomicBool::new(true)));
+        let (dir_changes, on_dir_change) = counter();
+        let (repo_changes, on_repo_change) = counter();
+        let _dir_watch = watch_dir_on(hub, files.clone(), on_dir_change);
+        let _repo_watch = watch_on(hub, repo, None, on_repo_change);
+        wait_until("both are watched", || hub.is_watching(&files) && hub.is_watching(&git_dir));
+
+        // The shared queue overflowed: inotify's notifier says so with an event naming no path.
+        let overflow = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        lock(&hub.routes).route(Ok(overflow));
+        wait_until("the folder's watch reports a change", || dir_changes.load(Ordering::Relaxed) == 1);
+        wait_until("the repo's watch reports a change", || repo_changes.load(Ordering::Relaxed) == 1);
+
+        // As does a notifier that failed.
+        lock(&hub.routes).route(Err(notify::Error::generic("read failed")));
+        wait_until("both report it", || {
+            dir_changes.load(Ordering::Relaxed) == 2 && repo_changes.load(Ordering::Relaxed) == 2
+        });
+    }
+
+    #[test]
+    fn a_repo_looks_the_same_until_something_in_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo::init(dir.path()).unwrap();
+        let root = repo.root.clone();
+        std::fs::write(root.join("README.md"), "x").unwrap();
+        let mut watched = RepoWatch { repo, common_dir: None, dirs: BTreeSet::new(), polled: None, looked: None };
+        let first = watched.look();
+        assert_eq!(watched.look(), first, "nothing changed");
+
+        // A folder made with a file in it: the look changes once, and the new folder is looked into after.
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "x").unwrap();
+        let second = watched.look();
+        assert_ne!(second, first);
+        assert_eq!(watched.look(), second);
+        std::fs::write(root.join("src/main.rs"), "longer").unwrap();
+        let third = watched.look();
+        assert_ne!(third, second, "a file in the new folder is looked at");
+
+        // Staging or committing rewrites the index.
+        std::fs::write(watched.repo.git_dir.join("index"), "x").unwrap();
+        assert_ne!(watched.look(), third);
     }
 }
