@@ -6,7 +6,8 @@
 #   make screenshot NAME=x INPUT=steps  ... driving it first with clicks, keys and typing (scripts/interact.py)
 #   make check-ui [STEPS=file…]        click through the app headless (scripts/steps/, scripts/check-ui.sh);
 #                                      JOBS=n runs at a time, half the CPUs (up to 6) by default
-#   make check                         format, lint, test, validate data files and release notes
+#   make check                         format, lint, test, validate data files and release notes,
+#                                      and reject conflict markers
 #   make licenses                      regenerate the bundled third-party notices
 #   make check-cross                   compile-check installed Windows and macOS targets
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
@@ -40,7 +41,7 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release run dev hot screenshot check-ui test fmt fmt-check lint validate check-version install-cargo-about licenses check-licenses check check-cross install uninstall rpm deb appimage install-appimage uninstall-appimage clean
+.PHONY: all build release run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall rpm deb appimage install-appimage uninstall-appimage clean
 
 all: release
 
@@ -95,6 +96,10 @@ validate:
 	desktop-file-validate data/$(APP_ID).desktop
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
 
+# No tracked file may keep conflict markers from a merge or rebase.
+check-conflict-markers:
+	scripts/check-conflict-markers.sh
+
 # The current version must have CHANGELOG.md notes and an AppStream <release> entry.
 check-version:
 	scripts/check-version.sh
@@ -108,7 +113,7 @@ licenses:
 check-licenses:
 	scripts/licenses.sh $(CARGO_ABOUT_VERSION) --check
 
-check: check-licenses fmt-check lint test validate check-version
+check: check-conflict-markers check-licenses fmt-check lint test validate check-version
 
 check-cross:
 	@set -e; \
