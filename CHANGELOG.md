@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- Bots make a small, clear change in a repo themselves (a few lines, a setting, a wording) instead of making a ticket for an agent; bigger work they still plan and hand out.
 - The context circle beside the send button is as big as the icons next to it, with a thicker ring, so it reads as a gauge of how full the agent's context is rather than a loading spinner.
 - A ticket's page no longer names its repo in the breadcrumb above it: it reads "Tasks › AH-49 Title", leaving more room for the title. The repo is still shown in the ticket's Properties.
 - Tickets and code reviews have keys, as in Linear: a ticket is AH-155 and a review CR-9 (code review), with the same numbers as before, everywhere they show: the board, lists, breadcrumbs, hover cards, notifications and what agents and bots are told. Write AH-155 or CR-9 in a chat to link to it; another tracker's key, such as WW-9512, doesn't link. The old forms still work: t155, Review r9 and their links in older conversations still link, and agents can still name tickets and reviews by them. Tickets' descriptions, comments and outcomes and reviews' comments are updated to the new keys when Agent Hub starts, leaving code, paths and branch names alone.

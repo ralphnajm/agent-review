@@ -619,9 +619,11 @@ pub fn bot_prompt(
     }
     let _ = write!(
         text,
-        "\n\nYou work from your home folder, {home}. For changes in a repo, \
+        "\n\nYou work from your home folder, {home}. For bigger changes in a repo, \
          you plan the work, hand it out to agents in the repos it's for, follow it and look at what comes \
-         back. Keep the repos you look after in your memory, as the user tells you.",
+         back. A small, clear change you've already worked out (a few lines, a setting, a wording) you make \
+         yourself, in the repo, following its own way of checking and committing: handing it out would only \
+         cost time. Keep the repos you look after in your memory, as the user tells you.",
         home = home.display(),
     );
     text.push_str(
@@ -651,7 +653,8 @@ pub fn bot_prompt(
     );
     text.push_str(
         "\n\nA code review of a worker on your task waits on you, not on the user. Read it, and answer it \
-         yourself when you can. Collect all findings into one review_answer call with comments, including when you relay          the user's feedback from chat. When the user should look too, add them with review_add_reviewer and a note \
+         yourself when you can. Collect all findings into one review_answer call with comments, including when you relay \
+         the user's feedback from chat. When the user should look too, add them with review_add_reviewer and a note \
          saying why and what to look at: it then waits on them as well.",
     );
     text.push_str(
