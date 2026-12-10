@@ -256,8 +256,10 @@ pub fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Resu
         value["watchers"] = json!([value["created_by"].clone()]);
     }
     upgrade_people(&mut value);
-    // An earlier pick in a saved ticket is superseded by the default at start.
+    // An earlier pick in a saved ticket is superseded by the default at start,
+    // unless a thread already executes it: that keeps the agent it has.
     if value["any_agent"] == true
+        && value["threads"]["executing"].is_null()
         && let Some(task) = value.as_object_mut()
     {
         task.remove("agent");
@@ -382,5 +384,29 @@ pub fn import(hub: &Hub, dir: &Path, data_dir: &Path) -> io::Result<()> {
             }
             Err(err)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn old_task(threads: &Value) -> Value {
+        json!({
+            "id": "t1", "title": "Ship", "status": "in_development", "created_by": {"type": "operator"},
+            "assignee": {"type": "bot", "id": "hubie"}, "created": 1, "updated": 2,
+            "agent": {"kind": "codex"}, "any_agent": true, "threads": threads,
+        })
+    }
+
+    #[test]
+    fn an_any_agent_pick_is_dropped_unless_a_thread_executes_the_ticket() {
+        let bare = split_assignment(old_task(&json!({})), &[]).unwrap();
+        assert!(bare.agent.is_none());
+        let running = old_task(&json!({"executing": {"project": "/repo", "id": "t"}}));
+        let running = split_assignment(running, &[]).unwrap();
+        assert_eq!(running.agent.unwrap().kind, ar_agents::AgentKind::Codex);
     }
 }

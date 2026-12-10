@@ -63,6 +63,18 @@ pub struct ThreadMeta {
     /// Who the thread's agent works with, on the other end.
     #[serde(default, skip_serializing_if = "Participants::is_empty")]
     pub participants: Participants,
+    /// What a ticket's first message decided about the session it starts
+    /// with, kept until the session has: a restart before it starts one
+    /// goes on as decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_start: Option<FirstStart>,
+}
+
+/// How a thread's first session starts: in a new worktree, and by planning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstStart {
+    pub worktree: bool,
+    pub plan_first: bool,
 }
 
 /// Someone on the other end of a thread from its agent.
@@ -651,7 +663,19 @@ mod tests {
             resume_on_start: false,
             paused: None,
             participants: Participants::default(),
+            first_start: None,
         }
+    }
+
+    #[test]
+    fn a_first_start_is_kept_and_a_thread_saved_without_one_has_none() {
+        let mut thread = meta("t", 1);
+        thread.first_start = Some(FirstStart { worktree: false, plan_first: false });
+        let back: ThreadMeta = serde_json::from_str(&serde_json::to_string(&thread).unwrap()).unwrap();
+        assert_eq!(back, thread);
+        let plain = serde_json::to_string(&meta("t", 1)).unwrap();
+        assert!(!plain.contains("first_start"));
+        assert_eq!(serde_json::from_str::<ThreadMeta>(&plain).unwrap().first_start, None);
     }
 
     #[test]

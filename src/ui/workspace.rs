@@ -1913,6 +1913,7 @@ mod tests {
             resume_on_start: false,
             paused: Some(pause),
             participants: Participants::default(),
+            first_start: None,
         }
     }
 

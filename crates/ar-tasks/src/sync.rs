@@ -1916,6 +1916,49 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_that_moves_the_ticket_on_is_not_told_as_staying_blocked() {
+        let mut tasks = Tasks::default();
+        let id = tasks.apply(&Role::Operator, Op::Create(new("Pick a name")), 1).unwrap().created.unwrap();
+        let hubie = Party::Bot { id: "hubie".into() };
+        let ask = format!("{} which name?", crate::mentions::link(&hubie, "Hubie"));
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Blocked, comment: Some(ask) }, 2).unwrap();
+        let answer = Op::SetStatus { id, status: Status::ToDo, comment: Some("Lumen".into()) };
+        let applied = tasks.apply(&Role::Bot { id: "hubie".into() }, answer, 3).unwrap();
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.answered.len()), (Status::ToDo, 0));
+        let effects = effects_of(&tasks, &applied);
+        assert!(
+            !effects.iter().any(|effect| matches!(effect, Effect::NotifyOperator { notice: Notice::Answered(_), .. })),
+            "{effects:?}"
+        );
+        let said = format!("{effects:?}");
+        assert!(!said.contains("stays blocked"), "{said}");
+    }
+
+    #[test]
+    fn a_comment_asking_again_on_an_answered_ticket_waits_on_them_anew() {
+        let mut tasks = Tasks::default();
+        let id = tasks.apply(&Role::Operator, Op::Create(new("Pick a name")), 1).unwrap().created.unwrap();
+        let hubie = Party::Bot { id: "hubie".into() };
+        let ask = format!("{} which name?", crate::mentions::link(&hubie, "Hubie"));
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Blocked, comment: Some(ask) }, 2).unwrap();
+        tasks.apply(&Role::Bot { id: "hubie".into() }, Op::Comment { id, text: "Lumen".into() }, 3).unwrap();
+        assert_eq!(tasks.get(id).unwrap().answered(), &[hubie.clone()][..]);
+        // A plain comment that mentions no one leaves it answered.
+        tasks.apply(&Role::Operator, Op::Comment { id, text: "Thanks".into() }, 4).unwrap();
+        assert_eq!(tasks.get(id).unwrap().answered(), &[hubie.clone()][..]);
+        let again = format!("{} and a short one?", crate::mentions::link(&hubie, "Hubie"));
+        tasks.apply(&Role::Operator, Op::Comment { id, text: again }, 5).unwrap();
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.answered(), task.waiting_on()), (Status::Blocked, &[][..], &[hubie.clone()][..]));
+        // Their answer to it still counts as one, though it mentions the operator.
+        let operator = Party::Person { id: crate::model::OPERATOR.into() };
+        let reply = format!("{} Lum", crate::mentions::link(&operator, "You"));
+        tasks.apply(&Role::Bot { id: "hubie".into() }, Op::Comment { id, text: reply }, 6).unwrap();
+        assert_eq!(tasks.get(id).unwrap().answered(), &[hubie][..]);
+    }
+
+    #[test]
     fn an_answer_on_the_operators_ticket_waits_on_them_to_move_it_on() {
         let mut tasks = Tasks::default();
         let id = tasks.apply(&Role::Operator, Op::Create(new("Pick a name")), 1).unwrap().created.unwrap();

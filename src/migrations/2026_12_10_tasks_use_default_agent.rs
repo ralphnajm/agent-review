@@ -1,6 +1,8 @@
 //! Replace automatic vendor picks with the default assignment. Release
 //! synthetic startup waits so the queued ticket can start on its assigned
-//! agent or the default. Keep pauses placed by a person or bot.
+//! agent or the default. Keep pauses placed by a person or bot. A ticket
+//! with an executing thread keeps that thread's agent, as a pick is only
+//! replaced for work that hasn't started.
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::usage::AgentUsage;
@@ -42,7 +44,24 @@ impl Action for UseDefaultAgent {
         for mut row in tx.read().filter::<CombinedAssignment>(PICKS, &[]).map_err(invalid)? {
             let task = row.0.as_object_mut().ok_or_else(|| Refused::Invalid("A task isn't an object".into()))?;
             if task.remove("any_agent").and_then(|any| any.as_bool()) == Some(true) {
-                task.remove("agent");
+                // A ticket with an executing thread keeps that thread's agent; the rest get the default.
+                let thread = task
+                    .get("threads")
+                    .and_then(|threads| threads["executing"]["id"].as_str())
+                    .and_then(|id| tx.read().get::<StoredThread>(id).ok().flatten());
+                match thread {
+                    Some(thread) => {
+                        let meta = &thread.meta;
+                        task.insert(
+                            "agent".into(),
+                            serde_json::json!({"kind": meta.agent, "model": meta.model, "effort": meta.effort}),
+                        );
+                    }
+                    None if task.get("threads").is_some_and(|threads| !threads["executing"].is_null()) => {}
+                    None => {
+                        task.remove("agent");
+                    }
+                }
             }
             task.remove("picked_because");
             tx.put(&row);
@@ -115,6 +134,8 @@ mod tests {
 
         fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
             for (id, any, thread) in [("t1", true, "waiting"), ("t2", false, "held"), ("t3", true, "started")] {
+                // A ticket keeps its thread's agent, whatever the pick said.
+                let kind = if thread == "waiting" { "claude" } else { "codex" };
                 tx.put(&CombinedAssignment(json!({
                     "id": id, "title": id, "status": "in_development", "created_by": {"type": "operator"},
                     "assignee": {"type": "bot", "id": "hubie"}, "created": 1, "updated": 2,
@@ -129,11 +150,17 @@ mod tests {
                     pause["by"] = json!({"name": "Hubie"});
                 }
                 tx.put(&OldThread(json!({
-                    "id": thread, "project_key": "/repo", "agent": "codex", "title": thread,
+                    "id": thread, "project_key": "/repo", "agent": kind, "title": thread,
                     "created": 1, "updated": 42, "state": "paused", "paused": pause,
                 })));
                 tx.put(&StoredQueue { thread: thread.to_owned(), held: true, ..StoredQueue::default() });
             }
+            // Picked, with no thread yet: it gets the default.
+            tx.put(&CombinedAssignment(json!({
+                "id": "t4", "title": "t4", "status": "to_do", "created_by": {"type": "operator"},
+                "assignee": {"type": "bot", "id": "hubie"}, "created": 1, "updated": 2,
+                "agent": {"kind": "codex"}, "any_agent": true,
+            })));
             Ok(())
         }
     }
@@ -142,12 +169,14 @@ mod tests {
     fn old_picks_use_the_default_and_only_synthetic_pauses_release_the_queue() {
         let hub = Hub::in_memory().unwrap();
         hub.apply(&Actor::App, &Before).unwrap();
-        assert_eq!(run_one(&hub, SCRIPT), 5);
+        assert_eq!(run_one(&hub, SCRIPT), 6);
         assert_eq!(run_one(&hub, SCRIPT), 0);
 
         let tasks = hub.read(ar_tasks::data::load).unwrap();
+        // Tickets with an executing thread keep that thread's agent; one without gets the default.
         assert_eq!(tasks.get(TaskId(1)).unwrap().agent.as_ref().unwrap().kind, AgentKind::Claude);
-        assert!(tasks.get(TaskId(3)).unwrap().agent.is_none());
+        assert_eq!(tasks.get(TaskId(3)).unwrap().agent.as_ref().unwrap().kind, AgentKind::Codex);
+        assert!(tasks.get(TaskId(4)).unwrap().agent.is_none());
         assert_eq!(tasks.get(TaskId(2)).unwrap().agent.as_ref().unwrap().kind, AgentKind::Codex);
         for (id, agent, paused) in [
             ("waiting", AgentKind::Claude, false),

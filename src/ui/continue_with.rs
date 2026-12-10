@@ -116,7 +116,7 @@ impl WorkspaceView {
         let runner = self
             .load_runner(&thread.project, &thread.id, cx)
             .ok_or_else(|| format!("Thread {} isn't there", thread.id))?;
-        // Moved away from its agent's limit: that agent stays out of new tickets until past its reset.
+        // The ticket it works on, if any, becomes the new agent's.
         let ticket = self.tasks.tasks().executed_by(thread);
         let task = ticket.map(|task| task.id);
         // A ticket goes on with the agent's setup for its work, unless a model is named.

@@ -41,7 +41,8 @@ use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
 use ar_store::threads::{
-    Draft, Participant, Participants, Pause, PausedBy, ThreadMeta, ThreadState, ThreadStore, title_from, worktree_name,
+    Draft, FirstStart, Participant, Participants, Pause, PausedBy, ThreadMeta, ThreadState, ThreadStore, title_from,
+    worktree_name,
 };
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
@@ -439,6 +440,15 @@ impl BotLink {
     }
 }
 
+/// How a restored thread's first session starts: as its first message decided
+/// when it was saved, a ticket's with no decision kept (saved before they were)
+/// in a worktree where its agent can, and planning; any other as a new one.
+fn restored_start(saved: Option<FirstStart>, first_ticket_message: bool, worktrees: bool) -> FirstStart {
+    saved
+        .filter(|_| first_ticket_message)
+        .unwrap_or(FirstStart { worktree: first_ticket_message && worktrees, plan_first: first_ticket_message })
+}
+
 impl ThreadRunner {
     pub fn new(
         app: SharedContext,
@@ -475,6 +485,11 @@ impl ThreadRunner {
             && transcript.offset == 0
             && transcript.items.is_empty()
             && pending.first().is_some_and(|message| message.origin == Origin::Task);
+        let first_start = restored_start(
+            meta.as_ref().and_then(|meta| meta.first_start),
+            first_ticket_message,
+            kind.and_then(agents::adapter).is_some_and(ar_agents::Adapter::worktrees),
+        );
         let pause = meta
             .as_ref()
             .and_then(|meta| meta.paused.clone())
@@ -523,9 +538,8 @@ impl ThreadRunner {
             stopping: false,
             stop_note: None,
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
-            in_worktree: first_ticket_message
-                && kind.and_then(agents::adapter).is_some_and(ar_agents::Adapter::worktrees),
-            plan_first: first_ticket_message,
+            in_worktree: first_start.worktree,
+            plan_first: first_start.plan_first,
             session_folder,
             unsaved_from: None,
             session: None,
@@ -728,6 +742,11 @@ impl ThreadRunner {
             checkpoint: self.transcript.checkpoint.clone(),
             paused: self.pause.clone(),
             participants: self.participants.clone(),
+            first_start: self
+                .transcript
+                .session_id
+                .is_none()
+                .then_some(FirstStart { worktree: self.in_worktree, plan_first: self.plan_first }),
         })
     }
 
@@ -3467,6 +3486,20 @@ fn permission_mode() -> PermissionMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restored_first_message_starts_as_it_was_decided() {
+        let approved = FirstStart { worktree: false, plan_first: false };
+        // An approved plan and no worktree survive the restart.
+        assert_eq!(restored_start(Some(approved), true, true), approved);
+        // A record from before the decision was kept starts as a new ticket does.
+        assert_eq!(restored_start(None, true, true), FirstStart { worktree: true, plan_first: true });
+        assert_eq!(restored_start(None, true, false), FirstStart { worktree: false, plan_first: true });
+        // Not a ticket's first message: nothing to start specially.
+        assert_eq!(restored_start(Some(approved), false, true), approved);
+        let planning = FirstStart { worktree: true, plan_first: true };
+        assert_eq!(restored_start(Some(planning), false, true), approved);
+    }
 
     #[test]
     fn what_the_agent_writes_is_saved_as_it_streams() {

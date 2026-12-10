@@ -72,10 +72,12 @@ pub const SCRIPTS: &[Script] = &[
     routing_without_kinds::SCRIPT,
     tasks_without_handover::SCRIPT,
     split_task_assignments::SCRIPT,
-    tasks_use_default_agent::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,
     reviews_as_their_own_entities::SCRIPT,
+    // Reads typed tasks, so after the scripts that bring them to their current shape. Scripts
+    // are recorded by name, so moving this one re-runs nothing where it already ran.
+    tasks_use_default_agent::SCRIPT,
     // Before anything rewrites a review whole, so none loses its reviewer.
     reviews_have_reviewers::SCRIPT,
     // Before the legacy pins, so it doesn't take a review waiting on its pin for an old one.
@@ -122,6 +124,14 @@ mod tests {
             let date = name.get(..10).unwrap_or_default();
             assert!(jiff::civil::Date::strptime("%Y_%m_%d", date).is_ok(), "{name} starts with its date");
         }
+    }
+
+    #[test]
+    fn the_default_agent_script_runs_after_those_that_shape_typed_tasks() {
+        let at = |script: Script| SCRIPTS.iter().position(|other| other.name == script.name).unwrap();
+        let default_agent = at(tasks_use_default_agent::SCRIPT);
+        assert!(default_agent > at(tickets_have_people::SCRIPT));
+        assert!(default_agent > at(reviews_as_their_own_entities::SCRIPT));
     }
 
     /// The whole chain on a database from before the scripts: every one runs,

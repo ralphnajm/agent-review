@@ -1647,7 +1647,12 @@ impl Run<'_> {
         if starts && self.tasks.tasks[&id].assignee == Assignee::Unassigned {
             self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
         }
+        let was_blocked = self.tasks.tasks[&id].status == Status::Blocked;
         self.move_to(id, status, None);
+        if was_blocked && self.tasks.tasks[&id].status != Status::Blocked {
+            // Answered and moved on in one update: its owner hears only the move.
+            self.applied.answered.retain(|(task, _)| *task != id);
+        }
         if starts {
             self.applied.start.push(id);
         }
@@ -1696,10 +1701,12 @@ impl Run<'_> {
     /// Records `text` as a comment on `id`: the parties it mentions (but
     /// whoever wrote it) are asked, and its writer no longer is. When it's
     /// blocked waiting on them, that's their answer: it stays blocked, and
-    /// its owner hears it and moves it on ([`Applied::answered`]).
+    /// its owner hears it and moves it on ([`Applied::answered`]); a comment
+    /// that isn't an answer but asks someone makes it wait on them again.
     fn comment(&mut self, id: TaskId, text: String) {
         let own = self.actor.party();
         let mentioned = crate::mentions::parties(&text);
+        let asks: Vec<Party> = mentioned.iter().filter(|party| Some(*party) != own.as_ref()).cloned().collect();
         self.record(id, Change::Comment { text });
         let task = self.task_mut(id);
         let responded = own.filter(|party| task.asked.contains(party));
@@ -1713,6 +1720,10 @@ impl Run<'_> {
             }
         }
         let task = self.task_mut(id);
+        // Asking someone again while it's blocked: it waits on them anew.
+        if responded.is_none() && task.status == Status::Blocked && !asks.is_empty() {
+            task.answered.clear();
+        }
         if let Some(party) = responded.filter(|_| task.status == Status::Blocked) {
             if !task.answered.contains(&party) {
                 task.answered.push(party.clone());
