@@ -1424,7 +1424,7 @@ fn full_review(review: &CodeReview) -> String {
     text
 }
 
-/// A task in full, with its last `history` entries; its files, and the
+/// A task in full, with its last `history` entries and every comment; its files, and the
 /// links to them in its text, by their paths in `files`.
 pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) -> String {
     let dir = files.task_dir(task.id);
@@ -1494,7 +1494,14 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
     if let Some(outcome) = &task.outcome {
         let _ = write!(text, "\n\nOutcome: {outcome}");
     }
-    let shown: Vec<String> = history.iter().rev().take(20).rev().filter_map(|entry| entry_line(entry, &dir)).collect();
+    // The last 20 entries, and every comment before them: comments are part of what to do.
+    let recent = history.len().saturating_sub(20);
+    let shown: Vec<String> = history
+        .iter()
+        .enumerate()
+        .filter(|(at, entry)| *at >= recent || matches!(entry.change, Changed::Comment { .. }))
+        .filter_map(|(_, entry)| entry_line(entry, &dir))
+        .collect();
     if !shown.is_empty() {
         let _ = write!(text, "\n\nHistory:\n{}", shown.join("\n"));
     }
@@ -1604,7 +1611,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "task_get",
-            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, files (by their paths), outcome and recent history with comments. Use it to read your own task again, or a task someone mentions by id. Write a ticket's id, such as AH-42, in chat to link to it.",
+            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, files (by their paths), outcome, recent history and every comment. Use it to read your own task again, or a task someone mentions by id. Write a ticket's id, such as AH-42, in chat to link to it.",
             "inputSchema": { "type": "object", "properties": { "id": id(own) } },
             "annotations": { "readOnlyHint": true },
         }),
@@ -1694,7 +1701,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, and the people and bots watching it hear everyone's, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. ".to_owned() + &embeds("the text"),
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: a ticket's agent starts with the comments already on it, and while it works gets those of the operator and of the bot the ticket is assigned to; the agents waiting on the task get the operator's, and the people and bots watching it hear everyone's. Other comments (an agent's, another bot's) reach no agent, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. ".to_owned() + &embeds("the text"),
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment.") },
@@ -2722,6 +2729,16 @@ mod tests {
         let all: Vec<&Task> = tasks.all().collect();
         assert_eq!(lines(&all).lines().count(), 2);
         assert_eq!(lines(&[]), "No tasks.");
+        // Its comments stay past the last 20 entries, which the rest of its history keeps to.
+        let watch = |watch| Entry {
+            at: 3,
+            actor: Actor::Operator,
+            change: Changed::Watching { watch, party: Some(Party::Bot { id: "hubie".into() }) },
+        };
+        let older = [watch(true)].into_iter().chain(history).chain((0..20).map(|n| watch(n % 2 == 0)));
+        let text = full(&tasks, tasks.get(child).unwrap(), &older.collect::<Vec<_>>(), &store);
+        assert!(text.contains("- the operator commented: Use the box"), "{text}");
+        assert_eq!(text.matches("as a watcher").count(), 20, "{text}");
     }
 
     /// `task_add_file` end to end on a data layer: the copy, the record, the

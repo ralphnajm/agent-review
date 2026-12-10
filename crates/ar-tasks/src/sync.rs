@@ -4,9 +4,9 @@
 //! ([`ThreadEvent`]) becomes ops the app applies as [`Role::App`](crate::Role::App)
 //! ([`on_thread`]); what changed in the tasks becomes [`Effect`]s on threads
 //! ([`effects`]): stopping a turn, marking a thread done, delivering the
-//! operator's comments, telling a task's watchers (people and bots) and the
-//! threads watching it what changed, starting the agents of tasks moved into
-//! development.
+//! comments of the operator and of the bot a task is for, telling a task's
+//! watchers (people and bots) and the threads watching it what changed,
+//! starting the agents of tasks moved into development.
 //!
 //! A task goes to review only when its agent completes it (`task_complete`)
 //! or asks for a review (`request_review`). A turn ending doesn't: the agent
@@ -248,9 +248,9 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 }
             }
             // Comments are between people and agents: the operator's reach the agents on
-            // the task and waiting on it, and anyone's its watchers; agents talk to each
-            // other through their threads. A ticket in review is answered in its
-            // comments: its agent hears how to go on.
+            // the task and waiting on it, the bot's a ticket is for reach its worker, and
+            // anyone's its watchers; agents talk to each other through their threads. A
+            // ticket in review is answered in its comments: its agent hears how to go on.
             Change::Comment { text } => {
                 // Those it mentions hear it as asking them, and the operator as waiting on them.
                 let mentioned: Vec<Actor> = crate::mentions::parties(text)
@@ -269,7 +269,10 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     continue;
                 }
                 let from_operator = entry.actor == Actor::Operator;
-                if let Some(thread) = executing.filter(|_| from_operator) {
+                // The bot a ticket is for runs its worker, as the operator runs theirs.
+                let from_owner =
+                    from_operator || matches!(entry.actor, Actor::Bot { .. }) && task.assignee.is(&entry.actor);
+                if let Some(thread) = executing.filter(|_| from_owner) {
                     effects.push(if task.status == Status::InReview {
                         let text = format!("{text}\n\n{}", in_review_hint(task.id));
                         Effect::AnswerComment { task: task.id, thread, text }
@@ -706,9 +709,10 @@ fn dedup(effects: Vec<Effect>) -> Vec<Effect> {
 }
 
 /// The message a task starts its thread with: what to do, the files kept
-/// with it (by their paths in `files`), what it's part of, what was done
-/// before it, and how to finish it.
-pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore) -> Option<String> {
+/// with it (by their paths in `files`), its approved plan, the comments in
+/// its `history` (oldest first), what it's part of, what was done before it,
+/// and how to finish it.
+pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Entry]) -> Option<String> {
     let task = tasks.get(id)?;
     let mut text = format!("Task {}: {}", task.id, task.title);
     if !task.purpose.trim().is_empty() {
@@ -724,6 +728,9 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore) -> Option<Stri
     if let Some(brief) = tasks.plan(id).and_then(crate::plan::brief) {
         let _ = write!(text, "\n\n{brief}");
     }
+    if let Some(comments) = comments_brief(id, history, &files.task_dir(id)) {
+        let _ = write!(text, "\n\n{comments}");
+    }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
         let _ = write!(text, "\n\nIt's part of {}: {}.", parent.id, parent.title);
     }
@@ -737,6 +744,70 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore) -> Option<Stri
     }
     text.push_str("\n\nWhen it's finished, call task_complete with a short summary of the outcome.");
     Some(text)
+}
+
+/// How many bytes of comments a task's first message gives at most.
+const COMMENTS_BUDGET: usize = 4_000;
+
+/// The comments in `history`, whoever wrote them (not the automatic entries:
+/// status changes, watchers and the like), oldest first with their authors
+/// and dates, under "## Comments": the newest that fit [`COMMENTS_BUDGET`],
+/// saying how many older ones were left out. Their files link by their paths
+/// from `dir`, the task's folder.
+fn comments_brief(id: TaskId, history: &[Entry], dir: &std::path::Path) -> Option<String> {
+    let comments: Vec<String> = history
+        .iter()
+        .filter_map(|entry| match &entry.change {
+            Change::Comment { text } if !text.trim().is_empty() => {
+                let said = crate::files::absolute(crate::mentions::plain(text).trim(), dir);
+                Some(format!("{}, {}:\n{said}", capitalised(&actor_name(&entry.actor)), comment_date(entry.at)))
+            }
+            _ => None,
+        })
+        .collect();
+    let newest = comments.last()?;
+    // The newest always goes, cut to the budget when it's longer on its own.
+    let mut shown = vec![cut(newest, COMMENTS_BUDGET)];
+    let mut used = shown[0].len();
+    for comment in comments.iter().rev().skip(1) {
+        used += comment.len() + 2;
+        if used > COMMENTS_BUDGET {
+            break;
+        }
+        shown.push(comment.clone());
+    }
+    shown.reverse();
+    let mut text = "## Comments".to_owned();
+    let left_out = comments.len() - shown.len();
+    if left_out > 0 {
+        let older = if left_out == 1 { "1 older comment".to_owned() } else { format!("{left_out} older comments") };
+        let _ = write!(text, "\n\n({older} left out: read them with task_get {id}.)");
+    }
+    for comment in shown {
+        let _ = write!(text, "\n\n{comment}");
+    }
+    Some(text)
+}
+
+/// `text`, cut to at most `budget` bytes on a character boundary, saying
+/// where to read the rest when it was cut.
+fn cut(text: &str, budget: usize) -> String {
+    if text.len() <= budget {
+        return text.to_owned();
+    }
+    let mut end = budget;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… (cut short: task_get has the rest)", &text[..end])
+}
+
+/// When a comment was written, in the local time zone.
+fn comment_date(at: i64) -> String {
+    jiff::Timestamp::from_second(at).map_or_else(
+        |_| at.to_string(),
+        |at| at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string(),
+    )
 }
 
 /// The reviewer's last answer to review `id`, as its requester reads it:
@@ -1345,7 +1416,7 @@ mod tests {
         };
         let id = tasks.apply(&Role::Operator, Op::Create(task), 3).unwrap().created.unwrap();
         let files = FileStore::new("/data/tasks");
-        let text = task_message(&tasks, id, &files).unwrap();
+        let text = task_message(&tasks, id, &files, &[]).unwrap();
         assert!(
             text.starts_with("Task AH-3: Search UI\n\nWire the query to the box.\n\nIt's part of AH-1: Ship search.")
         );
@@ -1372,12 +1443,75 @@ mod tests {
         let id = tasks.apply(&Role::Operator, Op::Create(task), 3).unwrap().created.unwrap();
         let files = FileStore::new("/data/tasks");
         let path = files.path(id, &shot).display().to_string();
-        let text = task_message(&tasks, id, &files).unwrap();
+        let text = task_message(&tasks, id, &files, &[]).unwrap();
         assert!(text.contains(&format!("It breaks here:\n![shot.png](<{path}>)")), "{text}");
         assert!(text.contains(&format!("Files attached to it:\n- shot.png (image/png, 2.0 KB): {path}")), "{text}");
         // Kept as added by the task's creator, when it was made.
         assert_eq!(tasks.get(id).unwrap().files[0].added_by, Actor::Operator);
         assert_eq!(tasks.get(id).unwrap().files[0].added, 3);
+    }
+
+    #[test]
+    fn the_task_message_gives_its_comments_after_its_plan_without_the_automatic_entries() {
+        let mut tasks = Tasks::default();
+        let with_plan = NewTask { purpose: "Make it fast.".into(), plan: Some("1. Profile".into()), ..new("Speed") };
+        let mut history: Vec<Entry> = Vec::new();
+        let mut apply = |tasks: &mut Tasks, role: &Role, op: Op, at: i64| {
+            let applied = tasks.apply(role, op, at).unwrap();
+            history.extend(applied.entries.iter().map(|(_, entry)| entry.clone()));
+            applied
+        };
+        let id = apply(&mut tasks, &Role::Operator, Op::Create(with_plan), 1).created.unwrap();
+        apply(&mut tasks, &Role::Operator, Op::Comment { id, text: "Do AH-9 too".into() }, 2);
+        apply(&mut tasks, &Role::Operator, Op::SetStatus { id, status: Status::ToDo, comment: None }, 3);
+        let bot = Role::Bot { id: "hubie".into() };
+        apply(&mut tasks, &bot, Op::Comment { id, text: "Measure first".into() }, 4);
+        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();
+        let (plan, comments) = text.split_once("## Comments").expect(&text);
+        assert!(plan.contains("Make it fast.") && plan.contains("## Approved plan\n\n1. Profile"), "{text}");
+        let operator = comments.find("\n\nThe operator, ").expect(&text);
+        let hubie = comments.find("\n\nThe bot hubie, ").expect(&text);
+        assert!(operator < hubie, "oldest first: {text}");
+        assert!(comments.contains(":\nDo AH-9 too\n\n") && comments.contains(":\nMeasure first\n\n"), "{text}");
+        assert!(!comments.contains("To do") && !comments.contains("left out"), "{text}");
+        assert!(text.ends_with("call task_complete with a short summary of the outcome."));
+    }
+
+    #[test]
+    fn the_task_message_gives_the_newest_comments_that_fit_and_counts_the_rest() {
+        let mut tasks = Tasks::default();
+        let id = tasks.apply(&Role::Operator, Op::Create(new("Long")), 1).unwrap().created.unwrap();
+        let comment = |at: i64, text: String| Entry { at, actor: Actor::Operator, change: Change::Comment { text } };
+        let history: Vec<Entry> = (0..10).map(|n| comment(n, format!("Note {n}: {}", "x".repeat(900)))).collect();
+        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();
+        assert!(text.contains("(6 older comments left out: read them with task_get AH-1.)"), "{text}");
+        assert!(!text.contains("Note 5:") && text.contains("Note 6:") && text.contains("Note 9:"), "{text}");
+        // One too long on its own is cut, and says so.
+        let history = [comment(1, "é".repeat(5_000))];
+        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();
+        assert!(text.contains("… (cut short: task_get has the rest)"), "{text}");
+        assert!(!text.contains("left out"), "{text}");
+    }
+
+    #[test]
+    fn the_comments_of_the_bot_a_ticket_is_for_reach_its_worker() {
+        let mut tasks = Tasks::default();
+        let planner = Role::Bot { id: "planner".into() };
+        let task = NewTask { assignee: Assignee::Bot { id: "planner".into() }, ..new("Ship") };
+        let id = tasks.apply(&planner, Op::Create(task), 1).unwrap().created.unwrap();
+        tasks.apply(&planner, Op::Start { id, thread: thread("w") }, 2).unwrap();
+        let applied = tasks.apply(&planner, Op::Comment { id, text: "Use the new API".into() }, 3).unwrap();
+        let text = "Comment on AH-1 from the bot planner: Use the new API".to_owned();
+        assert!(
+            effects_of(&tasks, &applied).contains(&Effect::Deliver { task: id, thread: thread("w"), text }),
+            "{:?}",
+            effects_of(&tasks, &applied)
+        );
+        // Another bot's doesn't.
+        let hubie = Role::Bot { id: "hubie".into() };
+        let applied = tasks.apply(&hubie, Op::Comment { id, text: "Hello".into() }, 4).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::Deliver { .. })), "{effects:?}");
     }
 
     fn review(title: &str) -> Op {

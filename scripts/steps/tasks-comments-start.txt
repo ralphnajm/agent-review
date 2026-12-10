@@ -1,0 +1,29 @@
+# A ticket's worker starts with the comments written on it before it started, under
+# "## Comments" after its purpose, oldest first with their authors: Hubie's, through
+# task_comment, and the operator's, on its page. Once it works, a comment from Hubie,
+# whose ticket it is, reaches the worker too.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+click Conversations
+text Start a chat
+click Hubie
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => hubie
+click Message Claude Code
+type hello hubie
+key Return
+within 15 item OK: hello hubie
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Tidy the README\", \"purpose\": \"Tidy it.\", \"project\": \"$PROJECT\", \"agent\": \"claude\"}" "Made"
+sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "t1", "text": "Keep the first line."}'
+# The operator comments on its page.
+click Tasks
+click All tasks, 1           # Hubie's ticket isn't the operator's
+click AH-1 Tidy the README
+click Leave a comment…
+type Do the LICENSE too.
+key ctrl+Return
+within 10 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'Do the LICENSE too.' => 1
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
+within 20 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Tidy the README') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE 'Task AH-1: Tidy the README%Tidy it.%## Comments%The bot hubie, %Keep the first line.%The operator, %Do the LICENSE too.%call task_complete%' => 1
+within 20 entity thread "title=Task AH-1: Tidy the README" state=idle
+# Hubie's comment, as the ticket's assignee, reaches its worker.
+sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "t1", "text": "Also the CONTRIBUTING file."}'
+within 30 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Tidy the README') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') = 'Comment on AH-1 from the bot hubie: Also the CONTRIBUTING file.' => 1

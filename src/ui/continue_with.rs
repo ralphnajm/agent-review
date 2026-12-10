@@ -124,7 +124,9 @@ impl WorkspaceView {
             let named = AgentSpec { kind: to.agent, model: to.model.clone(), effort: None };
             agents::ticket_model(&named, ticket.strongest)
         });
-        let asks = task.and_then(|id| sync::task_message(self.tasks.tasks(), id, &ar_tasks::FileStore::app()));
+        let asks = task.and_then(|id| {
+            sync::task_message(self.tasks.tasks(), id, &ar_tasks::FileStore::app(), &self.tasks.history(id))
+        });
         let agents = self.agents.clone();
         let mark = runner.update(cx, |runner, cx| {
             // An agent turned on since the thread started is one it can go on with.

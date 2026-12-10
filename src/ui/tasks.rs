@@ -532,8 +532,8 @@ impl WorkspaceView {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
         let files = FileStore::app();
-        let message =
-            sync::task_message(self.tasks.tasks(), id, &files).ok_or_else(|| format!("There's no task {id}"))?;
+        let message = sync::task_message(self.tasks.tasks(), id, &files, &self.tasks.history(id))
+            .ok_or_else(|| format!("There's no task {id}"))?;
         let plan_approved = self.tasks.tasks().plan(id).is_some_and(|plan| plan.approved().is_some());
         // Its images go along as images, for the agents that take them.
         let images: Vec<PathBuf> =

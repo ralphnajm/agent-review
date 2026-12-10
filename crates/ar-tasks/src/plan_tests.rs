@@ -178,12 +178,12 @@ fn a_ticket_with_an_approved_plan_starts_with_it_in_its_first_message() {
     let with_plan = NewTask { agent: Some(agent()), plan: Some("1. Read\n2. Change".into()), ..new("Fix it") };
     let id = create(&mut tasks, &Role::Operator, with_plan);
     let files = crate::FileStore::new(std::env::temp_dir().join("ar-tasks-plan-test"));
-    let message = sync::task_message(&tasks, id, &files).unwrap();
+    let message = sync::task_message(&tasks, id, &files, &[]).unwrap();
     assert!(message.contains("## Approved plan\n\n1. Read\n2. Change\n\n"), "{message}");
     assert!(message.contains("without planning again"), "{message}");
     // Without one, nothing about a plan.
     let id = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Plain") });
-    assert!(!sync::task_message(&tasks, id, &files).unwrap().contains("plan"));
+    assert!(!sync::task_message(&tasks, id, &files, &[]).unwrap().contains("plan"));
 }
 
 #[test]

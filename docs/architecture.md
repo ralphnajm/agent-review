@@ -913,7 +913,11 @@ with `Picked when it starts` for a ticket left to Agent Hub that hasn't run and
 
 Agents talk to each other through threads, never task comments: a comment reaches
 agents only when the operator wrote it (to the thread working on the task and the
-agents and bots waiting on it, `ar_tasks::sync::effects`). The thread tools
+agents and bots waiting on it, `ar_tasks::sync::effects`), or the bot the ticket is
+assigned to (to the thread working on it). A ticket's worker starts with the comments
+already on it, after its approved plan under "## Comments" (`sync::task_message`): in
+order with their authors and dates, the newest that fit 4,000 characters, saying how
+many older ones `task_get` (which lists every comment) has. The thread tools
 (`ar_tools::threads`) are carried out by `src/ui/thread_links.rs`. Watches, and the
 replies a thread waits for, are `thread_watch` entities in `hub.db`
 ([`ar_store::links`](../crates/ar-store/src/links.rs)), so they survive a restart;
