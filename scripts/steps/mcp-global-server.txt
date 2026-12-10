@@ -12,21 +12,19 @@
 text Search settings
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
 scroll 800 500 30             # the MCP servers, under the agents
-mark
-click 1142 665                # Add
-changed 500 693 600 40
+click Add
+text Command, or URL
 type issues
 key Tab
 type https://issues.example.com/mcp
-scroll 800 500 30
-click 555 706                 # Header
+click Header
 type Authorization
 key Tab
 type Bearer tok-123
 scroll 800 500 30
 shot form
-click 1137 706                # Add
-entity mcp_server name=issues scope.kind=global transport.type=remote transport.kind=http transport.url=https://issues.example.com/mcp transport.headers.0=Authorization enabled=true
+click Add
+entity mcp_server name=issues transport.type=remote transport.kind=http transport.url=https://issues.example.com/mcp transport.headers.0=Authorization enabled=true
 sh ! grep -a -q tok-123 "$HUB"
 # Both agents say how it's doing, from a short session each.
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND json_extract(body, '$.capabilities.mcp_servers[0].name') = 'issues' AND json_extract(body, '$.capabilities.mcp_servers[0].status') = 'connected' => 2
@@ -35,9 +33,9 @@ shot added
 # Servers only Claude Code's own files name, from now on: the user's and this repo's.
 sh printf '{"mcpServers":{"stray":{"command":"stray-mcp"}},"projects":{"%s":{"mcpServers":{"mine":{"command":"mine-mcp"}}}}}' "$PROJECT" > "$HOME/.claude.json" && cp "$HOME/.claude.json" "$XDG/claude-own"
 # A Claude Code session gets the app's, and neither its connectors nor its files' own.
-click 25 66                   # Conversations
+click Conversations
 text Message Claude Code
-click 835 444
+click Message Claude Code
 type whichservers
 key Return
 item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: issues. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer tok-123.
@@ -47,13 +45,12 @@ sh cmp "$HOME/.claude.json" "$XDG/claude-own"
 sh mkdir -p "$HOME/.codex" && printf '[mcp_servers.stray]\ncommand = "stray-mcp"\n' > "$HOME/.codex/config.toml"
 # A Codex session gets the app's, and not its own.
 click Start a chat
-mark
-click 1085 484                # the agent, from the message box's picker
-changed 830 180 320 280
-click 1010 202
+text Message Claude Code
+click Agent and model         # the agent, from the message box's picker
+click Codex
 text Message Codex
 key Escape
-click 835 444
+click Message Codex
 type whichservers too
 key Return
 item Servers: agent-hub, gateway; off: stray. Behind the gateway: issues. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer tok-123.

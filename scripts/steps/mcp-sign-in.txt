@@ -1,28 +1,29 @@
-# A remote MCP server that needs a sign-in says so in the repo's settings,
-# from a short session of the agent, and Sign in goes through the agent: a
-# session given the server signs the user in (in their browser, where one is
-# needed), the sign-in is recorded done, and the agent's next answer has the
-# server connected. The stand-in agent's server with `oauth` in its name needs
-# a sign-in until it's asked to authenticate.
+# A remote MCP server that needs a sign-in says so in Settings, from a short
+# session of the agent, and Sign in goes through the agent: a session given
+# the server signs the user in (in their browser, where one is needed), the
+# sign-in is recorded done, and the agent's next answer has the server
+# connected. The stand-in agent's server with `oauth` in its name needs a
+# sign-in until it's asked to authenticate.
 text Message Claude Code
-click 25 845                  # Settings
+click Demo · Settings
 text Search settings
-click 115 184                 # Projects: the repo's setup, with the MCP servers first
-text Remove repo
-mark
-click 1141 327                # Add
-changed 500 349 670 120
+click Agents settings
+text Import from Claude Code and Codex
+scroll 800 500 30             # the MCP servers, under the agents
+click Add
+text Command, or URL
 type oauth-docs
 key Tab
 type https://docs.example.com/mcp
-click 1137 414                # Add
+click Add
 entity mcp_server name=oauth-docs transport.type=remote
 within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => needs_sign_in
-text Sign in
+text oauth-docs · Needs sign-in
 shot needs
-click 1080 371                # Sign in
+click Sign in
 within 30 entity mcp_sign_in agent=claude status=done
 within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => connected
+text oauth-docs · Connected
 notext Sign in
 shot signed-in
 # Nothing of it is in the agent's own files.

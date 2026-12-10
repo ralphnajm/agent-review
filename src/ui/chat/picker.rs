@@ -25,7 +25,7 @@ impl ChatView {
         let model = self.current_model(cx)?;
         let effort = self.current_effort(cx);
         let theme = cx.theme();
-        let trigger = Button::new("model").ghost().child(
+        let trigger = Button::new("model").ghost().accessibility_label("Agent and model").child(
             h_flex()
                 .gap_1p5()
                 .child(agent_icon(agent.kind).size(IconSize::Md.px()))
@@ -53,6 +53,7 @@ impl ChatView {
                     h_flex().gap_1().children(this.agents.iter().enumerate().map(|(index, agent)| {
                         let view = view.clone();
                         Button::new(("agent-tab", index))
+                            .accessibility_label(agent.kind.name())
                             .ghost()
                             .small()
                             .rounded_full()
@@ -72,6 +73,7 @@ impl ChatView {
                         let (view, id) = (view.clone(), option.id.clone());
                         let selected = current.as_deref() == Some(option.id.as_str());
                         Button::new(("model-option", index))
+                            .accessibility_label(SharedString::from(option.name.clone()))
                             .ghost()
                             .w_full()
                             .selected(selected)

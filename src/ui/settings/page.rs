@@ -84,7 +84,7 @@ pub struct SettingsPage {
     pub(super) project_view: Option<Entity<crate::ui::project_settings::ProjectSettingsView>>,
     /// The picked project's worktrees as last swept, and whether a sweep was asked for.
     pub(super) worktrees: Option<(PathBuf, Entity<crate::data::Live<super::sections::Worktrees>>)>,
-    /// The MCP servers every repo's sessions get, in the Agents tab.
+    /// The MCP servers every session gets, in the Agents tab.
     pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
     search: Entity<InputState>,
     query: String,

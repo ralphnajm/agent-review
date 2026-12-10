@@ -1,0 +1,92 @@
+# An MCP server is every session's: added once in Settings, it's kept in
+# hub.db with the value of its variable apart (a private file here; the
+# keyring on a desktop), and a chat in the repo and a bot's own session both
+# get it behind the gateway, and nothing else: not the agent's account
+# connectors. Nothing is written to the agent's files or the repo. Neither a
+# repo's settings nor a bot's have MCP servers of their own. Turned off in
+# Settings, a new session hasn't it.
+# The stand-in agent says which servers it was started with (`whichservers`),
+# and whether it loaded its account's connectors and its own files' servers.
+text Message Claude Code
+click Demo · Settings
+text Search settings
+click Agents settings
+text Import from Claude Code and Codex
+scroll 800 500 30             # the MCP servers, under the agents
+click Add
+text Command, or URL
+type docs
+key Tab
+type npx -y docs-mcp
+click Variable
+type TOKEN
+key Tab
+type s3cret-value
+shot form
+click Add
+entity mcp_server name=docs transport.type=stdio transport.command=npx transport.env.0=TOKEN enabled=true
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' AND json_type(body, '$.scope') IS NOT NULL => 0
+# The value is in the private file, and nowhere in the app's data.
+file data/agent-hub/mcp-secrets.json s3cret-value
+sh test "$(stat -c %a "$XDG/data/agent-hub/mcp-secrets.json")" = 600
+sh ! grep -a -q s3cret-value "$HUB"
+# A short session of the agent says how it's doing, without the account's connector.
+within 30 text docs · Connected
+sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 0
+shot added
+# The repo's settings have no MCP servers of their own.
+click Repos settings
+text Remove repo
+notext Use docs
+# A chat in the repo is started with it.
+click Conversations
+text Choose workspace: demo · main
+click Message Claude Code
+type whichservers
+key Return
+item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: docs. gateway: AGENT_HUB_GATEWAY_SECRET_0=s3cret-value.
+# A bot's own session, in its home, is started with it too.
+click Conversations
+click Add a bot
+click Name
+type Helper
+click Make bot
+entity bot name=Helper agent=claude
+click Helper
+text Message Claude Code
+click Message Claude Code
+type whichservers bot
+key Return
+# The second answer naming it: the chat's, then the bot's.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND instr(body, 'Behind the gateway: docs. gateway: AGENT_HUB_GATEWAY_SECRET_0=s3cret-value.') > 0 => 2
+# The bot's settings have no MCP servers of their own.
+rclick Helper
+text Delete
+click Settings
+text Delete bot
+notext Use docs
+# What the agent was given names the variable that holds the value, not the value.
+sh grep -q 'AGENT_HUB_MCP_SECRET_' "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json
+sh ! grep -r -q s3cret-value "$XDG_RUNTIME_DIR/agent-hub"
+sh test "$(stat -c %a "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json | sort -u)" = 600
+nolog s3cret-value
+# The agent's own files and the repo are as they were.
+sh test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.claude" && test ! -e "$PROJECT/.mcp.json" && test ! -e "$PROJECT/.claude"
+sh test -z "$(git -C "$PROJECT" status --porcelain)"
+# Turned off in Settings, a new chat's session hasn't it.
+click Demo · Settings
+text Search settings
+click Agents settings
+text Import from Claude Code and Codex
+scroll 800 500 30
+click Use docs
+entity mcp_server name=docs enabled=false
+text docs · Off
+shot off
+click Conversations
+click Start a chat
+text Choose workspace: demo · main
+click Message Claude Code
+type whichservers again
+key Return
+item Servers: agent-hub; connectors: off; own: none.

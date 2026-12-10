@@ -2194,10 +2194,9 @@ impl ThreadRunner {
             plan_first: std::mem::take(&mut self.plan_first) && self.transcript.session_id.is_none(),
             ..StartOptions::default()
         };
-        // The user's MCP servers for where the thread works (a bot's own, for its thread),
-        // as they are now, behind the app's gateway: a change reaches a thread at its next session.
-        let bot = self.bot.as_ref().map(|bot| bot.id.as_str());
-        crate::mcp::for_thread(&mut options, &crate::data::hub(cx), agent.kind, &self.cwd, bot);
+        // Every MCP server of the user's that's on, as they are now, behind the app's
+        // gateway: a change reaches a thread at its next session.
+        crate::mcp::for_thread(&mut options, &crate::data::hub(cx), agent.kind);
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));
             self.changed(changed, cx);

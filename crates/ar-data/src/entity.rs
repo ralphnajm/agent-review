@@ -47,6 +47,16 @@ impl Reader<'_> {
         body.map(|body| parse::<T>(&body, id)).transpose()
     }
 
+    /// When the entity `id` of kind `T` was last written (Unix seconds), if there is one.
+    pub fn updated_at<T: Entity>(&self, id: &str) -> Result<Option<i64>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT updated_at FROM entities WHERE kind = ?1 AND id = ?2", params![T::KIND, id], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
     /// Every entity of kind `T`, by id.
     pub fn all<T: Entity>(&self) -> Result<Vec<T>, Error> {
         self.filter::<T>("", &[])

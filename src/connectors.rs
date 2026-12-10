@@ -182,7 +182,7 @@ impl AgentConnector {
     fn probe(&self, project: &Path, ctx: &Context<'_>) -> Probe {
         let mut probe = Probe::default();
         // With the MCP servers a thread there would get, so it says how they're doing.
-        let options = session_options(project, ctx);
+        let options = session_options(ctx);
         let session = match self.adapter.launch(&self.agent, project, &options) {
             Ok(session) => session,
             Err(err) => {
@@ -306,7 +306,7 @@ impl Connector for AgentConnector {
         }
         let asked: McpSignIn = serde_json::from_value(effect.payload.clone())
             .map_err(|err| SyncError::Failed(format!("Unreadable sign-in: {err}")))?;
-        let options = session_options(&asked.project, ctx);
+        let options = session_options(ctx);
         // The agent knows the server by its name.
         let name = ctx.read(|read| read.get::<McpServer>(&asked.server))?.map(|server| server.name);
         let result = match name {
@@ -322,13 +322,12 @@ impl Connector for AgentConnector {
     }
 }
 
-/// What a session in `project` starts with, as far as its MCP servers go:
-/// the user's for the project (a bot's own, in its home), and no others.
-fn session_options(project: &Path, ctx: &Context<'_>) -> StartOptions {
+/// What a session starts with, as far as its MCP servers go:
+/// every one of the user's that's on, and no others.
+fn session_options(ctx: &Context<'_>) -> StartOptions {
     let mut options = StartOptions::default();
-    let bot = crate::mcp::bot_of(project);
     let servers = ctx.read(mcp_data::all).unwrap_or_default();
-    crate::mcp::for_session(&mut options, &servers, project, bot.as_deref());
+    crate::mcp::for_session(&mut options, &servers);
     options
 }
 

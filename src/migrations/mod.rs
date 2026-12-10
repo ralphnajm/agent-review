@@ -22,6 +22,8 @@ mod drop_done_fold;
 mod general_comments_as_comments;
 #[path = "2026_12_09_interrupted_usage_pauses.rs"]
 mod interrupted_usage_pauses;
+#[path = "2026_12_10_mcp_servers_everywhere.rs"]
+mod mcp_servers_everywhere;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_10_review_pins_and_claims_numbered.rs"]
@@ -86,6 +88,7 @@ pub const SCRIPTS: &[Script] = &[
     general_comments_as_comments::SCRIPT,
     update_summaries_as_comments::SCRIPT,
     review_request_versions::SCRIPT,
+    mcp_servers_everywhere::SCRIPT,
     // After every script that changes reviews' shape or text.
     ticket_and_review_keys::SCRIPT,
 ];

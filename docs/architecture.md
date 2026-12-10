@@ -960,17 +960,19 @@ The MCP servers agents use are Agent Hub's own list, one for every agent
 ([`ar_store::mcp`](../crates/ar-store/src/mcp.rs)): `mcp_server` entities in `hub.db`, changed by
 `McpAction`s that only the operator (or the app for them) may apply. A server has a name
 (letters, digits, `-`, `_`; `agent-hub` is the app's own), a transport (a program with arguments,
-environment variables and a folder, or an `http`/`sse` URL with headers), whether it's on, and a
-scope: every repo, one repo, or one bot. The app never writes `~/.claude.json`, `.mcp.json`,
-`.claude/settings*.json` or `config.toml`.
+environment variables and a folder, or an `http`/`sse` URL with headers), and whether it's on.
+Names are unique. The app never writes `~/.claude.json`, `.mcp.json`, `.claude/settings*.json` or
+`config.toml`.
 
-**Which session gets which.** `ar_store::mcp::applying` picks the servers of a session: those of
-every repo, of the repo the thread works in, and, for a bot's own thread, the bot's. Of servers with
-one name the closest scope wins (bot, then repo, then every repo), and it's given only if it's on,
-so a repo can replace or turn off one of every repo's. A bot's task threads run in a repo and get
-that repo's servers, not the bot's. The runner works this out each time it starts or resumes a
-session (`src/mcp.rs::for_thread`), so a change reaches new sessions and a thread's next resume;
-running sessions are left alone. The settings show each server's scope as a chip on its row.
+**Every session gets every server.** Each chat, ticket worker and bot, in every repo or none, is
+given every server that's on (`ar_store::mcp::applying`): behind the gateway, a server costs a
+session a few tokens a call, not its tool list, so there's nothing to save by scoping one to a repo
+or a bot. There's no per-repo or per-bot list or switch; a server's own switch, in Settings › Agents,
+is the only one. The runner gives a session the list as it is each time it starts or resumes one
+(`src/mcp.rs::for_thread`), so a change reaches new sessions and a thread's next resume; running
+sessions are left alone. Servers used to have a scope (every repo, one repo, one bot); the data
+migration `2026_12_10_mcp_servers_everywhere` drops it, keeping, of servers that shared a name,
+the one that was every repo's or else the one changed last, and logs the others it deletes.
 
 ### The gateway
 
@@ -1100,7 +1102,7 @@ in setup's last step (skipped when there are none; all selected, Import or Skip)
 from Claude Code and Codex** in Settings (`src/ui/mcp_import.rs`). The chosen ones are brought in
 (`ar_store::mcp::plan_import`, `McpAction::Import`) after those files are copied to
 `backup-<date>/mcp/` with their whole paths (as they were, values included, readable only by the
-user): the user's become every repo's, servers scoped to a repo stay scoped to it, with their values moved to the
+user): the user's and the repos' alike become every session's, with their values moved to the
 keyring and on or off as they were. Two agents' identical servers become one; the same name with a
 different setup gets the agent's name added. Every server shown is noted in `mcp_seen`; later, a
 server that shows up in an agent's file and isn't there is offered as a row to import or leave.

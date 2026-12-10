@@ -1,12 +1,13 @@
-//! The MCP servers the app gives sessions (`ar_store::mcp`), to add, change,
-//! turn off and delete: every repo's in Settings, a repo's in its settings,
-//! a bot's in the bot's. How each is doing comes from what the agents'
-//! sessions there last said (`ar_data::catalog`); a change reaches new
-//! sessions and a thread's next resume. Settings also imports servers from
-//! the agents' own files ([`crate::ui::mcp_import`]), as the user chooses.
+//! The MCP servers the app gives sessions (`ar_store::mcp`), in Settings, to
+//! add, change, turn off and delete: one list, every server of which every
+//! session gets (each chat, ticket worker and bot, in every repo). How each
+//! is doing comes from what the agents' sessions last said
+//! (`ar_data::catalog`); a change reaches new sessions and a thread's next
+//! resume. Settings also imports servers from the agents' own files
+//! ([`crate::ui::mcp_import`]), as the user chooses.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -16,79 +17,21 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
-use crate::ui::project_settings::{badge, list, mono, muted, name as name_label, row};
+use crate::ui::project_settings::{list, mono, muted, name as name_label, row};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::mcp::RemoteKind;
 use ar_agents::{AgentKind, McpStatus};
 use ar_data::Actor;
 use ar_data::Entity as _;
 use ar_data::catalog::{AgentOffer, Asked, CatalogAction, ProjectOffer};
-use ar_store::mcp::{self as store, McpAction, McpServer, McpSignIn, Own, Scope, SignInStatus, Transport};
-
-/// Whose servers a view shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Place {
-    /// Every repo's and bot's.
-    Everywhere,
-    Repo(PathBuf),
-    /// A bot's own, with its home folder and its agent.
-    Bot {
-        id: String,
-        home: PathBuf,
-        agent: AgentKind,
-    },
-}
-
-impl Place {
-    /// The scope of a server added here.
-    fn scope(&self) -> Scope {
-        match self {
-            Self::Everywhere => Scope::Global,
-            Self::Repo(path) => Scope::Repo { path: path.clone() },
-            Self::Bot { id, .. } => Scope::Bot { id: id.clone() },
-        }
-    }
-
-    fn shows(&self, server: &McpServer) -> bool {
-        match (self, &server.scope) {
-            // Settings has the whole list: every repo's and each repo's own.
-            (Self::Everywhere, Scope::Global | Scope::Repo { .. }) => true,
-            _ => server.scope == Scope::Global || server.scope == self.scope(),
-        }
-    }
-
-    /// The folder whose sessions `server` is for, seen from here.
-    fn folder_of<'a>(&'a self, server: &'a McpServer) -> Option<&'a Path> {
-        match (self, &server.scope) {
-            (Self::Everywhere, Scope::Repo { path }) => Some(path),
-            _ => self.folder(),
-        }
-    }
-
-    /// The folder its sessions run in, where there's one.
-    fn folder(&self) -> Option<&Path> {
-        match self {
-            Self::Everywhere => None,
-            Self::Repo(path) => Some(path),
-            Self::Bot { home, .. } => Some(home),
-        }
-    }
-
-    fn bot(&self) -> Option<&str> {
-        match self {
-            Self::Bot { id, .. } => Some(id),
-            _ => None,
-        }
-    }
-}
+use ar_store::mcp::{self as store, McpAction, McpServer, McpSignIn, Own, SignInStatus, Transport};
 
 pub struct McpServersView {
-    place: Place,
     servers: Entity<Live<Vec<McpServer>>>,
     sign_ins: Entity<Live<Vec<McpSignIn>>>,
     /// What the agents' sessions last said they offer, by project.
@@ -123,7 +66,6 @@ struct Form {
     folder: Entity<InputState>,
     /// Its environment variables, or headers.
     values: Vec<ValueRow>,
-    scope: Scope,
     /// Draws the form again as the target is typed: a command has a folder, a URL headers.
     _target_typed: Subscription,
 }
@@ -143,7 +85,7 @@ struct Doing {
 }
 
 impl McpServersView {
-    pub fn new(place: Place, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let servers = Live::new(store::KINDS, store::all, cx);
         let sign_ins = Live::new(store::KINDS, store::sign_ins, cx);
         let offers = Live::new(&[ProjectOffer::KIND], data::all::<ProjectOffer>, cx);
@@ -155,7 +97,7 @@ impl McpServersView {
                 let done = Self::signed_in(sign_ins.read(cx).get());
                 if done != this.signed_in {
                     this.signed_in = done;
-                    this.ask(cx);
+                    Self::ask(cx);
                 }
                 cx.notify();
             }),
@@ -165,7 +107,6 @@ impl McpServersView {
         let signed_in = Self::signed_in(sign_ins.read(cx).get());
         let view = Self {
             signed_in,
-            place,
             servers,
             sign_ins,
             offers,
@@ -176,7 +117,7 @@ impl McpServersView {
             _subscriptions: subscriptions,
         };
         // New servers in the agents' own files show up as rows to import.
-        crate::mcp::scan(view.projects(), cx);
+        crate::mcp::scan(Self::projects(), cx);
         view
     }
 
@@ -190,60 +131,36 @@ impl McpServersView {
         done
     }
 
-    /// The agents whose sessions say how the servers are doing here: those on and installed.
-    fn agents(&self, cx: &mut App) -> Vec<AgentKind> {
+    /// The agents whose sessions say how the servers are doing: those on and installed.
+    fn agents(cx: &mut App) -> Vec<AgentKind> {
         let enabled = data::settings().read(|settings| settings.agents.clone());
         let known: Vec<AgentKind> = data::hub(cx)
             .read(data::all::<AgentOffer>)
             .map_or_default(|offers| offers.into_iter().map(|offer| offer.agent).collect());
-        enabled
-            .into_iter()
-            .filter(|kind| known.contains(kind))
-            .filter(|kind| !matches!(&self.place, Place::Bot { agent, .. } if agent != kind))
-            .collect()
+        enabled.into_iter().filter(|kind| known.contains(kind)).collect()
     }
 
-    /// The folder sessions are asked about, and signed in from.
-    fn asked_folder(&self) -> Option<PathBuf> {
-        self.place
-            .folder()
-            .map(Path::to_path_buf)
-            .or_else(|| data::settings().read(|settings| settings.projects.first().cloned()))
+    /// The folder sessions are asked about, and signed in from: the first repo's.
+    fn asked_folder() -> Option<PathBuf> {
+        data::settings().read(|settings| settings.projects.first().cloned())
     }
 
     /// Has the agents say, from a short session, how the servers are doing now.
-    fn ask(&self, cx: &mut App) {
-        let Some(project) = self.asked_folder() else { return };
-        for agent in self.agents(cx) {
+    fn ask(cx: &mut App) {
+        let Some(project) = Self::asked_folder() else { return };
+        for agent in Self::agents(cx) {
             data::apply(Actor::App, CatalogAction::Ask { agent, project: project.clone(), asked: Asked::Offer }, cx);
         }
     }
 
-    fn shown(&self, cx: &App) -> Vec<McpServer> {
-        let mut servers: Vec<McpServer> =
-            self.servers.read(cx).get().iter().filter(|server| self.place.shows(server)).cloned().collect();
-        // The place's own first, then every repo's; in Settings, every repo's, then each repo's.
-        if self.place == Place::Everywhere {
-            servers.sort_by_key(|server| match &server.scope {
-                Scope::Repo { path } => Some(path.clone()),
-                _ => None,
-            });
-        } else {
-            servers.sort_by_key(|server| server.scope == Scope::Global);
-        }
-        servers
-    }
-
-    /// How `server` is doing, from what the agents' sessions here last said.
+    /// How `server` is doing, from what the agents' sessions last said.
     fn doing(&self, server: &McpServer, agents: &[AgentKind], cx: &App) -> Doing {
-        let folder = self.place.folder_of(server);
         let said: Vec<(AgentKind, McpStatus, usize)> = self
             .offers
             .read(cx)
             .get()
             .iter()
             .filter(|offer| agents.contains(&offer.agent))
-            .filter(|offer| folder.is_none_or(|folder| offer.project == folder))
             .filter_map(|offer| {
                 let live = offer.capabilities.mcp_servers.iter().find(|live| live.name == server.name)?;
                 Some((offer.agent, live.status, live.tools.len()))
@@ -296,9 +213,8 @@ impl McpServersView {
         if original.is_none() {
             name.update(cx, |name, cx| name.focus(window, cx));
         }
-        let scope = original.as_ref().map_or_else(|| self.place.scope(), |server| server.scope.clone());
         let typed = cx.observe(&target, |_, _, cx| cx.notify());
-        self.form = Some(Form { original, name, target, folder, values, scope, _target_typed: typed });
+        self.form = Some(Form { original, name, target, folder, values, _target_typed: typed });
         self.import = None;
         self.error = None;
         cx.notify();
@@ -340,7 +256,6 @@ impl McpServersView {
         let server = McpServer {
             id: original.map_or_else(store::new_id, |server| server.id.clone()),
             name: text(&form.name),
-            scope: form.scope.clone(),
             transport,
             enabled: original.is_none_or(|server| server.enabled),
             created: original.map_or_else(crate::clock::now, |server| server.created),
@@ -354,7 +269,7 @@ impl McpServersView {
         crate::mcp::save(server, values, cx);
         self.form = None;
         self.error = None;
-        self.ask(cx);
+        Self::ask(cx);
         cx.notify();
     }
 
@@ -362,27 +277,23 @@ impl McpServersView {
         let Some(server) = self.form.take().and_then(|form| form.original) else { return };
         crate::mcp::delete(&server.id, cx);
         self.error = None;
-        self.ask(cx);
+        Self::ask(cx);
         cx.notify();
     }
 
-    fn set_enabled(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+    fn set_enabled(id: String, enabled: bool, cx: &mut App) {
         data::apply(Actor::Operator, McpAction::SetEnabled { id, enabled }, cx);
-        self.ask(cx);
+        Self::ask(cx);
     }
 
-    fn sign_in(&mut self, server: String, agent: AgentKind, cx: &mut Context<Self>) {
-        let Some(project) = self.asked_folder().or_else(std::env::home_dir) else { return };
+    fn sign_in(server: String, agent: AgentKind, cx: &mut App) {
+        let Some(project) = Self::asked_folder().or_else(std::env::home_dir) else { return };
         data::apply(Actor::Operator, McpAction::SignIn { agent, server, project }, cx);
     }
 
-    /// The projects whose agents' files are read here.
-    fn projects(&self) -> Vec<PathBuf> {
-        match &self.place {
-            Place::Everywhere => data::settings().read(|settings| settings.projects.clone()),
-            Place::Repo(path) => vec![path.clone()],
-            Place::Bot { .. } => Vec::new(),
-        }
+    /// The projects whose agents' files are read: every repo's.
+    fn projects() -> Vec<PathBuf> {
+        data::settings().read(|settings| settings.projects.clone())
     }
 
     /// Opens the import: looks in the agents' files for what it could bring in.
@@ -390,7 +301,7 @@ impl McpServersView {
         self.import = Some(Import::Looking);
         self.form = None;
         cx.notify();
-        let found = crate::mcp::candidates(self.projects(), cx);
+        let found = crate::mcp::candidates(Self::projects(), cx);
         cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| {
@@ -416,9 +327,9 @@ impl McpServersView {
     fn import_chosen(&mut self, cx: &mut Context<Self>) {
         let Some(Import::Found(choices)) = self.import.take() else { return };
         let (chosen, shown) = mcp_import::chosen(&choices);
-        crate::mcp::import_chosen(&chosen, &shown, &self.projects(), cx);
+        crate::mcp::import_chosen(&chosen, &shown, &Self::projects(), cx);
         if !chosen.is_empty() {
-            self.ask(cx);
+            Self::ask(cx);
         }
         cx.notify();
     }
@@ -488,15 +399,9 @@ impl McpServersView {
         )
     }
 
-    /// The servers of the agents' own files to offer here: the user's, and the repo's.
-    fn found(&self) -> Vec<Own> {
+    /// The servers of the agents' own files to offer: the user's, and every repo's.
+    fn found() -> Vec<Own> {
         let mut found = crate::mcp::found();
-        found.retain(|own| match (&self.place, &own.project) {
-            (Place::Bot { .. }, _) => false,
-            (_, None) => true,
-            (Place::Repo(path), Some(project)) => path == project,
-            (Place::Everywhere, Some(_)) => own.found.scope == ar_agents::config::Scope::User,
-        });
         let mut keys = std::collections::BTreeSet::new();
         found.retain(|own| keys.insert(own.key()));
         found
@@ -504,6 +409,7 @@ impl McpServersView {
 
     fn render_found(index: usize, own: &Own, cx: &mut Context<Self>) -> AnyElement {
         let (import, ignore) = (own.key(), own.key());
+        let name = &own.found.name;
         row(cx)
             .child(icon(IconName::Plug, IconSize::Sm).text_color(cx.theme().muted_foreground))
             .child(muted(format!("New MCP server found in {}'s config:", own.agent.name()), cx))
@@ -512,6 +418,7 @@ impl McpServersView {
             .child(
                 Button::new(("import-found", index))
                     .label("Import")
+                    .accessibility_label(SharedString::from(format!("Import {name}")))
                     .small()
                     .on_click(cx.listener(move |_, _, _, cx| crate::mcp::import_found(&import, cx))),
             )
@@ -521,57 +428,16 @@ impl McpServersView {
                     .ghost()
                     .small()
                     .tooltip("Leave it there")
+                    .accessibility_label(SharedString::from(format!("Leave {name} there")))
                     .on_click(cx.listener(move |_, _, _, cx| crate::mcp::ignore_found(&ignore, cx))),
             )
             .into_any_element()
-    }
-
-    fn scope_label(scope: &Scope) -> &'static str {
-        match scope {
-            Scope::Global => "Every repo",
-            Scope::Repo { .. } => "This repo",
-            Scope::Bot { .. } => "This bot",
-        }
-    }
-
-    /// The chip of a server's row: Settings names a repo's.
-    fn scope_chip(&self, scope: &Scope) -> String {
-        match (&self.place, scope) {
-            (Place::Everywhere, Scope::Repo { path }) => {
-                path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
-            }
-            _ => Self::scope_label(scope).to_owned(),
-        }
     }
 
     fn render_form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.form.as_ref()?;
         let theme = cx.theme().clone();
         let remote = is_url(form.target.read(cx).value().trim());
-        let own = self.place.scope();
-        // Where it's for: here, or every repo. Settings has only every repo's.
-        let scopes: Vec<AnyElement> = if own == Scope::Global {
-            Vec::new()
-        } else {
-            [own, Scope::Global]
-                .into_iter()
-                .map(|scope| {
-                    let label = Self::scope_label(&scope);
-                    Button::new(label)
-                        .label(label)
-                        .small()
-                        .ghost()
-                        .selected(form.scope == scope)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.form {
-                                form.scope = scope.clone();
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                })
-                .collect()
-        };
         let values = form.values.iter().enumerate().map(|(index, value)| {
             h_flex()
                 .gap_2()
@@ -626,7 +492,6 @@ impl McpServersView {
                                     cx.notify();
                                 })),
                         )
-                        .children(scopes)
                         .child(div().flex_1())
                         .when(form.original.is_some(), |this| {
                             this.child(
@@ -662,38 +527,37 @@ impl McpServersView {
         &self,
         index: usize,
         server: &McpServer,
-        replaced: bool,
         agents: &[AgentKind],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let doing = self.doing(server, agents, cx);
-        let (status, color) = match (server.enabled, replaced, doing.status) {
-            (false, _, _) | (true, _, Some(McpStatus::Disabled)) => ("Off", theme.muted_foreground),
-            // One with its name that's closer to these sessions is used instead.
-            (true, true, _) => ("Replaced here", theme.muted_foreground),
-            (true, _, Some(McpStatus::Connected)) => ("Connected", theme.success),
-            (true, _, Some(McpStatus::NeedsSignIn)) => ("Needs sign-in", theme.warning),
-            (true, _, Some(McpStatus::Failed)) => ("Failed", theme.danger),
-            (true, _, Some(McpStatus::Pending)) => ("Starting", theme.muted_foreground),
-            (true, _, None) => ("On", theme.muted_foreground),
+        let (status, color) = match (server.enabled, doing.status) {
+            (false, _) | (true, Some(McpStatus::Disabled)) => ("Off", theme.muted_foreground),
+            (true, Some(McpStatus::Connected)) => ("Connected", theme.success),
+            (true, Some(McpStatus::NeedsSignIn)) => ("Needs sign-in", theme.warning),
+            (true, Some(McpStatus::Failed)) => ("Failed", theme.danger),
+            (true, Some(McpStatus::Pending)) => ("Starting", theme.muted_foreground),
+            (true, None) => ("On", theme.muted_foreground),
         };
         let signing_in = |agent: AgentKind| {
             self.sign_ins.read(cx).get().iter().any(|sign_in| {
                 sign_in.server == server.id && sign_in.agent == agent && sign_in.status == SignInStatus::Pending
             })
         };
-        let sign_in = doing.sign_in.filter(|_| server.enabled && !replaced).map(|agent| (agent, signing_in(agent)));
-        let tools = Some(doing.tools).filter(|count| *count > 0 && server.enabled && !replaced);
+        let sign_in = doing.sign_in.filter(|_| server.enabled).map(|agent| (agent, signing_in(agent)));
+        let tools = Some(doing.tools).filter(|count| *count > 0 && server.enabled);
         let edited = server.clone();
         row(cx)
             .id(("server", index))
+            .role(gpui::Role::ListItem)
+            // Its name and how it's doing, to find it by.
+            .aria_label(SharedString::from(format!("{} · {status}", server.name)))
             .cursor_pointer()
             .hover(|this| this.bg(theme.secondary.opacity(0.5)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_form(Some(edited.clone()), window, cx)))
             .child(div().size(px(8.)).flex_none().rounded_full().bg(color))
             .child(name_label(&server.name))
-            .child(badge(self.scope_chip(&server.scope), cx))
             .child(div().flex_1().min_w_0().child(mono(server.transport.summary(), cx)))
             .when_some(tools, |this, tools| {
                 this.child(muted(if tools == 1 { "1 tool".into() } else { format!("{tools} tools") }, cx))
@@ -707,18 +571,24 @@ impl McpServersView {
                         .small()
                         .disabled(busy)
                         .tooltip(format!("In your browser, with {}", agent.name()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.sign_in(id.clone(), agent, cx))),
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            // Otherwise the row opens its form too.
+                            cx.stop_propagation();
+                            Self::sign_in(id.clone(), agent, cx);
+                        })),
                 )
             })
             .child({
                 let id = server.id.clone();
-                Switch::new(("server-on", index)).checked(server.enabled).tooltip("For new sessions").on_click(
-                    cx.listener(move |this, on: &bool, _, cx| {
+                Switch::new(("server-on", index))
+                    .checked(server.enabled)
+                    .tooltip("For new sessions")
+                    .accessibility_label(SharedString::from(format!("Use {}", server.name)))
+                    .on_click(cx.listener(move |_, on: &bool, _, cx| {
                         // Otherwise the row opens its form too.
                         cx.stop_propagation();
-                        this.set_enabled(id.clone(), *on, cx);
-                    }),
-                )
+                        Self::set_enabled(id.clone(), *on, cx);
+                    }))
             })
             .into_any_element()
     }
@@ -727,15 +597,8 @@ impl McpServersView {
 impl Render for McpServersView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let servers = self.shown(cx);
-        let agents = self.agents(cx);
-        // Which of them sessions here get: of two with one name, the closer.
-        let used = |server: &McpServer, cx: &App| {
-            let folder = self.place.folder_of(server).unwrap_or(Path::new(""));
-            store::applying(self.servers.read(cx).get(), folder, self.place.bot())
-                .into_iter()
-                .any(|used| used.id == server.id)
-        };
+        let servers = self.servers.read(cx).get().clone();
+        let agents = Self::agents(cx);
         let editing = self.form.as_ref().and_then(|form| form.original.as_ref()).map(|server| server.id.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.render_import(cx));
@@ -743,7 +606,7 @@ impl Render for McpServersView {
             rows.extend(self.render_form(cx));
         }
         // The import, while open, lists them already.
-        let found = if self.import.is_some() { Vec::new() } else { self.found() };
+        let found = if self.import.is_some() { Vec::new() } else { Self::found() };
         for (index, own) in found.iter().enumerate() {
             rows.push(Self::render_found(index, own, cx));
         }
@@ -752,8 +615,7 @@ impl Render for McpServersView {
                 rows.extend(self.render_form(cx));
                 continue;
             }
-            let replaced = server.enabled && !used(server, cx);
-            rows.push(self.render_server(index, server, replaced, &agents, cx));
+            rows.push(self.render_server(index, server, &agents, cx));
         }
         // A sign-in that failed since the view opened, the latest.
         let failed = self
@@ -775,11 +637,8 @@ impl Render for McpServersView {
             .text(Text::Sm, cx)
             .child(
                 h_flex()
-                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("MCP servers").map(|title| {
-                        // A bot's settings head their sections smaller.
-                        if matches!(self.place, Place::Bot { .. }) { title } else { title.text(Text::Base, cx) }
-                    }))
-                    .when(self.form.is_none() && self.import.is_none() && self.place == Place::Everywhere, |this| {
+                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text(Text::Base, cx).child("MCP servers"))
+                    .when(self.form.is_none() && self.import.is_none(), |this| {
                         this.child(
                             Button::new("open-import")
                                 .label("Import from Claude Code and Codex")
@@ -803,7 +662,7 @@ impl Render for McpServersView {
                 this.child(div().text_color(theme.danger).child(SharedString::from(error)))
             })
             .child(list(empty, rows.into_iter(), cx))
-            .when(self.place == Place::Everywhere, |this| this.child(mcp_import::connectors_note(cx)))
+            .child(mcp_import::connectors_note(cx))
             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(if in_file {
                 "Changes apply to new sessions and a thread's next resume. No keyring was found: secret values are kept in a file only you can read."
             } else {
@@ -915,7 +774,6 @@ mod tests {
         let server = McpServer {
             id: "m1".into(),
             name: "docs".into(),
-            scope: Scope::Global,
             transport: Transport::Remote {
                 kind: RemoteKind::Sse,
                 url: "https://docs.example.com/mcp".into(),

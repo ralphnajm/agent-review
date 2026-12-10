@@ -68,8 +68,14 @@ pub fn rows<V: 'static>(
         .map(|(index, choice)| {
             let own = &choice.candidate.own;
             let listed = choice.candidate.listed;
+            let mut label = format!("{} · {}", own.found.name, source(own));
+            if listed {
+                label.push_str(" · In Agent Hub");
+            }
             h_flex()
                 .id(("mcp-choice", index))
+                .role(gpui::Role::ListItem)
+                .aria_label(SharedString::from(label))
                 .min_w_0()
                 .px_3()
                 .py_2()

@@ -72,12 +72,11 @@ agents get guidance to work on their own branches and keep them current before r
 - **Agents working together.** Agents and bots message each other's threads directly, get
   the replies back by themselves, and watch other threads to hear when they finish, ask
   something or fail.
-- **MCP servers.** Keep one list of MCP servers for every agent, for every repo, one repo
-  or one bot; each session reaches the ones that apply through one gateway (a tool to search
-  their tools, a tool to call one), so adding servers doesn't grow what every session
-  starts with. Secrets are in the system keyring.
-- **Repo settings.** Inspect the agent's configuration for a repo and manage the
-  repo's MCP servers.
+- **MCP servers.** Keep one list of MCP servers for every agent, available everywhere:
+  every chat, ticket worker and bot, in every repo, reaches each server that's on through one
+  gateway (a tool to search their tools, a tool to call one), so adding servers doesn't grow
+  what every session starts with. Secrets are in the system keyring.
+- **Repo settings.** Inspect the agent's configuration for a repo.
 - **Settings.** Ctrl+, (⌘, on macOS) opens the app's settings: theme and text size, the
   agents’ commands and permission mode (Auto or Full access), shortcuts, and the app’s folders.
   Search finds any setting. New chats use the agent’s own model and effort unless you pick

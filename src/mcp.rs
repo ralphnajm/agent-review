@@ -102,25 +102,24 @@ pub fn found() -> Vec<Own> {
     state().found.clone()
 }
 
-/// Gives `options` those of `servers` (the app's list) that a session in
-/// `project` gets (the bot `bot`'s own session, if it's one), themselves,
-/// after the servers it has, and has the agent leave out the ones of its
-/// own files: for the short sessions that say how each server is doing and
-/// sign in to one. Any thread.
-pub fn for_session(options: &mut StartOptions, servers: &[McpServer], project: &Path, bot: Option<&str>) {
-    options.mcp_servers.extend(launched(servers, project, bot).into_iter().map(|(_, server)| server));
+/// Gives `options` those of `servers` (the app's list) that are on,
+/// themselves, after the servers it has, and has the agent leave out the
+/// ones of its own files: for the short sessions that say how each server is
+/// doing and sign in to one. Any thread.
+pub fn for_session(options: &mut StartOptions, servers: &[McpServer]) {
+    options.mcp_servers.extend(launched(servers).into_iter().map(|(_, server)| server));
     only_the_apps(options);
 }
 
-/// Gives `options` the app's gateway with the servers of `hub`'s list that a
-/// session of `agent` in `project` gets behind it (the bot `bot`'s own
-/// session, if it's one), and allows its search: what a thread works with.
-/// The agent sees the gateway's two tools, however many servers there are
-/// (`ar_tools::gateway`).
+/// Gives `options` the app's gateway with every server of `hub`'s list
+/// that's on behind it, and allows its search: what a thread of `agent`
+/// works with, wherever it works and whoever it is (a chat, a ticket's
+/// worker, a bot). The agent sees the gateway's two tools, however many
+/// servers there are (`ar_tools::gateway`).
 ///
 /// A server the user signed in to through `agent` is given itself: the agent
 /// keeps that sign-in, and the gateway has none of its own.
-pub fn for_thread(options: &mut StartOptions, hub: &Hub, agent: AgentKind, project: &Path, bot: Option<&str>) {
+pub fn for_thread(options: &mut StartOptions, hub: &Hub, agent: AgentKind) {
     let signed_in = hub.read(store::sign_ins).unwrap_or_default();
     let with_agent = |id: &str| {
         signed_in.iter().any(|sign_in| {
@@ -129,7 +128,7 @@ pub fn for_thread(options: &mut StartOptions, hub: &Hub, agent: AgentKind, proje
     };
     let program = std::env::current_exe().ok();
     let mut behind = Vec::new();
-    for (id, server) in launched(&servers(hub), project, bot) {
+    for (id, server) in launched(&servers(hub)) {
         if store::reserved(&server.name) {
             tracing::warn!(server = %server.name, "An MCP server has the name of one of the app's own: left out");
         } else if program.is_none() || with_agent(&id) {
@@ -146,11 +145,11 @@ pub fn for_thread(options: &mut StartOptions, hub: &Hub, agent: AgentKind, proje
     only_the_apps(options);
 }
 
-/// Those of `servers` a session in `project` gets (`store::applying`), each
-/// by its id and with its values.
-fn launched(servers: &[McpServer], project: &Path, bot: Option<&str>) -> Vec<(String, ar_agents::mcp::Server)> {
+/// Those of `servers` sessions get (`store::applying`), each by its id and
+/// with its values.
+fn launched(servers: &[McpServer]) -> Vec<(String, ar_agents::mcp::Server)> {
     let state = state();
-    store::applying(servers, project, bot)
+    store::applying(servers)
         .into_iter()
         .map(|server| {
             if state.kept == Kept::Unread && !server.transport.secret_names().is_empty() {
@@ -174,16 +173,6 @@ pub fn servers(hub: &Hub) -> Vec<McpServer> {
         tracing::error!("Could not read the MCP servers: {err}");
         Vec::new()
     })
-}
-
-/// The bot whose home `folder` is, if it's one.
-pub fn bot_of(folder: &Path) -> Option<String> {
-    let rest = folder.strip_prefix(settings::bots_dir()).ok()?;
-    let mut parts = rest.components();
-    match (parts.next(), parts.next()) {
-        (Some(Component::Normal(id)), None) => Some(id.to_string_lossy().into_owned()),
-        _ => None,
-    }
 }
 
 /// Reads the values, and looks for new servers in the agents' own files
@@ -494,13 +483,57 @@ fn write_file(secrets: &Secrets, file: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use ar_store::mcp::Transport;
+
     use super::*;
 
+    fn server(name: &str, enabled: bool) -> McpServer {
+        McpServer {
+            id: format!("{name}-id"),
+            name: name.into(),
+            transport: Transport::Stdio {
+                command: format!("{name}-mcp"),
+                args: Vec::new(),
+                env: Vec::new(),
+                cwd: None,
+            },
+            enabled,
+            created: 1,
+            imported_from: None,
+        }
+    }
+
+    /// The names of the servers behind the gateway `options` were given.
+    fn behind(options: &StartOptions) -> Vec<String> {
+        let gateway = options.mcp_servers.iter().find(|server| server.name == ar_agents::mcp::GATEWAY).unwrap();
+        let ar_agents::mcp::Transport::Stdio { args, .. } = &gateway.transport else { panic!("a stdio gateway") };
+        ar_agents::mcp::gateway_servers(&args[1]).unwrap().into_iter().map(|planned| planned.name).collect()
+    }
+
+    /// The shape of a list from before servers were everyone's: one that was
+    /// every repo's and two that were one repo's. Each kind of session gets
+    /// every one that's on behind the gateway, wherever it works.
     #[test]
-    fn a_bots_home_says_whose_session_it_is() {
-        let bots = settings::bots_dir();
-        assert_eq!(bot_of(&bots.join("b1")), Some("b1".into()));
-        assert_eq!(bot_of(&bots.join("b1").join("memory")), None);
-        assert_eq!(bot_of(Path::new("/somewhere/else")), None);
+    fn every_session_gets_every_server_thats_on() {
+        let hub = Hub::in_memory().unwrap();
+        for server in [server("thunderbird", true), server("sentry", true), server("linear-server", true)] {
+            hub.apply(&Actor::Operator, &McpAction::Save { server }).unwrap();
+        }
+        hub.apply(&Actor::Operator, &McpAction::Save { server: server("off", false) }).unwrap();
+        let every = ["linear-server", "sentry", "thunderbird"];
+        // A chat (Claude Code), a ticket's worker in another repo's worktree
+        // (Codex) and a bot in its home (Claude Code): what a thread starts
+        // with doesn't depend on where it works or whose it is.
+        for agent in [AgentKind::Claude, AgentKind::Codex, AgentKind::Claude] {
+            let mut options = StartOptions::default();
+            for_thread(&mut options, &hub, agent);
+            assert_eq!(behind(&options), every);
+            assert!(options.without_own_mcp);
+        }
+        // The short sessions that say how the servers are doing get them too.
+        let mut options = StartOptions::default();
+        for_session(&mut options, &servers(&hub));
+        let names: Vec<&str> = options.mcp_servers.iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, every);
     }
 }

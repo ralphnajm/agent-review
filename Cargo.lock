@@ -140,6 +140,7 @@ dependencies = [
  "notify-rust",
  "oo7",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

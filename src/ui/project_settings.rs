@@ -1,5 +1,4 @@
-//! A project's settings: the MCP servers its sessions get (the app's own
-//! list, [`McpServersView`]), and its agent setup as the agent's files say:
+//! A project's settings: its agent setup as the agent's files say:
 //! commands and skills, subagents, hooks, permission rules, environment and
 //! model. The agent's connector reads the setup from the agent's own files
 //! ([`ar_agents::Adapter::project_config`]) into the data layer
@@ -9,15 +8,14 @@ use std::path::{Path, PathBuf};
 
 use gpui::Entity;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::mcp_servers::{McpServersView, Place};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::config::{Decision, ProjectConfig, Scope};
 use ar_agents::{AgentKind, DetectedAgent, Source};
@@ -35,16 +33,13 @@ pub struct ProjectSettingsView {
     config: Option<ProjectConfig>,
     /// The setup in the data layer, followed once asked for.
     setup: Option<Entity<Live<Option<ProjectSetup>>>>,
-    /// The MCP servers its sessions get.
-    servers: Entity<McpServersView>,
     /// Drawn inside another page, which scrolls it.
     embedded: bool,
 }
 
 impl ProjectSettingsView {
     pub fn new(project: PathBuf, agent: DetectedAgent, cx: &mut Context<Self>) -> Self {
-        let servers = cx.new(|cx| McpServersView::new(Place::Repo(project.clone()), cx));
-        let mut this = Self { project, agent, config: None, setup: None, servers, embedded: false };
+        let mut this = Self { project, agent, config: None, setup: None, embedded: false };
         this.reload(cx);
         this
     }
@@ -101,7 +96,6 @@ impl Render for ProjectSettingsView {
         let Some(config) = self.config.clone() else {
             return div().size_full().bg(cx.theme().background).into_any_element();
         };
-        let servers = self.servers.clone();
         let theme = cx.theme();
         let commands = config.commands.iter().map(|command| {
             row(cx)
@@ -170,7 +164,6 @@ impl Render for ProjectSettingsView {
             .when(!embedded, |this| this.px_4().py_8())
             .gap_8()
             .text(Text::Sm, cx)
-            .child(servers)
             .child(section("Commands and skills", config.commands.is_empty(), commands, cx))
             .child(section("Subagents", config.subagents.is_empty(), subagents, cx))
             .child(section("Hooks", config.hooks.is_empty(), hooks, cx))

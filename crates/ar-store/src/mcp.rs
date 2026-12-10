@@ -2,13 +2,14 @@
 //! session as it starts it. The agents' own configuration files aren't
 //! written to, and sessions don't load what's in them.
 //!
-//! - A [`McpServer`] is in the data layer: its name, how it's reached, whether
-//!   it's on, and its [`Scope`] (every repo, one repo, or one bot).
+//! - A [`McpServer`] is in the data layer: its name, how it's reached, and
+//!   whether it's on. Every server is every session's: each chat, ticket
+//!   worker and bot, in every repo, gets every one that's on.
 //! - The values of its environment variables and headers are secrets: the
 //!   data layer holds only their names. The values are in [`Secrets`], which
 //!   the app keeps in the system keyring (or, without one, in a file only the
 //!   user can read) and never puts in an action, a log or an export.
-//! - [`applying`] says which servers a session gets, and
+//! - [`applying`] says which servers sessions get, and
 //!   [`McpServer::launch`] puts a server together with its values for the
 //!   agent's adapter.
 //! - The servers set up in the agents' own files come in only when the user
@@ -46,9 +47,8 @@ pub struct McpServer {
     pub id: String,
     /// What the agents call it: letters, digits, `-` and `_`.
     pub name: String,
-    pub scope: Scope,
     pub transport: Transport,
-    /// Whether the sessions it applies to get it.
+    /// Whether sessions get it.
     pub enabled: bool,
     /// When it was added (Unix seconds).
     pub created: i64,
@@ -61,38 +61,6 @@ impl Entity for McpServer {
     const KIND: &'static str = "mcp_server";
     fn id(&self) -> String {
         self.id.clone()
-    }
-}
-
-/// Which sessions a server is for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Scope {
-    /// Every repo's, and every bot's.
-    Global,
-    /// The sessions that work in this repo.
-    Repo { path: PathBuf },
-    /// This bot's own sessions.
-    Bot { id: String },
-}
-
-impl Scope {
-    /// How close it is to a session: the closest of the servers with one name wins.
-    fn rank(&self) -> u8 {
-        match self {
-            Self::Global => 0,
-            Self::Repo { .. } => 1,
-            Self::Bot { .. } => 2,
-        }
-    }
-
-    /// Whether it covers a session in `project`, of the bot `bot` if it's one's.
-    pub fn covers(&self, project: &Path, bot: Option<&str>) -> bool {
-        match self {
-            Self::Global => true,
-            Self::Repo { path } => path == project,
-            Self::Bot { id } => bot == Some(id.as_str()),
-        }
     }
 }
 
@@ -444,8 +412,8 @@ pub fn validate(server: &McpServer, others: &[McpServer]) -> Result<(), String> 
     if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
         return Err("A variable or header is named twice.".into());
     }
-    if others.iter().any(|other| other.id != server.id && other.name == server.name && other.scope == server.scope) {
-        return Err(format!("There's already a server named {} there.", server.name));
+    if others.iter().any(|other| other.id != server.id && other.name == server.name) {
+        return Err(format!("There's already a server named {}.", server.name));
     }
     Ok(())
 }
@@ -457,10 +425,10 @@ pub fn new_id() -> String {
     format!("m{:012x}", RandomState::new().hash_one(count) & 0xffff_ffff_ffff)
 }
 
-/// Every server, by name, then the closest scope last.
+/// Every server, by name.
 pub fn all(read: &Reader<'_>) -> Result<Vec<McpServer>, Error> {
     let mut servers: Vec<McpServer> = read.all()?;
-    servers.sort_by(|a, b| (&a.name, a.scope.rank(), a.created).cmp(&(&b.name, b.scope.rank(), b.created)));
+    servers.sort_by(|a, b| (&a.name, a.created).cmp(&(&b.name, b.created)));
     Ok(servers)
 }
 
@@ -474,18 +442,10 @@ pub fn seen(read: &Reader<'_>) -> Result<BTreeSet<String>, Error> {
     Ok(read.all::<McpSeen>()?.into_iter().map(|seen| seen.key).collect())
 }
 
-/// The servers a session in `project` gets (the bot `bot`'s own session, if
-/// it's one): of the servers that cover it, the closest with each name (a
-/// bot's, then a repo's, then every repo's), if it's on.
-pub fn applying<'a>(servers: &'a [McpServer], project: &Path, bot: Option<&str>) -> Vec<&'a McpServer> {
-    let mut closest: BTreeMap<&str, &McpServer> = BTreeMap::new();
-    for server in servers.iter().filter(|server| server.scope.covers(project, bot)) {
-        let known = closest.entry(server.name.as_str()).or_insert(server);
-        if server.scope.rank() > known.scope.rank() {
-            *known = server;
-        }
-    }
-    closest.into_values().filter(|server| server.enabled).collect()
+/// The servers every session gets, wherever it works and whoever it is
+/// (a chat, a ticket's worker, a bot): those of `servers` that are on.
+pub fn applying(servers: &[McpServer]) -> Vec<&McpServer> {
+    servers.iter().filter(|server| server.enabled).collect()
 }
 
 /// A server found in an agent's own configuration.
@@ -507,14 +467,6 @@ impl Own {
         };
         format!("{}:{scope}:{project}:{}", key(self.agent), self.found.name)
     }
-
-    /// Which sessions it was for: the user's everywhere, or its repo's.
-    fn scope(&self) -> Scope {
-        match (self.found.scope, &self.project) {
-            (FileScope::User, _) | (_, None) => Scope::Global,
-            (_, Some(project)) => Scope::Repo { path: project.clone() },
-        }
-    }
 }
 
 /// What an import brings in: the servers, their values, and the keys it dealt with.
@@ -526,16 +478,16 @@ pub struct Imports {
     pub seen: Vec<String>,
 }
 
-/// Whether `own` is in `existing` already: a server for the same sessions,
-/// reached the same way (whatever its name there, or its values).
+/// Whether `own` is in `existing` already: a server reached the same way
+/// (whatever its name there, or its values).
 pub fn listed(own: &Own, existing: &[McpServer]) -> bool {
-    let (scope, (transport, _)) = (own.scope(), split(&own.found.transport));
-    existing.iter().any(|server| server.scope == scope && server.transport == transport)
+    let (transport, _) = split(&own.found.transport);
+    existing.iter().any(|server| server.transport == transport)
 }
 
 /// Works out what to bring in of `own`, the servers of the agents' own
 /// files, beside `existing` (with `secrets`): each not `seen` yet becomes a
-/// server of the app's, for every repo or for its repo. One that's the same
+/// server of the app's, for every session. One that's the same
 /// as a server already there (as two agents set up alike are) is only noted;
 /// one with the same name and a different setup gets its agent's name added.
 pub fn plan_import(
@@ -556,19 +508,18 @@ pub fn plan_import(
         if name.is_empty() || reserved(&name) {
             continue;
         }
-        let scope = own.scope();
         let (transport, values) = split(&own.found.transport);
         // The same server, set up alike: one is enough.
         let same = |server: &McpServer, kept: Option<&BTreeMap<String, String>>| {
-            server.scope == scope && server.transport == transport && kept.cloned().unwrap_or_default() == values
+            server.transport == transport && kept.cloned().unwrap_or_default() == values
         };
         let kept = |id: &str| imports.values.iter().find(|(server, _)| server == id).map(|(_, values)| values);
         let taken = |name: &str| -> Option<bool> {
-            let there = existing.iter().find(|server| server.name == name && server.scope == scope);
+            let there = existing.iter().find(|server| server.name == name);
             if let Some(server) = there {
                 return Some(same(server, secrets.of(&server.id)));
             }
-            let planned = imports.servers.iter().find(|server| server.name == name && server.scope == scope)?;
+            let planned = imports.servers.iter().find(|server| server.name == name)?;
             Some(same(planned, kept(&planned.id)))
         };
         let mut candidate = name.clone();
@@ -588,8 +539,7 @@ pub fn plan_import(
         if !free {
             // One of several agents had it on: it stays on.
             if own.found.enabled
-                && let Some(planned) =
-                    imports.servers.iter_mut().find(|server| server.name == candidate && server.scope == scope)
+                && let Some(planned) = imports.servers.iter_mut().find(|server| server.name == candidate)
             {
                 planned.enabled = true;
             }
@@ -602,7 +552,6 @@ pub fn plan_import(
         imports.servers.push(McpServer {
             id,
             name: candidate,
-            scope,
             transport,
             enabled: own.found.enabled,
             created: now,
@@ -647,11 +596,10 @@ mod tests {
 
     use super::*;
 
-    fn stdio(name: &str, scope: Scope, enabled: bool) -> McpServer {
+    fn stdio(name: &str, enabled: bool) -> McpServer {
         McpServer {
-            id: format!("{name}-{}", scope.rank()),
+            id: format!("{name}-id"),
             name: name.into(),
-            scope,
             transport: Transport::Stdio {
                 command: "npx".into(),
                 args: vec!["-y".into(), format!("{name}-mcp")],
@@ -664,52 +612,17 @@ mod tests {
         }
     }
 
-    fn repo(path: &str) -> Scope {
-        Scope::Repo { path: path.into() }
-    }
-
-    fn bot(id: &str) -> Scope {
-        Scope::Bot { id: id.into() }
-    }
-
     #[test]
-    fn a_session_gets_the_servers_of_every_repo_its_repo_and_its_bot() {
-        let servers = [
-            stdio("search", Scope::Global, true),
-            stdio("docs", repo("/a"), true),
-            stdio("db", repo("/b"), true),
-            stdio("mail", bot("helper"), true),
-            stdio("off", Scope::Global, false),
-        ];
-        let names = |project: &str, bot: Option<&str>| -> Vec<&str> {
-            applying(&servers, Path::new(project), bot).into_iter().map(|server| server.name.as_str()).collect()
-        };
-        assert_eq!(names("/a", None), ["docs", "search"]);
-        assert_eq!(names("/b", None), ["db", "search"]);
-        assert_eq!(names("/elsewhere", None), ["search"]);
-        // A bot gets its own beside the global ones, and a repo's only where it works.
-        assert_eq!(names("/bots/helper", Some("helper")), ["mail", "search"]);
-        assert_eq!(names("/a", Some("helper")), ["docs", "mail", "search"]);
-        assert_eq!(names("/bots/other", Some("other")), ["search"]);
-    }
-
-    #[test]
-    fn of_servers_with_one_name_the_closest_decides() {
-        let servers =
-            [stdio("docs", Scope::Global, true), stdio("docs", repo("/a"), false), stdio("docs", bot("helper"), true)];
-        let picked = |project: &str, bot: Option<&str>| -> Vec<&str> {
-            applying(&servers, Path::new(project), bot).into_iter().map(|server| server.id.as_str()).collect()
-        };
-        assert_eq!(picked("/b", None), ["docs-0"]);
-        // Turned off for the repo, the global one doesn't come back in its place.
-        assert_eq!(picked("/a", None), Vec::<&str>::new());
-        assert_eq!(picked("/a", Some("helper")), ["docs-2"]);
+    fn sessions_get_every_server_thats_on() {
+        let servers = [stdio("search", true), stdio("docs", true), stdio("off", false)];
+        let names: Vec<&str> = applying(&servers).into_iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, ["search", "docs"]);
     }
 
     #[test]
     fn a_server_launches_with_its_values_which_the_data_never_holds() {
         let hub = Hub::in_memory().unwrap();
-        let server = stdio("docs", Scope::Global, true);
+        let server = stdio("docs", true);
         hub.apply(&Actor::Operator, &McpAction::Save { server: server.clone() }).unwrap();
         let mut secrets = Secrets::default();
         secrets.set(&server.id, BTreeMap::from([("TOKEN".to_owned(), "t-secret-9".to_owned())]));
@@ -728,7 +641,7 @@ mod tests {
     #[test]
     fn only_the_user_changes_the_servers() {
         let hub = Hub::in_memory().unwrap();
-        let server = stdio("docs", Scope::Global, true);
+        let server = stdio("docs", true);
         let save = McpAction::Save { server: server.clone() };
         for actor in [Actor::Agent { thread: "t".into() }, Actor::Bot { id: "b".into() }] {
             assert!(matches!(hub.apply(&actor, &save), Err(Error::Refused(Refused::NotAllowed(_)))));
@@ -737,14 +650,14 @@ mod tests {
         // Off, then gone: both for the next session.
         hub.apply(&Actor::Operator, &McpAction::SetEnabled { id: server.id.clone(), enabled: false }).unwrap();
         let servers = hub.read(all).unwrap();
-        assert_eq!(applying(&servers, Path::new("/a"), None).len(), 0);
+        assert_eq!(applying(&servers).len(), 0);
         hub.apply(&Actor::Operator, &McpAction::Delete { id: server.id.clone() }).unwrap();
         assert_eq!(hub.read(all).unwrap().len(), 0);
     }
 
     #[test]
     fn a_server_needs_a_usable_name_of_its_own() {
-        let server = stdio("docs", Scope::Global, true);
+        let server = stdio("docs", true);
         let named = |name: &str| McpServer { id: "new".into(), name: name.into(), ..server.clone() };
         let others = [server.clone()];
         assert!(validate(&named("docs"), &others).unwrap_err().contains("already"));
@@ -753,8 +666,7 @@ mod tests {
         assert!(validate(&named("agent-hub"), &others).is_err());
         assert!(validate(&named("gateway"), &others).unwrap_err().contains("gateway is the name"));
         assert!(validate(&named("docs_2"), &others).is_ok());
-        // The same name in another scope is another server; saving it again changes it.
-        assert!(validate(&McpServer { scope: repo("/a"), ..named("docs") }, &others).is_ok());
+        // Saving it again changes it.
         assert!(validate(&server, &others).is_ok());
         let remote = |url: &str| McpServer {
             transport: Transport::Remote { kind: RemoteKind::Http, url: url.into(), headers: Vec::new() },
@@ -813,17 +725,15 @@ mod tests {
             },
         ];
         let imports = plan_import(&own, &[], &Secrets::default(), &BTreeSet::new(), 7);
-        let servers: Vec<_> = imports
-            .servers
-            .iter()
-            .map(|server| (server.name.as_str(), server.scope.clone(), server.enabled, server.imported_from))
-            .collect();
+        let servers: Vec<_> =
+            imports.servers.iter().map(|server| (server.name.as_str(), server.enabled, server.imported_from)).collect();
+        // A repo's server comes in as every session's, as the user's do.
         assert_eq!(
             servers,
             [
-                ("search", Scope::Global, true, Some(AgentKind::Claude)),
-                ("docs", repo("/a"), true, Some(AgentKind::Claude)),
-                ("docs-codex", repo("/a"), true, Some(AgentKind::Codex)),
+                ("search", true, Some(AgentKind::Claude)),
+                ("docs", true, Some(AgentKind::Claude)),
+                ("docs-codex", true, Some(AgentKind::Codex)),
             ]
         );
         assert_eq!(
@@ -874,7 +784,7 @@ mod tests {
     #[test]
     fn a_sign_in_is_queued_for_the_agents_connector_which_says_how_it_went() {
         let hub = Hub::in_memory().unwrap();
-        let server = stdio("docs", Scope::Global, true);
+        let server = stdio("docs", true);
         hub.apply(&Actor::Operator, &McpAction::Save { server: server.clone() }).unwrap();
         let ask = McpAction::SignIn { agent: AgentKind::Codex, server: server.id.clone(), project: "/a".into() };
         let applied = hub.apply(&Actor::Operator, &ask).unwrap();

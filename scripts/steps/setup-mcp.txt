@@ -8,18 +8,18 @@
 text Next
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
 shot agents
-click 888 608                 # Next
+click Next
 text Add repos…
 shot projects
-click 888 576                 # Next
+click Next
 text Import 2
 shot mcp
-click 406 494                 # not docs
+click docs · Claude Code, repo demo
 text Import 1
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
-click 875 602                 # Import 1
+click Import 1
 text Message Claude Code
-entity mcp_server name=notes scope.kind=global imported_from=claude transport.command=notes-mcp enabled=true
+entity mcp_server name=notes imported_from=claude transport.command=notes-mcp enabled=true
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 1
 file data/agent-hub/mcp-secrets.json user-key-1
 sh test -n "$(find "$XDG/data/agent-hub" -path '*/backup-*/mcp/*' -name .claude.json)"

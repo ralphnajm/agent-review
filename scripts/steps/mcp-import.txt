@@ -6,7 +6,8 @@
 # ones come in after the files are copied to today's backup folder, with their
 # values where the app keeps secrets; the files stay as they were. Listed
 # again, they show as in Agent Hub already. A server that shows up in an
-# agent's file later is offered, not taken.
+# agent's file later is offered in Settings, not taken. Every one comes in as
+# every session's, the repo's too.
 # setup: mkdir -p "$HOME/.codex" && printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$HOME/.claude.json" && printf '[mcp_servers.tracker]\nurl = "https://tracker.example.com/mcp"\nhttp_headers = { Authorization = "Bearer codex-key-2" }\n' > "$HOME/.codex/config.toml" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
 # setup: cd "$HOME" && sha256sum .claude.json .codex/config.toml "$PROJECT/.mcp.json" > "$XDG/sums"
 text Message Claude Code
@@ -14,27 +15,28 @@ text Message Claude Code
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
 sh test -z "$(find "$XDG/data/agent-hub" -path '*/backup-*/mcp/*')"
 # A session has the app's tools only: not the files' servers, nor the account's connectors.
-click 835 444
+click Message Claude Code
 type whichservers
 key Return
 item Servers: agent-hub; connectors: off; own: none.
 # Settings › Agents › MCP servers offers the new ones, and imports.
-click 25 845
+click Demo · Settings
 text Search settings
-mark
-click 110 153                 # Agents
-changed 500 60 600 100
+click Agents settings
+text Import notes
+text Import tracker
+text Import docs
 scroll 800 500 30
 shot offered
-click 980 618                 # Import from Claude Code and Codex
+click Import from Claude Code and Codex
 text Import 3
 scroll 800 500 30
 shot list
-click 520 626                 # not docs
+click docs · Claude Code, repo demo
 text Import 2
-click 1122 704                # Import 2
-entity mcp_server name=notes scope.kind=global imported_from=claude transport.command=notes-mcp transport.env.0=NOTES_KEY enabled=true
-entity mcp_server name=tracker scope.kind=global imported_from=codex transport.type=remote transport.url=https://tracker.example.com/mcp transport.headers.0=Authorization
+click Import 2
+entity mcp_server name=notes imported_from=claude transport.command=notes-mcp transport.env.0=NOTES_KEY enabled=true
+entity mcp_server name=tracker imported_from=codex transport.type=remote transport.url=https://tracker.example.com/mcp transport.headers.0=Authorization
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 2
 # The values are with the app's secrets, not in its data.
 file data/agent-hub/mcp-secrets.json user-key-1
@@ -51,18 +53,19 @@ scroll 800 500 30
 shot imported
 # Listed again, the imported ones are in Agent Hub already; docs is still there to
 # import, though it isn't offered by itself any more: it was shown.
-click 980 620                 # Import from Claude Code and Codex
+click Import from Claude Code and Codex
+text notes · Claude Code, user · In Agent Hub
 text Import 1
 scroll 800 500 30
 shot listed
-click 1053 616                # Cancel
+click Cancel
 notext Import 1
 # A new session gets the app's list, with the values, and still not the agent's own files.
-click 25 66                   # Conversations
+click Conversations
 text Message Claude Code
 click Start a chat
-text Message Claude Code
-click 835 444
+text Choose workspace: demo · main
+click Message Claude Code
 type whichservers again
 key Return
 item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: notes, tracker. gateway: AGENT_HUB_GATEWAY_SECRET_0=user-key-1, AGENT_HUB_GATEWAY_SECRET_1=Bearer codex-key-2.
@@ -71,16 +74,17 @@ restart
 text Message Claude Code
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 2
 sh cd "$HOME" && sha256sum -c --quiet "$XDG/sums"
-# A server added to Claude Code's own file later is offered in the repo's settings.
+# A server added to Claude Code's own file later is offered in Settings.
 sh python3 -c "import json, os; path = os.environ['HOME'] + '/.claude.json'; config = json.load(open(path)); config['mcpServers']['later'] = {'type': 'http', 'url': 'https://later.example.com/mcp'}; json.dump(config, open(path, 'w'))"
-click 25 845                  # Settings
+click Demo · Settings
 text Search settings
-click 115 184                 # Projects: the repo's setup
-text Remove repo
+click Agents settings
+text Import later
 shot found
 sh cd "$HOME" && sha256sum .claude.json > "$XDG/later-sum"
-click 1092 371                # Import
-entity mcp_server name=later scope.kind=global imported_from=claude transport.type=remote transport.url=https://later.example.com/mcp
+scroll 800 500 30             # the MCP servers, under the agents
+click Import later
+entity mcp_server name=later imported_from=claude transport.type=remote transport.url=https://later.example.com/mcp
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 3
 sh cd "$HOME" && sha256sum -c --quiet "$XDG/later-sum"
 shot later-imported

@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 use super::page::{PageEvent, SettingsPage};
 use super::store;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::mcp_servers::{McpServersView, Place};
+use crate::ui::mcp_servers::McpServersView;
 use crate::ui::project_settings::ProjectSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::{Actor, Entity as _};
@@ -44,9 +44,9 @@ impl SettingsPage {
         }
     }
 
-    /// The MCP servers every repo's and bot's sessions get.
+    /// The MCP servers every session gets.
     fn render_servers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let view = self.servers_view.get_or_insert_with(|| cx.new(|cx| McpServersView::new(Place::Everywhere, cx)));
+        let view = self.servers_view.get_or_insert_with(|| cx.new(McpServersView::new));
         vec![column(div().pt_6().child(view.clone())).into_any_element()]
     }
 
@@ -112,8 +112,7 @@ impl SettingsPage {
             column(self.render_worktrees(&project, cx)).into_any_element(),
         ];
         let enabled = store().read(|settings| settings.agents.clone());
-        // The project's setup, as its agent reads it: MCP servers to turn on
-        // and off, skills and hooks.
+        // The project's setup, as its agent reads it: skills, hooks and the like.
         let agent = enabled.first().and_then(|kind| self.detected.iter().find(|agent| agent.kind == *kind)).cloned();
         if let Some(agent) = agent {
             let stale = self.project_view.as_ref().is_none_or(|view| {
