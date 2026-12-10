@@ -58,9 +58,7 @@ key Return
 item Called: Noted in notes: eggs. Token: tok-1.
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' => 0
 # A Codex session has the gateway too, and finds the server's other tool.
-click 350 60
-text New bot
-click 296 93
+click Start a chat
 mark
 click 1085 484                # the agent, from the message box's picker
 changed 830 180 320 280

@@ -4,8 +4,8 @@
 entity bot name=Watcher agent=claude
 sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_type(body, '$.max_workers') IS NOT NULL => 0
 click 25 65
-text Search conversations
-click 140 135
+text Start a chat
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444

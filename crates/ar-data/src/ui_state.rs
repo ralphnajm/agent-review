@@ -100,8 +100,8 @@ const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 9] = [
     },
 ];
 
-/// Turns the Threads and Bots sections into Conversations: one search, the
-/// bot shown unless Threads was, and no collapsed groups (projects and
+/// Turns the Threads and Bots sections into Conversations, which has no
+/// search (see [`no_conversations_search`]): the bot shown unless Threads was, and no collapsed groups (projects and
 /// checkouts aren't listed, and bots' task threads start closed now). A
 /// sidebar with `collapsed` is one from before.
 fn one_conversations_section(fields: &mut serde_json::Map<String, serde_json::Value>) {
@@ -115,12 +115,8 @@ fn one_conversations_section(fields: &mut serde_json::Map<String, serde_json::Va
         sidebar.insert("section".into(), "conversations".into());
     }
     if let Some(searches) = sidebar.get_mut("searches").and_then(Value::as_object_mut) {
-        let (threads, bots) = (searches.remove("threads"), searches.remove("bots"));
-        let (first, second) = if section == "bots" { (bots, threads) } else { (threads, bots) };
-        let query = [first, second].into_iter().flatten().find(|query| query.as_str().is_some_and(|q| !q.is_empty()));
-        if let Some(query) = query {
-            searches.insert("conversations".into(), query);
-        }
+        searches.remove("threads");
+        searches.remove("bots");
     }
     // The chat shows where Threads was the section; otherwise the bot of the Bots side, if any.
     let chat_shown = section == "threads";
@@ -134,6 +130,18 @@ fn one_conversations_section(fields: &mut serde_json::Map<String, serde_json::Va
     if chat_shown {
         fields.insert("bot".into(), Value::Null);
         fields.insert("bot_settings_open".into(), false.into());
+    }
+}
+
+/// Drops the Conversations search, which the sidebar no longer has: only
+/// Tasks keeps one. Leaves a sidebar without it as it is.
+fn no_conversations_search(fields: &mut serde_json::Map<String, serde_json::Value>) {
+    if let Some(searches) = fields
+        .get_mut("sidebar")
+        .and_then(|sidebar| sidebar.pointer_mut("/searches"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        searches.remove("conversations");
     }
 }
 
@@ -474,7 +482,7 @@ pub struct SidebarState {
     pub section: SidebarSection,
     /// Whether the section sidebar shows beside the rail.
     pub visible: bool,
-    /// Each section's search.
+    /// Each section's search: only Tasks has one.
     pub searches: BTreeMap<SidebarSection, String>,
     /// The groups opened; they start closed.
     pub expanded: BTreeSet<SidebarGroup>,
@@ -587,6 +595,7 @@ impl Snapshot for UiState {
 
     fn upgrade(fields: &mut serde_json::Map<String, serde_json::Value>) {
         one_conversations_section(fields);
+        no_conversations_search(fields);
     }
 }
 
@@ -1114,12 +1123,12 @@ mod tests {
 
     #[test]
     fn threads_and_bots_become_one_conversations_section() {
-        // Last on Threads: its chat shows, and its search is the one kept.
+        // Last on Threads: its chat shows. Only Tasks keeps its search.
         let hub = Arc::new(Hub::in_memory().unwrap());
         sections::put_rows::<UiState>(&hub, rows_before_conversations("threads"));
         let state = hub.read(read).unwrap();
         assert_eq!(state.sidebar.section, SidebarSection::Conversations);
-        assert_eq!(state.sidebar.searches.get(&SidebarSection::Conversations).map(String::as_str), Some("export"));
+        assert_eq!(state.sidebar.searches.get(&SidebarSection::Conversations), None);
         assert_eq!(state.sidebar.searches.get(&SidebarSection::Tasks).map(String::as_str), Some("board"));
         assert!(state.sidebar.expanded.is_empty() && !state.sidebar.history_open);
         assert_eq!(
@@ -1136,7 +1145,7 @@ mod tests {
         sections::put_rows::<UiState>(&hub, rows_before_conversations("bots"));
         let state = hub.read(read).unwrap();
         assert_eq!(state.sidebar.section, SidebarSection::Conversations);
-        assert_eq!(state.sidebar.searches.get(&SidebarSection::Conversations).map(String::as_str), Some("export"));
+        assert_eq!(state.sidebar.searches.get(&SidebarSection::Conversations), None);
         assert_eq!((state.bot.as_deref(), state.bot_settings_open), (Some("scout"), true));
         assert_eq!(state.sidebar.bot_worker, Some((PathBuf::from("/work/app"), "t9".into())));
 
@@ -1145,6 +1154,18 @@ mod tests {
         sections::put_rows::<UiState>(&hub, rows_before_conversations("tasks"));
         let state = hub.read(read).unwrap();
         assert_eq!((state.sidebar.section, state.bot.as_deref()), (SidebarSection::Tasks, Some("scout")));
+    }
+
+    #[test]
+    fn the_conversations_search_is_dropped_and_the_tasks_one_kept() {
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        let rows = serde_json::json!({
+            "sidebar": {"section": "conversations", "searches": {"conversations": "export", "tasks": "board"}}
+        });
+        let serde_json::Value::Object(rows) = rows else { unreachable!() };
+        sections::put_rows::<UiState>(&hub, rows);
+        let state = hub.read(read).unwrap();
+        assert_eq!(state.sidebar.searches, [(SidebarSection::Tasks, "board".to_owned())].into());
     }
 
     #[test]

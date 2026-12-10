@@ -1,4 +1,4 @@
-//! The fixed navigation rail and the searchable, resizable section sidebar.
+//! The fixed navigation rail and the resizable section sidebar.
 
 use std::collections::BTreeMap;
 
@@ -9,8 +9,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
 
 use super::board::Rail;
 use super::resize_handle::Split;
@@ -20,14 +19,14 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, TITLE_BAR_CONTROL_SIZE, Text};
 use ar_store::settings::schema::Tab;
 use ar_store::ui_state::{SidebarGroup, SidebarState};
-use gpui::Anchor;
 
+/// The searches of the sections that have one: Tasks, on its board.
 pub(super) fn search_inputs(
     sidebar: &SidebarState,
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> BTreeMap<Rail, Entity<InputState>> {
-    [(Rail::Conversations, "Search conversations"), (Rail::Tasks, "Search tasks")]
+    [(Rail::Tasks, "Search tasks")]
         .into_iter()
         .map(|(section, placeholder)| {
             let query = sidebar.searches.get(&section).cloned().unwrap_or_default();
@@ -109,23 +108,15 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(super) fn sidebar_query(&self) -> String {
-        self.section_query(self.rail())
-    }
-
     pub(super) fn section_query(&self, section: Rail) -> String {
         self.sidebar.searches.get(&section).map_or_else(String::new, |query| query.trim().to_lowercase())
     }
 
-    /// Whether `group` is open: opened, or the list is searched.
     pub(super) fn group_open(&self, group: &SidebarGroup) -> bool {
-        self.sidebar.expanded.contains(group) || !self.sidebar_query().is_empty()
+        self.sidebar.expanded.contains(group)
     }
 
     pub(super) fn toggle_group(&mut self, group: &SidebarGroup, cx: &mut Context<Self>) {
-        if !self.sidebar_query().is_empty() {
-            return;
-        }
         if !self.sidebar.expanded.remove(group) {
             self.sidebar.expanded.insert(group.clone());
         }
@@ -244,37 +235,13 @@ impl WorkspaceView {
             )
     }
 
-    /// Conversations' New button: a chat, where the last one was picked to work, or a bot.
-    fn render_new_menu(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let view = cx.weak_entity();
-        Button::new("new-conversation")
-            .icon(icon(IconName::Plus, IconSize::Sm))
-            .ghost()
-            .small()
-            .tooltip("New")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let (chat, bot) = (view.clone(), view.clone());
-                menu.item(PopupMenuItem::new("New chat").icon(icon(IconName::MessagesSquare, IconSize::Sm)).on_click(
-                    move |_, window, cx| {
-                        let _ = chat.update(cx, |this, cx| this.new_chat(window, cx));
-                    },
-                ))
-                .item(PopupMenuItem::new("New bot").icon(icon(IconName::Bot, IconSize::Sm)).on_click(
-                    move |_, window, cx| {
-                        let _ = bot.update(cx, |this, cx| this.open_bot_form(window, cx));
-                    },
-                ))
-            })
-    }
-
     pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let section = self.rail();
         let width = Split::section(window, cx).width;
         let input = match section {
             Rail::Settings => self.app_settings.as_ref().map(|page| page.read(cx).search_input().clone()),
-            Rail::Tasks | Rail::Repos => None,
-            Rail::Conversations => self.sidebar_search.get(&section).cloned(),
+            Rail::Conversations | Rail::Tasks | Rail::Repos => None,
         };
         let body = match section {
             Rail::Conversations => self.render_conversations(cx),
@@ -300,18 +267,12 @@ impl WorkspaceView {
             .border_color(theme.sidebar_border)
             .when_some(input, |sidebar, input| {
                 sidebar.child(
-                    h_flex()
-                        .px_2()
-                        .gap_1()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&input)
-                                    .small()
-                                    .cleanable(true)
-                                    .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                            ),
-                        )
-                        .when(section == Rail::Conversations, |row| row.child(Self::render_new_menu(cx))),
+                    div().px_2().child(
+                        Input::new(&input)
+                            .small()
+                            .cleanable(true)
+                            .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
+                    ),
                 )
             })
             .when(section == Rail::Repos, |sidebar| sidebar.child(Self::render_repos_bar(cx)))

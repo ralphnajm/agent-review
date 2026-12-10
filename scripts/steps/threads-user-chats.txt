@@ -1,18 +1,15 @@
 # Conversations lists the user's own chats. Starting a worker leaves that list
-# alone. Its task thread can still be opened from the task, by searching,
-# and under its bot.
+# alone. Its task thread can still be opened from the task, and under its bot.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-text Search conversations
-click 140 128
+text Start a chat
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444
@@ -25,7 +22,7 @@ mark
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Tidy the readme" status=in_development idle=true
 # The chats below the bot are as they were (the times and the bot's row left out).
-unchanged 52 143 262 650
+unchanged 52 111 262 650
 shot user-chats
 # Open the worker from the task page, then return to the user chat via its row.
 click 25 105
@@ -36,26 +33,16 @@ shot task-page
 click 525 292
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 1
 shot opened-from-task
-click 169 197
+click my own chat
 sql SELECT count(*) FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'my own chat' => 1
-rclick 169 197
+rclick my own chat
 text Continue with…
 notext Delete
 key Escape
 move 835 444
-unchanged 52 143 262 650
-# Search finds the worker even though the list of chats hides it: among the
-# chats, and under its bot.
-click 157 60
-type Tidy the readme
-text Clear
-shot search
-click 164 229
-sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 1
-rclick 164 229
-text Continue with…
-notext Delete
-key Escape
-click 185 158
+unchanged 52 111 262 650
+# The bot's row opens onto its task threads, the worker among them.
+click Show task threads
+click Task AH-1: Tidy the readme
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 1
 shot opened-from-bot

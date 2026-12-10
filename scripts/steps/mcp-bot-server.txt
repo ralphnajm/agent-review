@@ -2,17 +2,15 @@
 # started with them (and with every repo's), and a repo's thread isn't.
 # The stand-in agent says which servers it was started with (`whichservers`).
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-click 350 60
-text New bot
-click 293 120
+click Add a bot
 text Name
 type Helper
 click 572 385
 entity bot name=Helper agent=claude
 # The bot row's context menu opens its settings.
-rclick 150 128
+rclick Helper
 text Delete
-click 200 146
+click Settings
 mark
 click 1150 270                # Add, in MCP servers
 changed 492 296 600 40
@@ -26,16 +24,14 @@ entity mcp_server name=memo scope.kind=bot scope.id=helper transport.command=mem
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND json_extract(body, '$.capabilities.mcp_servers[0].name') = 'memo' AND json_extract(body, '$.capabilities.mcp_servers[0].status') = 'connected' => 1
 shot added
 # The bot's own session has it.
-click 150 128                 # the bot
+click Helper
 text Message Claude Code
 click 835 444
 type whichservers
 key Return
 item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: memo.
 # A repo's thread hasn't.
-click 350 60
-text New bot
-click 296 93                  # New chat
+click Start a chat
 text Message Claude Code
 click 835 444
 type whichservers here

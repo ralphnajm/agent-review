@@ -7,7 +7,7 @@ click 835 444
 type plain chat
 key Return
 item OK: plain chat
-click 140 128
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444

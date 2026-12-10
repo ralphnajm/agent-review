@@ -7,8 +7,8 @@ type run it with permission
 key Return
 item 6f6e2c70-12ab-452e-a7ef-967586b38e3b
 click 25 65
-text Search conversations
-click 140 135
+text Start a chat
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444
@@ -29,7 +29,7 @@ within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND 
 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'worker' AND body LIKE '%1bd08049-be87-4284-b584-b8c32526d752%' => 0
 item Noted.
 # The operator's chat, from the list, below the bot.
-click 150 197
+click run it with permission
 shot prompts
 click 511 333                # Allow, below the restart line
 item {"type":"agent","text":"DONE"

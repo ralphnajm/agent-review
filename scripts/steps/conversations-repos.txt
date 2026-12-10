@@ -5,16 +5,14 @@
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # setup: site="$(dirname "$PROJECT")/site" && mkdir -p "$site" && printf '# Site\n' > "$site/README.md" && git -C "$site" init -q -b site-main && git -C "$site" add -A && git -C "$site" commit -qm "Start the site" && sed -i "s|\"projects\": \[\"$PROJECT\"\]|\"projects\": [\"$PROJECT\", \"$site\"]|" "$XDG/config/agent-hub/settings.json"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-text Search conversations
+text Start a chat
 click 835 444
 type demo chat
 key Return
 item OK: demo chat
-# The + beside the search starts a new chat, in the repo of the last one.
-click 350 60
-text New bot
-shot new-menu
-click 296 92
+# The + on the Chats heading starts a new chat, in the repo of the last one.
+notext Search conversations
+click Start a chat
 text Choose workspace: demo · main
 shot workspace-chip
 # What's written goes along to the repo and checkout picked in the message box.
@@ -62,17 +60,17 @@ sql SELECT count(DISTINCT json_extract(body, '$.project_key')) FROM entities WHE
 text Show files: site · site-main
 shot flat-list
 # The site chat leads the list, the demo chat below it: open that one.
-click 150 251
+click demo chat
 sql SELECT count(*) FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'demo chat' => 1
 text Show files: demo · main
 # The bot opens from the same list, in the chat's place: no repo chip.
-click 150 128
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 notext Show files: demo · main
 text Message Claude Code
 shot bot
 # And a chat again, from the list.
-click 150 200
+click site chat
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'bot' AND json_extract(body, '$.value') IS NULL => 1
 text Show files: site · site-main
 shot back-to-chat

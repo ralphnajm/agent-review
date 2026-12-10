@@ -3,8 +3,8 @@
 # the bot receives doesn't create unrelated unread activity in its chat.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
-text Search conversations
-click 140 135
+text Start a chat
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444
@@ -20,24 +20,24 @@ entity task "title=Check the index" status=in_development idle=true
 sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS project JOIN json_each(project.value) AS unread JOIN entities AS worker ON worker.id = unread.value WHERE ui.kind = 'ui_state' AND ui.id = 'unread_threads' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Check the index' => 0
 within 28 item The agent on AH-1 (Check the index) stopped without completing it
 entity thread "title=hello watcher" state=idle
-click 345 128
+click Show task threads
 move 835 444
 unchanged 0 42 52 46
 shot before-joining
 # There are no accent-blue pixels where the bot and worker dots are drawn.
-sh colors=$(convert "$XDG/../bot-worker-unread-before-joining.png" -crop 60x65+302+108 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"
+sh colors=$(convert "$XDG/../bot-worker-unread-before-joining.png" -crop 60x65+302+76 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"
 
-click 185 158
+click Task AH-1: Check the index
 entity thread "title=Task AH-1: Check the index" state=idle
 click 835 802
 type I'll follow along
 key Return
 item OK: I'll follow along
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Check the index' => [{"bot":"watcher"},"operator"]
-click 140 128
+click Watcher
 entity thread "title=hello watcher" state=idle
 restart
-text Search conversations
+text Start a chat
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Check the index' => [{"bot":"watcher"},"operator"]
 move 835 444
 mark
@@ -46,5 +46,5 @@ item Another update
 # The rail badge and both dots appear for the new background output.
 changed 0 42 52 46
 shot after-joining
-sh convert "$XDG/../bot-worker-unread-after-joining.png" -crop 60x28+302+114 -format %c histogram:info: | grep -i '#74ADE8' >/dev/null
-sh convert "$XDG/../bot-worker-unread-after-joining.png" -crop 60x27+302+142 -format %c histogram:info: | grep -i '#74ADE8' >/dev/null
+sh convert "$XDG/../bot-worker-unread-after-joining.png" -crop 60x28+302+82 -format %c histogram:info: | grep -i '#74ADE8' >/dev/null
+sh convert "$XDG/../bot-worker-unread-after-joining.png" -crop 60x27+302+110 -format %c histogram:info: | grep -i '#74ADE8' >/dev/null

@@ -6,8 +6,8 @@
 # task_resume, which tells its agent to carry on where it left off.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click 25 65
-text Search conversations
-click 140 135
+text Start a chat
+click Hubie
 text Message Claude Code
 click 835 444
 type hello hubie
@@ -18,8 +18,8 @@ sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status":
 entity thread "title=Task AH-1: Review the index" state=running
 item slowly: step 1.
 # The worker's conversation, under the bot.
-click 345 128
-click 185 158
+click Show task threads
+click Task AH-1: Review the index
 sh python3 scripts/mcp-call.py "hello hubie" thread_stop '{"thread": "@Task AH-1: Review the index", "reason": "pausing all work"}' "Stopped thread"
 item {"type":"notice","text":"Stopped by Hubie: pausing all work"}
 entity thread "title=Task AH-1: Review the index" state=idle

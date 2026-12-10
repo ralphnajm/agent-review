@@ -6,8 +6,8 @@
 # The bot Watcher comes from files kept before the data layer.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
-text Search conversations
-click 140 135
+text Start a chat
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
 click 835 444
@@ -30,17 +30,15 @@ nolog Desktop notification
 shot forwarded
 # The worker shows it waits on the bot.
 # Its task threads show under it once opened, from the count on its row.
-click 345 128
-click 185 158
+click Show task threads
+click Task AH-1: Pick a colour
 shot waiting
 # Refused: a thread the bot can't reach, a decision that doesn't fit, an option it hasn't.
 sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "nope", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 2>&1 | grep -q "no thread nope you can reach"
 sh python3 scripts/mcp-call.py "hello watcher" thread_permit '{"thread": "@Task AH-1: Pick a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "decision": "allow"}' 2>&1 | grep -q "It asks for answers, not permission: decide it with thread_answer"
 sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task AH-1: Pick a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Green"]]}' 2>&1 | grep -q "pick from Red, Blue"
 # Another thread of the project, not the bot's: refused.
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444
@@ -62,8 +60,8 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Escala
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 within 28 log Desktop notification: hello watcher: The agent has a question
 click 25 65
-text Search conversations
-click 140 135
+text Start a chat
+click Watcher
 text Your own answer
 shot escalated
 # The user answers the bot; the bot passes it on.
@@ -79,7 +77,7 @@ shot relayed
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Another colour\", \"purpose\": \"Ask a question.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-3: Another colour') AND body LIKE '%"asking":%' => 1
-click 185 158
+click Task AH-3: Another colour
 text Answer
 shot override
 click 1153 217                # Answer, on the record of what it asks: the questionnaire shows

@@ -1,11 +1,9 @@
-# New chat, in the + menu beside the search, starts a new chat; sending in it saves a second thread.
+# The + on the Chats heading starts a new chat; sending in it saves a second thread.
 click 835 444
 type first thread
 key Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: first thread%' => 1
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444
@@ -21,6 +19,6 @@ entity thread "title=second thread"
 shot two
 # A chat that's already started shows its message box at the bottom on the first frame back.
 mark
-click 155 186                 # the first thread's row
+click first thread
 unchanged 490 825 150 28
 sql SELECT json_extract(chat.body, '$.title') FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' => first thread

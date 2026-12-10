@@ -60,9 +60,7 @@ notext Import 1
 # A new session gets the app's list, with the values, and still not the agent's own files.
 click 25 66                   # Conversations
 text Message Claude Code
-click 350 60                  # a new chat
-text New bot
-click 296 93
+click Start a chat
 text Message Claude Code
 click 835 444
 type whichservers again

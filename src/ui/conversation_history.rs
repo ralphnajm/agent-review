@@ -1,4 +1,4 @@
-//! The Conversations history page and the sidebar's link into its search.
+//! The Conversations history page and the sidebar's link to it.
 
 use std::{ops::Range, time::Duration};
 
@@ -38,7 +38,7 @@ struct Search {
 }
 
 impl Search {
-    fn request(&mut self, query: Query, sidebar: bool, cx: &Context<WorkspaceView>) {
+    fn request(&mut self, query: Query, cx: &Context<WorkspaceView>) {
         if self.query.as_ref() == Some(&query) {
             return;
         }
@@ -57,8 +57,7 @@ impl Search {
                 tracing::error!("Could not search conversation history: {err}");
             }
             let _ = view.update(cx, |view, cx| {
-                let search = if sidebar { &mut view.history.sidebar } else { &mut view.history.page };
-                search.hits = Some(hits);
+                view.history.page.hits = Some(hits);
                 cx.notify();
             });
         }));
@@ -69,7 +68,6 @@ pub(super) struct History {
     input: Entity<InputState>,
     scroll: ScrollHandle,
     threads: Vec<(ThreadRef, String)>,
-    sidebar: Search,
     page: Search,
 }
 
@@ -88,15 +86,7 @@ impl History {
         if let Some(anchor) = super::places::store().anchor("conversation-history") {
             scroll.set_offset(point(px(0.), px(-anchor.offset)));
         }
-        Self { input, scroll, threads: Vec::new(), sidebar: Search::default(), page: Search::default() }
-    }
-
-    pub(super) fn sidebar_matches(&self) -> usize {
-        self.sidebar.hits.as_ref().and_then(|hits| hits.as_ref().ok()).map_or(0, Vec::len)
-    }
-
-    pub(super) fn sidebar_pending(&self) -> bool {
-        self.sidebar.query.is_some() && self.sidebar.hits.is_none()
+        Self { input, scroll, threads: Vec::new(), page: Search::default() }
     }
 }
 
@@ -108,16 +98,9 @@ impl WorkspaceView {
         self.history.threads = self.done_conversations(cx);
         let threads =
             || self.history.threads.iter().map(|(thread, title)| (thread.id.clone(), title.clone())).collect();
-        let sidebar_query = self.sidebar_query();
-        if !sidebar_query.is_empty() && !self.history.threads.is_empty() {
-            let query = (sidebar_query, threads());
-            self.history.sidebar.request(query, true, cx);
-        } else {
-            self.history.sidebar = Search::default();
-        }
         if self.sidebar.history_open && !self.history.threads.is_empty() {
             let query = (self.sidebar.history_query.trim().to_owned(), threads());
-            self.history.page.request(query, false, cx);
+            self.history.page.request(query, cx);
         } else {
             self.history.page = Search::default();
         }
@@ -133,15 +116,10 @@ impl WorkspaceView {
         self.history.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    fn open_history(&mut self, query: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_review(window, cx);
         self.show_rail(Rail::Conversations, cx);
         self.sidebar.history_open = true;
-        if let Some(query) = query {
-            self.sidebar.history_query.clone_from(&query);
-            self.history.input.update(cx, |input, cx| input.set_value(query, window, cx));
-            self.history.scroll.set_offset(point(px(0.), px(0.)));
-        }
         self.focus_history(window, cx);
         cx.notify();
     }
@@ -161,22 +139,8 @@ impl WorkspaceView {
                 .child(icon(IconName::Archive, IconSize::Md).text_color(theme.muted_foreground))
                 .child(div().flex_1().text_left().text(Text::Sm, cx).child("History"))
                 .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(count))
-                .on_click(cx.listener(|this, _, window, cx| this.open_history(None, window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
         )
-    }
-
-    pub(super) fn render_history_matches(count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        Button::new("conversation-history-matches")
-            .ghost()
-            .mx_1()
-            .h_8()
-            .accessibility_label(format!("{count} in history"))
-            .child(div().flex_1().text_left().text(Text::Sm, cx).child(format!("{count} in history")))
-            .child(icon(IconName::ChevronRight, IconSize::Sm).text_color(cx.theme().muted_foreground))
-            .on_click(cx.listener(|this, _, window, cx| {
-                let query = this.sidebar.searches.get(&Rail::Conversations).cloned().unwrap_or_default();
-                this.open_history(Some(query), window, cx);
-            }))
     }
 
     pub(super) fn render_history_header(cx: &App) -> AnyElement {

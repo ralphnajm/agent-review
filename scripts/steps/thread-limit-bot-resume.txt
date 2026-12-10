@@ -7,9 +7,7 @@ type first thread
 key Return
 item OK: first thread
 # A limit that holds for an hour: the message waits, and the answer says until when.
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444
@@ -29,9 +27,7 @@ entity thread "title=Task AH-1: Hit the limit briefly" state=paused
 wait 2500
 sh python3 scripts/mcp-call.py "first thread" task_update '{"id": "t1", "status": "in_development"}' 'so it went on'
 entity thread "title=Task AH-1: Hit the limit briefly" state=idle
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444

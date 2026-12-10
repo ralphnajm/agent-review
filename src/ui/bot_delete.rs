@@ -46,12 +46,6 @@ impl WorkspaceView {
         threads
     }
 
-    /// The deleted bot that started the thread `thread` of `project`, if a deleted one did.
-    pub(super) fn deleted_bot_starting(&self, project: &std::path::Path, thread: &str) -> Option<&Bot> {
-        let id = self.thread_bot_id(project, thread)?;
-        self.deleted_bots.iter().find(|bot| bot.id == id)
-    }
-
     /// Asks before deleting the bot `id`; Cancel has the focus, Escape cancels.
     pub(super) fn confirm_bot_delete(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() else { return };

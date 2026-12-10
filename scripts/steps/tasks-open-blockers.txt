@@ -1,6 +1,6 @@
 # The Blocked view shows tickets with open blockers in their own status.
 click 25 65
-text Search conversations
+text Start a chat
 click 835 444
 type blocker fixture
 key Return

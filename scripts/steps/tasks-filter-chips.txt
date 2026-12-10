@@ -36,7 +36,7 @@ sql select coalesce(json_array_length(body, '$.value."tasks.board".clauses'), 0)
 changed 680 100 260 70        # no chips row: the card is back under To do
 shot removed
 click 25 65                   # Conversations, and back to Tasks
-text Search conversations
+text Start a chat
 click 25 105
 text Search tasks
 mark

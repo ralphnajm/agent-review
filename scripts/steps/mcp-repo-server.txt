@@ -49,9 +49,7 @@ nolog s3cret-value
 sh test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.claude" && test ! -e "$PROJECT/.mcp.json" && test ! -e "$PROJECT/.claude"
 sh test -z "$(git -C "$PROJECT" status --porcelain)"
 # Turned off in the repo's settings, a new thread's session hasn't it.
-click 350 60                  # a new thread, in the repo of the last
-text New bot
-click 296 93
+click Start a chat
 text Choose workspace: demo · main
 click 25 845                  # Settings
 text Search settings

@@ -1,6 +1,6 @@
 //! The Conversations list: the bots first, then the operator's chats across
-//! every repo, most recent first. Search also finds the threads tasks run in
-//! and links to matching chats in History.
+//! every repo, most recent first. Each section's heading has a + that starts
+//! one more.
 
 use std::{
     cell::{Cell, RefCell},
@@ -23,7 +23,7 @@ use gpui_component::{
 };
 
 use super::board::{Rail, status_icon};
-use super::sidebar::{chevron, matches_query, path_name};
+use super::sidebar::{chevron, path_name};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::chat::activity_orb;
@@ -59,8 +59,8 @@ impl<'a> UserChats<'a> {
 /// A row of the list. Only rows in the scroll viewport build widgets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Row {
-    /// A section's name.
-    Heading(&'static str),
+    /// A section's name, with its + for a new one.
+    Heading(Heading),
     /// A bot, by id: it opens the bot's conversation.
     Bot(String),
     /// A thread one of a bot's tasks runs in, under the bot.
@@ -72,10 +72,31 @@ enum Row {
     /// The new chat being written, not sent yet.
     Draft,
     Chat(ChatAt),
-    /// Matching chats in History.
-    History(usize),
-    /// Nothing matches the search.
-    Empty,
+}
+
+/// The list's sections, shown even while empty for their +.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heading {
+    Bots,
+    Chats,
+}
+
+impl Heading {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Bots => "Bots",
+            Self::Chats => "Chats",
+        }
+    }
+
+    /// Its +'s tooltip, and its accessible name: apart from the new chat's
+    /// row and the new bot's form, which say "New chat" and "New bot".
+    fn new_labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Bots => ("New bot", "Add a bot"),
+            Self::Chats => ("New chat", "Start a chat"),
+        }
+    }
 }
 
 /// A chat: its project and its place in the project's threads.
@@ -91,7 +112,7 @@ impl Row {
         match self {
             Self::Chat(_) => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
             Self::Heading(_) => px(30.),
-            Self::Bot(_) | Self::Draft | Self::Empty | Self::History(_) => px(36.),
+            Self::Bot(_) | Self::Draft => px(36.),
             Self::Worker { .. } => px(32.),
         }
     }
@@ -106,22 +127,17 @@ struct ChatKey {
     finished: i64,
 }
 
-/// A bot as the list shows it: whether it matches the search itself, and
-/// its task threads (when searching, those that match unless the bot does).
+/// A bot as the list shows it, with its task threads.
 #[derive(Debug, Clone)]
 struct BotKey {
     id: String,
-    matches: bool,
     workers: Vec<(ThreadRef, TaskId)>,
 }
 
 /// What shapes the list besides its items.
 struct Listing<'a> {
-    searching: bool,
     /// Whether a new chat is being written, shown at the top of the chats.
     draft: bool,
-    history_matches: usize,
-    history_pending: bool,
     expanded: &'a BTreeSet<SidebarGroup>,
 }
 
@@ -134,16 +150,12 @@ fn sort_chats(chats: Vec<ChatKey>) -> (Vec<ChatKey>, Vec<ChatKey>) {
     (active, done)
 }
 
-/// The list's rows: the bots, each with its task threads while it's opened
-/// (or when searching), then the chats and a link to any History results.
+/// The list's rows: the bots, each with its task threads while it's opened,
+/// then the chats.
 fn list_rows(bots: Vec<BotKey>, chats: Vec<ChatKey>, listing: &Listing<'_>) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let bots: Vec<_> = bots.into_iter().filter(|bot| bot.matches || !bot.workers.is_empty()).collect();
-    if !bots.is_empty() {
-        rows.push(Row::Heading("Bots"));
-    }
+    let mut rows = vec![Row::Heading(Heading::Bots)];
     for bot in bots {
-        let open = listing.searching || listing.expanded.contains(&SidebarGroup::Bot(bot.id.clone()));
+        let open = listing.expanded.contains(&SidebarGroup::Bot(bot.id.clone()));
         rows.push(Row::Bot(bot.id.clone()));
         if open {
             rows.extend(bot.workers.into_iter().map(|(thread, task)| Row::Worker {
@@ -153,22 +165,12 @@ fn list_rows(bots: Vec<BotKey>, chats: Vec<ChatKey>, listing: &Listing<'_>) -> V
             }));
         }
     }
-    let (active, _) = sort_chats(chats);
-    let draft = listing.draft && !listing.searching;
-    if !listing.searching || !active.is_empty() {
-        rows.push(Row::Heading("Chats"));
-    }
-    if draft {
+    rows.push(Row::Heading(Heading::Chats));
+    if listing.draft {
         rows.push(Row::Draft);
     }
+    let (active, _) = sort_chats(chats);
     rows.extend(active.into_iter().map(|chat| Row::Chat(chat.at)));
-    if listing.searching {
-        if listing.history_matches > 0 {
-            rows.push(Row::History(listing.history_matches));
-        } else if rows.is_empty() && !listing.history_pending {
-            rows.push(Row::Empty);
-        }
-    }
     rows
 }
 
@@ -329,19 +331,13 @@ impl WorkspaceView {
         thread.state_now(limited, now)
     }
 
-    /// The chats matching `query` (the operator's own, without one), across repos.
-    fn chat_keys(&self, query: &str, cx: &App) -> Vec<ChatKey> {
+    /// The operator's chats, across repos.
+    fn chat_keys(&self, cx: &App) -> Vec<ChatKey> {
         let user_chats = self.user_chats();
         let mut keys = Vec::new();
         for project in self.workspace.chat_projects() {
-            let name = if project == self.workspace.no_repo() { "No repo".to_owned() } else { path_name(project) };
             for (index, thread) in self.workspace.threads(project).iter().enumerate() {
-                if query.is_empty() && !user_chats.contains(&thread.id, &thread.participants) {
-                    continue;
-                }
-                if !query.is_empty()
-                    && !Self::thread_matches(&name, thread, &self.thread_checkout(project, thread, cx), query)
-                {
+                if !user_chats.contains(&thread.id, &thread.participants) {
                     continue;
                 }
                 let done = self.thread_state(thread, cx) == ThreadState::Done;
@@ -358,12 +354,12 @@ impl WorkspaceView {
 
     /// The active chats in sidebar order, for the keys that step through them.
     pub(super) fn chat_order(&self, cx: &App) -> Vec<(PathBuf, String)> {
-        let (active, _) = sort_chats(self.chat_keys("", cx));
+        let (active, _) = sort_chats(self.chat_keys(cx));
         active.into_iter().map(|chat| (chat.at.project, chat.id)).collect()
     }
 
     pub(super) fn done_conversations(&self, cx: &App) -> Vec<(ThreadRef, String)> {
-        let (_, done) = sort_chats(self.chat_keys("", cx));
+        let (_, done) = sort_chats(self.chat_keys(cx));
         done.into_iter()
             .filter_map(|chat| {
                 let title = self.workspace.threads(&chat.at.project).get(chat.at.index)?.title.clone();
@@ -372,7 +368,7 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// What a bot says it's at, in its row's tooltip and for the search:
+    /// What a bot says it's at, in its row's tooltip:
     /// what it asks the operator (`asks`), first.
     fn bot_status(&self, bot: &Bot, asks: Option<String>, cx: &App) -> String {
         let home = self.bot_store.home(&bot.id);
@@ -455,23 +451,12 @@ impl WorkspaceView {
             .collect()
     }
 
-    fn bot_keys(&self, query: &str, cx: &App) -> Vec<BotKey> {
+    fn bot_keys(&self) -> Vec<BotKey> {
         self.bots
             .iter()
             .map(|bot| {
-                let status = self.bot_status(bot, self.bot_asks(bot, cx), cx);
-                let matches = matches_query(query, &[&bot.name, &bot.purpose, &status]);
-                let tasks = self.tasks.tasks();
-                let workers = self
-                    .bot_workers(bot)
-                    .into_iter()
-                    .filter(|(thread, task, title)| {
-                        let task_title = tasks.get(*task).map_or("", |task| task.title.as_str());
-                        matches || matches_query(query, &[&bot.name, title, task_title, &path_name(&thread.project)])
-                    })
-                    .map(|(thread, task, _)| (thread, task))
-                    .collect();
-                BotKey { id: bot.id.clone(), matches, workers }
+                let workers = self.bot_workers(bot).into_iter().map(|(thread, task, _)| (thread, task)).collect();
+                BotKey { id: bot.id.clone(), workers }
             })
             .collect()
     }
@@ -515,20 +500,6 @@ impl WorkspaceView {
         })
     }
 
-    fn thread_matches(project_name: &str, thread: &ThreadMeta, checkout: &Checkout, query: &str) -> bool {
-        matches_query(
-            query,
-            &[
-                project_name,
-                &thread.title,
-                checkout.branch.as_deref().unwrap_or_default(),
-                checkout.folder.as_ref().map_or_else(String::new, |path| path_name(path)).as_str(),
-                thread.agent.name(),
-                thread.model.as_deref().unwrap_or_default(),
-            ],
-        )
-    }
-
     /// The open chat's repo and checkout, while it's a new one not sent yet.
     fn new_chat_place(&self, cx: &App) -> Option<(PathBuf, Checkout)> {
         let project = self.workspace.active()?;
@@ -548,15 +519,11 @@ impl WorkspaceView {
 
     /// The bots, then the chats.
     pub(super) fn render_conversations(&self, cx: &mut Context<Self>) -> AnyElement {
-        let query = self.sidebar_query();
         let listing = Listing {
-            searching: !query.is_empty(),
             draft: !self.sidebar.history_open && !self.bot_side() && self.new_chat_place(cx).is_some(),
-            history_matches: self.history.sidebar_matches(),
-            history_pending: self.history.sidebar_pending(),
             expanded: &self.sidebar.expanded,
         };
-        let rows = list_rows(self.bot_keys(&query, cx), self.chat_keys(&query, cx), &listing);
+        let rows = list_rows(self.bot_keys(), self.chat_keys(cx), &listing);
         let sizes = Rc::new(rows.iter().map(|row| size(px(0.), row.height(cx))).collect());
         let scroll = self.sidebar_scroll[&Rail::Conversations].clone().into();
         v_virtual_list(cx.entity(), "conversations", sizes, move |this, range, _, cx| {
@@ -569,17 +536,8 @@ impl WorkspaceView {
     }
 
     fn render_row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         match row {
-            Row::Heading(name) => h_flex()
-                .h_full()
-                .px_3()
-                .pt_1()
-                .text(Text::Xs, cx)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .child(*name)
-                .into_any_element(),
+            Row::Heading(heading) => Self::render_heading(*heading, cx),
             Row::Bot(id) => self
                 .bots
                 .iter()
@@ -593,14 +551,35 @@ impl WorkspaceView {
                 };
                 self.render_chat_row(&at.project, thread, cx)
             }
-            Row::History(count) => Self::render_history_matches(*count, cx).into_any_element(),
-            Row::Empty => div()
-                .px_3()
-                .py_2()
-                .text_color(theme.muted_foreground)
-                .child("No matching conversations")
-                .into_any_element(),
         }
+    }
+
+    /// A section's name, and its + at the right end.
+    fn render_heading(heading: Heading, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (tooltip, label) = heading.new_labels();
+        h_flex()
+            .h_full()
+            .pl_3()
+            .pr_1()
+            .pt_1()
+            .text(Text::Xs, cx)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().min_w_0().child(heading.name()))
+            .child(
+                Button::new(SharedString::from(format!("new-{}", heading.name().to_lowercase())))
+                    .icon(icon(IconName::Plus, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .accessibility_label(label)
+                    .tooltip(tooltip)
+                    .on_click(cx.listener(move |this, _, window, cx| match heading {
+                        Heading::Bots => this.open_bot_form(window, cx),
+                        Heading::Chats => this.new_chat(window, cx),
+                    })),
+            )
+            .into_any_element()
     }
 
     fn render_bot_row(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
@@ -622,6 +601,7 @@ impl WorkspaceView {
                 .icon(icon(chevron(open), IconSize::Sm))
                 .ghost()
                 .small()
+                .accessibility_label(if open { "Hide task threads" } else { "Show task threads" })
                 .tooltip(if open { "Hide task threads" } else { "Show task threads" })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -712,6 +692,8 @@ impl WorkspaceView {
         let (id, open) = (bot.to_owned(), thread.clone());
         h_flex()
             .id(SharedString::from(format!("worker-{}", thread.id)))
+            .role(gpui::Role::ListItem)
+            .aria_label(name.clone())
             .mx_1()
             .h_full()
             .pl_10()
@@ -800,11 +782,6 @@ impl WorkspaceView {
             .then(|| checkout.folder.clone())
             .flatten();
         let repo = self.repo_label(&project, checkout, cx);
-        // A thread a bot started (found by searching) says whose, or that its bot was deleted.
-        let started_by = self
-            .bot_starting(&project, &thread.id)
-            .map(|bot| format!("started by {}", bot.name))
-            .or_else(|| self.deleted_bot_starting(&project, &thread.id).map(|_| "bot deleted".to_owned()));
         let workspace = cx.entity();
         let (open_project, open_id) = (project.clone(), id.clone());
         let is_bot_home = self.bot_of_thread(&id).is_some();
@@ -812,6 +789,8 @@ impl WorkspaceView {
         let can_delete = self.can_delete_chat(&thread_ref);
         h_flex()
             .id(SharedString::from(format!("thread-{id}")))
+            .role(gpui::Role::ListItem)
+            .aria_label(title.clone())
             .mx_1()
             .px_2()
             .py_1()
@@ -834,11 +813,7 @@ impl WorkspaceView {
                             .gap_1()
                             .text(Text::Xs, cx)
                             .text_color(theme.muted_foreground)
-                            .children(repo.map(|repo| div().min_w_0().truncate().child(SharedString::from(repo))))
-                            .when_some(started_by, |row, label| {
-                                row.child(icon(IconName::Bot, IconSize::Sm).flex_none())
-                                    .child(div().flex_none().child(SharedString::from(label)))
-                            }),
+                            .children(repo.map(|repo| div().min_w_0().truncate().child(SharedString::from(repo)))),
                     ),
             )
             .child(
@@ -1125,20 +1100,20 @@ mod tests {
         }
     }
 
-    fn bot(id: &str, matches: bool, workers: &[&str]) -> BotKey {
+    fn bot(id: &str, workers: &[&str]) -> BotKey {
         let workers = workers
             .iter()
             .enumerate()
             .map(|(n, id)| (ThreadRef { project: PathBuf::from("/work/app"), id: (*id).into() }, TaskId(n as u64 + 1)))
             .collect();
-        BotKey { id: id.into(), matches, workers }
+        BotKey { id: id.into(), workers }
     }
 
     /// The rows as short names: `h:Bots`, `bot:scout`, `worker:t9`, `chat:id`, `done:2`…
     fn names(rows: &[Row], chats: &[ChatKey]) -> Vec<String> {
         rows.iter()
             .map(|row| match row {
-                Row::Heading(name) => format!("h:{name}"),
+                Row::Heading(heading) => format!("h:{}", heading.name()),
                 Row::Bot(id) => format!("bot:{id}"),
                 Row::Worker { thread, .. } => format!("worker:{}", thread.id),
                 Row::Draft => "draft".into(),
@@ -1146,8 +1121,6 @@ mod tests {
                     let chat = chats.iter().find(|chat| chat.at == *at).unwrap();
                     format!("chat:{}", chat.id)
                 }
-                Row::History(count) => format!("history:{count}"),
-                Row::Empty => "empty".into(),
             })
             .collect()
     }
@@ -1162,14 +1135,13 @@ mod tests {
             chat("/work/app", 2, "app-done", 20, true),
         ];
         let expanded = BTreeSet::new();
-        let mut listing =
-            Listing { searching: false, draft: false, history_matches: 0, history_pending: false, expanded: &expanded };
+        let mut listing = Listing { draft: false, expanded: &expanded };
         let rows = list_rows(Vec::new(), chats.clone(), &listing);
-        assert_eq!(names(&rows, &chats), ["h:Chats", "chat:app-new", "chat:site", "chat:app-old"]);
+        assert_eq!(names(&rows, &chats), ["h:Bots", "h:Chats", "chat:app-new", "chat:site", "chat:app-old"]);
 
         listing.draft = true;
         let rows = list_rows(Vec::new(), chats.clone(), &listing);
-        assert_eq!(names(&rows, &chats), ["h:Chats", "draft", "chat:app-new", "chat:site", "chat:app-old"]);
+        assert_eq!(names(&rows, &chats), ["h:Bots", "h:Chats", "draft", "chat:app-new", "chat:site", "chat:app-old"]);
         let (_, done) = sort_chats(chats);
         assert_eq!(done.iter().map(|chat| chat.id.as_str()).collect::<Vec<_>>(), ["site-done", "app-done"]);
     }
@@ -1177,16 +1149,14 @@ mod tests {
     #[test]
     fn bots_come_first_with_their_task_threads_closed_until_opened() {
         let chats = vec![chat("/work/app", 0, "mine", 5, false)];
-        let bots = vec![bot("scout", true, &["t9"]), bot("keeper", true, &[])];
+        let bots = vec![bot("scout", &["t9"]), bot("keeper", &[])];
         let mut expanded = BTreeSet::new();
-        let listing =
-            Listing { searching: false, draft: false, history_matches: 0, history_pending: false, expanded: &expanded };
+        let listing = Listing { draft: false, expanded: &expanded };
         let rows = list_rows(bots.clone(), chats.clone(), &listing);
         assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "bot:keeper", "h:Chats", "chat:mine"]);
 
         expanded.insert(SidebarGroup::Bot("scout".into()));
-        let listing =
-            Listing { searching: false, draft: false, history_matches: 0, history_pending: false, expanded: &expanded };
+        let listing = Listing { draft: false, expanded: &expanded };
         let rows = list_rows(bots, chats.clone(), &listing);
         assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "worker:t9", "bot:keeper", "h:Chats", "chat:mine"]);
     }
@@ -1219,24 +1189,9 @@ mod tests {
     }
 
     #[test]
-    fn a_search_shows_what_matches_in_both_sections_opened() {
+    fn both_headings_show_with_nothing_under_them() {
         let expanded = BTreeSet::new();
-        let listing =
-            Listing { searching: true, draft: true, history_matches: 1, history_pending: false, expanded: &expanded };
-        // A bot left out but for a matching task thread, which shows under it.
-        let bots = vec![bot("scout", false, &["t9"]), bot("keeper", false, &[])];
-        let chats = vec![chat("/work/app", 0, "match", 5, false), chat("/work/site", 0, "old-match", 2, true)];
-        let rows = list_rows(bots, chats.clone(), &listing);
-        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "worker:t9", "h:Chats", "chat:match", "history:1"]);
-
-        // Only done chats match: no Chats heading, no draft.
-        let chats = vec![chat("/work/site", 0, "old-match", 2, true)];
-        let rows = list_rows(Vec::new(), chats.clone(), &listing);
-        assert_eq!(names(&rows, &chats), ["history:1"]);
-
-        // Nothing matches.
-        let listing = Listing { history_matches: 0, ..listing };
-        let rows = list_rows(vec![bot("keeper", false, &[])], Vec::new(), &listing);
-        assert_eq!(names(&rows, &[]), ["empty"]);
+        let rows = list_rows(Vec::new(), Vec::new(), &Listing { draft: false, expanded: &expanded });
+        assert_eq!(names(&rows, &[]), ["h:Bots", "h:Chats"]);
     }
 }

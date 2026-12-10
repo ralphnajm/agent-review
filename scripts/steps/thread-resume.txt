@@ -7,18 +7,14 @@ item slowly: step 1.
 entity thread "title=slow stopped turn" state=running
 key Escape
 item {"type":"notice","text":"Stopped"}
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444
 type error from agent
 key Return
 entity thread "title=error from agent" state=failed
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444
@@ -31,9 +27,7 @@ type note after quit
 key Return
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND json_extract(body, '$.items[0].text') = 'note after quit' => 1
 # Leave the running thread offscreen before quitting.
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 restart
@@ -44,9 +38,7 @@ entity thread "title=error from agent" state=failed
 item OK: note after quit
 sql SELECT (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Agent Hub restarted%') < (SELECT min(idx) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') = 'note after quit') => 1
 entity thread "title=busy during quit" state=idle
-click 350 60
-text New chat
-click 296 92
+click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
 click 835 444

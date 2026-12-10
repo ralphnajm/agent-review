@@ -1,9 +1,7 @@
-# A bot made from the New menu in Conversations is kept in the data, deleted to the trash from
+# A bot made from the + on the Bots heading is kept in the data, deleted to the trash from
 # its context menu, and restored from Settings › Storage, its home back in place.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-click 350 60
-text New bot
-click 293 120
+click Add a bot
 text Name
 type Keeper
 click 572 385
@@ -11,10 +9,8 @@ sql SELECT json_extract(body, '$.name') FROM entities WHERE kind = 'bot' => Keep
 file data/agent-hub/bots/keeper/instructions.md
 nofile data/agent-hub/bots/keeper/bot.json
 shot made
-mark
-rclick 140 135
-changed 155 173 110 35
-click 190 188
+rclick Keeper
+click Delete
 text Cancel
 click 825 574
 sql SELECT json_extract(body, '$.deleted') IS NOT NULL FROM entities WHERE kind = 'bot' => 1

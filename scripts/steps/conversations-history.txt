@@ -37,15 +37,10 @@ notext Conversation history
 notext Send
 shot read-only
 
-# Sidebar search links to the same query. Reopen from the result.
-click 147 62
-type ZIRCON
-text 1 in history
-notext Release notes
-click 144 106
+# Reopen from the result.
+click 130 848
 text Conversation history
 text The release includes a zirconium marker.
-sql SELECT json_extract(body, '$.value.history_query') FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' => ZIRCON
 click 1100 133
 entity thread "title=Release notes" state=idle
 notext Conversation history
