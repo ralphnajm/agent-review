@@ -143,14 +143,6 @@ pub struct Pause {
     /// Who paused it and why, when someone did rather than its agent's usage limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<PausedBy>,
-    /// A ticket's work that hasn't started: every agent was out (at or near its limit, or
-    /// cooling down) as it was routed, and it waits until routing's rules say one takes
-    /// new work again, then is routed again. `until` is when routing expected that, only
-    /// an estimate: an agent freeing up sooner (a reset applied early, a window that
-    /// reset sooner) ends it then. With `by`, someone paused it on top of that wait,
-    /// which goes on once they resume it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub routed: bool,
 }
 
 /// Who paused a thread, and why.
@@ -169,7 +161,7 @@ fn paused_turn() -> bool {
 impl Pause {
     /// A pause of its agent's usage limit.
     pub fn limit(since: i64, until: Option<i64>, interrupted: bool) -> Self {
-        Self { since, until, interrupted, by: None, routed: false }
+        Self { since, until, interrupted, by: None }
     }
 
     /// Whether its agent's usage limit holds it, rather than someone.
@@ -197,15 +189,13 @@ impl ThreadMeta {
     /// usage pause holds only while its agent's limit does. `limited` is what
     /// a read of the agent's usage since the pause says, if there's one; else
     /// the pause holds until its reset time, when it said one. Someone's
-    /// pause holds until its time, if it has one, whatever the usage says,
-    /// and after it when it's on a ticket's wait for an agent (`routed`).
+    /// pause holds until its time, if it has one, whatever the usage says.
     pub fn state_now(&self, limited: Option<bool>, now: i64) -> ThreadState {
         if self.state != ThreadState::Paused {
             return self.state;
         }
         let held = match (limited, &self.paused) {
-            (_, Some(pause)) if !pause.is_limit() => pause.routed || pause.until.is_none_or(|until| until > now),
-            (_, Some(pause)) if pause.routed => pause.until.is_none_or(|until| until > now),
+            (_, Some(pause)) if !pause.is_limit() => pause.until.is_none_or(|until| until > now),
             (Some(limited), _) => limited,
             (None, Some(Pause { until: Some(until), .. })) => *until > now,
             (None, _) => true,
@@ -617,7 +607,7 @@ mod tests {
     #[test]
     fn someones_pause_holds_until_resumed_or_its_time_whatever_the_usage() {
         let by = PausedBy { name: "Hubie".into(), reason: Some("pausing all work".into()) };
-        let pause = Pause { since: 100, until: None, interrupted: true, by: Some(by), routed: false };
+        let pause = Pause { since: 100, until: None, interrupted: true, by: Some(by) };
         assert_eq!(pause.label(), "Paused by Hubie: pausing all work");
         let paused = ThreadMeta { state: ThreadState::Paused, paused: Some(pause.clone()), ..meta("p", 100) };
         assert_eq!(paused.state_now(Some(false), 9_999), ThreadState::Paused);
@@ -626,9 +616,6 @@ mod tests {
         assert_eq!(timed.state_now(Some(true), 999), ThreadState::Paused);
         assert_eq!(timed.state_now(Some(true), 1_000), ThreadState::Idle);
         // On a ticket's wait for an agent, its time ends only that pause: the wait goes on.
-        let on_wait = Pause { until: Some(1_000), routed: true, ..pause };
-        let routed = ThreadMeta { paused: Some(on_wait), ..timed };
-        assert_eq!(routed.state_now(Some(false), 1_000), ThreadState::Paused);
         // Saved, and read back by older records' rules: a usage pause has no `by`.
         let saved: Pause = serde_json::from_str(r#"{"since":5,"interrupted":false}"#).unwrap();
         assert!(saved.is_limit());

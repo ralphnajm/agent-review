@@ -633,13 +633,10 @@ pub fn bot_prompt(
          context they need to decide, then pass on their answer to the thread.",
     );
     text.push_str(
-        "\n\nWhen you make work for an agent, give it agent any and leave the model and effort out: \
-         Agent Hub starts the agent with the most usage left, and each runs its own defaults (Claude Code plans \
-         on Opus, then implements on Sonnet once the plan is approved). Name an agent or model only for a specific \
-         reason; what you name is used as it is. Work its agent's usage limit pauses waits for the limit to \
-         reset: nothing moves it by itself. When you hear of such a pause and another agent has room, decide \
-         whether to go on with that one now (thread_continue_with) or wait. Ask for the strongest model only for \
-         work that's genuinely hard or ambiguous.",
+        "\n\nWhen you make work for an agent, name claude or codex, or leave the agent out to use the default. \
+         Leave out the model and effort to use that agent's defaults for a ticket. Work paused by a usage limit \
+         waits for the reset. When another agent has room, decide whether to continue with it \
+         (thread_continue_with) or wait. Ask for the strongest model only for work that's genuinely hard or ambiguous.",
     );
     text.push_str(
         "\n\nWhen the user asks you to stop or pause work, do it with the tools, not messages: a message reaches a \
@@ -768,7 +765,7 @@ mod tests {
         assert!(prompt.contains("wait on you, not on the user") && prompt.contains("only real decisions"));
         assert!(prompt.contains("use thread_read without a thread"));
         assert!(prompt.contains("Watch other tasks only when you need to act"));
-        assert!(prompt.contains("give it agent any and leave the model and effort out"));
+        assert!(prompt.contains("name claude or codex, or leave the agent out to use the default"));
         assert!(prompt.contains("stop or pause work, do it with the tools, not messages"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));

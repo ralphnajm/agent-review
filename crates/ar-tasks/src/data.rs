@@ -250,7 +250,6 @@ impl Action for TaskAction {
             Op::Answer { .. } => "task.answer",
             Op::Continue { .. } => "task.continue",
             Op::SetIdle { .. } => "task.set_idle",
-            Op::Route { .. } => "task.route",
         }
     }
 
@@ -306,7 +305,12 @@ fn applied_as(
     ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
     let mut tasks = load(&tx.read()).map_err(invalid)?;
     let before = tasks.clone();
-    let applied = tasks.apply_with_threads(role, op.clone(), tx.now(), |thread| {
+    let default_agent = if matches!(op, Op::Start { .. }) {
+        ar_data::settings::read(&tx.read()).map_err(invalid)?.default_agent()
+    } else {
+        ar_agents::AgentKind::Claude
+    };
+    let applied = tasks.apply_with_threads(role, op.clone(), tx.now(), default_agent, |thread| {
         Ok(tx
             .read()
             .get::<StoredThread>(&thread.id)
@@ -327,7 +331,7 @@ fn applied_as(
         crate::review_git::ask_pin(tx, review, pin);
     }
     crate::review_delivery::queue(tx, &tasks, &applied)?;
-    crate::routing_history::follow_task(tx, &before, &tasks, &applied, op, thread_agent)?;
+    crate::routing_history::follow_task(tx, &before, &tasks, &applied, thread_agent)?;
     Ok(Ok((applied, tasks)))
 }
 

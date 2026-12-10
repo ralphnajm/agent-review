@@ -13,7 +13,7 @@ use crate::data::invalid;
 use crate::history::{Change, Field};
 use crate::model::Verdict;
 use crate::review::ReviewNews;
-use crate::{AgentSpec, Applied, CodeReview, Op, Ran, Status, Task, TaskId, Tasks, ThreadRef};
+use crate::{AgentSpec, Applied, CodeReview, Ran, Status, Task, TaskId, Tasks, ThreadRef};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Route {
@@ -145,7 +145,6 @@ pub(crate) fn follow_task(
     before: &Tasks,
     tasks: &Tasks,
     applied: &Applied,
-    op: &Op,
     thread_agent: Option<&AgentSpec>,
 ) -> Result<(), Refused> {
     // A review's answer counts before the move of its ticket that follows from it.
@@ -193,7 +192,7 @@ pub(crate) fn follow_task(
                     tx.put(&work);
                 }
             }
-            Change::Set { field: Field::Agent, .. } if !matches!(op, Op::Route { .. }) => {
+            Change::Set { field: Field::Agent, .. } => {
                 if let Some(old) = before.get(*id).and_then(|old| old.agent.as_ref())
                     && task.agent.as_ref().is_some_and(|agent| old.kind != agent.kind)
                     && let Some(mut work) = open(tx, *id)?

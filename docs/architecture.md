@@ -108,7 +108,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` picks the agent of a task that names none as it starts, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
@@ -817,57 +817,20 @@ decides when to start other tasks. Tickets from the older Blocked column (no
 
 ### Routing
 
-Agent Hub doesn't pick models: each agent runs its own setup for a ticket's work, and
-the only choice Agent Hub makes is which agent takes a ticket that names none.
-
-- A ticket names its agent (`agent` on the task, given in `task_create` or
-  `task_assign` or its agent picker), or leaves it to Agent Hub (`any_agent`;
-  `agent: any` in the tools, **Any agent** in the picker). Either way an agent does
-  the work, so it can move into development. As the app starts a ticket that names
-  none and has no thread yet (`start_task` in `src/ui/tasks.rs`, before `Op::Start`),
-  `route_task` picks the agent with
-  [`ar_tasks::routing::pick`](../crates/ar-tasks/src/routing.rs), the one place the
-  vendor is chosen, over `WorkspaceView::vendors`: the agents on and not signed out,
-  each with its `UsageStatus` and cooldown (see below). It leaves out an agent that's limited
-  (`is_limited`), whose tightest plan window (Claude Code's `five_hour` and
-  `seven_day`, Codex's `primary` and `secondary`; one model's windows don't count) is
-  at or above 85%, or that's in cooldown. Of the rest it takes the most headroom (100 −
-  the tightest window's percent; an agent whose usage isn't known after those that say,
-  Claude Code on a tie); within 10 points, the one whose weekly window resets sooner,
-  as unused weekly usage is lost then. With every agent out, it starts on the one that
-  frees up first (its limit, windows and cooldown all over), and a comment on the ticket
-  says so ("Waiting for Claude Code's limit at 14:30."). Its thread is made and holds the
-  ticket's message in the usage pause (`ThreadRunner::wait_for_vendor`, `Pause::routed`):
-  nothing starts until an agent takes new work by `pick`'s rules (an agent near its limit
-  still takes turns). That time is only an estimate: the wait reads the agents' usage every
-  5 minutes and ends as soon as one frees up, a reset applied early included. As it ends the
-  runner emits `RoutedWaitOver` and the app routes the ticket again
-  (`WorkspaceView::route_again`), before what waited goes out: the thread takes the agent
-  picked then (`ThreadRunner::choose`, its session not started yet) and the ticket says so
-  when it changed ("Starting on Codex instead: …"). Someone pausing the work meanwhile
-  (`task_pause`) keeps the wait under their pause (`Pause::routed` with `by`): resumed, or at
-  their time, it waits for an agent again. The pick is applied as an `Op::Route` (only the app may) with its reason in
-  words, kept as `Task::picked_because` and shown under the ticket's agent (display
-  only). A thread keeps its agent: a ticket that already has one isn't routed again.
-  Naming an agent (`Op::Assign`, `Op::Continue` by hand) clears `any_agent` (a pin,
-  which always wins).
-- At a usage limit nothing moves by itself: the thread waits in the usage pause and goes
-  on when the limit resets, as any thread does. While a usage limit pauses a thread (not a
-  routed wait), `WorkspaceView::limit_pause` asks `pick`'s rules of the other agents
-  ([`routing::offer`](../crates/ar-tasks/src/routing.rs)), counting the pause's agent as
-  limited even before its usage book says so (the runner's `limit_usage`). An agent with
-  room is only offered: the thread's pause banner and the ticket's page say "Claude Code
-  hit its 5-hour limit (resets 14:30)." with **Continue with Codex**, and the usage-pause
-  notice to the ticket's assignee bot (`PauseNotice::offer`, rendered by
-  `render_pause_notices`) names the agent and `thread_continue_with`, for the bot to
-  decide. Either goes through the `thread_continue_with` path (`continue_thread`, between
-  turns, keeping the folder, with the handoff of `continuation_prompt`: the ticket, the
-  plan, the conversation and `git status`/diff stat), an `Op::Continue` that gives the
-  ticket the new agent (a pin). Moving a thread away from its agent's limit puts that
-  agent in cooldown until its reset plus 5 minutes (`UsageAction::Cooldown`,
-  `cooldown_until` on `ar_data::usage::AgentUsage`), which `pick` respects, so new tickets
-  don't start on it just as it comes back (or are refused by a reset that's late). Paid
-  extra usage is never turned on.
+- A ticket starts on the agent set through its picker, `task_create` or `task_assign`.
+  With no agent named, `Op::Start` records the first enabled agent in Settings, or
+  Claude Code if the list is empty. The old automatic assignments become default
+  assignments. Queued work from the former startup wait starts on the assigned or
+  default agent, and existing sessions stay with their agent.
+- At a usage limit the thread pauses and goes on when the limit resets.
+  [`routing::offer`](../crates/ar-tasks/src/routing.rs) checks whether the other
+  enabled agent has room. An alternative is offered when it is below 85% of each
+  plan window and isn't limited. `WorkspaceView::limit_pause` uses the thread's
+  reported limit to describe the pause. The banner and ticket page can show
+  "Claude Code hit its 5-hour limit (resets 14:30)." with **Continue with Codex**.
+  The ticket's bot receives the same offer with `thread_continue_with`. Continuing
+  keeps the folder and uses a handoff containing the ticket, plan, conversation and
+  Git state. `Op::Continue` gives the ticket the new agent. Paid extra usage stays off.
 - What the agent runs with comes from its adapter's ticket profile, unless the ticket
   names a model, which is used as it is (`agents::ticket_model` in `src/agents.rs`,
   over `Adapter::ticket_model`). Effort is the ticket's when it names one, else the

@@ -256,6 +256,12 @@ pub fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Resu
         value["watchers"] = json!([value["created_by"].clone()]);
     }
     upgrade_people(&mut value);
+    // An earlier pick in a saved ticket is superseded by the default at start.
+    if value["any_agent"] == true
+        && let Some(task) = value.as_object_mut()
+    {
+        task.remove("agent");
+    }
     serde_json::from_value(value)
 }
 

@@ -1,37 +1,28 @@
-# A bot's ticket naming any agent starts on the one with the most usage left. When that
-# agent's usage limit pauses its thread, nothing moves by itself: the thread waits, and the
-# bot's notice of the pause names the other agent, which has room, and thread_continue_with.
-# The ticket's page offers it too ("Claude Code hit its 5-hour limit (resets …)." with
-# Continue with Codex), and its button carries the thread on with Codex: the same thread,
-# from a handoff, the ticket now Codex's, and Claude Code out of new tickets past its reset.
-# Claude Code's recorded usage windows have reset (all left); Codex (scripts/fake-codex.py)
-# reads 26% of its week used. Both stand-ins fail a turn at the usage limit for a message
-# with `limit`, and answer a handoff with whom they take over from.
+# A ticket assigned to Claude Code pauses after its first turn hits the usage limit.
+# The bot sees the pause and the option to continue with Codex. The ticket's page
+# offers the same action, and clicking it carries on in the same thread.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 text Message Claude Code
-click 835 444
+click Message Claude Code
 type hello watcher
 key Return
 item OK: hello watcher
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
 # Both agents' usage is known before the ticket starts.
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'usage' AND json_array_length(json_extract(body, '$.status.windows')) > 0 => 2
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Port the parser\", \"purpose\": \"Stop at the limit.\", \"project\": \"$PROJECT\", \"agent\": \"any\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Port the parser\", \"purpose\": \"Stop at the limit.\", \"project\": \"$PROJECT\", \"agent\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
-# Claude Code has the most left, and starts on it.
-log Routing AH-1 to Claude Code: 100% left, Codex 74%
 within 20 entity thread "title=Task AH-1: Port the parser" agent=claude state=paused
 # The bot hears of the pause, of Codex with room and of the tool that would move it.
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%AH-1 (Port the parser) is paused: Claude Code''s usage limit is reached. Claude Code hit its 5-hour limit (resets %). It goes on by itself%nothing moves unless you ask: Codex has room%thread_continue_with%agent "codex".' => 1
 # By then nothing moved: the ticket, its thread and Claude Code are as they were, and no comment says otherwise.
-entity task "title=Port the parser" agent.kind=claude any_agent=true status=in_development
+entity task "title=Port the parser" agent.kind=claude status=in_development
 entity thread "title=Task AH-1: Port the parser" agent=claude state=paused
 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'codex' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.type') IN ('comment', 'continued') => 0
-sql SELECT json_extract(body, '$.cooldown_until') IS NULL FROM entities WHERE kind = 'usage' AND id = 'claude' => 1
 # The ticket's page offers Codex, with why Claude Code is out.
 click Tasks
 text Search tasks
@@ -42,10 +33,8 @@ textmatch Claude Code hit its 5-hour limit \(resets .*\)\.
 shot offer
 click Continue with Codex
 # The thread goes on with Codex: the same thread, from a handoff, and the ticket is Codex's.
-within 20 entity task "title=Port the parser" agent.kind=codex any_agent=null status=in_development
+within 20 entity task "title=Port the parser" agent.kind=codex status=in_development
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'codex' AND json_extract(body, '$.paused') IS NULL => 1
 sql SELECT json_extract(body, '$.handoff') LIKE '%Task AH-1: Port the parser%Stop at the limit.%git status%' FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.type') = 'continued' AND json_extract(body, '$.actor.type') = 'operator' => 1
 notext Continue with Codex
-# Claude Code is out for new tickets until 5 minutes past its reset.
-sql SELECT json_extract(body, '$.cooldown_until') > unixepoch() + 3600 FROM entities WHERE kind = 'usage' AND id = 'claude' => 1

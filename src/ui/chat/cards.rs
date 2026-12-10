@@ -26,7 +26,6 @@ use super::ChatView;
 use crate::ui::hover_card::{HoverCardExt as _, Target};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use crate::ui::tasks::StartTask;
 use ar_agents::delivery::Origin;
 use ar_agents::transcript::Item;
 use ar_tasks::model::{Status, Verdict};
@@ -586,11 +585,8 @@ fn carry_out(view: &Entity<ChatView>, message: &str, action: &Action, window: &m
         }),
         // Its agent goes on in the thread working on it, or starts.
         ActionKind::Continue(id) => workspace.update(cx, |workspace, cx| {
-            let thread = workspace.tasks.tasks().get(*id).and_then(|task| task.threads.executing.clone());
-            if let Some(thread) = thread {
-                workspace
-                    .start_task(&Role::Operator, *id, &StartTask { thread: Some(thread), worktree: None }, cx)
-                    .map(drop)
+            if workspace.tasks.tasks().get(*id).is_some_and(|task| task.threads.executing.is_some()) {
+                workspace.start_task(&Role::Operator, *id, None, cx).map(drop)
             } else {
                 let op = Op::SetStatus { id: *id, status: Status::InDevelopment, comment: None };
                 workspace.apply_task(&Role::Operator, op, cx).map(drop).map_err(|err| err.to_string())

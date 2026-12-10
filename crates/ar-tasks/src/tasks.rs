@@ -21,6 +21,8 @@
 //! back as history [`Entry`]s, per task, for the store to append, and as
 //! [`ReviewNews`] for the reviews.
 
+use ar_agents::AgentKind;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -47,8 +49,6 @@ pub struct NewTask {
     pub project: Option<PathBuf>,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
-    /// Agent Hub picks the agent as it starts ([`crate::routing`]); `agent` is then none.
-    pub any_agent: bool,
     /// Runs its agent's strongest model, unless it names a model.
     pub strongest: bool,
     pub priority: Priority,
@@ -85,8 +85,6 @@ pub enum AgentChange {
     Keep,
     /// `None` removes the agent.
     Set(Option<AgentSpec>),
-    /// Agent Hub picks the agent as the task starts ([`crate::routing`]).
-    Any,
 }
 
 /// A change to the tasks. Ops live only while they're applied, so a large
@@ -291,13 +289,6 @@ pub enum Op {
         id: TaskId,
         idle: bool,
     },
-    /// The agent the app picked for a task that names none, as it starts
-    /// ([`crate::routing`]), and why, in a few words.
-    Route {
-        id: TaskId,
-        agent: AgentSpec,
-        why: Option<String>,
-    },
 }
 
 impl Op {
@@ -334,8 +325,7 @@ impl Op {
             | Self::RemoveFile { id, .. }
             | Self::Complete { id, .. }
             | Self::Continue { id, .. }
-            | Self::SetIdle { id, .. }
-            | Self::Route { id, .. } => Some(*id),
+            | Self::SetIdle { id, .. } => Some(*id),
         }
     }
 
@@ -689,7 +679,7 @@ impl Tasks {
     /// Applies `op` for `role` at `now` (Unix seconds), or changes nothing
     /// and says why.
     pub fn apply(&mut self, role: &Role, op: Op, now: i64) -> Result<Applied, Refused> {
-        self.apply_with_threads(role, op, now, |_| Ok(None))
+        self.apply_with_threads(role, op, now, AgentKind::Claude, |_| Ok(None))
     }
 
     pub(crate) fn apply_with_threads(
@@ -697,11 +687,12 @@ impl Tasks {
         role: &Role,
         op: Op,
         now: i64,
+        default_agent: AgentKind,
         thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<Applied, Refused> {
         let op = permissions::admit(self, role, op)?;
         let mut run = Run { tasks: self, actor: role.actor(), now, applied: Applied::default() };
-        run.op(op, thread_meta)?;
+        run.op(op, default_agent, thread_meta)?;
         Ok(run.applied)
     }
 }
@@ -718,6 +709,7 @@ impl Run<'_> {
     fn op(
         &mut self,
         op: Op,
+        default_agent: AgentKind,
         thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<(), Refused> {
         match op {
@@ -782,7 +774,7 @@ impl Run<'_> {
                 self.record(id, Change::Unlinked { thread });
                 Ok(())
             }
-            Op::Start { id, thread } => self.start(id, thread),
+            Op::Start { id, thread } => self.start(id, thread, default_agent),
             Op::Comment { id, text } => {
                 self.task(id)?;
                 let text = non_empty(&text, "The comment is empty")?;
@@ -812,25 +804,12 @@ impl Run<'_> {
                 let reason = reason.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty());
                 let task = self.task_mut(id);
                 task.agent = Some(agent);
-                // An agent given by hand is no longer the app's to pick.
-                task.any_agent = false;
-                task.picked_because = None;
                 self.record(id, Change::Continued { with, reason });
                 Ok(())
             }
             // A mark the board shows, not a change worth a history entry.
             Op::SetIdle { id, idle } => {
                 self.task_mut_checked(id)?.idle = idle;
-                Ok(())
-            }
-            Op::Route { id, agent, why } => {
-                if !self.task(id)?.any_agent {
-                    return Err(Refused::Invalid(format!("{id} names its agent")));
-                }
-                let task = self.task_mut(id);
-                task.picked_because = why.map(|why| why.trim().to_owned()).filter(|why| !why.is_empty());
-                let from = task.agent.replace(agent.clone());
-                self.set_if_changed(id, Field::Agent, &from.as_ref(), &Some(&agent));
                 Ok(())
             }
         }
@@ -936,16 +915,10 @@ impl Run<'_> {
     fn assign(&mut self, id: TaskId, assignee: Option<Assignee>, agent: AgentChange) -> Result<(), Refused> {
         let task = self.task(id)?;
         let mut party = assignee.unwrap_or_else(|| task.assignee.clone());
-        let setting_agent = matches!(agent, AgentChange::Set(Some(_)) | AgentChange::Any);
-        let mut any = match agent {
-            AgentChange::Keep => task.any_agent,
-            AgentChange::Set(_) => false,
-            AgentChange::Any => true,
-        };
+        let setting_agent = matches!(agent, AgentChange::Set(Some(_)));
         let mut agent = match agent {
             AgentChange::Keep => task.agent.clone(),
             AgentChange::Set(agent) => agent,
-            AgentChange::Any => None,
         };
         if setting_agent {
             if matches!(self.actor, Actor::Bot { .. }) && matches!(task.assignee, Assignee::Person { .. }) {
@@ -954,14 +927,8 @@ impl Run<'_> {
             party = self.party_for_agent(party);
         } else if party == Assignee::Unassigned {
             agent = None;
-            any = false;
         }
         self.set_assignment(id, &party, agent.as_ref());
-        if !any {
-            self.task_mut(id).picked_because = None;
-        }
-        let from = std::mem::replace(&mut self.task_mut(id).any_agent, any);
-        self.set_if_changed(id, Field::AnyAgent, &from, &any);
         Ok(())
     }
 
@@ -1032,10 +999,7 @@ impl Run<'_> {
             self.task(*by)?;
         }
         let id = TaskId(self.tasks.next);
-        if new.any_agent {
-            new.agent = None;
-        }
-        if new.agent.is_some() || new.any_agent {
+        if new.agent.is_some() {
             new.assignee = self.party_for_agent(new.assignee);
         }
         self.tasks.next += 1;
@@ -1049,8 +1013,6 @@ impl Run<'_> {
             project: new.project,
             assignee: new.assignee,
             agent: new.agent,
-            any_agent: new.any_agent,
-            picked_because: None,
             strongest: new.strongest,
             ran: None,
             status: if new.ready { Status::ToDo } else { Status::Backlog },
@@ -1582,13 +1544,6 @@ impl Run<'_> {
             && task.status != Status::InDevelopment
             && !resumes
             && self.starts_agent(task);
-        if status == Status::InDevelopment
-            && task.status != Status::InDevelopment
-            && !task.has_agent()
-            && !(self.actor == Actor::App && task.threads.executing.is_some())
-        {
-            return Err(Refused::Invalid(format!("Assign {id} to an agent first")));
-        }
         if let Some(text) = comment {
             self.comment(id, text);
         }
@@ -1675,7 +1630,7 @@ impl Run<'_> {
     fn starts_agent(&self, task: &Task) -> bool {
         let by_executor =
             task.threads.executing.as_ref().is_some_and(|thread| self.actor == Actor::Agent { thread: thread.clone() });
-        task.has_agent() && self.actor != Actor::App && !by_executor
+        self.actor != Actor::App && !by_executor
     }
 
     fn set_parent(&mut self, id: TaskId, parent: Option<TaskId>) -> Result<(), Refused> {
@@ -1732,15 +1687,12 @@ impl Run<'_> {
         Ok(task)
     }
 
-    fn start(&mut self, id: TaskId, thread: ThreadRef) -> Result<(), Refused> {
+    fn start(&mut self, id: TaskId, thread: ThreadRef, default_agent: AgentKind) -> Result<(), Refused> {
         let task = self.work_to_start(id)?;
-        if task.agent.is_none() {
-            return Err(Refused::Invalid(format!("Assign {id} to an agent first")));
-        }
+        let party = if task.assignee == Assignee::Unassigned { self.caller_party() } else { task.assignee.clone() };
+        let agent = task.agent_for_start(default_agent);
         self.check_free(id, &thread)?;
-        if task.assignee == Assignee::Unassigned {
-            self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
-        }
+        self.set_assignment(id, &party, Some(&agent));
         self.begin_work(id, thread);
         Ok(())
     }

@@ -694,7 +694,7 @@ fn a_review_waits_on_whom_the_work_is_for_never_on_whom_its_author_picks() {
         let chat = Role::Agent { thread: thread("chat") };
         let op = Op::RequestReview { review: request("Look", None), texts: Texts::new() };
         let meta = |_: &ThreadRef| Ok(Some(thread_started_by("chat", starter.clone())));
-        let id = tasks.apply_with_threads(&chat, op, 3, meta).unwrap().review.unwrap();
+        let id = tasks.apply_with_threads(&chat, op, 3, AgentKind::Claude, meta).unwrap().review.unwrap();
         assert_eq!(the(&tasks, id).on, ReviewOn::Thread { thread: thread("chat") });
         assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(party)]);
     }

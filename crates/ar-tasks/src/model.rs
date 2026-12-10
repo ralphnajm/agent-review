@@ -91,15 +91,6 @@ pub struct Task {
     pub assignee: Assignee,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
-    /// Agent Hub picks the agent as it starts, as it names none
-    /// ([`crate::routing`]): `agent` then holds the pick, which its thread
-    /// keeps.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub any_agent: bool,
-    /// Why Agent Hub picked its agent, in a few words (such as "Claude Code
-    /// at 91% of its 5-hour limit"), while it picks: for showing only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub picked_because: Option<String>,
     /// Runs its agent's strongest model, unless it names a model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strongest: bool,
@@ -190,9 +181,14 @@ impl Task {
         if self.status == Status::Blocked { &self.answered } else { &[] }
     }
 
-    /// Whether an agent does the work: it has one, or one is picked as it starts.
+    /// The ticket's assignment, or the user's default for a ticket without one.
+    pub fn agent_for_start(&self, default: AgentKind) -> AgentSpec {
+        self.agent.clone().unwrap_or(AgentSpec { kind: default, model: None, effort: None })
+    }
+
+    /// Whether an agent is assigned or already works on the ticket.
     pub fn has_agent(&self) -> bool {
-        self.agent.is_some() || self.any_agent
+        self.agent.is_some() || self.threads.executing.is_some()
     }
 
     /// Whether its finished work waits in review on its assignee: an agent

@@ -672,10 +672,9 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 purpose: args.text("purpose").unwrap_or_default().to_owned(),
                 project: args.text("project").map(PathBuf::from),
                 assignee: assignee.unwrap_or_default(),
-                any_agent: agent == AgentChange::Any,
                 agent: match agent {
                     AgentChange::Set(agent) => agent,
-                    AgentChange::Keep | AgentChange::Any => None,
+                    AgentChange::Keep => None,
                 },
                 strongest: args.flag("strongest").unwrap_or(false),
                 priority: args.text("priority").map_or(Ok(Priority::Normal), priority)?,
@@ -1054,9 +1053,8 @@ fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
     let mut agent = match args.0.get("agent") {
         None => AgentChange::Keep,
         Some(Value::Null) => AgentChange::Set(None),
-        Some(value) => match value.as_str().context("agent is claude, codex, any or null")? {
+        Some(value) => match value.as_str().context("agent is claude, codex or null")? {
             "none" => AgentChange::Set(None),
-            "any" => AgentChange::Any,
             text => AgentChange::Set(Some(agent_spec(text)?)),
         },
     };
@@ -1111,15 +1109,11 @@ pub fn line(task: &Task) -> String {
     // Its agent stopped without completing it, with nothing running.
     let idle = if task.idle { ", agent idle" } else { "" };
     let mut assignment = assignee_name(&task.assignee);
-    match &task.agent {
-        Some(spec) => {
-            let _ = write!(assignment, " · {}", spec.kind.name());
-            for part in [&spec.model, &spec.effort].into_iter().flatten() {
-                let _ = write!(assignment, ", {part}");
-            }
+    if let Some(spec) = &task.agent {
+        let _ = write!(assignment, " · {}", spec.kind.name());
+        for part in [&spec.model, &spec.effort].into_iter().flatten() {
+            let _ = write!(assignment, ", {part}");
         }
-        None if task.any_agent => assignment.push_str(" · any agent"),
-        None => {}
     }
     if task.strongest {
         assignment.push_str(", strongest model");
@@ -1311,11 +1305,8 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
     if task.goes_to_assignee() {
         let _ = write!(text, "\nFinished work waits in review on: {} (the assignee)", assignee_name(&task.assignee));
     }
-    if task.any_agent {
-        let _ = write!(text, "\nAgent: picked by Agent Hub as it starts, the one with the most usage left");
-        if let (Some(agent), Some(why)) = (&task.agent, &task.picked_because) {
-            let _ = write!(text, " (now {}: {why})", agent.kind.name());
-        }
+    if task.agent.is_none() {
+        text.push_str("\nAgent: default agent at start");
     }
     if let Some(ran) = &task.ran {
         let models = if ran.models.is_empty() { String::new() } else { format!(" on {}", ran.models.join(", ")) };
@@ -1454,7 +1445,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<name> or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
-        "description": "Agent working for the assignee: claude, codex, or any to have Agent Hub start the one with the most usage left (a thread keeps its agent: at a usage limit it waits, unless someone continues it with another agent through thread_continue_with). Set to null to remove it."
+        "description": "Agent working for the assignee: claude or codex. Omit on create, or set to null, to use the default agent at start."
     });
     let model = id(
         "Optional model for the agent, used as given. Left out, the agent runs its own defaults for a ticket: Claude Code plans on Opus and implements on Sonnet once the plan is approved, and Codex runs its recommended model.",
@@ -1495,7 +1486,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "name": "task_create",
             "description": match role {
                 ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
-                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and for work an agent does, its agent (any, unless there's a specific reason to name one). Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
+                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and for work an agent does, its agent (claude or codex, or omit it to use the default). Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
             }.to_owned() + " " + &embeds("its purpose"),
             "inputSchema": {
                 "type": "object",
@@ -1523,7 +1514,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent (or any agent) to in_development starts that agent (for any, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it. The first of them to answer in a comment is shown on it, which stays blocked: its owner and the thread working on it (which keeps its session) get the answer as a message, and its owner moves it back to the status it had once the work can go on (whoever answered may move it back too, when their answer settles it). For a quick question to your bot, use thread_send instead. A ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Anyone can still read, comment on and change any ticket's fields, and reopen a closed one. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task to in_development starts its assigned agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). A task without an agent uses the default agent. Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it. The first of them to answer in a comment is shown on it, which stays blocked: its owner and the thread working on it (which keeps its session) get the answer as a message, and its owner moves it back to the status it had once the work can go on (whoever answered may move it back too, when their answer settles it). For a quick question to your bot, use thread_send instead. A ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Anyone can still read, comment on and change any ticket's fields, and reopen a closed one. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1766,7 +1757,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     tools.extend(crate::processes::definitions());
     tools.push(json!({
         "name": "task_assign",
-        "description": "Changes the assignee or the agent working for them. Omit a field to keep its current value. Use it to give the task another party, or an agent: any to have Agent Hub start the one with the most usage left, or one by name, with a model or effort only for a specific reason (what you give is used as it is).",
+        "description": "Use it to change the assignee or the agent working for them. Omit a field to keep its current value. Name claude or codex, or set agent to null to use the default agent at start. A model or effort you give is used as it is.",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The task's id."), "assignee": id(assignee), "agent": agent, "model": model, "effort": effort },
@@ -2444,94 +2435,30 @@ mod tests {
         assert_eq!(base.tasks().get(id).unwrap().project, Some(PathBuf::from("/work/wg")));
     }
 
-    /// A bot makes tickets naming any agent, and starts them; the app routes
-    /// each as it starts it (as `start_task` does) and it runs with the pick.
     #[test]
-    fn a_ticket_naming_any_agent_starts_with_the_one_the_app_picks_and_a_named_one_is_used_as_given() {
-        use ar_agents::usage::{UsageStatus, UsageWindow};
-        use ar_tasks::routing::Vendor;
+    fn the_task_tools_use_the_default_agent_when_the_assignment_is_omitted_or_cleared() {
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
         let mut base = HubTasks::new(hub).unwrap();
-        let project = PathBuf::from("/p");
         let home = ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() };
         let bot = Role::Bot { id: "hubie".into() };
-        let call = |base: &mut HubTasks, tool, args| {
-            carry_out(base, &bot, &home, &home.project, parse(tool, &args).unwrap()).unwrap()
+        let mut call = |tool, args| {
+            carry_out(&mut base, &bot, &home, &home.project, parse(tool, &args).unwrap()).unwrap().unwrap()
         };
-        // Each agent with its 5-hour window at the percent given.
-        let offered = |claude, codex| {
-            let vendor = |agent, id: &str, used| {
-                let mut usage = UsageStatus::new(agent);
-                usage.windows =
-                    vec![UsageWindow { id: id.into(), label: "5-hour".into(), used_percent: used, resets_at: None }];
-                Vendor { agent, usage: Some(usage), cooldown_until: None }
-            };
-            [vendor(AgentKind::Claude, "five_hour", claude), vendor(AgentKind::Codex, "primary", codex)]
-        };
-        // What the app does once a move into development is checked: route it, then start it in a thread.
-        let start = |base: &mut HubTasks, id: TaskId, offered: &[Vendor]| {
-            let task = base.tasks().get(id).unwrap().clone();
-            let pick = ar_tasks::routing::pick(offered, 0);
-            let why = |pick: &ar_tasks::routing::Pick| pick.why.text(pick.agent, |at| at.to_string());
-            if let Some(op) = ar_tasks::routing::route_op(&task, pick.as_ref(), why) {
-                base.apply(&Role::App, op).unwrap();
-            }
-            let thread = ThreadRef { project: project.clone(), id: format!("w{id}") };
-            base.apply(&Role::App, Op::Start { id, thread }).unwrap();
-            base.tasks().get(id).unwrap().clone()
-        };
-        let create = |base: &mut HubTasks, args: Value| {
-            let made = call(base, "task_create", args).unwrap();
-            let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
-            let moved = call(base, "task_update", json!({"id": id, "status": "in_development"})).unwrap();
-            assert!(moved.contains("in_development"), "{moved}");
-            id
-        };
-
-        let id = create(&mut base, json!({"title": "Fix the login", "project": "/p", "agent": "any"}));
-        let task = base.tasks().get(id).unwrap();
-        assert_eq!((task.agent.as_ref(), task.assignee.clone()), (None, Assignee::Bot { id: "hubie".into() }));
-        assert!(task.any_agent && !task.strongest && task.goes_to_assignee());
-        assert!(line(task).contains("(bot:hubie · any agent)"), "{}", line(task));
-        // The agent with more of its tightest window left, with no model or effort: its own defaults.
-        let task = start(&mut base, id, &offered(60.0, 20.0));
-        let codex = AgentSpec { kind: AgentKind::Codex, model: None, effort: None };
-        assert_eq!((task.agent, task.status), (Some(codex), Status::InDevelopment));
-        assert_eq!(task.threads.executing.unwrap().id, format!("w{id}"));
-        let text = call(&mut base, "task_get", json!({"id": id})).unwrap();
-        assert!(text.contains("Agent: picked by Agent Hub as it starts"), "{text}");
-        assert!(text.contains("(now Codex: 80% left, Claude Code 40%)"), "{text}");
-
-        // An agent, model and effort the bot gives are used as they are, and strongest is the ticket's.
-        let id = create(
-            &mut base,
-            json!({"title": "Rethink sync", "project": "/p", "agent": "claude", "model": "fable", "effort": "high", "strongest": true}),
-        );
-        let task = start(&mut base, id, &offered(90.0, 0.0));
-        let fable = AgentSpec { kind: AgentKind::Claude, model: Some("fable".into()), effort: Some("high".into()) };
-        assert_eq!((task.agent.clone(), task.any_agent, task.strongest), (Some(fable), false, true));
-        assert!(line(&task).ends_with("(bot:hubie · Claude Code, fable, high, strongest model)"), "{}", line(&task));
-        call(&mut base, "task_update", json!({"id": id, "strongest": false})).unwrap();
-        assert!(!base.tasks().get(id).unwrap().strongest);
-
-        // Only the app routes.
-        let route = Op::Route { id, agent: AgentSpec { kind: AgentKind::Codex, model: None, effort: None }, why: None };
-        assert!(base.apply(&bot, route).unwrap_err().contains("picks the agent"));
-        // The kinds of work are gone; a model needs an agent named.
-        assert!(!format!("{}", json!(definitions(ToolRole::Bot))).contains("small_fix"));
-        let bad = parse("task_create", &json!({"title": "x", "agent": "any", "model": "opus"})).unwrap_err();
-        assert!(format!("{bad:#}").contains("Name an agent"), "{bad:#}");
-
-        // A ticket naming no agent starts as before: it needs one.
-        let made = call(&mut base, "task_create", json!({"title": "Plain", "project": "/p"})).unwrap();
+        let made = call("task_create", json!({"title": "Fix the login", "project": "/p", "strongest": true}));
         let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
-        let refused = call(&mut base, "task_update", json!({"id": id, "status": "in_development"})).unwrap_err();
-        assert!(refused.contains("Assign"), "{refused}");
-        let pick = ar_tasks::routing::pick(&offered(0.0, 0.0), 0);
-        assert_eq!(ar_tasks::routing::route_op(base.tasks().get(id).unwrap(), pick.as_ref(), |_| String::new()), None);
-        // Any agent, given later.
-        call(&mut base, "task_assign", json!({"id": id, "agent": "any"})).unwrap();
-        assert!(base.tasks().get(id).unwrap().any_agent);
+        let read = call("task_get", json!({"id": id}));
+        assert!(read.contains("Agent: default agent at start"), "{read}");
+        call("task_assign", json!({"id": id, "agent": "codex", "model": "gpt", "effort": "high"}));
+        let read = call("task_get", json!({"id": id}));
+        assert!(read.contains("Codex, gpt, high, strongest model"), "{read}");
+        call("task_assign", json!({"id": id, "agent": null}));
+        call("task_update", json!({"id": id, "status": "in_development"}));
+        let thread = ThreadRef { project: "/p".into(), id: "worker".into() };
+        base.apply(&Role::App, Op::Start { id, thread }).unwrap();
+        let task = base.tasks().get(id).unwrap();
+        assert_eq!(task.agent.as_ref().unwrap().kind, AgentKind::Claude);
+        assert!(task.strongest && task.goes_to_assignee());
+        assert!(parse("task_create", &json!({"title": "x", "agent": "any"})).is_err());
     }
 
     /// `review`, deprecated, still reads: the party becomes a watcher.

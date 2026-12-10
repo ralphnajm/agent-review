@@ -95,8 +95,8 @@ mod tests {
         assert!(raw.iter().all(|row| row.0.get("handed_over").is_none()));
         let tasks = hub.read(load).unwrap();
         let moved = tasks.get(TaskId(1)).unwrap();
-        assert!(moved.any_agent);
+        assert_eq!(raw[0].0["any_agent"], true);
         assert_eq!(moved.agent.as_ref().map(|agent| agent.kind), Some(AgentKind::Codex));
-        assert_eq!(moved.picked_because.as_deref(), Some("Claude Code hit its 5-hour limit"));
+        assert_eq!(raw[0].0["picked_because"], "Claude Code hit its 5-hour limit");
     }
 }

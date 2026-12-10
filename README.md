@@ -60,13 +60,12 @@ agents get guidance to work on their own branches and keep them current before r
   conversations across restarts. Start a thread in its own Git worktree and inspect
   changed files, diffs and file contents in the thread's file viewer.
 - **Tasks.** Use the board or list to track assignments, blockers, subtasks and outcomes.
-  Move an agent's task to In development to start its agent, or create a task from a
-  thread. Agents can update their tasks and report outcomes for review. A task runs its
-  agent's own setup for planned work: Claude Code plans on Opus and implements on Sonnet
-  once the plan is approved, Codex runs its recommended model. Leave the agent to Agent
-  Hub to start the one with the most subscription usage left, or ask for the strongest
-  model. Work its agent's usage limit pauses waits for the reset, and its pause offers to
-  continue with the other agent when that one has room.
+  Move a task to In development to start its assigned agent, or create a task from a
+  thread. Without an assignment, it starts on the first enabled agent in Settings,
+  falling back to Claude Code. Claude Code plans on Opus and implements on Sonnet
+  once the plan is approved. Codex runs its recommended model. You can name a model
+  or ask for the strongest one. A thread paused by a usage limit waits for the reset
+  and offers to continue with the other agent when it has room.
 - **Repos.** See every repo you added with its branch, browse its files and read them with
   syntax highlighting, and open a repo's overview: its remote and worktrees, the agents'
   included.

@@ -201,6 +201,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The first agent enabled in Settings, or Claude Code before setup.
+    pub fn default_agent(&self) -> AgentKind {
+        self.agents.first().copied().unwrap_or(AgentKind::Claude)
+    }
+
     /// Whether the user has `kind` on.
     pub fn agent_enabled(&self, kind: AgentKind) -> bool {
         self.agents.contains(&kind)

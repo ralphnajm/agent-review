@@ -1,41 +1,37 @@
-# A bot's ticket naming any agent starts on the one with the most usage left (Claude Code,
-# the only one on here) in its setup for a ticket's work: opusplan (Opus plans, Sonnet
-# implements), planning first, with a read-only Explore helper on Haiku. A model named is
-# used as it is; the strongest is Fable. The task's page says why its agent was picked and
-# what ran, in a quiet line under the agent. The fake claude says what it was started with
-# (`whichsetup`).
+# A ticket without an agent uses the default Claude Code ticket profile.
+# A named model wins and the strongest option still runs Fable.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-click 25 65
-text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-click 835 444
+click Message Claude Code
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the typo\", \"purpose\": \"whichsetup\", \"project\": \"$PROJECT\", \"agent\": \"any\"}"
-entity task "title=Fix the typo" any_agent=true assignee.type=bot assignee.id=watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the typo\", \"purpose\": \"whichsetup\", \"project\": \"$PROJECT\"}"
+entity task "title=Fix the typo" agent=null
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
-entity task "title=Fix the typo" status=in_development agent.kind=claude any_agent=true
+entity task "title=Fix the typo" status=in_development agent.kind=claude assignee.type=bot assignee.id=watcher
 within 20 item Model: opusplan; mode: plan; agents: Explore on haiku.
 # What ran, as the agent reported it.
 within 20 entity task "title=Fix the typo" ran.agent=claude ran.models.0=claude-haiku-5-5
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tune the parser\", \"purpose\": \"whichsetup\", \"project\": \"$PROJECT\", \"agent\": \"claude\", \"model\": \"sonnet\", \"strongest\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 within 20 item Model: sonnet; mode: plan; agents: Explore on haiku.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink sync\", \"purpose\": \"whichsetup\", \"project\": \"$PROJECT\", \"agent\": \"any\", \"strongest\": true}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink sync\", \"purpose\": \"whichsetup\", \"project\": \"$PROJECT\", \"strongest\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 within 20 item Model: fable; mode: plan; agents: Explore on haiku.
-click 25 105
+click Tasks
 text Search tasks
 click All tasks, 3           # the bot's tickets
-click 1090 290                # Fix the typo's card opens its page
+click AH-1 Fix the typo
 text Leave a comment…
-text The only agent on · Ran Haiku · Med
-# Its agent picker leaves the agent to Agent Hub, and turns the strongest model on.
+text Ran Haiku · Med
+# The picker offers the default and strongest model, and the page shows what ran.
 key g
 text Choose agent…
 shot picker
-click 1130 409               # Use the strongest model
-entity task "title=Fix the typo" strongest=true any_agent=true
-within 5 text The only agent on · Ran Haiku · Med · Strongest model
+text Default agent
+notext Any agent
+click Use the strongest model
+entity task "title=Fix the typo" strongest=true agent.kind=claude
+within 5 text Ran Haiku · Med · Strongest model

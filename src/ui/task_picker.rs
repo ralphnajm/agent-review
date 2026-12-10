@@ -97,8 +97,6 @@ pub struct Props {
     pub priority: Priority,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
-    /// Agent Hub picks the agent as it starts.
-    pub any_agent: bool,
     /// It runs its agent's strongest model.
     pub strongest: bool,
     pub project: Option<PathBuf>,
@@ -113,7 +111,6 @@ impl Default for Props {
             priority: Priority::Normal,
             assignee: Assignee::Unassigned,
             agent: None,
-            any_agent: false,
             strongest: false,
             project: None,
             blocked_by: Vec::new(),
@@ -128,9 +125,7 @@ enum Pick {
     Status(Status),
     Priority(Priority),
     Assignee(Assignee),
-    NoAgent,
-    /// Agent Hub picks the agent as the task starts.
-    AnyAgent,
+    DefaultAgent,
     /// Turns running the agent's strongest model on or off.
     Strongest,
     /// Shows the agent's models and effort.
@@ -230,7 +225,6 @@ impl WorkspaceView {
                     priority: task.priority,
                     assignee: task.assignee.clone(),
                     agent: task.agent.clone(),
-                    any_agent: task.any_agent,
                     strongest: task.strongest,
                     project: task.project.clone(),
                     blocked_by: task.blocked_by.clone(),
@@ -530,20 +524,16 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// No agent, any (Agent Hub's pick as it starts), each agent, and
-    /// whether it runs the strongest model.
+    /// The default assignment, each agent, and the strongest model option.
     fn agent_kinds(&self, props: &Props, cx: &App) -> Vec<Choice> {
         let muted = cx.theme().muted_foreground;
-        let current = props.agent.as_ref().filter(|_| !props.any_agent);
-        let mut choices = vec![
-            Choice::new(
-                "No agent",
-                Mark::Icon(IconName::CircleDashed, muted),
-                current.is_none() && !props.any_agent,
-                Pick::NoAgent,
-            ),
-            Choice::new("Any agent", Mark::Icon(IconName::Shuffle, muted), props.any_agent, Pick::AnyAgent),
-        ];
+        let current = props.agent.as_ref();
+        let mut choices = vec![Choice::new(
+            "Default agent",
+            Mark::Icon(IconName::CircleDashed, muted),
+            current.is_none(),
+            Pick::DefaultAgent,
+        )];
         for agent in &self.agents {
             let mut choice = Choice::new(
                 agent.kind.name(),
@@ -679,7 +669,7 @@ impl WorkspaceView {
                 cx.notify();
                 return;
             }
-            Pick::NoAgent => Some(None),
+            Pick::DefaultAgent => Some(None),
             Pick::Strongest => {
                 stays = true;
                 None
@@ -740,16 +730,14 @@ impl WorkspaceView {
                         let watching = self.tasks.tasks().get(id).is_some_and(|task| task.watchers.contains(&party));
                         Some(Op::SetWatcher { id, party, watch: !watching })
                     }
-                    Pick::AnyAgent if !props.any_agent => {
-                        Some(Op::Assign { id, assignee: None, agent: AgentChange::Any })
-                    }
                     Pick::Strongest => {
                         Some(Op::Edit { id, edit: Edit { strongest: Some(!props.strongest), ..Edit::default() } })
                     }
-                    // Naming the agent the app picked last makes it the task's own.
-                    _ => agent_change
-                        .filter(|agent| *agent != props.agent || props.any_agent)
-                        .map(|agent| Op::Assign { id, assignee: None, agent: AgentChange::Set(agent) }),
+                    _ => agent_change.filter(|agent| *agent != props.agent).map(|agent| Op::Assign {
+                        id,
+                        assignee: None,
+                        agent: AgentChange::Set(agent),
+                    }),
                 };
                 if let Some(op) = op {
                     self.task_op(op, cx);
@@ -771,25 +759,16 @@ impl WorkspaceView {
                         Pick::Assignee(assignee) => {
                             if assignee == Assignee::Unassigned {
                                 form.props.agent = None;
-                                form.props.any_agent = false;
                             }
                             form.props.assignee = assignee;
                         }
                         Pick::Strongest => form.props.strongest = !form.props.strongest,
-                        Pick::AnyAgent => {
-                            if form.props.assignee == Assignee::Unassigned {
-                                form.props.assignee = Assignee::operator();
-                            }
-                            form.props.agent = None;
-                            form.props.any_agent = true;
-                        }
                         _ => {
                             if let Some(agent) = agent_change {
                                 if agent.is_some() && form.props.assignee == Assignee::Unassigned {
                                     form.props.assignee = Assignee::operator();
                                 }
                                 form.props.agent = agent;
-                                form.props.any_agent = false;
                             }
                         }
                     }
@@ -879,6 +858,8 @@ impl WorkspaceView {
                 let pick = choice.pick.clone();
                 let row = h_flex()
                     .id(("picker-choice", index))
+                    .role(gpui::Role::Button)
+                    .aria_label(SharedString::from(choice.label.clone()))
                     .h_8()
                     .px_2()
                     .gap_2()
@@ -1007,7 +988,6 @@ mod tests {
             priority: Priority::High,
             assignee: Assignee::operator(),
             agent: Some(AgentSpec { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) }),
-            any_agent: false,
             strongest: true,
             project: Some("/work/demo".into()),
             blocked_by: vec![TaskId(3)],

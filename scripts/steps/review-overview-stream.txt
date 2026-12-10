@@ -85,7 +85,8 @@ within 30 entity review id=r1 request.answer.verdict.type=approved
 # The agent merges the approved work; its review reopens on the whole stream.
 within 30 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
 item Merge the work of work. AH-1 is done.
-click 677 679                 # the merge reply's Review CR-1
+settled 460 620 735 101
+click 677 654                 # the inline Review CR-1 link in the merge reply
 text Filter files
 click 102 61                  # Overview
 text You approved

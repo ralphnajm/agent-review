@@ -20,27 +20,13 @@ use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
 use ar_tasks::{Actor, Applied, FileStore, Op, ReviewId, Role, Status, TaskId, ThreadRef, participants::task_party};
 use ar_tools::tasks::{self as task_tools, Call};
 
-/// Where a task starts.
 /// A usage limit pausing a thread ([`WorkspaceView::limit_pause`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LimitPause {
-    /// The agent that's out.
-    pub from: AgentKind,
     /// Why, such as "Claude Code hit its 5-hour limit (resets 14:30)".
     pub reason: String,
-    /// The agent the thread could go on with, by routing's rules, if one has room.
+    /// The agent the thread could go on with, if one has room.
     pub to: Option<AgentKind>,
-    /// Until when `from` stays out of new tickets once the thread moves away from it.
-    pub cooldown_until: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StartTask {
-    /// An existing thread to work in, rather than a new one.
-    pub thread: Option<ThreadRef>,
-    /// Whether a new thread works in a git worktree of its own; by default it
-    /// does when its agent can make one.
-    pub worktree: Option<bool>,
 }
 
 impl WorkspaceView {
@@ -57,7 +43,7 @@ impl WorkspaceView {
             return Err(TaskError::Refused("Task watching is available in task threads and bots".into()));
         }
         if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
-            self.check_start(*id, cx).map_err(TaskError::Refused)?;
+            self.check_start(*id).map_err(TaskError::Refused)?;
         }
         let picked_up = if let Op::PickUp { thread, reported_model, .. } = &mut op {
             let runner = self.runners.get(&thread.id).cloned();
@@ -324,7 +310,7 @@ impl WorkspaceView {
                 }
                 // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
-                    if let Err(err) = self.start_task(&Role::App, id, &StartTask::default(), cx) {
+                    if let Err(err) = self.start_task(&Role::App, id, None, cx) {
                         tracing::warn!("Couldn't start {id}: {err}");
                     }
                 }
@@ -461,22 +447,12 @@ impl WorkspaceView {
 
     /// Checks that a task's agent is enabled and its project is open before
     /// moving it into development.
-    fn check_start(&self, id: TaskId, cx: &gpui::App) -> Result<(), String> {
+    fn check_start(&self, id: TaskId) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
         if task.status == Status::InDevelopment {
             return Ok(());
         }
-        // The agent the app picks for it, or the one it was given (or its thread has).
-        let kind = if task.any_agent && task.threads.executing.is_none() {
-            ar_tasks::routing::pick(&self.vendors(cx), now())
-                .ok_or("None of your agents can take it: turn one on and sign in")?
-                .agent
-        } else {
-            match &task.agent {
-                Some(spec) => spec.kind,
-                None => return Ok(()),
-            }
-        };
+        let kind = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent)).kind;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
@@ -491,101 +467,6 @@ impl WorkspaceView {
         Ok(())
     }
 
-    /// The agents a task that names none can start with: those on and not
-    /// signed out or too old, with their usage and cooldown as the app's
-    /// usage book has them.
-    pub(crate) fn vendors(&self, cx: &gpui::App) -> Vec<ar_tasks::routing::Vendor> {
-        crate::usage::vendors(self.agents.iter().map(|agent| agent.kind), self.catalog.read(cx), cx)
-    }
-
-    /// Gives task `id`, when it names no agent and has no thread yet, the
-    /// agent with the most usage left (`ar_tasks::routing`), saying why on
-    /// the ticket. When every agent is out it goes to the one that frees up
-    /// first and says so in a comment; the pick is returned then, for its
-    /// thread to wait in the usage pause until that agent frees up.
-    fn route_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> Result<Option<ar_tasks::routing::Pick>, String> {
-        let Some(task) = self.tasks.tasks().get(id) else { return Ok(None) };
-        let at = now();
-        let pick = ar_tasks::routing::pick(&self.vendors(cx), at);
-        if task.any_agent && task.threads.executing.is_none() && pick.is_none() {
-            return Err(format!("None of your agents can take {id}: turn one on and sign in"));
-        }
-        let why = |pick: &ar_tasks::routing::Pick| pick.why.text(pick.agent, |time| clock_time(time, at));
-        let Some(op) = ar_tasks::routing::route_op(task, pick.as_ref(), why) else { return Ok(None) };
-        if let Op::Route { agent, why: Some(why), .. } = &op {
-            tracing::info!("Routing {id} to {}: {why}", agent.kind.name());
-        }
-        self.apply_task(&Role::App, op, cx).map_err(|err| err.to_string())?;
-        let waits = pick.filter(ar_tasks::routing::Pick::waits);
-        if let Some(pick) = &waits
-            && let Err(err) = self.apply_task(&Role::App, Op::Comment { id, text: format!("{}.", why(pick)) }, cx)
-        {
-            tracing::warn!("Couldn't say on {id} that it waits for a limit: {err}");
-        }
-        Ok(waits)
-    }
-
-    /// Routes the ticket of `runner`'s thread again as its wait for an agent
-    /// ends ([`crate::runner::RoutedWaitOver`]), before its session starts:
-    /// the agent picked when every agent was out may not be the best one now.
-    /// The thread takes the agent picked, and the ticket says why. A ticket
-    /// that names its agent now, or a thread that can't change agents, isn't
-    /// routed: its work waits on for that agent while it's at its limit.
-    pub(super) fn route_again(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
-        let thread = {
-            let runner = runner.read(cx);
-            ThreadRef { project: runner.cwd().into(), id: runner.id().into() }
-        };
-        let Some(task) = self.tasks.tasks().executed_by(&thread).filter(|task| task.is_open()).cloned() else {
-            return;
-        };
-        let at = now();
-        let pick = ar_tasks::routing::pick(&self.vendors(cx), at).filter(|pick| !pick.waits());
-        let Some(pick) = pick.filter(|_| task.any_agent) else {
-            // Pinned while it waited: the thread takes the agent named, while it can.
-            if let Some(spec) = task.agent.as_ref().filter(|_| !task.any_agent) {
-                let model = crate::agents::ticket_model(spec, task.strongest);
-                runner.update(cx, |runner, _| {
-                    if runner.choose(spec.kind, model, spec.effort.clone()) {
-                        runner.in_worktree &= supports_worktrees(spec.kind);
-                    }
-                });
-            }
-            runner.update(cx, ThreadRunner::wait_for_own_agent);
-            return;
-        };
-        let from = runner.read(cx).agent_kind();
-        let agent = ar_tasks::AgentSpec { kind: pick.agent, model: None, effort: None };
-        if from != Some(pick.agent) {
-            let model = crate::agents::ticket_model(&agent, task.strongest);
-            // A thread whose session started keeps its agent.
-            let chosen = runner.update(cx, |runner, _| {
-                let chosen = runner.choose(pick.agent, model, None);
-                if chosen {
-                    runner.in_worktree &= supports_worktrees(pick.agent);
-                }
-                chosen
-            });
-            if !chosen {
-                runner.update(cx, ThreadRunner::wait_for_own_agent);
-                return;
-            }
-        }
-        let why = pick.why.text(pick.agent, |time| clock_time(time, at));
-        let route = Op::Route { id: task.id, agent, why: Some(why.clone()) };
-        if let Err(err) = self.apply_task(&Role::App, route, cx) {
-            tracing::warn!("Couldn't route {} again: {err}", task.id);
-            return;
-        }
-        tracing::info!("Routing {} again, to {}: {why}", task.id, pick.agent.name());
-        if from != Some(pick.agent) {
-            let text = format!("Starting on {} instead: {why}.", pick.agent.name());
-            if let Err(err) = self.apply_task(&Role::App, Op::Comment { id: task.id, text }, cx) {
-                tracing::warn!("Couldn't say on {} that it starts on another agent: {err}", task.id);
-            }
-        }
-    }
-
     /// The agent `thread`, paused at its agent's usage limit, could go on
     /// with, for a notice of the pause.
     pub(super) fn limit_offer_notice(&self, thread: &ThreadRef, cx: &gpui::App) -> Option<LimitOffer> {
@@ -593,11 +474,8 @@ impl WorkspaceView {
         Some(LimitOffer { to: limit.to?, reason: limit.reason })
     }
 
-    /// The usage limit pausing `thread`, while one does (not a ticket's
-    /// routed wait, which routing takes up again by itself): why its agent is
-    /// out, and the agent it could go on with by routing's rules
-    /// (`ar_tasks::routing::offer`). Only offered: the thread waits for the
-    /// limit until someone asks to move it ("Continue with", `thread_continue_with`).
+    /// Describes the usage limit pausing the thread and the available agent,
+    /// if any, for a manual continuation.
     pub(crate) fn limit_pause(&self, thread: &ThreadRef, cx: &gpui::App) -> Option<LimitPause> {
         let (pause, from, limit_usage) = if let Some(runner) = self.runners.get(&thread.id) {
             let runner = runner.read(cx);
@@ -606,13 +484,13 @@ impl WorkspaceView {
             let meta = self.workspace.thread(&thread.project, &thread.id)?;
             (meta.paused.clone()?, meta.agent, None)
         };
-        if !pause.is_limit() || pause.routed {
+        if !pause.is_limit() {
             return None;
         }
         let at = now();
-        let mut vendors = self.vendors(cx);
+        let mut vendors = crate::usage::vendors(self.agents.iter().map(|agent| agent.kind), self.catalog.read(cx), cx);
         if !vendors.iter().any(|vendor| vendor.agent == from) {
-            vendors.push(ar_tasks::routing::Vendor { agent: from, usage: None, cooldown_until: None });
+            vendors.push(ar_tasks::routing::Vendor { agent: from, usage: None });
         }
         // The pause says the agent is limited, even before its usage book does.
         if let Some(vendor) = vendors.iter_mut().find(|vendor| vendor.agent == from) {
@@ -624,29 +502,22 @@ impl WorkspaceView {
                 usage.limited = Some(ar_agents::usage::Limited { until: pause.until, reason: None });
             }
         }
-        let out = vendors.iter().find(|vendor| vendor.agent == from)?.out(at)?;
-        let to = ar_tasks::routing::offer(from, &vendors, at).map(|(to, _)| to);
-        Some(LimitPause {
-            from,
-            reason: out.text(from, |time| clock_time(time, at)),
-            to,
-            cooldown_until: ar_tasks::routing::cooldown_until(&out),
-        })
+        let out = vendors.iter().find(|vendor| vendor.agent == from)?.limit(at)?;
+        let to = ar_tasks::routing::offer(from, &vendors, at);
+        Some(LimitPause { reason: out.text(from, |time| clock_time(time, at)), to })
     }
 
-    /// Starts task `id`'s agent on it: in a new thread, or in the one given or
-    /// already working on it, with the task as its message, as `role`.
-    /// Returns the thread.
+    /// Starts the ticket on its agent, reusing an existing thread on that
+    /// agent when there is one. Returns the thread.
     pub(crate) fn start_task(
         &mut self,
         role: &Role,
         id: TaskId,
-        start: &StartTask,
+        worktree: Option<bool>,
         cx: &mut Context<Self>,
     ) -> Result<ThreadRef, String> {
-        let waits = self.route_task(id, cx)?;
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
-        let spec = task.agent.clone().ok_or_else(|| format!("Assign {id} to an agent first"))?;
+        let spec = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent));
         // The agent's own setup for a ticket's work, unless the ticket names a model.
         let model = crate::agents::ticket_model(&spec, task.strongest);
         let ar_tasks::AgentSpec { kind, effort, .. } = spec;
@@ -659,8 +530,7 @@ impl WorkspaceView {
         // Its images go along as images, for the agents that take them.
         let images: Vec<PathBuf> =
             task.files.iter().filter(|file| file.is_image()).map(|file| files.path(id, file)).collect();
-        // An existing thread: the one given, or the one already working on it, unless the task
-        // moved to another agent since (such as away from one whose usage limit paused it).
+        // Reuse the thread only when its agent matches the ticket's assignment.
         let executing = task.threads.executing.clone().filter(|thread| {
             let agent = match self.runners.get(&thread.id) {
                 Some(runner) => runner.read(cx).agent_kind(),
@@ -669,9 +539,8 @@ impl WorkspaceView {
             agent.is_none_or(|agent| agent == kind)
         });
         // The thread it leaves, once the start is allowed.
-        let left = task.threads.executing.clone().filter(|_| executing.is_none() && start.thread.is_none());
-        let existing = start.thread.clone().or(executing);
-        let thread = if let Some(thread) = existing {
+        let left = task.threads.executing.clone().filter(|_| executing.is_none());
+        let thread = if let Some(thread) = executing {
             thread
         } else {
             let project = task.project.clone().ok_or_else(|| format!("{id} has no repo to work in"))?;
@@ -707,7 +576,7 @@ impl WorkspaceView {
             runner
         } else {
             let runner = self.add_runner(&thread.project, ThreadInit::new(thread.id.clone()), cx);
-            let worktree = start.worktree.unwrap_or_else(|| supports_worktrees(kind));
+            let worktree = worktree.unwrap_or_else(|| supports_worktrees(kind));
             runner.update(cx, |runner, _| {
                 runner.choose(kind, model, effort);
                 runner.in_worktree = worktree;
@@ -717,13 +586,7 @@ impl WorkspaceView {
             runner
         };
         self.follow_task_party(&runner, cx);
-        runner.update(cx, |runner, cx| {
-            // Every agent is out: the work waits in the usage pause until the one picked frees up.
-            if let Some(pick) = &waits {
-                runner.wait_for_vendor(pick.waits_until(), cx);
-            }
-            runner.deliver_images(message, images, Origin::Task, cx);
-        });
+        runner.update(cx, |runner, cx| runner.deliver_images(message, images, Origin::Task, cx));
         Ok(thread)
     }
 
@@ -851,13 +714,7 @@ impl WorkspaceView {
             return Ok(format!("Task {id}'s work isn't paused."));
         }
         tracing::info!(task = %id, thread = %thread.id, by = %caller.id, "Resumed a task's work");
-        // Under the pause, it was waiting for an agent with room: it waits for one again.
-        let at = now();
-        let waiting = runner.read(cx).pause().filter(|pause| pause.routed).map(|pause| {
-            let first = ar_tasks::routing::pick(&self.vendors(cx), at).map(|pick| pick.agent);
-            (first, pause.until)
-        });
-        Ok(resumed_answer(id, &thread.id, waiting, at))
+        Ok(format!("Resumed task {id}: its thread {} carries on where it left off.", thread.id))
     }
 
     /// Has the thread working on task `id`, moved into development, go on
@@ -911,7 +768,7 @@ impl WorkspaceView {
         let created = self.apply_task(&Role::Operator, Op::Create(new), cx).ok().and_then(|applied| applied.created);
         let Some(id) = created else { return };
         let worktree = Some(std::env::var("AR_TEST_WORKTREE").is_ok_and(|value| value == "1"));
-        match self.start_task(&Role::Operator, id, &StartTask { thread: None, worktree }, cx) {
+        match self.start_task(&Role::Operator, id, worktree, cx) {
             Ok(thread) => {
                 self.add_chat(&thread.id, window, cx);
                 self.open.insert(project, thread.id);
@@ -953,53 +810,4 @@ impl task_tools::TaskBase for Base<'_, '_> {
 /// Whether `kind`'s agent can start a session in a worktree of its own.
 fn supports_worktrees(kind: AgentKind) -> bool {
     crate::agents::adapter(kind).is_some_and(ar_agents::Adapter::worktrees)
-}
-
-/// What `task_resume` answers once task `id`'s work in thread `thread` is
-/// resumed: it carries on, unless it went back to `waiting` for an agent
-/// with room (the one routing expects first, and when, if known).
-fn resumed_answer(id: TaskId, thread: &str, waiting: Option<(Option<AgentKind>, Option<i64>)>, now: i64) -> String {
-    let Some((agent, until)) = waiting else {
-        return format!("Resumed task {id}: its thread {thread} carries on where it left off.");
-    };
-    let first = match (agent, until.filter(|until| *until > now)) {
-        (Some(agent), Some(until)) => format!(
-            " ({} until {} local time, in {})",
-            agent.name(),
-            clock_time(until, now),
-            crate::usage::span(until - now)
-        ),
-        (Some(agent), None) => format!(" ({} first)", agent.name()),
-        (None, _) => String::new(),
-    };
-    format!(
-        "Resumed task {id}: its thread {thread} is waiting for an agent with room{first}, as before the pause. Its work \
-         starts as soon as one takes work, routed again then."
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resuming_work_that_waited_for_an_agent_says_it_waits_again() {
-        let (id, now) = (TaskId(7), 1_700_000_000);
-        let carries_on = resumed_answer(id, "th1", None, now);
-        assert_eq!(carries_on, format!("Resumed task {id}: its thread th1 carries on where it left off."));
-
-        let until = now + 90 * 60;
-        let waits = resumed_answer(id, "th1", Some((Some(AgentKind::Claude), Some(until))), now);
-        let at = clock_time(until, now);
-        assert!(
-            waits.starts_with(&format!(
-                "Resumed task {id}: its thread th1 is waiting for an agent with room (Claude Code until {at} local \
-                 time, in 1h 30m)"
-            )),
-            "{waits}"
-        );
-        assert!(!waits.contains("carries on"), "{waits}");
-        let unknown = resumed_answer(id, "th1", Some((None, None)), now);
-        assert!(unknown.contains("waiting for an agent with room, as before the pause"), "{unknown}");
-    }
 }

@@ -100,7 +100,7 @@ pub enum Field {
     Outcome,
     /// The reason recorded in the former Blocked column, only in older history.
     BlockedReason,
-    /// Whether Agent Hub picks its agent as it starts.
+    /// The former automatic agent choice, only in older history.
     AnyAgent,
     /// Whether it runs its agent's strongest model.
     Strongest,

@@ -15,10 +15,9 @@ click 780 135                 # its card opens its page
 text Leave a comment…
 key g
 text Choose agent…
-mark
-click 1095 345                # Claude Code, to its models
-changed 1040 378 120 34
-click 1095 333                # Default model
+click Claude Code
+text Default model
+click Default model
 key Escape
 entity task "title=Tidy the readme" assignee.type=person assignee.id=operator agent.kind=claude
 mark

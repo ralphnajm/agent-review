@@ -117,7 +117,6 @@ impl WorkspaceView {
             .load_runner(&thread.project, &thread.id, cx)
             .ok_or_else(|| format!("Thread {} isn't there", thread.id))?;
         // Moved away from its agent's limit: that agent stays out of new tickets until past its reset.
-        let cooldown = self.limit_pause(thread, cx).filter(|limit| limit.from != to.agent);
         let ticket = self.tasks.tasks().executed_by(thread);
         let task = ticket.map(|task| task.id);
         // A ticket goes on with the agent's setup for its work, unless a model is named.
@@ -152,11 +151,6 @@ impl WorkspaceView {
                     tracing::warn!("Couldn't move task {id} to the agent thread {} goes on with: {err}", thread.id);
                 }
             }
-        }
-        if let Some((limit, book)) = cooldown.zip(UsageBook::global(cx))
-            && let Some(until) = limit.cooldown_until
-        {
-            book.update(cx, |book, cx| book.cool_down(limit.from, until, cx));
         }
         Ok(mark)
     }

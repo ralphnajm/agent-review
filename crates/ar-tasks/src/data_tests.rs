@@ -690,6 +690,41 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
     assert_eq!(hub.read(|read| reviews::marks(read, &project())).unwrap().files(), 0);
 }
 
+#[test]
+fn start_uses_assignment_then_settings_even_when_another_agent_has_more_usage_left() {
+    use ar_agents::AgentKind::{Claude, Codex};
+    use ar_agents::usage::{UsageUpdate, UsageWindow};
+    use ar_data::settings::store::Store;
+    use ar_data::usage::UsageAction;
+
+    let hub = std::sync::Arc::new(Hub::in_memory().unwrap());
+    let settings = Store::new(hub.clone());
+    settings.try_update(|settings| settings.agents = vec![Claude, Codex]).unwrap();
+    for (agent, id, used_percent) in [(Claude, "five_hour", 10.0), (Codex, "primary", 90.0)] {
+        let window = UsageWindow { id: id.into(), label: "5-hour".into(), used_percent, resets_at: None };
+        let update = UsageUpdate { windows: vec![window], ..UsageUpdate::default() };
+        hub.apply(&DataActor::App, &UsageAction::Record { agent, update }).unwrap();
+    }
+
+    let named = crate::AgentSpec { kind: Codex, model: Some("gpt".into()), effort: Some("high".into()) };
+    let assigned = create(&hub, &Role::Operator, NewTask { agent: Some(named.clone()), ..work("Named") });
+    let implicit = create(&hub, &Role::Operator, work("Default"));
+    // The Settings default at start, with both agents enabled and Claude having more room.
+    let start = |id, worker| {
+        let moved =
+            apply(&hub, &Role::Operator, Op::SetStatus { id, status: Status::InDevelopment, comment: None }).unwrap().0;
+        assert_eq!(moved.start, [id]);
+        let start = Op::Start { id, thread: thread(worker) };
+        apply(&hub, &Role::App, start).unwrap().1.get(id).unwrap().agent.clone().unwrap()
+    };
+    assert_eq!(start(assigned, "named"), named);
+    settings.try_update(|settings| settings.agents = vec![Codex, Claude]).unwrap();
+    assert_eq!(start(implicit, "default"), crate::AgentSpec { kind: Codex, model: None, effort: None });
+    settings.try_update(|settings| settings.agents.clear()).unwrap();
+    let fallback = create(&hub, &Role::Operator, work("Fallback"));
+    assert_eq!(start(fallback, "fallback").kind, Claude);
+}
+
 mod routing_evidence {
     use ar_agents::{AgentKind, WorkUsage};
 
@@ -707,15 +742,10 @@ mod routing_evidence {
     }
 
     fn ticket(hub: &Hub) -> TaskId {
-        create(hub, &Role::Operator, NewTask { any_agent: true, ..work("Fix it") })
+        create(hub, &Role::Operator, NewTask { agent: Some(spec(AgentKind::Codex)), ..work("Fix it") })
     }
 
     fn start(hub: &Hub, task: TaskId, thread: &ThreadRef) {
-        let agent = spec(AgentKind::Codex);
-        // Again at a later start, the same agent is no change.
-        if records(hub, task).is_empty() {
-            apply(hub, &Role::App, Op::Route { id: task, agent, why: None }).unwrap();
-        }
         apply(hub, &Role::Operator, Op::Start { id: task, thread: thread.clone() }).unwrap();
     }
 
@@ -750,7 +780,6 @@ mod routing_evidence {
         let task = ticket(&hub);
         let thread = thread("worker");
         let agent = spec(AgentKind::Codex);
-        apply(&hub, &Role::App, Op::Route { id: task, agent: agent.clone(), why: None }).unwrap();
         assert!(records(&hub, task).is_empty());
         let op = Op::Start { id: task, thread: thread.clone() };
         let action = TaskAction::new(Role::Operator, op);

@@ -764,7 +764,6 @@ fn configuring_an_agent_sets_the_party_and_keeps_the_watchers() {
     let planner = Assignee::Bot { id: "planner".into() };
     let other = Assignee::Bot { id: "other".into() };
     let plain = create(&mut tasks, &Role::Operator, NewTask { assignee: Assignee::operator(), ..new("Plain") });
-    assert!(set(&mut tasks, &Role::Operator, plain, Status::InDevelopment).is_err());
     let assign_agent = |id| Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(agent())) };
     let reassign = |id, assignee| Op::Assign { id, assignee: Some(assignee), agent: AgentChange::Keep };
 
@@ -985,59 +984,6 @@ fn a_blocked_task_moved_back_by_hand_goes_on_in_its_thread() {
     let develop = Op::SetStatus { id, status: Status::InDevelopment, comment: None };
     let applied = tasks.apply(&Role::Operator, develop, 103).unwrap();
     assert_eq!((status(&tasks, id), applied.start), (Status::InDevelopment, vec![]));
-}
-
-#[test]
-fn a_task_naming_no_agent_gets_the_apps_pick_as_it_starts_until_one_is_given() {
-    use crate::routing::{Pick, Why, route_op};
-    let mut tasks = Tasks::default();
-    let role = bot();
-    let id = create(&mut tasks, &role, NewTask { any_agent: true, ..new("Fix the typo") });
-    let task = tasks.get(id).unwrap();
-    // An agent does it, so it can start, and its finished work goes to its assignee.
-    assert!(task.any_agent && task.agent.is_none() && task.has_agent() && task.goes_to_assignee());
-    let pick = |agent| Pick { agent, why: Why::Only };
-    let why = |pick: &Pick| format!("{} only", pick.agent.name());
-    let op = route_op(tasks.get(id).unwrap(), Some(&pick(AgentKind::Codex)), why).unwrap();
-    // Only the app picks.
-    assert!(matches!(tasks.apply(&role, op.clone(), 101), Err(Refused::NotAllowed(_))));
-    tasks.apply(&Role::App, op, 101).unwrap();
-    let codex = AgentSpec { kind: AgentKind::Codex, model: None, effort: None };
-    let task = tasks.get(id).unwrap();
-    assert_eq!(task.agent, Some(codex.clone()));
-    assert!(task.any_agent);
-    assert_eq!(task.picked_because.as_deref(), Some("Codex only"));
-    // Started in a thread, it keeps the thread's agent.
-    tasks.apply(&Role::App, Op::Start { id, thread: thread("w") }, 102).unwrap();
-    assert_eq!(route_op(tasks.get(id).unwrap(), Some(&pick(AgentKind::Claude)), why), None);
-    // Continuing with another agent at Codex's limit, as someone asked, gives the ticket that agent.
-    let claude = AgentSpec { kind: AgentKind::Claude, model: None, effort: None };
-    let moved = || Op::Continue {
-        id,
-        agent: claude.clone(),
-        with: "Claude Code".into(),
-        reason: Some("Codex hit its 5-hour limit".into()),
-    };
-    tasks.apply(&role, moved(), 103).unwrap();
-    let task = tasks.get(id).unwrap();
-    assert!(!task.any_agent && task.picked_because.is_none());
-    assert_eq!(task.agent.as_ref(), Some(&claude));
-    // An agent given by hand is used as it is, and the app no longer picks.
-    let given = AgentChange::Set(Some(agent()));
-    tasks.apply(&role, Op::Assign { id, assignee: None, agent: given }, 104).unwrap();
-    let task = tasks.get(id).unwrap();
-    assert!(!task.any_agent && task.picked_because.is_none());
-    assert_eq!(task.agent, Some(agent()));
-    let pick_op = Op::Route { id, agent: codex, why: None };
-    assert!(matches!(tasks.apply(&Role::App, pick_op, 105), Err(Refused::Invalid(_))));
-    // Any agent again leaves the pick to the app.
-    tasks.apply(&role, Op::Assign { id, assignee: None, agent: AgentChange::Any }, 106).unwrap();
-    let task = tasks.get(id).unwrap();
-    assert!(task.any_agent && task.agent.is_none());
-    // Continuing with another agent by hand gives it.
-    tasks.apply(&Role::App, moved(), 107).unwrap();
-    let task = tasks.get(id).unwrap();
-    assert!(!task.any_agent && task.picked_because.is_none());
 }
 
 #[test]

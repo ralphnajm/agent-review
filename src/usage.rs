@@ -102,19 +102,6 @@ impl UsageBook {
         self.usage(agent).is_some_and(|usage| usage.unsupported)
     }
 
-    /// Until when new tickets don't start on `agent`, after a thread moved
-    /// away from it at its limit, if they don't.
-    pub fn cooldown_until(&self, agent: AgentKind) -> Option<i64> {
-        self.usage(agent).and_then(|usage| usage.cooldown_until)
-    }
-
-    /// Keeps new tickets off `agent` until `until` (Unix seconds).
-    pub fn cool_down(&mut self, agent: AgentKind, until: i64, cx: &mut Context<Self>) {
-        if !self.frozen {
-            data::apply(Actor::App, UsageAction::Cooldown { agent, until }, cx);
-        }
-    }
-
     /// Why reading `agent`'s usage failed last, if it did.
     pub fn error(&self, agent: AgentKind) -> Option<&str> {
         self.usage(agent).and_then(|usage| usage.error.as_deref())
@@ -199,9 +186,7 @@ fn import(hub: &Hub, file: &Path, data_dir: &Path) {
     }
 }
 
-/// The agents of `kinds` (those on) a ticket naming none can be routed to:
-/// those not signed out or too old as `catalog` has them, with their usage
-/// and cooldown as the app's usage book has them.
+/// Enabled agents eligible for a continuation offer, with their last known usage.
 pub fn vendors(kinds: impl IntoIterator<Item = AgentKind>, catalog: &Catalog, cx: &App) -> Vec<Vendor> {
     let book = UsageBook::global(cx);
     let book = book.as_ref().map(|book| book.read(cx));
@@ -210,11 +195,7 @@ pub fn vendors(kinds: impl IntoIterator<Item = AgentKind>, catalog: &Catalog, cx
         .filter(|kind| {
             !matches!(catalog.readiness.get(kind), Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. }))
         })
-        .map(|agent| Vendor {
-            agent,
-            usage: book.and_then(|book| book.status(agent)).cloned(),
-            cooldown_until: book.and_then(|book| book.cooldown_until(agent)),
-        })
+        .map(|agent| Vendor { agent, usage: book.and_then(|book| book.status(agent)).cloned() })
         .collect()
 }
 

@@ -1133,11 +1133,7 @@ impl WorkspaceView {
         describe(change)
     }
 
-    /// A quiet line under a task's agent saying why Agent Hub picked it
-    /// (`Claude Code at 91% of its 5-hour limit`, under Codex) or that it's
-    /// picked as it starts, what it ran with, as its agent reported (`Ran
-    /// Opus 5.5, Sonnet 5.5 · High`), and whether it runs the strongest
-    /// model. It wraps rather than cut the reason short.
+    /// The models and effort the agent reported, and the strongest model setting.
     fn ran_line(&self, task: &Task, cx: &App) -> Option<AnyElement> {
         let ran = task.ran.as_ref().map(|ran| {
             let models: Vec<String> =
@@ -1146,11 +1142,8 @@ impl WorkspaceView {
             let effort = ran.effort.as_deref().map(crate::ui::chat::effort_label);
             std::iter::once(format!("Ran {models}")).chain(effort.map(|effort| effort.to_string())).collect::<Vec<_>>()
         });
-        // The agent it's about is just above.
-        let why = task.picked_because.clone().filter(|_| task.any_agent && task.agent.is_some());
-        let picked = why.or_else(|| (task.any_agent && ran.is_none()).then(|| "Picked when it starts".to_owned()));
         let strongest = task.strongest.then(|| "Strongest model".to_owned());
-        let parts: Vec<String> = picked.into_iter().chain(ran.into_iter().flatten()).chain(strongest).collect();
+        let parts: Vec<String> = ran.into_iter().flatten().chain(strongest).collect();
         if parts.is_empty() {
             return None;
         }
@@ -1241,10 +1234,9 @@ impl WorkspaceView {
             Self::agent_avatar(task.agent.as_ref(), IconSize::Md, cx),
             match &task.agent {
                 Some(spec) => self.agent_spec_name(spec, cx),
-                None if task.any_agent => "Any agent".to_owned(),
-                None => "No agent".to_owned(),
+                None => "Default agent".to_owned(),
             },
-            task.agent.is_none() && !task.any_agent,
+            task.agent.is_none(),
             cx,
         );
         let project = chip(

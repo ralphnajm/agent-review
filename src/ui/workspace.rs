@@ -21,8 +21,7 @@ use crate::clock::now_millis;
 use crate::data::{self, Live};
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{
-    BotLink, ItemsChanged, MoveWorkspace, RoutedWaitOver, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit,
-    ThreadRunner,
+    BotLink, ItemsChanged, MoveWorkspace, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit, ThreadRunner,
 };
 use crate::tasks::TaskBook;
 use crate::ui::automations::SeenChanges;
@@ -1022,8 +1021,6 @@ impl WorkspaceView {
             }),
             // Its task follows it.
             cx.subscribe(&runner, |this, runner, event: &ThreadEvent, cx| this.thread_event(&runner, event, cx)),
-            // A ticket's work that waited for an agent is routed again as it goes on.
-            cx.subscribe(&runner, |this, runner, _: &RoutedWaitOver, cx| this.route_again(&runner, cx)),
             {
                 let mut requests = HashMap::new();
                 cx.subscribe(&runner, move |this, runner, ItemsChanged(first): &ItemsChanged, cx| {
@@ -1783,13 +1780,11 @@ impl Render for WorkspaceView {
 /// Whether `thread` is loaded as the app starts, to go on with what waited
 /// for its agent (`queued` says whether messages or notices wait for it):
 /// paused ones too, to go on when their agent's usage limit resets. Its agent
-/// must be on, of those `enabled`, except for a ticket's work waiting for any
-/// agent with room (a routed wait), which any agent on can take.
+/// must be on.
 fn waits_at_start(thread: &ThreadMeta, enabled: &[AgentKind], queued: impl FnOnce() -> bool) -> bool {
-    let routed = thread.paused.as_ref().is_some_and(|pause| pause.routed);
     !thread.resume_on_start
         && !matches!(thread.state, ThreadState::Failed | ThreadState::Done)
-        && (enabled.contains(&thread.agent) || (routed && !enabled.is_empty()))
+        && enabled.contains(&thread.agent)
         && (thread.paused.is_some() || queued())
 }
 
@@ -1917,19 +1912,13 @@ mod tests {
     }
 
     #[test]
-    fn a_routed_wait_is_taken_up_at_start_while_any_agent_is_on() {
+    fn a_usage_pause_is_taken_up_at_start_only_if_its_agent_is_on() {
         let nothing_queued = || false;
-        // A ticket's work waiting for any agent with room, on Claude Code, which is off: Codex can take it.
-        let routed = paused(AgentKind::Claude, Pause { routed: true, ..Pause::limit(100, Some(1_000), false) });
-        assert!(waits_at_start(&routed, &[AgentKind::Codex], nothing_queued));
-        // With no agent on, it isn't.
-        assert!(!waits_at_start(&routed, &[], nothing_queued));
-        // A thread's own usage pause waits for its own agent: not taken up while that's off.
         let own = paused(AgentKind::Claude, Pause::limit(100, Some(1_000), false));
         assert!(!waits_at_start(&own, &[AgentKind::Codex], nothing_queued));
         assert!(waits_at_start(&own, &[AgentKind::Claude], nothing_queued));
         // Nor is a thread that's done.
-        let done = ThreadMeta { state: ThreadState::Done, ..routed };
+        let done = ThreadMeta { state: ThreadState::Done, ..own };
         assert!(!waits_at_start(&done, &[AgentKind::Codex], nothing_queued));
     }
 }

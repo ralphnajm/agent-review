@@ -209,17 +209,17 @@ mod tests {
             AgentSpec { kind: AgentKind::Codex, model: Some("gpt-6.2-sol".into()), effort: Some("medium".into()) };
         let fable = AgentSpec { kind: AgentKind::Claude, model: Some("fable".into()), effort: Some("medium".into()) };
         // Picked by Agent Hub: it picks again, the last pick kept until then.
-        assert!(task(1).any_agent);
         assert_eq!(task(1).agent, Some(sol));
         // Given: kept as given.
-        assert!(!task(2).any_agent);
         assert_eq!(task(2).agent, Some(fable.clone()));
         // Still to be picked.
-        assert!(task(3).any_agent && task(3).agent.is_none());
+        assert!(task(3).agent.is_none());
         // No kind: as it was.
-        assert!(!task(4).any_agent);
         assert_eq!(task(4).agent, Some(fable));
         let raw = hub.read(|read| read.filter::<CombinedAssignment>(EVERY, &[])).unwrap();
+        for (row, any) in raw.iter().zip([true, false, true, false]) {
+            assert_eq!(row.0["any_agent"].as_bool().unwrap_or_default(), any);
+        }
         assert!(raw.iter().all(|row| row.0.get("work_kind").is_none() && row.0.get("routed").is_none()));
 
         // The history reads, numbered without a gap.

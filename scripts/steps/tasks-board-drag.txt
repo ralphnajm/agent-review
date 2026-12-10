@@ -1,9 +1,9 @@
 # Dragging a card to another board column changes the task's status on disk;
-# In development only takes a task with someone to start.
+# Moving a ticket without an agent to In development starts the default agent.
 # Three tasks made through the dialog with "Create more" first.
-click 25 105
+click Tasks
 text Search tasks
-click 1103 19                 # + in the title bar
+key n
 text Task title
 click 785 374                 # Create more
 click 600 199                 # back in the title
@@ -16,15 +16,13 @@ entity task "title=Ship the build" status=to_do
 type Tell the team
 key ctrl+Return
 entity task "title=Tell the team" status=to_do
-click 981 151                 # the dialog's close button
+key Escape
 notext Task title
 shot board
-mark
-drag 780 210 1060 250         # Ship the build: To do -> In development, refused: nobody to start
-entity task "title=Ship the build" status=to_do
-changed 680 110 260 65
-shot refused
-drag 780 245 500 235          # Ship the build (still second in To do, under the refusal) -> Backlog
+drag 780 210 1060 250         # Ship the build: To do -> In development
+entity task "title=Ship the build" status=in_development agent.kind=claude
+within 20 entity thread "title=Task AH-2: Ship the build" agent=claude
+drag 1060 131 500 235         # Ship the build: In development -> Backlog
 entity task "title=Ship the build" status=backlog
 entity task "title=Draft the plan" status=to_do
 entity task "title=Tell the team" status=to_do

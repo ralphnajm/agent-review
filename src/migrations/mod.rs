@@ -40,6 +40,8 @@ mod reviews_merge_into_local_branches;
 mod routing_without_kinds;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
+#[path = "2026_12_10_tasks_use_default_agent.rs"]
+mod tasks_use_default_agent;
 #[path = "2026_12_10_tasks_without_handover.rs"]
 mod tasks_without_handover;
 #[path = "2026_12_04_thread_participants.rs"]
@@ -68,6 +70,7 @@ pub const SCRIPTS: &[Script] = &[
     routing_without_kinds::SCRIPT,
     tasks_without_handover::SCRIPT,
     split_task_assignments::SCRIPT,
+    tasks_use_default_agent::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,
     reviews_as_their_own_entities::SCRIPT,

@@ -1,0 +1,19 @@
+# Codex starts both a ticket naming it and a ticket using the Settings default.
+# Claude Code has more usage left in the fixture, and both are enabled.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['codex', 'claude']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+click Message Claude Code
+type hello watcher
+key Return
+item OK: hello watcher
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'usage' AND json_array_length(json_extract(body, '$.status.windows')) > 0 => 2
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Named Codex\", \"purpose\": \"Check the parser.\", \"project\": \"$PROJECT\", \"agent\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Default agent\", \"purpose\": \"Check the tests.\", \"project\": \"$PROJECT\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
+within 20 entity thread "title=Task AH-1: Named Codex" agent=codex
+within 20 entity thread "title=Task AH-2: Default agent" agent=codex
+entity task "title=Named Codex" agent.kind=codex status=in_development
+entity task "title=Default agent" agent.kind=codex status=in_development

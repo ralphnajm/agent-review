@@ -1213,19 +1213,14 @@ mod tests {
         let agent = Role::Agent { thread: thread("a") };
         tasks.apply(&agent, Op::SetStatus { id, status: Status::ToDo, comment: None }, 6).unwrap();
         assert_eq!(tasks.apply(&agent, develop, 7).unwrap().start, []);
-        // A task needs an agent to start, whether it has a party or not.
-        let mine = NewTask { agent: None, ..new("Decide") };
-        let mine = tasks.apply(&Role::Operator, Op::Create(mine), 8).unwrap().created.unwrap();
-        let develop = |id| Op::SetStatus { id, status: Status::InDevelopment, comment: None };
-        assert!(tasks.apply(&Role::Operator, develop(mine), 9).is_err());
-        tasks
-            .apply(
-                &Role::Operator,
-                Op::Assign { id: mine, assignee: Some(Assignee::operator()), agent: AgentChange::Set(None) },
-                9,
-            )
-            .unwrap();
-        assert!(tasks.apply(&Role::Operator, develop(mine), 10).is_err());
+        // A ticket without an agent still starts, whether it has a party or not.
+        for assignee in [Assignee::Unassigned, Assignee::operator()] {
+            let mine = NewTask { agent: None, assignee, ..new("Decide") };
+            let mine = tasks.apply(&Role::Operator, Op::Create(mine), 8).unwrap().created.unwrap();
+            let develop = Op::SetStatus { id: mine, status: Status::InDevelopment, comment: None };
+            let applied = tasks.apply(&Role::Operator, develop, 9).unwrap();
+            assert_eq!(effects_of(&tasks, &applied), [Effect::Start(mine)]);
+        }
     }
 
     #[test]
