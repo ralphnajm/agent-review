@@ -1,15 +1,18 @@
 //! MCP servers had a `scope`: every repo, one repo or one bot, and a session
 //! got the closest server of each name. Every server is every session's now
 //! (the gateway makes one cost a few tokens, not its tool list), so the field
-//! goes. Of servers that shared a name, the one that was every repo's stays,
-//! or else the one changed last; the others are deleted with their sign-ins,
-//! and the log names them.
+//! goes. Of servers that shared a name, one that's on stays over one that's
+//! off, then the one that was every repo's, then the one changed last, then
+//! one that's signed in to, then the one whose scope sorts first; the others
+//! are deleted with their sign-ins, and the log names them. Their stored
+//! values (environment variables, headers) stay in the keyring, harmless
+//! there: only deleting a server in the UI removes them.
 
 use std::collections::BTreeMap;
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
-use ar_store::mcp::{McpServer, McpSignIn};
+use ar_store::mcp::{McpServer, McpSignIn, SignInStatus};
 
 pub const SCRIPT: Script = Script { name: "2026_12_10_mcp_servers_everywhere", run };
 
@@ -34,6 +37,15 @@ impl ServerRow {
     /// Whether it was every repo's: a server without a scope is every session's already.
     fn global(&self) -> bool {
         self.0.get("scope").is_none_or(|scope| scope["kind"] == "global")
+    }
+
+    fn enabled(&self) -> bool {
+        self.0["enabled"].as_bool().unwrap_or_default()
+    }
+
+    /// The old scope as text, for ordering and the log.
+    fn scope_text(&self) -> String {
+        self.0.get("scope").map_or_default(ToString::to_string)
     }
 
     fn created(&self) -> i64 {
@@ -69,10 +81,27 @@ impl Action for DropScope {
             by_name.entry(row.name().to_owned()).or_default().push((changed, row));
         }
         let sign_ins: Vec<McpSignIn> = tx.read().all().map_err(invalid)?;
+        let signed_in = |row: &ServerRow| {
+            let id = row.id();
+            sign_ins.iter().any(|sign_in| sign_in.server == id && sign_in.status == SignInStatus::Done)
+        };
         for (name, mut servers) in by_name {
-            // The one kept first: every repo's, then the one changed last.
-            servers.sort_by_key(|(changed, row)| {
-                (std::cmp::Reverse(row.global()), std::cmp::Reverse(*changed), std::cmp::Reverse(row.created()))
+            // The one kept is first by: being on, being every repo's, being changed
+            // last (then made last). Servers saved in the same second (as one Import
+            // does) tie on those, and the stored order is only random ids, so ties
+            // go to the one signed in to (it needn't sign in again), then to the
+            // one whose old scope sorts first (a repo path or bot id: stable, and
+            // what the log shows), then to the id.
+            servers.sort_by_cached_key(|(changed, row)| {
+                (
+                    std::cmp::Reverse(row.enabled()),
+                    std::cmp::Reverse(row.global()),
+                    std::cmp::Reverse(*changed),
+                    std::cmp::Reverse(row.created()),
+                    std::cmp::Reverse(signed_in(row)),
+                    row.scope_text(),
+                    row.id(),
+                )
             });
             let mut servers = servers.into_iter().map(|(_, row)| row);
             if let Some(mut kept) = servers.next()
@@ -86,8 +115,9 @@ impl Action for DropScope {
                 tracing::info!(
                     server = %name,
                     id = %id,
-                    scope = %dropped.0.get("scope").map_or_default(ToString::to_string),
-                    "MCP servers are every session's now: dropped one that shared its name with another"
+                    scope = %dropped.scope_text(),
+                    "MCP servers are every session's now: dropped one that shared its name with another \
+                     (its stored values stay in the keyring)"
                 );
                 tx.delete::<ServerRow>(&id);
                 for sign_in in sign_ins.iter().filter(|sign_in| sign_in.server == id) {
@@ -134,6 +164,73 @@ mod tests {
 
     fn names(hub: &Hub) -> Vec<(String, String)> {
         hub.read(mcp::all).unwrap().into_iter().map(|server| (server.id, server.name)).collect()
+    }
+
+    #[derive(Debug)]
+    struct SignedIn(&'static str);
+
+    impl Action for SignedIn {
+        fn name(&self) -> &'static str {
+            "test.signed_in"
+        }
+
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            tx.put(&McpSignIn {
+                agent: AgentKind::Codex,
+                server: self.0.into(),
+                project: "/work/a".into(),
+                status: SignInStatus::Done,
+                at: 1,
+            });
+            Ok(())
+        }
+    }
+
+    fn disabled(mut row: serde_json::Value) -> serde_json::Value {
+        row["enabled"] = json!(false);
+        row
+    }
+
+    /// Runs the migration over `rows` saved at the same moment, as one Import saves them.
+    fn kept_of(rows: Vec<serde_json::Value>, signed_in: &[&'static str]) -> (Hub, Vec<String>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.db");
+        let hub = Hub::open(&path).unwrap();
+        hub.apply(&Actor::App, &BeforeEverywhere(rows)).unwrap();
+        for id in signed_in {
+            hub.apply(&Actor::App, &SignedIn(id)).unwrap();
+        }
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("UPDATE entities SET updated_at = 100 WHERE kind = 'mcp_server'", []).unwrap();
+        super::super::run_one(&hub, SCRIPT);
+        assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
+        let ids = names(&hub).into_iter().map(|(id, _)| id).collect();
+        (hub, ids, dir)
+    }
+
+    /// A server that's on stays over one that's off, whatever its scope.
+    #[test]
+    fn a_server_that_is_on_stays_over_one_that_is_off() {
+        let (global, repo) = (json!({"kind": "global"}), json!({"kind": "repo", "path": "/work/a"}));
+        let rows = vec![disabled(server("docs-global", "docs", &global, 5)), server("docs-repo", "docs", &repo, 1)];
+        let (hub, ids, _dir) = kept_of(rows, &["docs-repo"]);
+        assert_eq!(ids, ["docs-repo"]);
+        assert_eq!(hub.read(mcp::sign_ins).unwrap().len(), 1, "the kept server's sign-in stays");
+        // Both off: the every-repo rule applies as before.
+        let rows = vec![disabled(server("a-repo", "docs", &repo, 1)), disabled(server("z-global", "docs", &global, 1))];
+        assert_eq!(kept_of(rows, &[]).1, ["z-global"]);
+    }
+
+    /// Servers that tie on everything but their ids: the signed-in one stays, or else the first scope.
+    #[test]
+    fn ties_go_to_the_signed_in_server_then_the_first_scope() {
+        let (a, b) = (json!({"kind": "repo", "path": "/work/a"}), json!({"kind": "repo", "path": "/work/b"}));
+        // The ids order against the scopes, and either way round the result is the same.
+        for (id_a, id_b) in [("m1", "m2"), ("m2", "m1")] {
+            let rows = vec![server(id_a, "mail", &a, 1), server(id_b, "mail", &b, 1)];
+            assert_eq!(kept_of(rows.clone(), &[]).1, [id_a], "the first scope, not the first id");
+            assert_eq!(kept_of(rows, &[id_b]).1, [id_b], "the signed-in one");
+        }
     }
 
     /// The shape of the operator's list: one server for every repo, two for one repo.

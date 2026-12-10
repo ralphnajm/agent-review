@@ -972,7 +972,8 @@ is the only one. The runner gives a session the list as it is each time it start
 (`src/mcp.rs::for_thread`), so a change reaches new sessions and a thread's next resume; running
 sessions are left alone. Servers used to have a scope (every repo, one repo, one bot); the data
 migration `2026_12_10_mcp_servers_everywhere` drops it, keeping, of servers that shared a name,
-the one that was every repo's or else the one changed last, and logs the others it deletes.
+the one that's on, then the one that was every repo's, then the one changed last (ties: the one
+signed in to, then the first old scope), and logs the others it deletes; their values stay in the keyring.
 
 ### The gateway
 
