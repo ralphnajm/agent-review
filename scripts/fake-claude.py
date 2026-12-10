@@ -37,7 +37,8 @@ Each user message plays a recorded turn picked by a word in it:
                        calls, then "The build passes."; with `hold`, its last call takes 30 s
     slow               a reply streamed a word every 0.4 s, for Stop and the queue
     busy               a Bash call of 20 s, then one of 4 s, then "Done.", and
-                       "Noted: <…>" with the messages it took in meanwhile
+                       "Noted: <…>" with the messages it took in meanwhile; with
+                       `until stopped`, it stays busy until interrupted
     background job     starts a command in the background and ends its turn with
                        "Started the job."; 2 s later the command ends and it goes
                        on by itself, as Claude Code does, with no message: a reply
@@ -732,6 +733,10 @@ class Session:
         if text.startswith(HANDOFF_REQUEST):
             if self.handoff_fails:
                 return self.replay("error")
+            gate = os.environ.get("AR_TEST_HANDOFF_GATE")
+            while gate and not os.path.exists(gate):
+                if self.interrupted(0.1):
+                    return self.end()
             return self.reply(["Carry", "on:", "watch", "the", "index."], self.handoff_pause)
         if "fills" in lowered:
             self.full = True
@@ -775,6 +780,8 @@ class Session:
         if "narrate" in lowered:
             last = 30 if "hold" in lowered else 1
             return self.reply(["The", "build", "passes."], 0.01, work=(1, 1, NARRATED[0], 1, NARRATED[1], 1, last))
+        if "busy until stopped" in lowered:
+            return self.reply(["Working."], None)
         if "busy" in lowered:
             return self.reply(["Done."], 0.01, work=(20, 4), multiline="multiline" in lowered)
         if "background job" in lowered:

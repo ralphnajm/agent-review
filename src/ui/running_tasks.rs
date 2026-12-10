@@ -312,6 +312,8 @@ impl WorkspaceView {
         let highlighted = index == self.running.highlighted;
         h_flex()
             .id(("running-task", index))
+            .role(gpui::Role::Button)
+            .aria_label(format!("Open task thread {} · {}", row.id, row.title))
             .hover_card(Link::Thread(thread.clone()))
             .px_2()
             .py_1p5()

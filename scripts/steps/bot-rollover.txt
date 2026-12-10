@@ -4,35 +4,34 @@
 # conversation just goes on. A message sent during the handoff waits and reaches
 # the fresh session. Nothing asks for a click: no Stopped notice, no Retry.
 # The stand-in reports just over 150,000 tokens after a message with `fills`, and
-# writes its handoff slowly after one with `gradually`.
+# waits for the fixture to release the handoff so the message can be queued first.
+# env: AR_TEST_HANDOFF_GATE=$PROJECT/../xdg/finish-handoff
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-click 25 65
+click Conversations
 text Search conversations
-click 140 135
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-text Message Claude Code
-click 835 444
-type the cache fills gradually
+click Message Claude Code
+type the cache fills
 key Return
-item OK: the cache fills gradually
-# The conversation as it is before the handoff, empty below the reply.
-wait 300
-mark
+item OK: the cache fills
 # The session it started in, to compare with the fresh one's.
 sh python3 -c "import os, sqlite3; print(sqlite3.connect('file:' + os.environ['HUB'] + '?mode=ro', uri=True).execute(\"SELECT json_extract(body, '$.session_id') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0'\").fetchone()[0])" > "$XDG/first-session" && grep -q . "$XDG/first-session"
 log Bot hands over to a fresh session
 shot handing-over
 # Sent during the handoff: it waits, and isn't held.
-click 835 795
 type and the tests
 key Return
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%and the tests%' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"and the tests"%' => 0
+text Remove queued message
+notext Resume
+nolog Bot session gave way to a fresh one
 shot waiting
-# The handoff takes some 8 s. The fresh session got it as its first message, then what waited.
-wait 7000
-item OK: and the tests
-log Bot session gave way to a fresh one
+# The fresh session gets the handoff as its first message, then what waited.
+sh touch "$XDG/finish-handoff"
+within 30 log Bot session gave way to a fresh one
+within 30 item OK: and the tests
 sql SELECT json_extract(body, '$.bot') || ': ' || json_extract(body, '$.handoff') FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session' => Watcher: Carry on: watch the index.
 sql SELECT json_extract(body, '$.text') LIKE 'OK: Agent Hub: this is a fresh session.%Carry on: watch the index.' FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND idx = (SELECT idx + 1 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session') => 1
 sql SELECT (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session') < (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"and the tests"%') => 1
@@ -44,8 +43,9 @@ file data/agent-hub/bots/watcher/checkpoint.md Carry on: watch the index.
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND (body LIKE '%give way to a fresh one%' OR json_extract(body, '$.text') = 'Carry on: watch the index.') => 0
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') IN ('notice', 'error') => 0
 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle
-# The conversation goes on with no line where the session gave way, and no Retry:
-# the message sent meanwhile sits right below the fresh session's first reply
-# (a line there would push it down out of this region).
-changed 1080 482 110 22
+# The queued message is now in the conversation, with no handoff marker or Retry.
+notext Remove queued message
+notext Retry
+notext Stopped
+settled
 shot handed-over

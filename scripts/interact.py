@@ -639,7 +639,7 @@ def run(steps, window, out, name):
             elif verb == "move":
                 move(*args[:2])
             elif verb in ("click", "rclick", "dclick"):
-                if args and not args[0].lstrip("-").isdigit():
+                if len(args) != 2 or not all(arg.lstrip("-").isdigit() for arg in args):
                     # By name: the middle of the one visible node with it, once there is one.
                     found = []
                     def check():

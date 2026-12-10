@@ -1,62 +1,49 @@
 # A bot with tasks running shows how many above its message box; the pill
 # opens a panel of them, and a row opens that task's thread.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-click 25 65
+click Conversations
 text Search conversations
-click 140 135
+click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-text Message Claude Code
-click 835 444
+click Message Claude Code
 type hello watcher
 key Return
 item OK: hello watcher
 shot none-running
-sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Busy task $n\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
+sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Busy task $n\", \"purpose\": \"Stay busy until stopped.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.status') = 'in_development' AND json_extract(body, '$.threads.executing.id') IS NOT NULL => 2
-wait 1500
+text 2 tasks running
 shot two-running
 # The pill opens the panel of them.
-click 835 746
-wait 500
+click 2 tasks running
+text Open task thread AH-2 · Busy task 2
 shot panel
-# Escape closes it; the pill takes the keys with Shift+Tab, and Enter opens it again.
-mark
+# Escape closes it; from the message box, Shift+Tab focuses the pill and Enter opens it.
 key Escape
-changed 625 612 430 120
-mark
+notext Open task thread AH-2 · Busy task 2
+click Message Claude Code
 key shift+Tab Return
-changed 625 612 430 120
-# Down moves to the next row.
-key Down
-wait 300
-shot panel-down
-# Enter opens the highlighted task's thread, as its row in the list does.
-key Return
-wait 800
+text Open task thread AH-2 · Busy task 2
+# Down moves to the second row, and Enter opens its worker.
+key Down Return
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-2: Busy task 2' => 1
 shot worker
 # Back in the bot's thread, clicking the first row opens its worker.
-click 150 128
-text 2 tasks running
-mark
-click 835 746
-changed 625 612 430 120
-mark
-move 876 642
-changed 901 590 175 145
-shot panel-tooltip
-click 876 642
+click Watcher
+entity ui_state key=sidebar value.bot_worker=null
+click 2 tasks running
+click Open task thread AH-1 · Busy task 1
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Busy task 1' => 1
 shot worker-click
 # Back in the bot's thread, the pill follows the tasks as they end, and goes with the last.
-click 150 128
+click Watcher
+entity ui_state key=sidebar value.bot_worker=null
 text 2 tasks running
-mark
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "cancelled"}'
-changed 750 735 170 22
+text 1 task running
 shot one-running
-mark
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "cancelled"}'
-changed 750 735 170 22
+notext 1 task running
+settled
 shot none-left

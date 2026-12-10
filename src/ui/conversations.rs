@@ -630,6 +630,8 @@ impl WorkspaceView {
         });
         h_flex()
             .id(SharedString::from(format!("bot-{}", bot.id)))
+            .role(gpui::Role::ListItem)
+            .aria_label(bot.name.clone())
             .mx_1()
             .h_full()
             .pl_2()
