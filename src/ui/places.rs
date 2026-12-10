@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use gpui::{App, Context, Entity, Global, Subscription};
 
 use super::board::{Board, Layout, Scope};
+use super::task_filters::first_quick_filters;
 use super::workspace::WorkspaceView;
 use ar_store::ui_state::{self, BoardState, TASKS, TASKS_BOARD, UiState, UiStore};
 use ar_tasks::TaskId;
@@ -165,7 +166,9 @@ fn note_board(board: &Board, state: &mut UiState) {
     } else {
         state.filters.insert(TASKS_BOARD.to_owned(), board.filters.clone());
     }
-    if board.quick == ui_state::QuickFilters::default() {
+    // Untouched, it's not saved: the board opens on My tasks until the
+    // operator picks another view or changes the quick filters.
+    if board.quick == first_quick_filters() {
         state.quick_filters.remove(TASKS);
     } else {
         state.quick_filters.insert(TASKS.to_owned(), board.quick.clone());
@@ -177,7 +180,7 @@ fn apply_board(board: &mut Board, state: &UiState) {
     board.layout = if state.board.list { Layout::List } else { Layout::Board };
     board.scope = if state.board.deleted { Scope::Deleted } else { Scope::Tasks };
     board.filters = state.filters.get(TASKS_BOARD).cloned().unwrap_or_default();
-    board.quick = state.quick_filters.get(TASKS).cloned().unwrap_or_default();
+    board.quick = state.quick_filters.get(TASKS).cloned().unwrap_or_else(first_quick_filters);
     crate::ui::task_filters::upgrade_saved_filters(&mut board.quick, &mut board.filters);
 }
 
@@ -199,7 +202,7 @@ mod tests {
         board.filters = main.clone();
         let defaults = default_quick_filters();
         quick::pin(&mut board.quick, &defaults, "Fresh".into(), main.clone());
-        quick::edit(&mut board.quick, &defaults, &QuickEdit::Remove("bots".into()));
+        quick::edit(&mut board.quick, &defaults, &QuickEdit::Remove("waiting".into()));
         quick::edit(&mut board.quick, &defaults, &QuickEdit::Move("pin-1".into(), -1));
 
         let store = UiStore::in_memory();
@@ -213,8 +216,22 @@ mod tests {
         assert_eq!(again.quick.active.as_deref(), Some("pin-1"));
 
         // Cleared filters and untouched quick filters leave nothing behind.
-        store.update(|state| note_board(&Board::default(), state));
+        store.update(|state| note_board(&Board::new(), state));
         let state = store.get();
         assert!(state.filters.is_empty() && state.quick_filters.is_empty());
+    }
+
+    #[test]
+    fn the_board_opens_on_my_tasks_until_another_view_is_picked() {
+        let store = UiStore::in_memory();
+        let mut board = Board::default();
+        apply_board(&mut board, &store.get());
+        assert_eq!(board.quick.active.as_deref(), Some("mine"));
+        // All tasks, once picked, is what it opens on.
+        board.quick.active = None;
+        store.update(|state| note_board(&board, state));
+        let mut again = Board::default();
+        apply_board(&mut again, &store.get());
+        assert_eq!(again.quick.active, None);
     }
 }

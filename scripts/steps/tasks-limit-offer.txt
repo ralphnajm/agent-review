@@ -35,7 +35,8 @@ sql SELECT json_extract(body, '$.cooldown_until') IS NULL FROM entities WHERE ki
 # The ticket's page offers Codex, with why Claude Code is out.
 click Tasks
 text Search tasks
-click Open task AH-1 · Port the parser
+click All tasks, 1            # the bot's ticket isn't the operator's
+click AH-1 Port the parser
 text Leave a comment…
 textmatch Claude Code hit its 5-hour limit \(resets .*\)\.
 shot offer

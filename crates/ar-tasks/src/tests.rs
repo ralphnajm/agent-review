@@ -1041,3 +1041,46 @@ fn the_strongest_model_is_a_choice_of_the_task() {
             .any(|(_, entry)| matches!(entry.change, Change::Set { field: crate::history::Field::Strongest, .. }))
     );
 }
+
+#[test]
+fn to_review_is_what_waits_for_the_operators_review_and_no_more() {
+    let mut tasks = Tasks::default();
+    let to_review = |tasks: &Tasks| tasks.to_review_by_operator().iter().map(|t| t.id).collect::<Vec<_>>();
+    let agent_role = Role::Agent { thread: thread("a") };
+    let work = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix login") });
+    tasks.apply(&Role::Operator, Op::Start { id: work, thread: thread("a") }, 1).unwrap();
+    assert_eq!(to_review(&tasks), []);
+    // Their finished work in review, with no review asked for.
+    tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Fixed".into() }, 2).unwrap();
+    assert_eq!(to_review(&tasks), [work]);
+    // A review asked for waits on them.
+    let ask = NewReview {
+        title: "Review t1".into(),
+        ticket: Some(work),
+        thread: Some(thread("a")),
+        request: ReviewRequest { summary: "Fixed".into(), ..ReviewRequest::default() },
+        ..NewReview::default()
+    };
+    let review =
+        tasks.apply(&Role::App, Op::RequestReview { review: ask, texts: Texts::new() }, 3).unwrap().review.unwrap();
+    assert_eq!(to_review(&tasks), [work]);
+    // Changes requested: it waits on its author.
+    let changes = ReviewAnswer {
+        verdict: Verdict::ChangesRequested,
+        comment: Some("Test it".into()),
+        line_comments: vec![],
+        replies: Vec::new(),
+    };
+    tasks.apply(&Role::Operator, Op::Answer { id: review, answer: changes }, 4).unwrap();
+    assert_eq!(to_review(&tasks), []);
+
+    // A bot's work in review waits on the bot; a question waits on them, but not for a review.
+    let planner = Assignee::Bot { id: "planner".into() };
+    let theirs = create(&mut tasks, &bot(), NewTask { assignee: planner, agent: Some(agent()), ..new("Index") });
+    tasks.apply(&bot(), Op::Start { id: theirs, thread: thread("w") }, 5).unwrap();
+    tasks.apply(&Role::Agent { thread: thread("w") }, Op::Complete { id: theirs, outcome: String::new() }, 6).unwrap();
+    let asked = create(&mut tasks, &bot(), new("Pick a name"));
+    tasks.apply(&bot(), Op::Comment { id: asked, text: asking(&Party::operator(), "which?") }, 7).unwrap();
+    assert_eq!(to_review(&tasks), []);
+    assert!(tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == asked));
+}

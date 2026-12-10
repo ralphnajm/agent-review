@@ -28,6 +28,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status
 within 20 item Model: fable; mode: plan; agents: Explore on haiku.
 click 25 105
 text Search tasks
+click All tasks, 3           # the bot's tickets
 click 1090 290                # Fix the typo's card opens its page
 text Leave a comment…
 text The only agent on · Ran Haiku · Med

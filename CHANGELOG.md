@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- The Tasks sidebar leads with **My tasks** (your open tickets) and **To review** (tickets whose review waits on you, and your finished work in review), each with its count, then All tasks, Waiting on me and Recently deleted. The board opens on My tasks the first time, and on the view you picked last after that. In development, Bots, Agents and Blocked are no longer in the sidebar: they're in the filter menu (To review is there too), and any filter can still be pinned to the sidebar. Views you renamed or pinned yourself stay.
 - Bots make a small, clear change in a repo themselves (a few lines, a setting, a wording) instead of making a ticket for an agent; bigger work they still plan and hand out.
 - The context circle beside the send button is as big as the icons next to it, with a thicker ring, so it reads as a gauge of how full the agent's context is rather than a loading spinner.
 - A ticket's page no longer names its repo in the breadcrumb above it: it reads "Tasks › AH-49 Title", leaving more room for the title. The repo is still shown in the ticket's Properties.

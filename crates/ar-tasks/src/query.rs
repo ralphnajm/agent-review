@@ -116,12 +116,7 @@ impl Tasks {
                     && !matches!(task.status, Status::Backlog | Status::InReview | Status::Blocked)
                     && !at_work
                     && (!task.has_agent() || task.idle || task.status == Status::ToDo);
-                // A review that waits on its author (changes requested) waits on nobody here.
-                let review_requested = self.open_review_of(task.id).is_some_and(CodeReview::awaits_operator);
-                // Their finished work in review comes back to them, unless it
-                // waits for a review its agent asked for: that review is what's waiting.
-                let to_review = review_requested
-                    || (task.status == Status::InReview && mine && self.open_review_of(task.id).is_none());
+                let to_review = self.awaits_operator_review(task);
                 let thread = mine && task.threads.executing.as_ref().is_some_and(&thread_needs_user);
                 let asked = task.asked.contains(&Party::operator());
                 theirs || to_review || thread || asked
@@ -129,6 +124,28 @@ impl Tasks {
             .collect();
         sort(&mut tasks);
         tasks
+    }
+
+    /// What waits for the operator's review: open tickets with a review
+    /// requested of them, and their finished work in review with none asked
+    /// for (unassigned work comes back to them too).
+    pub fn to_review_by_operator(&self) -> Vec<&Task> {
+        let mut tasks: Vec<&Task> =
+            self.all().filter(|task| task.is_open() && self.awaits_operator_review(task)).collect();
+        sort(&mut tasks);
+        tasks
+    }
+
+    /// Whether `task` waits for the operator's review: a review of it
+    /// waits on them (one that waits on its author, changes requested,
+    /// waits on nobody here), or it's their work in review and its agent
+    /// asked for no review, which would be what's waiting.
+    fn awaits_operator_review(&self, task: &Task) -> bool {
+        let mine = task.assignee.is_operator() || task.assignee == Assignee::Unassigned;
+        match self.open_review_of(task.id) {
+            Some(review) => review.awaits_operator(),
+            None => task.status == Status::InReview && mine,
+        }
     }
 
     /// The reviews on a thread rather than a ticket that wait on the

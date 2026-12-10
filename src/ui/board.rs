@@ -103,6 +103,11 @@ pub struct Board {
 }
 
 impl Board {
+    /// A board as it first opens, on My tasks.
+    pub fn new() -> Self {
+        Self { quick: task_filters::first_quick_filters(), ..Self::default() }
+    }
+
     /// The handle the Tasks side's shortcuts listen on.
     pub fn focus_handle(&mut self, cx: &mut App) -> &FocusHandle {
         self.focus.get_or_insert_with(|| cx.focus_handle())
@@ -151,6 +156,8 @@ fn task_view_row(
     let theme = cx.theme();
     h_flex()
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(SharedString::from(format!("{label}, {count}")))
         .mx_1()
         .px_2()
         .h_7()
@@ -590,7 +597,7 @@ impl WorkspaceView {
             if !pinned {
                 quick::pin(&mut self.board.quick, &default_quick_filters(), "Urgent".into(), urgent);
             }
-            quick::edit(&mut self.board.quick, &default_quick_filters(), &QuickEdit::Apply("in_development".into()));
+            quick::edit(&mut self.board.quick, &default_quick_filters(), &QuickEdit::Apply("waiting".into()));
             return;
         }
         let Some(menu) = self.board.filter_menu.clone() else { return };
@@ -662,7 +669,7 @@ impl WorkspaceView {
         let clock = Clock::system();
         let deleted = self.board.scope == Scope::Deleted;
         let active = self.active_quick();
-        let rows: Vec<_> = shown
+        let mut rows: Vec<_> = shown
             .iter()
             .enumerate()
             .map(|(index, item)| {
@@ -704,10 +711,14 @@ impl WorkspaceView {
             })
             .into_any_element()
         };
+        // My tasks and To review lead, All tasks follows them, then the rest.
+        let lead = shown.iter().rposition(|item| task_filters::leads(&item.id)).map_or(0, |at| at + 1);
+        let rest = rows.split_off(lead);
         v_flex()
             .gap_0p5()
-            .child(all)
             .children(rows)
+            .child(all)
+            .children(rest)
             .child(
                 task_view_row(
                     "quick-deleted",
@@ -731,6 +742,7 @@ impl WorkspaceView {
                 .ghost()
                 .small()
                 .tooltip(tip)
+                .accessibility_label(tip)
                 .selected(self.board.layout == layout)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.board.layout = layout;
@@ -1229,7 +1241,7 @@ impl WorkspaceView {
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
             .role(gpui::Role::Button)
-            .aria_label(format!("Open task {id} · {}", task.title))
+            .aria_label(SharedString::from(format!("{id} {}", task.title)))
             .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .gap_1p5()
             .px_3()
@@ -1358,6 +1370,8 @@ impl WorkspaceView {
         let review = self.tasks.tasks().open_review_of(id).cloned();
         h_flex()
             .id(SharedString::from(format!("row-{id}")))
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(format!("{id} {}", task.title)))
             .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .px_3()
             .h_9()

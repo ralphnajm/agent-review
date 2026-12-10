@@ -412,7 +412,7 @@ impl WorkspaceView {
             app_settings_events: None,
             _people: people,
             operator: None,
-            board: Board::default(),
+            board: Board::new(),
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
             bots: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()).list(),
             answering_comments: HashSet::new(),

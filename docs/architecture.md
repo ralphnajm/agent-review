@@ -423,7 +423,7 @@ review, as it does every ticket.
   that asked or works on its ticket) adds reviewers while it's open (`Op::AddReviewer`: the
   `review_add_reviewer` tool, and Add reviewer on the review screen's Overview); it then waits
   on them too, the timeline says so, an added bot hears it with the note, and an added
-  operator finds it in Waiting on me and `review_list`'s `pending_for_operator`. Reviewers
+  operator finds it in To review, Waiting on me and `review_list`'s `pending_for_operator`. Reviewers
   only say whom a review waits on and who hears of it: any bot can comment, request changes
   or approve any review. A conversation
   agent records an answer the user gave in that conversation with `review_answer` (`approve`,

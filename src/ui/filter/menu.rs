@@ -364,6 +364,11 @@ impl FilterMenu {
         let open = matches!(row, Row::Field(field) if self.field.is_some_and(|open| open.key == field.key));
         let id = SharedString::from(format!("{}-{}-{index}", self.id, if in_sub { "sub" } else { "row" }));
         let clicked = row.clone();
+        // What a screen reader (and a steps file) calls it: a choice with its field.
+        let name: SharedString = match row {
+            Row::Choice { field, choice, .. } => format!("{}: {}", field.label, choice.label).into(),
+            _ => SharedString::default(),
+        };
         let (lead, label, trail): (AnyElement, SharedString, Option<AnyElement>) = match row {
             Row::Field(field) => {
                 let count = set.clause(field.key).map_or(0, |clause| clause.values.len());
@@ -414,8 +419,11 @@ impl FilterMenu {
             ),
             Row::Pin => (field_icon(IconName::Pin, cx), "Pin to sidebar".into(), None),
         };
+        let name = if name.is_empty() { label.clone() } else { name };
         h_flex()
             .id(id)
+            .role(gpui::Role::MenuItem)
+            .aria_label(name)
             .mx_1()
             .px_2()
             .h_8()

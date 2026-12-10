@@ -16,7 +16,7 @@ key Delete
 text Delete task?
 click 825 532
 entity task "title=Remove the obsolete ticket" deleted=true
-click 143 272
+click Recently deleted, 1
 text Restore
 rclick 520 74
 text Delete forever

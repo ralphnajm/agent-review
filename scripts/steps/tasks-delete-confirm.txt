@@ -19,13 +19,13 @@ shot confirm
 entity task "title=Remove the old logs" deleted=false
 click 825 532                 # Delete in the confirmation
 entity task "title=Remove the old logs" deleted=true
-click 143 272                 # Recently deleted
+click Recently deleted, 1
 text Restore
 shot deleted
 click 1230 74                 # Restore
 entity task "title=Remove the old logs" deleted=false status=to_do
 mark
-click 116 62                  # All tasks: back on the board
+click My tasks, 1             # back on the board
 changed 694 106 155 45
 click 780 135                 # its card opens its page, selecting it
 key Delete                    # asks again

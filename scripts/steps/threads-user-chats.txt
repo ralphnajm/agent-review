@@ -27,7 +27,8 @@ shot user-chats
 # Open the worker from the task page, then return to the user chat via its row.
 click 25 105
 text Search tasks
-click 1050 135
+click All tasks, 1            # the bot's ticket
+click AH-1 Tidy the readme
 text Leave a comment…
 shot task-page
 click 525 292

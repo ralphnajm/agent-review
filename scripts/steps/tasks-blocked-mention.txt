@@ -21,6 +21,7 @@ entity task "title=Sign the release" status=blocked unblocks_to=in_development
 within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%is blocked waiting on you%Which signing key should it use, @hubie?%' => 1
 click 25 105
 text Search tasks
+click All tasks, 1           # Hubie's ticket isn't the operator's
 text Waiting on @Hubie
 mark
 click 347 19                 # Hide the sidebar so the Blocked column shows
@@ -44,7 +45,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status":
 entity task "title=Rotate the key" status=blocked unblocks_to=to_do
 log Desktop notification: AH-2: Rotate the key: Blocked: waiting on you
 click 25 19                  # Show the sidebar
-click 135 91                 # Waiting on me
+click Waiting on me, 1
 click 1166 19                # List
 text Waiting on you
 shot waiting
@@ -59,7 +60,7 @@ text responded; back to To do
 notext Waiting on you
 click 408 19                 # Tasks
 mark
-click 115 61                 # All tasks
+click All tasks, 2
 changed 390 140 500 60       # Its In development group shows
 click 500 189                # Sign the release
 text responded; back to In development

@@ -43,7 +43,8 @@ shot thread
 # On the task page: the parent, then the ticket's subtask, review and thread.
 click 25 105                  # Tasks
 text Search tasks
-click 807 135                 # AH-2's card
+click All tasks, 2            # neither ticket is the operator's
+click AH-2 Write the card tests
 text Leave a comment…
 move 690 372                  # history: marked it blocked by AH-1
 text Ticket AH-1 Check the greeting · In review

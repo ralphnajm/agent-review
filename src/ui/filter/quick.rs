@@ -143,6 +143,8 @@ pub fn row(prefix: &str, row: QuickRow, on: &OnQuick, cx: &App) -> AnyElement {
     let apply_id = id.clone();
     h_flex()
         .id(SharedString::from(format!("{prefix}-quick-{id}")))
+        .role(gpui::Role::Button)
+        .aria_label(SharedString::from(format!("{name}, {count}")))
         .mx_1()
         .px_2()
         .h_7()

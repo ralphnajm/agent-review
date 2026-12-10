@@ -1,4 +1,5 @@
-# The Blocked view shows tickets with open blockers in their own status.
+# The Blocked filter shows tickets with open blockers in their own status. It's in
+# the filter menu (no longer a default view), pinned to the sidebar here.
 click 25 65
 text Start a chat
 click 835 444
@@ -15,9 +16,15 @@ entity task "title=Publish the release" status=to_do blocked_by='["t1"]'
 entity task "title=Obtain the signing key" status=done
 click 25 105
 text Search tasks
+click All tasks, 4
+key f                        # the filter menu
+click Relations
 mark
-click 125 241                # Blocked in the sidebar
+click Relations: Blocked
 changed 395 105 258 145      # The backlog cards disappear
+key Escape                   # back to the fields
+click Pin to sidebar
+text Blocked, 1
 mark
 move 736 151                 # Blocker mark on the To do card
 changed 685 176 270 65        # The tooltip appears below the card

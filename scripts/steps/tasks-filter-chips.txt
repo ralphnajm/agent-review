@@ -17,9 +17,9 @@ mark
 click 1071 19                 # the filter button
 changed 865 116 90 35
 mark
-click 900 132                 # Status
+click Status
 changed 640 116 90 35
-click 665 129                 # To do
+click Status: To do
 click 700 700                 # closes the menu
 sql select json_extract(body, '$.value."tasks.board".clauses[0].field') from entities where kind = 'ui_state' and id = 'filters' => status
 sql select json_extract(body, '$.value."tasks.board".clauses[0].values') from entities where kind = 'ui_state' and id = 'filters' => ["to_do"]
