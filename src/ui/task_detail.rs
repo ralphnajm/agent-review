@@ -424,7 +424,6 @@ impl WorkspaceView {
         let task = self.tasks.tasks().get_including_deleted(id)?;
         let deleted = task.deleted;
         let theme = cx.theme().clone();
-        let project = task.project.as_deref().map(path_name);
         Some(
             h_flex()
                 .flex_1()
@@ -451,12 +450,6 @@ impl WorkspaceView {
                                 .tooltip("Back to tasks (Esc)")
                                 .on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx))),
                         )
-                        .children(project.map(|project| {
-                            h_flex()
-                                .gap_1p5()
-                                .child(icon(IconName::ChevronRight, IconSize::Sm))
-                                .child(SharedString::from(project))
-                        }))
                         .child(icon(IconName::ChevronRight, IconSize::Sm))
                         .child(div().text_color(theme.foreground).child(SharedString::from(id.to_string())))
                         .child(
