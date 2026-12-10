@@ -725,11 +725,15 @@ mod tests {
 
     use notify::event::Flag;
 
-    /// The next event `rx` gets within a few seconds, if any.
+    /// The next change `rx` hears within a few seconds, if any.
     fn next(rx: &Receiver<Heard>) -> Option<Event> {
-        match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Heard::Event(Ok(event))) => Some(event),
-            _ => None,
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                // Another program opening or reading the folder isn't a change.
+                Ok(Heard::Event(Ok(event))) if matches!(event.kind, EventKind::Access(_)) => {}
+                Ok(Heard::Event(Ok(event))) => return Some(event),
+                _ => return None,
+            }
         }
     }
 
