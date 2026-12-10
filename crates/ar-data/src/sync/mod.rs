@@ -6,7 +6,7 @@ mod store;
 
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,12 +25,13 @@ pub trait Connector: Send + 'static {
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError>;
     fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError>;
     fn schedule(&self) -> Schedule;
-    /// How long from now the next scheduled pull is due, for a connector whose
+    /// The deadline for the next scheduled pull, for a connector whose
     /// pulls follow its data (such as a limit's reset) rather than a fixed
     /// interval; `None` keeps [`Schedule::interval`]. Asked at the start,
     /// after each pull and after each batch of commits, so keep it to local
-    /// reads. Triggers and retries after failures still apply.
-    fn next_pull(&self, ctx: &Context<'_>) -> Option<Duration> {
+    /// reads. Keep the same deadline while its underlying data is unchanged.
+    /// Triggers and retries after failures still apply.
+    fn next_pull(&self, ctx: &Context<'_>) -> Option<Instant> {
         let _ = ctx;
         None
     }

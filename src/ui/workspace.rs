@@ -1307,6 +1307,9 @@ impl WorkspaceView {
         self.runners.retain(|_, runner| runner.read(cx).cwd() != project);
         self.chats.retain(|id, _| self.runners.contains_key(id));
         self.subscriptions.retain(|id, _| self.runners.contains_key(id));
+        self.repo_files.remove(project);
+        // Release the cache's ownership; any other view using it keeps it alive.
+        self.folders.remove(project);
         if let Some(active) = self.workspace.active().map(Path::to_path_buf) {
             self.show_project(&active, window, cx);
             self.offer_repo_init(&active, window, cx);

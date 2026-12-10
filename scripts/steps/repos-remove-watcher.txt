@@ -1,0 +1,18 @@
+# A repo only listed in Repos releases its registered paths when removed.
+# A no-op notifier exercises the shared registry without kernel watches.
+# setup: alpha="$(dirname "$PROJECT")/alpha" && mkdir -p "$alpha" && printf 'alpha\n' > "$alpha/notes.txt" && git -C "$alpha" init -q -b trunk && git -C "$alpha" add -A && git -C "$alpha" commit -qm Start
+# setup: sed -i "s|\"projects\": \[|\"projects\": [\"$(dirname "$PROJECT")/alpha\", |" "$XDG/config/agent-hub/settings.json"
+# setup: printf '%s\n' 'index($0, folder) { live += /Registered watch path/; live -= /Released watch path/ } END { print live + 0 }' > "$HOME/live-watchers.awk"
+# env: AGENT_HUB_LOG=debug
+# env: AR_TEST_NULL_WATCHER=1
+text Repos
+click 25 144
+text alpha · trunk
+sh export alpha="$(dirname "$PROJECT")/alpha"; timeout 5 bash -c 'until (( $(awk -v folder="path=$alpha" -f "$HOME/live-watchers.awk" "$XDG"/state/agent-hub/logs/*.log) > 0 )); do sleep .05; done'
+click 25 845
+text Search settings
+click 115 184
+text Remove repo
+click 1097 154
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/alpha"%' => 0
+sh export alpha="$(dirname "$PROJECT")/alpha"; timeout 5 bash -c 'until [[ $(awk -v folder="path=$alpha" -f "$HOME/live-watchers.awk" "$XDG"/state/agent-hub/logs/*.log) == 0 ]]; do sleep .05; done'

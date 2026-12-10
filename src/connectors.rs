@@ -289,8 +289,9 @@ impl Connector for AgentConnector {
 
     /// When its usage is due: at once on start, then every few minutes
     /// (hourly without plan data), or just after one of its windows resets.
-    fn next_pull(&self, ctx: &Context<'_>) -> Option<Duration> {
-        Some(Duration::from_secs(u64::try_from(self.usage_due(self.refresh_generation(ctx), ctx) - now()).unwrap_or(0)))
+    fn next_pull(&self, ctx: &Context<'_>) -> Option<Instant> {
+        let seconds = self.usage_due(self.refresh_generation(ctx), ctx).saturating_sub(now());
+        Instant::now().checked_add(Duration::from_secs(u64::try_from(seconds).unwrap_or(0)))
     }
 
     /// Signs the user in to an MCP server (in their browser) through the
@@ -425,11 +426,13 @@ pub struct GitConnector {
     cache: PathBuf,
     /// When it last read every followed review, in this run of the app.
     reviews_read: Cell<Option<Instant>>,
+    /// When to check refs for reviews on screen even if no watcher reports a move.
+    on_screen_due: Cell<Option<Instant>>,
 }
 
 impl GitConnector {
     pub fn new(cache: PathBuf) -> Self {
-        Self { cache, reviews_read: Cell::new(None) }
+        Self { cache, reviews_read: Cell::new(None), on_screen_due: Cell::new(None) }
     }
 
     /// The content the views asked for, read into the cache.
@@ -543,8 +546,11 @@ impl Connector for GitConnector {
     }
 
     /// Soon while a review is on screen, to follow its branches.
-    fn next_pull(&self, _: &Context<'_>) -> Option<Duration> {
-        (!on_screen().is_empty()).then_some(ON_SCREEN_EVERY)
+    fn next_pull(&self, _: &Context<'_>) -> Option<Instant> {
+        let deadline = (!on_screen().is_empty())
+            .then(|| self.on_screen_due.get().unwrap_or_else(|| Instant::now() + ON_SCREEN_EVERY));
+        self.on_screen_due.set(deadline);
+        deadline
     }
 
     /// Git is local: it's always there to ask.
@@ -567,6 +573,7 @@ impl Connector for GitConnector {
         }
         actions.extend(self.fetch_content(ctx)?);
         actions.extend(self.reviews(&read, ctx)?);
+        self.on_screen_due.set(None);
         Ok(actions)
     }
 

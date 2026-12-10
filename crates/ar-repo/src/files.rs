@@ -179,6 +179,11 @@ pub struct Entry {
 /// The entries of `relative` in `folder`, folders first, then by name; without
 /// `.git` and what git ignores.
 pub fn list(folder: &Path, relative: &str) -> Result<Vec<Entry>> {
+    list_of(folder, relative, true)
+}
+
+/// Lists entries as a plain folder even inside a repository when `git` is false.
+pub fn list_of(folder: &Path, relative: &str, git: bool) -> Result<Vec<Entry>> {
     let dir = resolve(folder, relative)?;
     let mut entries: Vec<Entry> = std::fs::read_dir(&dir)?
         .flatten()
@@ -192,7 +197,7 @@ pub fn list(folder: &Path, relative: &str) -> Result<Vec<Entry>> {
             Some(Entry { name, path, is_dir })
         })
         .collect();
-    if let Ok(repo) = Repo::discover(folder) {
+    if git && let Ok(repo) = Repo::discover(folder) {
         // Paths for git are relative to the repository's top level.
         let prefix = folder.strip_prefix(&repo.root).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/");
         let in_repo = |path: &str| if prefix.is_empty() { path.to_owned() } else { format!("{prefix}/{path}") };

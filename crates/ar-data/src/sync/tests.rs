@@ -28,7 +28,7 @@ struct Remote {
     dropped: AtomicBool,
     status_checks: std::sync::atomic::AtomicUsize,
     /// What `next_pull` answers; each pull sets it to an hour.
-    next_pull: Mutex<Option<Duration>>,
+    next_pull: Mutex<Option<Instant>>,
 }
 
 struct FakeConnector {
@@ -75,7 +75,7 @@ impl Connector for FakeConnector {
         drop(pulls);
         let mut next = self.remote.next_pull.lock().unwrap();
         if next.is_some() {
-            *next = Some(Duration::from_secs(3600));
+            *next = Some(Instant::now() + Duration::from_secs(3600));
         }
         drop(next);
         if self.block_pull {
@@ -87,7 +87,7 @@ impl Connector for FakeConnector {
         Ok(self.pull_title.map_or_else(Vec::new, |title| vec![Box::new(PullTitle(title)) as Box<dyn Action>]))
     }
 
-    fn next_pull(&self, _: &Context<'_>) -> Option<Duration> {
+    fn next_pull(&self, _: &Context<'_>) -> Option<Instant> {
         *self.remote.next_pull.lock().unwrap()
     }
 
@@ -432,16 +432,40 @@ fn the_connector_can_say_when_it_pulls_next() {
     let mut fake = FakeConnector::new();
     fake.schedule.interval = Some(Duration::from_millis(10));
     let remote = Arc::clone(&fake.remote);
-    *remote.next_pull.lock().unwrap() = Some(Duration::from_secs(3600));
+    *remote.next_pull.lock().unwrap() = Some(Instant::now() + Duration::from_secs(3600));
     let _engine = fake.start(&hub);
     eventually(|| state(&hub).is_some());
     thread::sleep(Duration::from_millis(100));
     // Its hour overrides the interval, from the start.
     assert_eq!(remote.pulls.lock().unwrap().len(), 0);
     // Its data changed: due now, and an hour after that pull.
-    *remote.next_pull.lock().unwrap() = Some(Duration::ZERO);
+    *remote.next_pull.lock().unwrap() = Some(Instant::now());
     hub.apply(&Actor::Operator, &WriteTitle("x")).unwrap();
     eventually(|| remote.pulls.lock().unwrap().len() == 1);
     thread::sleep(Duration::from_millis(100));
     assert_eq!(remote.pulls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn steady_writes_do_not_postpone_a_pull_deadline() {
+    let hub = hub();
+    let fake = FakeConnector::new();
+    let remote = Arc::clone(&fake.remote);
+    let _engine = fake.start(&hub);
+    eventually(|| state(&hub).is_some());
+
+    let deadline = Instant::now() + Duration::from_millis(250);
+    *remote.next_pull.lock().unwrap() = Some(deadline);
+    let mut titles = ["first", "second"].into_iter().cycle();
+    // Keep committing well past the deadline. The worker must pull while
+    // commits are still coming in, with room for scheduling under test load.
+    while Instant::now() < deadline + Duration::from_millis(125) {
+        hub.apply(&Actor::App, &WriteTitle(titles.next().unwrap())).unwrap();
+        thread::sleep(Duration::from_millis(10));
+        if !remote.pulls.lock().unwrap().is_empty() {
+            assert!(Instant::now() >= deadline);
+            return;
+        }
+    }
+    panic!("the scheduled pull did not run during steady writes");
 }

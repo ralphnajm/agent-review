@@ -253,8 +253,8 @@ impl Worker<'_> {
     /// Sets when the next scheduled pull is due: when the connector says, or
     /// else (after a pull) an interval later.
     fn plan_pull(&mut self, pulled: bool) {
-        if let Some(wait) = self.connector.next_pull(&self.context()) {
-            self.next_pull = Some(after(wait));
+        if let Some(deadline) = self.connector.next_pull(&self.context()) {
+            self.next_pull = Some(deadline);
         } else if pulled {
             self.next_pull = self.schedule.interval.map(|interval| after(interval.max(Duration::from_millis(1))));
         }

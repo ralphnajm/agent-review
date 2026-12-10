@@ -58,6 +58,7 @@ pub struct Folder {
     files: HashSet<String>,
     index_stale: bool,
     indexing: bool,
+    listings: HashMap<String, Listing>,
     /// Watches the repository's files, once its git folder is known.
     watch: Option<WatchHandle>,
     _changes_task: Option<Task<()>>,
@@ -68,6 +69,17 @@ pub struct Folder {
     /// even where a repository holds the app's data.
     plain: bool,
 }
+
+#[derive(Default)]
+struct Listing {
+    entries: Option<Arc<[Entry]>>,
+    stale: bool,
+    task: Option<Task<()>>,
+}
+
+struct ListingReady;
+
+impl gpui::EventEmitter<ListingReady> for Folder {}
 
 impl Folder {
     pub fn new(folder: &Path, cx: &mut Context<Self>) -> Self {
@@ -107,6 +119,7 @@ impl Folder {
             files: HashSet::new(),
             index_stale: false,
             indexing: false,
+            listings: HashMap::new(),
             watch: None,
             _changes_task: Some(task),
             changed,
@@ -139,8 +152,7 @@ impl Folder {
         self.info = state.info;
         self.changes = state.changes;
         self.removal = state.removal;
-        self.index_stale = true;
-        cx.notify();
+        self.files_changed(cx);
     }
 
     /// Asks for the branch and the changes to be read again (by the git
@@ -148,11 +160,41 @@ impl Folder {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.plain {
             // No watcher: its files are listed again once asked for.
-            self.index_stale = true;
-            cx.notify();
+            self.files_changed(cx);
             return;
         }
         crate::data::apply(Actor::App, GitAction::Ask { folder: self.info.folder.clone() }, cx);
+    }
+
+    fn files_changed(&mut self, cx: &mut Context<Self>) {
+        self.index_stale = true;
+        for listing in self.listings.values_mut() {
+            listing.stale = true;
+        }
+        cx.notify();
+    }
+
+    /// Returns the last listing and queues a read when first shown or stale.
+    fn entries(&mut self, relative: &str, cx: &mut Context<Self>) -> Option<Arc<[Entry]>> {
+        let listing = self.listings.entry(relative.to_owned()).or_default();
+        if (listing.entries.is_none() || listing.stale) && listing.task.is_none() {
+            listing.stale = false;
+            let (folder, git) = (self.info.folder.clone(), !self.plain);
+            let path = relative.to_owned();
+            let read = path.clone();
+            let work = cx.background_spawn(async move { files::list_of(&folder, &read, git).unwrap_or_default() });
+            listing.task = Some(cx.spawn(async move |this, cx| {
+                let entries = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(listing) = this.listings.get_mut(&path) {
+                        listing.entries = Some(entries.into());
+                        listing.task = None;
+                        cx.emit(ListingReady);
+                    }
+                });
+            }));
+        }
+        listing.entries.clone()
     }
 
     pub fn path(&self) -> &Path {
@@ -365,7 +407,6 @@ pub struct FilesPanel {
     project: PathBuf,
     tab: Tab,
     expanded: BTreeSet<String>,
-    listings: HashMap<String, Vec<Entry>>,
     open: Option<OpenFile>,
     scroll: UniformListScrollHandle,
     /// The line to bring into view once the open file is drawn, and where.
@@ -377,7 +418,7 @@ pub struct FilesPanel {
     /// The open file's view, for its keys; focused when a file opens.
     focus: FocusHandle,
     want_focus: bool,
-    subscription: Subscription,
+    subscriptions: [Subscription; 2],
     /// The commits whose authors were asked for last.
     authors_of: Vec<String>,
     /// Highlighting the open file, off the UI thread.
@@ -388,13 +429,12 @@ pub struct FilesPanel {
 
 impl FilesPanel {
     pub fn new(folder: Entity<Folder>, project: PathBuf, cx: &mut Context<Self>) -> Self {
-        let subscription = Self::follow(&folder, cx);
+        let subscriptions = Self::follow(&folder, cx);
         let mut this = Self {
             folder,
             project,
             tab: Tab::Changes,
             expanded: BTreeSet::new(),
-            listings: HashMap::new(),
             open: None,
             scroll: UniformListScrollHandle::new(),
             scroll_to: None,
@@ -402,7 +442,7 @@ impl FilesPanel {
             view_width: Pixels::ZERO,
             focus: cx.focus_handle(),
             want_focus: false,
-            subscription,
+            subscriptions,
             authors_of: Vec::new(),
             highlighting: None,
             back: "Back to the chat  Esc",
@@ -411,25 +451,25 @@ impl FilesPanel {
         this
     }
 
-    fn follow(folder: &Entity<Folder>, cx: &mut Context<Self>) -> Subscription {
-        cx.observe(folder, |this, _, cx| {
-            // Files changed: read the folders and the open file again.
-            this.listings.clear();
-            this.look_up_authors(cx);
-            if let Some(open) = &this.open {
-                let (path, line) = (open.path.clone(), open.line);
-                let requested = open.requested.clone();
-                this.show(path, requested, line, cx);
-            }
-            cx.notify();
-        })
+    fn follow(folder: &Entity<Folder>, cx: &mut Context<Self>) -> [Subscription; 2] {
+        [
+            cx.observe(folder, |this, _, cx| {
+                this.look_up_authors(cx);
+                if let Some(open) = &this.open {
+                    let (path, line) = (open.path.clone(), open.line);
+                    let requested = open.requested.clone();
+                    this.show(path, requested, line, cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe(folder, |_, _, _: &ListingReady, cx| cx.notify()),
+        ]
     }
 
     /// Shows the files of `folder` instead, as when the thread moves to a worktree.
     pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
-        self.subscription = Self::follow(&folder, cx);
+        self.subscriptions = Self::follow(&folder, cx);
         self.folder = folder;
-        self.listings.clear();
         self.expanded.clear();
         self.open = None;
         cx.notify();
@@ -623,24 +663,17 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// The entries of `relative`, read when first shown.
-    fn entries(&mut self, relative: &str, cx: &App) -> Vec<Entry> {
-        if !self.listings.contains_key(relative) {
-            let entries = files::list(self.folder.read(cx).path(), relative).unwrap_or_default();
-            self.listings.insert(relative.to_owned(), entries);
-        }
-        self.listings.get(relative).cloned().unwrap_or_default()
-    }
-
-    /// The tree's visible rows: entries with their depth.
-    fn tree(&mut self, relative: &str, depth: usize, rows: &mut Vec<(usize, Entry)>, cx: &App) {
-        for entry in self.entries(relative, cx) {
-            let expanded = entry.is_dir && self.expanded.contains(&entry.path);
-            let path = entry.path.clone();
-            rows.push((depth, entry));
-            if expanded {
-                self.tree(&path, depth + 1, rows, cx);
+    /// The tree's visible rows, with a placeholder wherever a listing is pending.
+    fn tree(&self, relative: &str, depth: usize, rows: &mut Vec<(usize, Option<Entry>)>, cx: &mut App) {
+        if let Some(entries) = self.folder.update(cx, |folder, cx| folder.entries(relative, cx)) {
+            for entry in &*entries {
+                rows.push((depth, Some(entry.clone())));
+                if entry.is_dir && self.expanded.contains(&entry.path) {
+                    self.tree(&entry.path, depth + 1, rows, cx);
+                }
             }
+        } else {
+            rows.push((depth, None));
         }
     }
 
@@ -787,6 +820,20 @@ impl FilesPanel {
         let changes = self.folder.read(cx).changes.clone();
         let open = self.open_path().filter(|_| mark_open).map(str::to_owned);
         let items = rows.into_iter().enumerate().map(|(index, (depth, entry))| {
+            #[allow(clippy::cast_precision_loss)]
+            let indent = px(8. + depth as f32 * 14.);
+            let Some(entry) = entry else {
+                return h_flex()
+                    .id(("loading-folder", index))
+                    .role(gpui::Role::Status)
+                    .aria_label("Loading…")
+                    .pl(indent)
+                    .h_7()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child("Loading…")
+                    .into_any_element();
+            };
             let expanded = self.expanded.contains(&entry.path);
             let kind = changes.kind_of(&entry.path);
             // A folder holding changes is marked too.
@@ -798,8 +845,6 @@ impl FilesPanel {
                 (true, false) => IconName::ChevronRight,
                 (false, _) => IconName::File,
             };
-            #[allow(clippy::cast_precision_loss)]
-            let indent = px(8. + depth as f32 * 14.);
             h_flex()
                 .id(("file", index))
                 .role(gpui::Role::TreeItem)

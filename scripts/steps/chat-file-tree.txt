@@ -1,0 +1,9 @@
+# The Files tab beside a conversation loads the root and a newly opened folder.
+text Show files and changes
+click 1167 19
+text Hide files
+click 941 60
+text README.md
+text src
+click 950 94
+text main.rs

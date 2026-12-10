@@ -129,6 +129,7 @@ impl WorkspaceView {
             }
         })
         .detach();
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         self.repo_files.insert(repo.to_path_buf(), panel.clone());
         panel
     }

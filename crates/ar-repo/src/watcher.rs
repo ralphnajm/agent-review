@@ -17,7 +17,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind};
-use notify::{Event, EventKind, RecursiveMode, Watcher as _};
+use notify::{Event, EventKind, RecursiveMode, Watcher};
 
 use crate::git::Repo;
 
@@ -215,12 +215,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct Notifier {
     /// Made with the first watch, and tried again with the next while it can't be.
-    watcher: Option<notify::RecommendedWatcher>,
+    watcher: Option<Box<dyn Watcher + Send>>,
     /// Each path the notifier watches, and how.
     watching: HashMap<PathBuf, RecursiveMode>,
     /// How many notifiers were made (one, unless making one failed).
     #[cfg(test)]
     made: usize,
+}
+
+fn make_watcher() -> notify::Result<Box<dyn Watcher + Send>> {
+    // Headless checks exercise registrations even if the kernel has no free instances.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("AR_TEST_NULL_WATCHER").is_some() {
+        return Ok(Box::new(notify::NullWatcher));
+    }
+    let watcher = notify::recommended_watcher(|event| lock(&ROUTES).route(event))?;
+    Ok(Box::new(watcher))
 }
 
 #[derive(Default)]
@@ -284,6 +294,7 @@ impl Watches {
     /// Watches `path` too; fails when the notifier can't watch it, or there's none.
     fn add(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
         let names = names_of(path);
+        let mut notifier = lock(&NOTIFIER);
         {
             let mut routes = lock(&ROUTES);
             for name in &names {
@@ -291,9 +302,8 @@ impl Watches {
             }
         }
         self.paths.push(path.to_path_buf());
-        let mut notifier = lock(&NOTIFIER);
         if notifier.watcher.is_none() {
-            notifier.watcher = Some(notify::recommended_watcher(|event| lock(&ROUTES).route(event))?);
+            notifier.watcher = Some(make_watcher()?);
             #[cfg(test)]
             {
                 notifier.made += 1;
@@ -307,7 +317,9 @@ impl Watches {
         if needed {
             let watcher = notifier.watcher.as_mut().expect("made above");
             watcher.watch(path, mode)?;
-            notifier.watching.insert(path.to_path_buf(), mode);
+            if notifier.watching.insert(path.to_path_buf(), mode).is_none() {
+                tracing::debug!(path = %path.display(), "Registered watch path");
+            }
         }
         Ok(())
     }
@@ -315,6 +327,8 @@ impl Watches {
 
 impl Drop for Watches {
     fn drop(&mut self) {
+        // Serialize route removal and native unwatching with additions.
+        let mut notifier = lock(&NOTIFIER);
         let mut unwatched = Vec::new();
         {
             let mut routes = lock(&ROUTES);
@@ -333,12 +347,12 @@ impl Drop for Watches {
                 }
             }
         }
-        let mut notifier = lock(&NOTIFIER);
         for path in unwatched {
             if notifier.watching.remove(&path).is_some()
                 && let Some(watcher) = notifier.watcher.as_mut()
             {
                 let _ = watcher.unwatch(&path);
+                tracing::debug!(path = %path.display(), "Released watch path");
             }
         }
     }
