@@ -1255,6 +1255,17 @@ impl Render for FilesPanel {
                         cx.notify();
                     })),
             );
+        // A terminal in the folder, as the right panel's way to one.
+        let folder = self.folder.read(cx).info.folder.clone();
+        let tabs = tabs.child(div().flex_1()).child(
+            Button::new("open-terminal")
+                .ghost()
+                .small()
+                .tooltip("Open a terminal here")
+                .accessibility_label("Open a terminal here")
+                .child(icon(IconName::Terminal, IconSize::Md))
+                .on_click(move |_, window, cx| crate::ui::terminal::open_shell(&folder, window, cx)),
+        );
         let content = match self.tab {
             Tab::Files => self.render_files(cx).into_any_element(),
             Tab::Changes => self.render_changes(cx).into_any_element(),

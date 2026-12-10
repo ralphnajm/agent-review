@@ -105,7 +105,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
-| [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), and the local address a server shows (`url`). | None |
+| [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` picks the agent of a task that names none as it starts, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store` |
@@ -262,10 +262,38 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   no files, lists them under its Upcoming in the column beside it), following the entities: a dot
   for where each stands, how long it has run, its address (which opens in the browser), Stop and
   Restart
-  ([`ui::processes`](../src/ui/processes.rs)). A row opens its log in the conversation's place: the
-  log file read as it grows (the last 2 MB at first, 20,000 lines kept) into styled lines by
-  `ar_pty::screen`, the 16 ANSI colours from the theme, following the end until scrolled up, with
-  the full command, copy and search. Log lines stay in files, never in the database.
+  ([`ui::processes`](../src/ui/processes.rs)). A row opens it in the conversation's place, as a
+  terminal attached to it (see Terminals): the log file read as it grows (the last 2 MB at first,
+  20,000 lines of scrollback) at the view's size, which becomes its PTY's, with the full command,
+  copy and search. What's typed there goes to its PTY (`ar_pty::run::write`), so Ctrl+C
+  interrupts it. Log lines stay in files, never in the database.
+
+## Terminals
+
+The user opens shells in the app: with Ctrl+` (the `toggle_terminal` shortcut, in the folder or
+worktree of the thread on screen, else the repo open in Repos, else the open repo), or with a
+right panel's terminal button (in that panel's folder). Each is a tab of the panel below the main
+area ([`ui::terminal`](../src/ui/terminal/mod.rs)); a process (above) opens in the same view.
+
+- **Sessions** ([`ar_pty::session`](../crates/ar-pty/src/session.rs)) run the user's shell
+  (`$SHELL`, `%COMSPEC%`) in a PTY of their own, leading a session and process group, with
+  `TERM=xterm-256color` and `COLORTERM=truecolor`. They're UI state only: no entity, no log, nothing
+  kept across restarts. Closing a tab (or the shell exiting, which closes it) drops the session,
+  which sends SIGHUP to its group; as the app quits, every shell is hung up
+  (`session::hang_up_all`).
+- **The screen** ([`ar_pty::terminal`](../crates/ar-pty/src/terminal.rs)) is `alacritty_terminal`'s
+  parser and grid (Apache-2.0): ANSI and 256/true colours, the alternate screen, a scrollback
+  (10,000 lines for a shell), selection, literal search and the answers to the program's questions
+  (written back to it, but not for a process's log replayed from before the view attached).
+- **The view** ([`ui::terminal::view`](../src/ui/terminal/view.rs)) draws the cells in a canvas as
+  Zed's terminal does: a rectangle per run of one background, the text in runs of one style shaped
+  to the cell width (`force_width`), then the cursor, in the theme's colours and monospace font.
+  It fits the terminal to its size. Keys go through `ar_pty::keys` (xterm's encoding); the app's
+  shortcuts a program reads (Escape, Ctrl+letter, Alt+key) are bound to `NoAction` in the
+  `Terminal` key context so they reach it, all but Ctrl+`. The mouse selects (double click a word,
+  triple a line), the wheel scrolls the scrollback (or sends arrows on the alternate screen),
+  Ctrl+Shift+C and Ctrl+Shift+V copy and paste (bracketed when the program asks). Its visible
+  lines are labels for screen readers and the UI checks.
 
 ## Reviews
 

@@ -1,0 +1,36 @@
+# Terminals: Ctrl+` opens a shell in the open thread's folder, as a tab under
+# the main area, and it runs commands with their colours; the right panel's
+# terminal button opens another in the same folder; a shell that exits closes
+# its tab, and closing a tab hangs its shell up; Ctrl+` hides the panel when
+# it has the keys, and opens a new shell when there's none.
+# env: SHELL=/bin/bash
+click Message Claude Code
+type hello
+key Return
+item OK: hello
+key ctrl+grave
+text bash in demo
+textmatch .*\$
+sh for i in $(seq 50); do for p in $(pgrep -P "$AR_UI_PID" -x bash); do [ "$(readlink /proc/$p/cwd)" = "$PROJECT" ] && exit 0; done; sleep 0.1; done; exit 1
+type printf '\033[1;31mred\033[0m \033[32mgreen\033[0m \033[30;44mblue\033[0m \033[4;35munderlined\033[0m\n'; ls --color=always -F
+key Return
+text red green blue underlined
+settled
+shot colours
+# Keys a program reads stay in the terminal: Ctrl+L clears the screen rather than focusing the message box.
+key ctrl+l
+notext red green blue underlined
+click Show files and changes
+click Open a terminal here
+textcount 2 bash in demo
+type exit
+key Return
+textcount 1 bash in demo
+click Close bash in demo
+notext bash in demo
+sh for i in $(seq 50); do pgrep -P "$AR_UI_PID" -x bash >/dev/null || exit 0; sleep 0.1; done; exit 1
+key ctrl+grave
+text bash in demo
+textmatch .*\$
+key ctrl+grave
+notext bash in demo

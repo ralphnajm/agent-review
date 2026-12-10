@@ -10,13 +10,21 @@
 //! - [`log`]: a log file's last lines, or what it gained since a cursor, as
 //!   plain text.
 //! - [`url`]: the local address a server says it listens on.
+//! - [`session`]: the interactive shells of the terminals the user opens,
+//!   each in a PTY of its own.
+//! - [`terminal`]: a terminal's screen and scrollback (`alacritty_terminal`),
+//!   as a view draws, scrolls, selects in and searches it.
+//! - [`keys`]: what a key pressed in a terminal sends to its program.
 //!
 //! What runs and what became of it is the app's to keep (its data layer);
 //! this crate only runs processes and reads what they wrote.
 
+pub mod keys;
 pub mod log;
 pub mod run;
 pub mod screen;
+pub mod session;
+pub mod terminal;
 pub mod url;
 
 pub use run::{Event, Spec};

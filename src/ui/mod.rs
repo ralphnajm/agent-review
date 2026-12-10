@@ -50,6 +50,7 @@ mod task_files;
 mod task_filters;
 mod task_picker;
 mod tasks;
+mod terminal;
 mod theme;
 mod thread_links;
 mod title_bar;
@@ -107,7 +108,9 @@ actions!(
         /// Shows the keyboard shortcuts.
         ShowShortcuts,
         /// Opens the Settings section.
-        OpenSettings
+        OpenSettings,
+        /// Shows the terminals (opening one where the user is) or hides them.
+        ToggleTerminal
     ]
 );
 
@@ -123,6 +126,7 @@ fn shortcut_action(id: &str) -> Option<Box<dyn Action>> {
         "show_shortcuts" => Box::new(ShowShortcuts),
         "open_settings" => Box::new(OpenSettings),
         "toggle_sidebar" => Box::new(ToggleSidebar),
+        "toggle_terminal" => Box::new(ToggleTerminal),
         _ => return None,
     })
 }
@@ -144,11 +148,20 @@ pub fn keys_read(keys: &str, cx: &App) -> bool {
 /// The app's key bindings, with the keys the user chose.
 fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
+    // A terminal with the keys takes those a program in it reads (Ctrl+L, Escape…) from the app's shortcuts.
+    let mut terminal_keys = Vec::new();
+    let terminal = gpui::KeyBindingContextPredicate::parse("Terminal").ok().map(std::rc::Rc::new);
     for (id, _, keys) in shortcuts(cx) {
         let (Some(action), Some(keys)) = (shortcut_action(id), keys) else { continue };
         match KeyBinding::load(&keys, action, None, false, None, cx) {
             Ok(binding) => bindings.push(binding),
             Err(err) => tracing::warn!("Can't read the keys {keys} for {id}: {err}"),
+        }
+        if id != "toggle_terminal"
+            && terminal_input(&keys)
+            && let Ok(binding) = KeyBinding::load(&keys, Box::new(gpui::NoAction), terminal.clone(), false, None, cx)
+        {
+            terminal_keys.push(binding);
         }
     }
     let threads: [Box<dyn Action>; 9] = [
@@ -171,7 +184,28 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // On the review screen, but for its text boxes, which take Ctrl+Enter themselves.
     let answer = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
     bindings.push(KeyBinding::new(answer, AnswerReview, Some("ReviewScreen")));
+    // Last, to outrank the app's own bindings of the same keys.
+    bindings.extend(terminal_keys);
     bindings
+}
+
+/// Whether `keys` start with a keystroke a program in a terminal reads:
+/// Escape, Ctrl with a key (but Ctrl+Tab and Ctrl+Shift, the app's), Alt
+/// with one. ⌘ is always the app's.
+fn terminal_input(keys: &str) -> bool {
+    let Some(first) = keys.split_whitespace().next() else { return false };
+    let parts: Vec<&str> = first.split('-').collect();
+    let Some((key, modifiers)) = parts.split_last() else { return false };
+    let has = |modifier: &str| modifiers.contains(&modifier);
+    if has("cmd") || has("super") || has("win") || has("platform") || has("fn") {
+        return false;
+    }
+    match (has("ctrl"), has("alt"), has("shift")) {
+        _ if modifiers.is_empty() => *key == "escape",
+        (true, _, false) => *key != "tab",
+        (false, true, _) => true,
+        _ => false,
+    }
 }
 
 /// Binds the app's keys (again, after the user changed a shortcut), keeping
@@ -218,6 +252,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         cx.on_app_quit(|_| {
             crate::data::recover_running(crate::data::database());
             crate::processes::quit(crate::data::database());
+            terminal::quit();
             supervisor::shutdown_all(crate::runner::SHUTDOWN_GRACE);
             if let Err(err) = places::store().flush() {
                 tracing::error!("Could not save where the app was left: {err}");

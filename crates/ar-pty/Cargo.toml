@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+alacritty_terminal = { version = "0.26.0", default-features = false }
 anyhow.workspace = true
 portable-pty = "0.9.0"
 tracing.workspace = true

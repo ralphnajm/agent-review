@@ -200,6 +200,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("stop_turn", "Stop the agent", "escape".into()),
         ("voice_input", "Voice input: hold to talk, or press to start and stop", secondary("shift-space")),
         ("toggle_sidebar", "Toggle sidebar", secondary("b")),
+        ("toggle_terminal", "Toggle terminal", "ctrl-`".into()),
         ("show_shortcuts", "Shortcuts", secondary("/")),
         ("open_settings", "Settings", secondary(",")),
         ("fixed.filter_tasks", "Filter tasks", "f".into()),

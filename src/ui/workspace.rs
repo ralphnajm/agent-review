@@ -43,7 +43,7 @@ use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
     FocusComposer, NewThread, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
     OpenThread5, OpenThread6, OpenThread7, OpenThread8, OpenThread9, PreviousThread, ShowShortcuts, StopTurn,
-    ToggleSidebar, VoiceInput,
+    ToggleSidebar, ToggleTerminal, VoiceInput,
 };
 use crate::ui::{places, sidebar};
 use crate::usage::UsageBook;
@@ -245,6 +245,8 @@ pub struct WorkspaceView {
     pub(super) automation_form: Option<AutomationForm>,
     /// The bar along the bottom: the agents' usage.
     status_bar: Entity<StatusBar>,
+    /// The terminals' panel, below the main area while it shows.
+    terminals: Entity<super::terminal::TerminalPanel>,
     /// The card a link shows while the pointer rests on it.
     hover_cards: Entity<HoverCards>,
     pub(super) lightbox: Entity<super::lightbox::Lightbox>,
@@ -363,9 +365,20 @@ impl WorkspaceView {
         // The agents' usage, from disk at once, then read again in the background.
         UsageBook::init(enabled_agents.clone(), cx);
         let status_bar = cx.new(StatusBar::new);
+        let terminals = cx.new(super::terminal::TerminalPanel::new);
+        super::terminal::register(&terminals, cx);
+        cx.observe(&terminals, |_, _, cx| cx.notify()).detach();
+        // The keys go back to the message box when the terminals hide with them.
+        cx.subscribe_in(&terminals, window, |this, _, super::terminal::PanelEvent::Left, window, cx| {
+            if let Some(chat) = this.visible_chat().cloned() {
+                chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+            }
+        })
+        .detach();
         let hover_cards = HoverCards::install(cx.entity().downgrade(), cx);
         let mut this = Self {
             status_bar,
+            terminals,
             hover_cards,
             lightbox: cx.new(super::lightbox::Lightbox::new),
             agents,
@@ -1517,6 +1530,37 @@ impl WorkspaceView {
         Some(settings)
     }
 
+    /// Shows the terminals or hides them: a new one opens where the user is
+    /// (see [`Self::terminal_folder`]) when there's none.
+    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.terminal_folder(cx);
+        let terminals = self.terminals.clone();
+        terminals.update(cx, |terminals, cx| terminals.toggle(&folder, window, cx));
+        if !self.terminals.read(cx).is_open()
+            && let Some(chat) = self.visible_chat().cloned()
+        {
+            chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+        }
+    }
+
+    /// Where a terminal opens: the folder (or worktree) of the thread on
+    /// screen, the repo open in Repos, else the open repo, else home.
+    fn terminal_folder(&self, cx: &App) -> PathBuf {
+        if let Some(chat) = self.visible_chat() {
+            return chat.read(cx).cwd().to_path_buf();
+        }
+        if self.rail() == Rail::Repos
+            && let Some(page) = &self.sidebar.repo_page
+        {
+            return page.repo.clone();
+        }
+        self.workspace
+            .active()
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
     pub(super) fn active_chat(&self) -> Option<&Entity<ChatView>> {
         self.workspace.active().and_then(|project| self.open_chat(project))
     }
@@ -1656,6 +1700,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &OpenThread8, window, cx| this.open_nth_thread(7, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread9, window, cx| this.open_nth_thread(8, window, cx)))
             .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| this.toggle_terminal(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_app_settings(window, cx)))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 // Delete asks to delete the selected bot.
@@ -1718,7 +1763,14 @@ impl Render for WorkspaceView {
                     .min_h_0()
                     .child(self.render_rail(cx))
                     .when(sidebar, |row| row.child(self.render_sidebar(window, cx)))
-                    .child(main)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().flex().flex_1().min_h_0().w_full().child(main))
+                            .when(self.terminals.read(cx).is_open(), |column| column.child(self.terminals.clone())),
+                    )
                     .when(sidebar, |row| row.child(Self::render_sidebar_handle(window, cx))),
             )
             .child(self.status_bar.clone())

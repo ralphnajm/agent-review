@@ -804,6 +804,11 @@ impl Render for ChatView {
 }
 
 impl ChatView {
+    /// The folder the thread works in: its worktree, or its repo.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     /// The thread's processes, for a bot's column to list.
     pub fn processes(&self) -> &Entity<ProcessesSection> {
         &self.processes

@@ -16,7 +16,7 @@ text Processes (1)
 text web
 wait 300                     # for the uptime to tick over in the shot
 shot section
-click 1000 838               # the row
+click Show the output of web
 text $ python3 -u -m http.server 0 --bind 127.0.0.1
 file data/agent-hub/processes/p1.log Serving HTTP on 127.0.0.1
 shot log

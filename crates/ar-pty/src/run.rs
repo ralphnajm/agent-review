@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::screen::Screen;
 use crate::url::local_url;
@@ -54,6 +54,10 @@ struct Live {
     run: u32,
     pid: u32,
     exited: Arc<AtomicBool>,
+    /// What's typed into its terminal, from a view attached to it.
+    input: mpsc::Sender<Vec<u8>>,
+    /// Its terminal, kept open until its last output is read.
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
 }
 
 static LIVE: Mutex<BTreeMap<String, Live>> = Mutex::new(BTreeMap::new());
@@ -100,9 +104,11 @@ pub fn start(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Result
     drop(pty.slave);
     let pid = child.process_id().unwrap_or_default();
     let reader = pty.master.try_clone_reader().context("Couldn't read its terminal")?;
-    let master = pty.master;
+    let writer = pty.master.take_writer().context("Couldn't write to its terminal")?;
+    let input = crate::session::writing(format!("process-{}-in", spec.id), writer);
+    let master = Arc::new(Mutex::new(pty.master));
     let exited = Arc::new(AtomicBool::new(false));
-    live().insert(spec.id.clone(), Live { run: spec.run, pid, exited: exited.clone() });
+    live().insert(spec.id.clone(), Live { run: spec.run, pid, exited: exited.clone(), input, master: master.clone() });
     let sink = Arc::new(sink);
     let (read_all, drained) = mpsc::channel::<()>();
     let output = sink.clone();
@@ -120,14 +126,15 @@ pub fn start(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Result
         #[cfg(unix)]
         signal_group(pid, Signal::Kill);
         let _ = drained.recv_timeout(DRAIN);
-        drop(master);
-        exited.store(true, Ordering::Release);
         {
             let mut live = live();
             if live.get(&id).is_some_and(|live| live.run == run) {
                 live.remove(&id);
             }
         }
+        // The last copy of its terminal, now that its output is read.
+        drop(master);
+        exited.store(true, Ordering::Release);
         let (code, signal) = match status {
             Ok(status) => match status.signal() {
                 Some(signal) => (None, Some(signal.to_owned())),
@@ -230,6 +237,22 @@ pub fn stop_all(grace: Duration) -> usize {
     running.len()
 }
 
+/// Types `bytes` into process `id`'s terminal, as a view attached to it
+/// does (Ctrl+C there interrupts it); `false` when it isn't running.
+pub fn write(id: &str, bytes: Vec<u8>) -> bool {
+    live().get(id).is_some_and(|live| live.input.send(bytes).is_ok())
+}
+
+/// Makes process `id`'s terminal `columns` by `rows`, as the view attached
+/// to it is; what it writes from then on fits that.
+pub fn resize(id: &str, columns: u16, rows: u16) {
+    let Some(master) = live().get(id).map(|live| live.master.clone()) else { return };
+    let size = PtySize { rows: rows.max(1), cols: columns.max(2), pixel_width: 0, pixel_height: 0 };
+    if let Err(err) = master.lock().unwrap_or_else(PoisonError::into_inner).resize(size) {
+        tracing::debug!("Couldn't resize {id}'s terminal: {err}");
+    }
+}
+
 /// Whether process `id` runs, and which start of it.
 pub fn running(id: &str) -> Option<u32> {
     live().get(id).map(|live| live.run)
@@ -241,20 +264,26 @@ pub fn count() -> usize {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Signal {
+pub(crate) enum Signal {
+    /// Its terminal closed.
+    Hangup,
     Term,
     Kill,
 }
 
 /// Sends `signal` to the process group `pid` leads (on Windows, ends the
 /// process tree: asking first, then forcing it).
-fn signal_group(pid: u32, signal: Signal) {
+pub(crate) fn signal_group(pid: u32, signal: Signal) {
     if pid == 0 {
         return;
     }
     #[cfg(unix)]
     let mut command = {
-        let name = if signal == Signal::Term { "-TERM" } else { "-KILL" };
+        let name = match signal {
+            Signal::Hangup => "-HUP",
+            Signal::Term => "-TERM",
+            Signal::Kill => "-KILL",
+        };
         let mut command = Command::new("kill");
         command.args([name, "--", &format!("-{pid}")]);
         command
@@ -367,6 +396,21 @@ mod tests {
             Event::Url("http://localhost:4321/".into())
         );
         assert!(matches!(exited(&started), Event::Exited { code: Some(0), .. }));
+    }
+
+    #[test]
+    fn what_is_typed_reaches_it_and_ctrl_c_interrupts_it() {
+        let started = run("t-input", "read line; echo \"got $line\"; sleep 30");
+        assert!(write("t-input", b"hello\r".to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !crate::log::tail(&started.log, 5).unwrap().lines.contains(&"got hello".to_owned()) {
+            assert!(Instant::now() < deadline, "it reads what's typed");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        resize("t-input", 100, 30);
+        assert!(write("t-input", vec![0x03]));
+        assert!(matches!(exited(&started), Event::Exited { .. }));
+        assert!(!write("t-input", b"x".to_vec()), "it's gone");
     }
 
     #[test]

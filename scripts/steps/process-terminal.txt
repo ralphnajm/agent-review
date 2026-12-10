@@ -1,0 +1,19 @@
+# A process an agent started opens as a terminal attached to it: its output
+# shows live, and what's typed reaches it, so Ctrl+C stops the server, which
+# says so in its output before it ends.
+click Message Claude Code
+type serveit
+key Return
+within 15 entity process id=p1 name=web status=running
+click Show files and changes
+click Show the output of web
+within 10 textmatch Serving HTTP on 127\.0\.0\.1 port \d+ .*
+settled
+shot attached
+key ctrl+c
+within 10 entity process id=p1 status=exited
+textmatch .*Keyboard interrupt received, exiting\.
+sql SELECT json_extract(body, '$.stopped') IS NULL FROM entities WHERE kind = 'process' => 1
+text Restart
+settled
+shot interrupted

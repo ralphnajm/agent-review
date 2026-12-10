@@ -225,6 +225,9 @@ pub struct UiState {
     pub quick_filters: BTreeMap<String, QuickFilters>,
     /// How reviews lay out a diff, as the user last picked.
     pub review_layout: ReviewLayout,
+    /// How tall the terminals' panel is, once the user resized it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_height: Option<f32>,
 }
 
 /// How a review lays out the two versions of a diff.
@@ -262,6 +265,7 @@ impl Default for UiState {
             filters: BTreeMap::new(),
             quick_filters: BTreeMap::new(),
             review_layout: ReviewLayout::default(),
+            terminal_height: None,
         }
     }
 }
