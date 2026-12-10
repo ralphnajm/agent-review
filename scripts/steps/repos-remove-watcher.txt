@@ -6,13 +6,15 @@
 # env: AGENT_HUB_LOG=debug
 # env: AR_TEST_NULL_WATCHER=1
 text Repos
-click 25 144
+click Repos
 text alpha · trunk
 sh export alpha="$(dirname "$PROJECT")/alpha"; timeout 5 bash -c 'until (( $(awk -v folder="path=$alpha" -f "$HOME/live-watchers.awk" "$XDG"/state/agent-hub/logs/*.log) > 0 )); do sleep .05; done'
-click 25 845
+click Demo · Settings
 text Search settings
-click 115 184
+click Repos settings
 text Remove repo
-click 1097 154
+# The repo shown is alpha, the first by name.
+text alpha
+click Remove repo
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/alpha"%' => 0
 sh export alpha="$(dirname "$PROJECT")/alpha"; timeout 5 bash -c 'until [[ $(awk -v folder="path=$alpha" -f "$HOME/live-watchers.awk" "$XDG"/state/agent-hub/logs/*.log) == 0 ]]; do sleep .05; done'

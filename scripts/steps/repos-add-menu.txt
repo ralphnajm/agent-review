@@ -5,28 +5,28 @@
 # env: AR_TEST_ADD_REPO=$PROJECT/../plain
 # env: GIT_CEILING_DIRECTORIES=$PROJECT/..
 text Repos
-click 25 144
+click Repos
 text Add repo
-click 350 60
+click Add repo
 text Initialize Git repo?
 shot offer
-click 819 232
+click Initialize
 file $PROJECT/../plain/.git/HEAD ref: refs/heads/main
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/plain"%' => 1
 text plain · main · Uncommitted changes
 text Branch: main · 1 uncommitted file
 shot added
-# demo is listed first, plain below it.
-rclick 200 134
+rclick plain · main · Uncommitted changes
 text New chat in this repo
 text Reveal in folder
 shot menu
-click 260 214
+# The menu's Settings, not the overview's (Settings of plain).
+click Settings
 text Search settings
 shot settings
-click 25 144
-rclick 200 134
+click Repos
+rclick plain · main · Uncommitted changes
 text New chat in this repo
-click 260 150
+click New chat in this repo
 text Choose workspace: plain · main
 shot chat

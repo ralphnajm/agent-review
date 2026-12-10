@@ -12,19 +12,19 @@
 # setup: mkdir -p "$HOME/bin" "$HOME/real" && ln -s "$(command -v git)" "$HOME/real/git" && printf '%s\n' '#!/bin/bash' 'if [[ " $* " == *" check-ignore -z --stdin "* && -f "$HOME/hold-tree" ]]; then' '  touch "$HOME/tree-reading"' '  for ((i=0; i<200; i++)); do [[ -f "$HOME/hold-tree" ]] || break; sleep .1; done' 'fi' 'exec "$HOME/real/git" "$@"' > "$HOME/bin/git" && chmod +x "$HOME/bin/git"
 # env: PATH=$HOME/bin:$PATH
 text Repos
-click 25 144
+click Repos
 text Add repo
 # By name: alpha first, though added after demo.
 text alpha · trunk
 text demo · main · Uncommitted changes
 shot list
-click 200 134
+click demo · main · Uncommitted changes
 text Branch: main · 1 uncommitted file
 text Remote: None
 text worktree-fix · .claude/worktrees/fix · Agent
 shot overview
 sh touch "$HOME/hold-tree"
-click 72 134
+click Show files of demo
 text Loading…
 sh timeout 5 bash -c 'until test -f "$HOME/tree-reading"; do sleep .05; done' && rm "$HOME/hold-tree" "$HOME/tree-reading"
 text src
@@ -32,11 +32,11 @@ text README.md
 # Ignored by git, as in the file viewer.
 notext target
 sh touch "$HOME/hold-tree"
-click 140 168
+click src
 text Loading…
 sh timeout 5 bash -c 'until test -f "$HOME/tree-reading"; do sleep .05; done' && rm "$HOME/hold-tree" "$HOME/tree-reading"
 text main.rs
-click 160 198
+click main.rs
 text src/main.rs
 shot file
 restart

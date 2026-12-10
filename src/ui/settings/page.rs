@@ -477,6 +477,9 @@ impl SettingsPage {
             let selected = self.query.is_empty() && self.tab == tab;
             h_flex()
                 .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+                .role(gpui::Role::Tab)
+                // Named apart from the rail's Repos and Tasks.
+                .aria_label(SharedString::from(format!("{} settings", tab.label())))
                 .w_full()
                 .px_2()
                 .min_h_7()

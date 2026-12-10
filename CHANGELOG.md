@@ -273,6 +273,7 @@ same on Linux, macOS and Windows.
 - Open reviews keep following their branches during steady background updates, even when file watching misses a branch move.
 - Removing an unused repo releases its file watches without restarting Agent Hub.
 - Screen readers can identify bot rows in Conversations and the threads they open from the bot’s tasks panel.
+- Screen readers can identify the categories of Settings, and tell a repo's Settings button in Repos from its menu's Settings.
 - Agent Hub watches all its repos' folders with one file watcher instead of one per folder, so many open repos and worktrees no longer use up the system's watchers, which kept other apps (and Agent Hub itself) from noticing changes. When the system has none left, it looks for changes every few seconds instead.
 - An agent that reports the merge of an approved review is told it went through, instead of that the review is "already merged", when Agent Hub saw the merge on the base branch first and closed the review itself.
 - An Upcoming row's schedule stays on one line, so a long day name such as "tomorrow" no longer pushes the rows below it down.

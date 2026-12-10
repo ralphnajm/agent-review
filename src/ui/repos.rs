@@ -509,6 +509,8 @@ impl WorkspaceView {
                                 Button::new("repo-settings")
                                     .icon(icon(IconName::Settings, IconSize::Sm))
                                     .label("Settings")
+                                    // Named apart from the repo menu's Settings.
+                                    .accessibility_label(SharedString::from(format!("Settings of {}", path_name(repo))))
                                     .ghost()
                                     .small()
                                     .on_click(cx.listener(move |this, _, window, cx| {
