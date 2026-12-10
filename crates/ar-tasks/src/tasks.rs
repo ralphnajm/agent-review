@@ -608,6 +608,23 @@ impl Tasks {
         self.open_review_of(id).or_else(|| self.reviews_of(id).pop())
     }
 
+    /// Why ticket `id`'s work can't be recorded as merged by its squash
+    /// commit, when it can't: it's cancelled, or it has a review, whose merge
+    /// is reported there (a review not pinned yet says why it can't be either).
+    pub fn work_merge_refusal(&self, id: TaskId) -> Option<String> {
+        let task = self.get(id)?;
+        let review = self.review_of(id);
+        if let Some(reason) = review.and_then(|review| review.request.unpinned_merge_reason(review.id)) {
+            return Some(reason);
+        }
+        (task.status == Status::Cancelled || review.is_some()).then(|| {
+            format!(
+                "{id} can't be recorded as merged by commit: report a review's merge with review_answer, or \
+                 complete {id} with an outcome saying where the work landed"
+            )
+        })
+    }
+
     /// The reviews ticket `id` had before [`Self::review_of`], newest first.
     pub fn earlier_reviews_of(&self, id: TaskId) -> Vec<&CodeReview> {
         let shown = self.review_of(id).map(|review| review.id);
@@ -1348,12 +1365,9 @@ impl Run<'_> {
     }
 
     fn work_merged(&mut self, id: TaskId, outcome: &str) -> Result<(), Refused> {
-        let task = self.task(id)?;
-        if task.status == Status::Cancelled || self.tasks.review_of(id).is_some() {
-            return Err(Refused::Invalid(format!(
-                "{id} can't be recorded as merged by commit: report a review's merge with review_answer, or \
-                 complete {id} with an outcome saying where the work landed"
-            )));
+        self.task(id)?;
+        if let Some(reason) = self.tasks.work_merge_refusal(id) {
+            return Err(Refused::Invalid(reason));
         }
         let outcome = non_empty(outcome, "Say where the work was merged")?;
         self.finish_merged_ticket(id, Cause::Completed, Some(outcome));

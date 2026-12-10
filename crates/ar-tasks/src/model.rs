@@ -610,6 +610,21 @@ impl ReviewRequest {
         })
     }
 
+    /// Why a merge of review `id` can't be reported yet, when its last
+    /// request isn't pinned: for its author, who asks again when the pin failed.
+    pub fn unpinned_merge_reason(&self, id: impl fmt::Display) -> Option<String> {
+        if !self.unpinned() {
+            return None;
+        }
+        Some(match self.pin_error() {
+            Some(error) => format!(
+                "Review {id} has no pinned diff: {}. Ask for the review again with request_review.",
+                error.trim().trim_end_matches('.')
+            ),
+            None => format!("Review {id} is still pinning its diff: report the merge once it's pinned."),
+        })
+    }
+
     /// Whether it was approved (or its merge asked for) and its work isn't merged yet.
     pub fn awaits_merge(&self) -> bool {
         self.merged.is_none() && self.merges().is_some() && self.answer.as_ref().is_some_and(|a| a.verdict.merges())

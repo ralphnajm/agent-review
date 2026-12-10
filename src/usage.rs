@@ -12,7 +12,10 @@ use crate::clock::now;
 use crate::connectors::AgentConnector;
 use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
-use ar_agents::{AgentKind, DetectedAgent};
+use ar_agents::{AgentKind, DetectedAgent, Readiness};
+use ar_tasks::routing::Vendor;
+
+use crate::ui::workspace::Catalog;
 use ar_data::usage::{self as stored, AgentUsage, ResetAttempt, UsageAction};
 use ar_data::{Actor, Hub};
 use ar_store::settings;
@@ -194,6 +197,25 @@ fn import(hub: &Hub, file: &Path, data_dir: &Path) {
         Ok(_) => tracing::info!("Imported the agents' usage into the data layer"),
         Err(err) => tracing::error!("Could not import the agents' usage: {err}"),
     }
+}
+
+/// The agents of `kinds` (those on) a ticket naming none can be routed to:
+/// those not signed out or too old as `catalog` has them, with their usage
+/// and cooldown as the app's usage book has them.
+pub fn vendors(kinds: impl IntoIterator<Item = AgentKind>, catalog: &Catalog, cx: &App) -> Vec<Vendor> {
+    let book = UsageBook::global(cx);
+    let book = book.as_ref().map(|book| book.read(cx));
+    kinds
+        .into_iter()
+        .filter(|kind| {
+            !matches!(catalog.readiness.get(kind), Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. }))
+        })
+        .map(|agent| Vendor {
+            agent,
+            usage: book.and_then(|book| book.status(agent)).cloned(),
+            cooldown_until: book.and_then(|book| book.cooldown_until(agent)),
+        })
+        .collect()
 }
 
 /// Made-up usage for screenshots: Claude Code with room, Codex limited.

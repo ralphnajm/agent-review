@@ -815,10 +815,11 @@ pub fn pinned_as(review: &CodeReview, ask: u64, snapshot: &ReviewSnapshot) -> Op
 /// Checks `claim`: the commit is in the repository, one commit (not a
 /// merge), on the branch the work merges into, and squash-merges the work's
 /// branch there. `review` is the review it's about, if it's about one. None
-/// while that review waits on the pin of its last request: the claim waits
-/// too, to be checked against the branches pinned.
+/// while that review's last request is being pinned: the claim waits too, to
+/// be checked against the branches pinned. A pin that failed rejects it.
 pub fn check(claim: &MergeClaim, review: Option<&CodeReview>) -> Option<ClaimOutcome> {
-    if matches!(claim.of, Claimed::Review { .. }) && review.is_some_and(|review| review.request.unpinned()) {
+    let pinning = |review: &CodeReview| review.request.unpinned() && review.request.pin_error().is_none();
+    if matches!(claim.of, Claimed::Review { .. }) && review.is_some_and(pinning) {
         return None;
     }
     Some(match verify(claim, review) {
@@ -833,7 +834,8 @@ fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcom
     match &claim.of {
         Claimed::Review { review: id } => {
             let review = review.ok_or_else(|| format!("There's no review {id}"))?;
-            if let Some(reason) = review.request.unpinned_reason(id) {
+            // Its pin failed (one still running waits, in `check`): no branches to check against.
+            if let Some(reason) = review.request.unpinned_merge_reason(id) {
                 return Err(reason);
             }
             let (branch, target) = review

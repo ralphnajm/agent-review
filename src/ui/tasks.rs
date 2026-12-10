@@ -13,7 +13,6 @@ use crate::clock::{now, now_millis};
 use crate::runner::{ThreadInit, ThreadRunner};
 use crate::tasks::TaskError;
 use crate::usage::clock_time;
-use ar_agents::Readiness;
 use ar_agents::delivery::{BotNotice, MessageCard, NoticeKind, Origin, PauseNotice};
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
@@ -476,23 +475,7 @@ impl WorkspaceView {
     /// signed out or too old, with their usage and cooldown as the app's
     /// usage book has them.
     pub(crate) fn vendors(&self, cx: &gpui::App) -> Vec<ar_tasks::routing::Vendor> {
-        let book = crate::usage::UsageBook::global(cx);
-        let book = book.as_ref().map(|book| book.read(cx));
-        let catalog = self.catalog.read(cx);
-        self.agents
-            .iter()
-            .filter(|agent| {
-                !matches!(
-                    catalog.readiness.get(&agent.kind),
-                    Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. })
-                )
-            })
-            .map(|agent| ar_tasks::routing::Vendor {
-                agent: agent.kind,
-                usage: book.and_then(|book| book.status(agent.kind)).cloned(),
-                cooldown_until: book.and_then(|book| book.cooldown_until(agent.kind)),
-            })
-            .collect()
+        crate::usage::vendors(self.agents.iter().map(|agent| agent.kind), self.catalog.read(cx), cx)
     }
 
     /// Gives task `id`, when it names no agent and has no thread yet, the
@@ -520,6 +503,52 @@ impl WorkspaceView {
             tracing::warn!("Couldn't say on {id} that it waits for a limit: {err}");
         }
         Ok(waits)
+    }
+
+    /// Routes the ticket of `runner`'s thread again as its wait for an agent
+    /// ends ([`crate::runner::RoutedWaitOver`]), before its session starts:
+    /// the agent picked when every agent was out may not be the best one now.
+    /// The thread takes the agent picked, and the ticket says why.
+    pub(super) fn route_again(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
+        let thread = {
+            let runner = runner.read(cx);
+            ThreadRef { project: runner.cwd().into(), id: runner.id().into() }
+        };
+        let Some(task) = self.tasks.tasks().executed_by(&thread).filter(|task| task.is_open()).cloned() else {
+            return;
+        };
+        let at = now();
+        let pick = ar_tasks::routing::pick(&self.vendors(cx), at).filter(|pick| !pick.waits());
+        let Some(pick) = pick.filter(|_| task.any_agent) else { return };
+        let from = runner.read(cx).agent_kind();
+        let agent = ar_tasks::AgentSpec { kind: pick.agent, model: None, effort: None };
+        if from != Some(pick.agent) {
+            let model = crate::agents::ticket_model(&agent, task.strongest);
+            // A thread whose session started keeps its agent.
+            let chosen = runner.update(cx, |runner, _| {
+                let chosen = runner.choose(pick.agent, model, None);
+                if chosen {
+                    runner.in_worktree &= supports_worktrees(pick.agent);
+                }
+                chosen
+            });
+            if !chosen {
+                return;
+            }
+        }
+        let why = pick.why.text(pick.agent, |time| clock_time(time, at));
+        let route = Op::Route { id: task.id, agent, why: Some(why.clone()) };
+        if let Err(err) = self.apply_task(&Role::App, route, cx) {
+            tracing::warn!("Couldn't route {} again: {err}", task.id);
+            return;
+        }
+        tracing::info!("Routing {} again, to {}: {why}", task.id, pick.agent.name());
+        if from != Some(pick.agent) {
+            let text = format!("Starting on {} instead: {why}.", pick.agent.name());
+            if let Err(err) = self.apply_task(&Role::App, Op::Comment { id: task.id, text }, cx) {
+                tracing::warn!("Couldn't say on {} that it starts on another agent: {err}", task.id);
+            }
+        }
     }
 
     /// Moves the thread of a ticket naming no agent to another agent with

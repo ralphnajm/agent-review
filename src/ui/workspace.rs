@@ -21,7 +21,8 @@ use crate::clock::now_millis;
 use crate::data::{self, Live};
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{
-    BotLink, ItemsChanged, MoveWorkspace, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit, ThreadRunner,
+    BotLink, ItemsChanged, MoveWorkspace, RoutedWaitOver, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit,
+    ThreadRunner,
 };
 use crate::tasks::TaskBook;
 use crate::ui::automations::SeenChanges;
@@ -1005,6 +1006,8 @@ impl WorkspaceView {
             }),
             // Its task follows it.
             cx.subscribe(&runner, |this, runner, event: &ThreadEvent, cx| this.thread_event(&runner, event, cx)),
+            // A ticket's work that waited for an agent is routed again as it goes on.
+            cx.subscribe(&runner, |this, runner, _: &RoutedWaitOver, cx| this.route_again(&runner, cx)),
             {
                 let mut requests = HashMap::new();
                 cx.subscribe(&runner, move |this, runner, ItemsChanged(first): &ItemsChanged, cx| {

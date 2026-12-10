@@ -180,6 +180,9 @@ impl WorkspaceView {
             }
         } else if !review.is_open() && !request.awaits_merge() {
             return Err(format!("Review {id} is {}", review.state().label().to_lowercase()));
+        } else if let Some(reason) = request.unpinned_merge_reason(id) {
+            // Nothing to check the merge against until it's pinned: said now, not after a check that can't come.
+            return Err(reason);
         }
         let commit = commit.trim();
         if commit.is_empty() {
@@ -207,6 +210,10 @@ impl WorkspaceView {
     ) -> Result<String, String> {
         if self.tasks.tasks().get(id).is_none_or(|task| task.threads.executing.as_ref() != Some(caller)) {
             return Err(format!("This conversation doesn't work on {id}"));
+        }
+        // Refused now, as recording it would be once checked: a ticket with a review merges through it.
+        if let Some(reason) = self.tasks.tasks().work_merge_refusal(id) {
+            return Err(reason);
         }
         let commit = commit.trim();
         self.claim_merge(role, caller, Claimed::Work { task: id }, commit, cx)?;

@@ -506,6 +506,35 @@ fn a_merge_claim_before_the_pin_waits_for_it_and_is_checked_against_it() {
 }
 
 #[test]
+fn a_merge_claim_on_a_review_whose_pin_failed_is_answered_with_why() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(Some("main"));
+    let head = git(&fixture.worktree, &["rev-parse", "HEAD"]);
+    let of = Claimed::Review { review: id };
+    // Claimed while the first pin runs; then the agent asks again, naming a branch that isn't there.
+    fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "c1", of, &head))).unwrap();
+    fixture.ask(Some("nowhere"));
+    fixture.connector_pins();
+    assert!(fixture.review(id).request.pin_error().is_some());
+    // The claim doesn't wait for a pin that won't come: it's rejected, saying what to do.
+    let Some(ClaimOutcome::Rejected { message }) = check_claim(&fixture, "c1") else { panic!("left waiting") };
+    assert!(message.starts_with(&format!("Review {id} has no pinned diff: No branch named nowhere")), "{message}");
+    assert!(message.ends_with("Ask for the review again with request_review."), "{message}");
+    assert_eq!(settle(&fixture, "c1").result.err(), Some(message.clone()));
+    // A claim the app would record now is refused at once, the same way, the ticket's own included.
+    assert_eq!(fixture.review(id).request.unpinned_merge_reason(id), Some(message.clone()));
+    assert_eq!(fixture.tasks().work_merge_refusal(fixture.ticket), Some(message));
+    // Asked again with the right target, it's reported through the review, not by commit.
+    fixture.ask(Some("main"));
+    let pinning = fixture.tasks().work_merge_refusal(fixture.ticket).unwrap();
+    assert!(pinning.contains("still pinning its diff"), "{pinning}");
+    fixture.connector_pins();
+    assert_eq!(fixture.review(id).request.unpinned_merge_reason(id), None);
+    let refused = fixture.tasks().work_merge_refusal(fixture.ticket).unwrap();
+    assert!(refused.contains("report a review's merge with review_answer"), "{refused}");
+}
+
+#[test]
 fn two_claims_about_one_review_each_get_their_own_check() {
     let fixture = Fixture::new();
     let id = fixture.ask(Some("main"));

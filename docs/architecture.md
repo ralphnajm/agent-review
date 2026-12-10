@@ -374,9 +374,12 @@ review, as it does every ticket.
   pin of the last request lands the review is unpinned: it can't be approved or merged, from the
   screen, a card or a tool (the rules refuse `Verdict::Approved`, `Verdict::Merge` and
   `Op::ReviewMerged` with a message saying so, and the screen shows "Pinning the diff…" with
-  Approve and Merge disabled), and a merge claim about it waits to be checked against the
-  branches pinned. A failed pin keeps it unpinned, showing why, until its author asks again,
-  with the target it names then (or the one asked for before).
+  Approve and Merge disabled). Its merge can't be reported either: `report_merge` and
+  `report_work_merge` (for its ticket) refuse at once, saying why
+  (`ReviewRequest::unpinned_merge_reason`, `Tasks::work_merge_refusal`); a claim recorded
+  before its author asked again waits to be checked against the branches pinned then. A failed
+  pin keeps it unpinned, showing why, until its author asks again, with the target it names
+  then (or the one asked for before); a claim waiting on it is rejected with that reason.
 - **Merging.** The git connector checks the live target and head commits with
   [`git merge-tree --write-tree`](https://git-scm.com/docs/git-merge-tree), using a temporary
   object store, as it reads the review (`ReviewGit::conflicts`). When either tip moves it checks again. The Overview lists conflicting files
@@ -790,8 +793,15 @@ the only choice Agent Hub makes is which agent takes a ticket that names none.
   frees up first (its limit, windows and cooldown all over), and a comment on the ticket
   says so ("Waiting for Claude Code's limit at 14:30."). Its thread is made and holds the
   ticket's message in the usage pause (`ThreadRunner::wait_for_vendor`, `Pause::routed`):
-  nothing starts until that time has come and the agent takes new work by `pick`'s rules,
-  whatever a read of its usage says before (an agent near its limit still takes turns). The pick is applied as an `Op::Route` (only the app may) with its reason in
+  nothing starts until an agent takes new work by `pick`'s rules (an agent near its limit
+  still takes turns). That time is only an estimate: the wait reads the agents' usage every
+  5 minutes and ends as soon as one frees up, a reset applied early included. As it ends the
+  runner emits `RoutedWaitOver` and the app routes the ticket again
+  (`WorkspaceView::route_again`), before what waited goes out: the thread takes the agent
+  picked then (`ThreadRunner::choose`, its session not started yet) and the ticket says so
+  when it changed ("Starting on Codex instead: …"). Someone pausing the work meanwhile
+  (`task_pause`) keeps the wait under their pause (`Pause::routed` with `by`): resumed, or at
+  their time, it waits for an agent again. The pick is applied as an `Op::Route` (only the app may) with its reason in
   words, kept as `Task::picked_because` and shown under the ticket's agent (display
   only). A thread keeps its agent: a ticket that already has one isn't routed again.
   Naming an agent (`Op::Assign`, `Op::Continue` by hand) clears `any_agent` (a pin,

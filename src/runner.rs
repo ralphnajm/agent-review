@@ -151,7 +151,15 @@ pub struct ItemsPrepended(pub usize);
 #[derive(Debug, Clone, Copy)]
 pub struct ItemsChanged(pub usize);
 
+/// A ticket's work that waited for an agent ([`Pause::routed`]) goes on now:
+/// its ticket is routed again, before what waited goes to the agent (once
+/// this event's handlers ran), and the thread takes the agent it's given
+/// ([`ThreadRunner::choose`]) while its session hasn't started.
+#[derive(Debug, Clone, Copy)]
+pub struct RoutedWaitOver;
+
 impl EventEmitter<SaveThread> for ThreadRunner {}
+impl EventEmitter<RoutedWaitOver> for ThreadRunner {}
 impl EventEmitter<MoveWorkspace> for ThreadRunner {}
 impl EventEmitter<ItemsChanged> for ThreadRunner {}
 impl EventEmitter<ItemsPrepended> for ThreadRunner {}
@@ -1325,16 +1333,27 @@ impl ThreadRunner {
     }
 
     /// Holds a ticket's work that hasn't started in the usage pause, as routing
-    /// found every agent out: until `until` (when the agent picked frees up, if
-    /// known) and its agent takes new work again by routing's rules. What's sent
-    /// to it waits until then.
+    /// found every agent out, until an agent takes new work again by routing's
+    /// rules (`until`, when the agent picked frees up if known, is only an
+    /// estimate); the ticket is then routed again. What's sent to it waits until then.
     pub fn wait_for_vendor(&mut self, until: Option<i64>, cx: &mut Context<Self>) {
-        if self.pause.is_some() {
+        if let Some(pause) = &mut self.pause {
+            // Someone's pause holds it already: the wait for an agent comes once it's resumed.
+            if !pause.is_limit() && !pause.routed {
+                pause.routed = true;
+                cx.emit(SaveThread);
+            }
             return;
         }
+        self.wait_for_agent(until, false, cx);
+    }
+
+    /// Holds the thread in a routed wait ([`Pause::routed`]) from now, with
+    /// `until` as when routing expects an agent to take work again.
+    fn wait_for_agent(&mut self, until: Option<i64>, interrupted: bool, cx: &mut Context<Self>) {
         let until = until.filter(|until| *until > now());
-        self.pause = Some(Pause { routed: true, ..Pause::limit(now(), until, false) });
-        tracing::info!(thread = %self.id, ?until, "Waiting for its agent to take work");
+        self.pause = Some(Pause { routed: true, ..Pause::limit(now(), until, interrupted) });
+        tracing::info!(thread = %self.id, ?until, "Waiting for an agent to take work");
         let steps = self.delivery.stopped();
         self.run(steps, cx);
         self.arm_pause(cx);
@@ -1345,17 +1364,19 @@ impl ThreadRunner {
     /// Pauses the thread for someone (`by`, such as a bot pausing a ticket's
     /// work): stops its turn if one runs, as Stop does, and holds it and what's
     /// sent to it until it's resumed ([`Self::resume_pause`]) or `until`
-    /// comes. It takes the place of a usage limit's pause.
+    /// comes. It takes the place of a usage limit's pause, and goes on top of
+    /// a ticket's wait for an agent, which it keeps underneath.
     pub fn pause_for(&mut self, by: PausedBy, until: Option<i64>, cx: &mut Context<Self>) {
         // Cut off before: a turn the app's restart is to pick up again (which stopping drops), or a usage pause's.
         let cut_off = self.interrupted
             || self.restart_message.is_some()
             || self.pause.as_ref().is_some_and(|pause| pause.interrupted);
         let interrupted = self.stop_for(&by.name, by.reason.as_deref(), cx) || cut_off;
+        let routed = self.pause.as_ref().is_some_and(|pause| pause.routed);
         self.end_pause(cx);
-        tracing::info!(thread = %self.id, ?until, by = %by.name, "Paused");
-        self.pause =
-            Some(Pause { by: Some(by), ..Pause::limit(now(), until.filter(|until| *until > now()), interrupted) });
+        tracing::info!(thread = %self.id, ?until, by = %by.name, routed, "Paused");
+        let until = until.filter(|until| *until > now());
+        self.pause = Some(Pause { by: Some(by), routed, ..Pause::limit(now(), until, interrupted) });
         let steps = self.delivery.stopped();
         self.run(steps, cx);
         self.arm_pause(cx);
@@ -1364,12 +1385,22 @@ impl ThreadRunner {
     }
 
     /// Ends someone's pause: the turn it cut off goes on (the agent is told
-    /// to carry on where it left off), then what waited. Whether one held it.
+    /// to carry on where it left off), then what waited. On a ticket's wait
+    /// for an agent, that wait goes on instead, until routing says one takes
+    /// work. Whether someone's pause held it.
     pub fn resume_pause(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(pause) = self.pause.clone().filter(|pause| !pause.is_limit()) else { return false };
         self.end_pause(cx);
-        tracing::info!(thread = %self.id, "Pause lifted");
+        tracing::info!(thread = %self.id, routed = pause.routed, "Pause lifted");
         self.restart_message = None;
+        if pause.routed {
+            self.interrupted = false;
+            let until = ar_tasks::routing::pick(&self.vendors(cx), now()).and_then(|pick| pick.waits_until());
+            self.wait_for_agent(until, pause.interrupted, cx);
+            // An agent may take work already.
+            self.check_pause(cx);
+            return true;
+        }
         let steps = if pause.interrupted {
             self.interrupted = false;
             // On its own, as after a usage limit: what waited goes once that turn has finished.
@@ -1418,9 +1449,11 @@ impl ThreadRunner {
             0
         };
         self.resume_after = pause.since + backoff;
-        // A little after the reset, so the agent has reset it too.
+        // A little after the reset, so the agent has reset it too. A routed wait's time is only an
+        // estimate: the agents' usage is read as often as when none is known, to find one free sooner.
+        let until = pause.until.filter(|_| !pause.routed);
         self.next_usage_read =
-            pause.until.map_or(pause.since + LIMIT_CHECK, |until| until + LIMIT_GRACE).max(self.resume_after);
+            until.map_or(pause.since + LIMIT_CHECK, |until| until + LIMIT_GRACE).max(self.resume_after);
         self.usage_watch =
             UsageBook::global(cx).map(|book| cx.observe(&book, |this: &mut Self, _, cx| this.check_pause(cx)));
         self.schedule_resume(false, cx);
@@ -1446,9 +1479,11 @@ impl ThreadRunner {
     /// Whether the limit that paused the thread is gone at `now`: its reset
     /// time has come and a fresh read of the agent's usage doesn't say
     /// otherwise, or a read since the pause says the agent takes work again.
+    /// A routed wait is over as soon as an agent takes new work, whatever
+    /// its estimated time.
     fn limit_gone(&self, pause: &Pause, now: i64, cx: &App) -> bool {
         if pause.routed {
-            return pause.until.is_none_or(|until| now >= until) && self.takes_new_work(now, cx);
+            return self.an_agent_takes_work(now, cx);
         }
         let status = UsageBook::global(cx)
             .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()))
@@ -1463,22 +1498,25 @@ impl ThreadRunner {
         }
     }
 
-    /// Whether the thread's agent takes new work at `now` by routing's rules: not
-    /// at or near its limit, nor cooling down, as the app's usage book has it.
-    fn takes_new_work(&self, now: i64, cx: &App) -> bool {
-        let Some(agent) = self.agent_kind() else { return true };
-        let book = UsageBook::global(cx);
-        let book = book.as_ref().map(|book| book.read(cx));
-        let vendor = ar_tasks::routing::Vendor {
-            agent,
-            usage: book.and_then(|book| book.status(agent)).cloned(),
-            cooldown_until: book.and_then(|book| book.cooldown_until(agent)),
-        };
-        ar_tasks::routing::pick(&[vendor], now).is_some_and(|pick| !pick.waits())
+    /// The agents a ticket's work waiting here can be routed to: the thread's
+    /// agents that are on and can work, with what's known of their usage.
+    fn vendors(&self, cx: &App) -> Vec<ar_tasks::routing::Vendor> {
+        let on = |kind: &AgentKind| crate::data::settings().read(|settings| settings.agent_enabled(*kind));
+        crate::usage::vendors(self.agents.iter().map(|agent| agent.kind).filter(on), self.catalog.read(cx), cx)
+    }
+
+    /// Whether one of the agents takes new work at `now` by routing's rules:
+    /// not at or near its limit, nor cooling down, as the app's usage book has it.
+    fn an_agent_takes_work(&self, now: i64, cx: &App) -> bool {
+        ar_tasks::routing::pick(&self.vendors(cx), now).is_some_and(|pick| !pick.waits())
     }
 
     fn ready_after_limit(&self, pause: &Pause, now: i64, cx: &App) -> bool {
-        pause.is_limit() && now >= self.resume_after && self.agent_enabled() && self.limit_gone(pause, now, cx)
+        // A routed wait goes to whichever agent takes work, not only its own.
+        pause.is_limit()
+            && now >= self.resume_after
+            && (pause.routed || self.agent_enabled())
+            && self.limit_gone(pause, now, cx)
     }
 
     fn agent_enabled(&self) -> bool {
@@ -1526,7 +1564,7 @@ impl ThreadRunner {
             }
             return;
         }
-        if self.agent_enabled() && now >= self.next_usage_read {
+        if (pause.routed || self.agent_enabled()) && now >= self.next_usage_read {
             self.next_usage_read = now + LIMIT_CHECK;
             self.refresh_usage(cx);
         }
@@ -1556,8 +1594,9 @@ impl ThreadRunner {
         };
         if limited {
             self.refresh_usage(cx);
-            let until =
-                status.and_then(|status| status.limited_until(now)).or(pause.until).filter(|until| *until > now);
+            // A routed wait's own estimate: when the agent routing expects first frees up.
+            let said = status.and_then(|status| status.limited_until(now)).filter(|_| !pause.routed);
+            let until = said.or(pause.until).filter(|until| *until > now);
             return GoOn::Limited { until };
         }
         self.auto_resumes = 0;
@@ -1565,17 +1604,49 @@ impl ThreadRunner {
         GoOn::WentOn
     }
 
+    /// Has the agent's usage read again; in a routed wait, every agent's
+    /// that the work could go to.
     fn refresh_usage(&self, cx: &mut Context<Self>) {
-        if let (Some(book), Some(agent)) = (UsageBook::global(cx), self.agent_kind()) {
-            book.update(cx, |book, cx| book.refresh(agent, cx));
-        }
+        let Some(book) = UsageBook::global(cx) else { return };
+        let agents: Vec<AgentKind> = if self.pause.as_ref().is_some_and(|pause| pause.routed) {
+            self.vendors(cx).into_iter().map(|vendor| vendor.agent).collect()
+        } else {
+            self.agent_kind().into_iter().collect()
+        };
+        book.update(cx, |book, cx| {
+            for agent in agents {
+                book.refresh(agent, cx);
+            }
+        });
     }
 
     /// Continues a cut-off chat turn or releases the real messages that waited.
-    /// A bot hears of the reset with the notices it has waiting.
+    /// A bot hears of the reset with the notices it has waiting. A ticket's
+    /// work that waited for an agent is routed again first ([`RoutedWaitOver`]):
+    /// what waited goes once that's done.
     fn resume_after_limit(&mut self, cx: &mut Context<Self>) {
         let Some(pause) = self.pause.clone().filter(Pause::is_limit) else { return };
         self.end_pause(cx);
+        if pause.routed {
+            tracing::info!(thread = %self.id, "An agent takes work: routing the work that waited again");
+            cx.emit(RoutedWaitOver);
+            // After the event's handlers, which run first, in order.
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    // Unless paused again meanwhile.
+                    if this.pause.is_none() {
+                        this.go_on_after_limit(&pause, cx);
+                    }
+                });
+            });
+            return;
+        }
+        self.go_on_after_limit(&pause, cx);
+    }
+
+    /// What [`Self::resume_after_limit`] sends once `pause` is over.
+    fn go_on_after_limit(&mut self, pause: &Pause, cx: &mut Context<Self>) {
         let steps = if pause.interrupted && self.bot.is_none() {
             self.delivery.deliver_alone(Queued {
                 id: message_id(),
@@ -4710,6 +4781,104 @@ mod continue_tests {
         // Resumed, it goes on with its own agent.
         assert!(bench.runner.update(&mut bench.cx, ThreadRunner::resume_pause));
         bench.wait("the agent to carry on", |runner| answered(runner, "OK: Your work was paused"));
+    }
+
+    /// The app's usage book, with both agents out of work until `until`.
+    fn both_limited(bench: &mut Bench, until: i64) -> Entity<UsageBook> {
+        let book = bench.cx.update(|cx| {
+            crate::data::use_hub(std::sync::Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
+            UsageBook::init_without_connectors(cx)
+        });
+        for agent in [AgentKind::Claude, AgentKind::Codex] {
+            let update = UsageUpdate { limited: Some(true), limited_until: Some(until), ..Default::default() };
+            book.update(&mut bench.cx, |book, cx| book.record(agent, update, cx));
+        }
+        bench.cx.run_until_parked();
+        book
+    }
+
+    /// The agent's usage, read again, says it takes work: its limit reset early.
+    fn frees_up(bench: &mut Bench, book: &Entity<UsageBook>, agent: AgentKind) {
+        let update = UsageUpdate { limited: Some(false), ..Default::default() };
+        book.update(&mut bench.cx, |book, cx| book.record(agent, update, cx));
+    }
+
+    /// A ticket's work waiting for an agent, as routing found every agent out until `until`.
+    fn routed(bench: &mut Bench, until: i64) {
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.wait_for_vendor(Some(until), cx);
+            runner.deliver("Port the parser".into(), Origin::Task, cx);
+            runner.check_pause(cx);
+        });
+    }
+
+    /// Whether the thread still waits for an agent, with nothing sent to its agent.
+    fn still_waiting(bench: &mut Bench) -> bool {
+        bench.cx.run_until_parked();
+        let waits = bench.read(|runner| runner.pause().is_some_and(|pause| pause.routed && pause.is_limit()));
+        let sent = bench.read(|runner| runner.transcript.busy || runner.transcript.items.iter().any(answered_any));
+        waits && !sent && bench.meta().paused.is_some_and(|pause| pause.routed)
+    }
+
+    fn answered_any(item: &Item) -> bool {
+        matches!(item, Item::User { .. } | Item::Agent { .. })
+    }
+
+    #[test]
+    fn a_pause_on_a_ticket_waiting_for_an_agent_goes_back_to_the_wait_when_resumed() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        let book = both_limited(&mut bench, now() + 3600);
+        routed(&mut bench, now() + 3600);
+        assert!(still_waiting(&mut bench));
+        // A bot pauses the ticket's work, which keeps the wait underneath.
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.pause_for(hubie("pausing all work"), None, cx));
+        let pause = bench.read(|runner| runner.pause().cloned()).unwrap();
+        assert!(!pause.is_limit() && pause.routed && !pause.interrupted);
+        assert_eq!(bench.meta().state, ThreadState::Paused);
+        // Resumed, it waits for an agent again: nothing goes to one at its limit.
+        assert!(bench.runner.update(&mut bench.cx, ThreadRunner::resume_pause));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(still_waiting(&mut bench), "{:#?}", bench.lines());
+        // So does a pause whose time comes.
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.pause_for(hubie("waiting on the release"), Some(now() + 60), cx);
+            runner.pause.as_mut().unwrap().until = Some(now());
+            runner.check_pause(cx);
+        });
+        assert!(still_waiting(&mut bench), "{:#?}", bench.lines());
+        // Its agent frees up: the ticket's work starts.
+        frees_up(&mut bench, &book, AgentKind::Claude);
+        bench.wait("the ticket's work", |runner| answered(runner, "OK: Port the parser"));
+        assert!(bench.read(|runner| runner.pause().is_none()));
+        assert_eq!(bench.meta().agent, AgentKind::Claude);
+    }
+
+    #[test]
+    fn a_ticket_waiting_for_an_agent_starts_when_one_frees_up_early_routed_again() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        // Every agent is out for days, Claude Code freeing up first.
+        let days = now() + 3 * 86_400;
+        let book = both_limited(&mut bench, days);
+        // As the app does, the ticket is routed again as the wait ends, here to Codex.
+        let routed_again = std::rc::Rc::new(std::cell::Cell::new(false));
+        let _route = bench.cx.update(|cx| {
+            let routed_again = routed_again.clone();
+            cx.subscribe(&bench.runner, move |runner, _: &RoutedWaitOver, cx| {
+                routed_again.set(true);
+                assert!(runner.update(cx, |runner, _| runner.choose(AgentKind::Codex, None, None)));
+            })
+        });
+        routed(&mut bench, days);
+        assert!(still_waiting(&mut bench));
+        assert!(!routed_again.get());
+        // Codex's limit resets early: the wait ends then, not days later.
+        frees_up(&mut bench, &book, AgentKind::Codex);
+        bench.wait("the ticket's work", |runner| answered(runner, "OK: Port the parser"));
+        assert!(routed_again.get());
+        assert!(bench.read(|runner| runner.pause().is_none()));
+        assert_eq!(bench.meta().agent, AgentKind::Codex);
+        // Work that never started never met a limit: it isn't told one reset.
+        assert!(!bench.lines().iter().any(|line| line.contains(LIMIT_RESET_NOTE)), "{:#?}", bench.lines());
     }
 
     #[test]
