@@ -879,13 +879,7 @@ mod routing_evidence {
                 apply(
                     &hub,
                     &Role::App,
-                    Op::Continue {
-                        id: task,
-                        agent: claude.clone(),
-                        with: "Claude".into(),
-                        reason: None,
-                        handover: false,
-                    },
+                    Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None },
                 )
                 .unwrap();
             } else {
@@ -935,12 +929,8 @@ mod routing_evidence {
         assert_eq!(ran(&hub), Some(expected(&["gpt-6.2-sol", "gpt-6.2-luna"])));
         // Another agent starts afresh.
         let claude = spec(AgentKind::Claude);
-        apply(
-            &hub,
-            &Role::App,
-            Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None, handover: false },
-        )
-        .unwrap();
+        apply(&hub, &Role::App, Op::Continue { id: task, agent: claude.clone(), with: "Claude".into(), reason: None })
+            .unwrap();
         Turn::begin(&hub, &thread, &claude, Some("claude-opus-5-5"), true).unwrap().unwrap();
         let ran = ran(&hub).unwrap();
         assert_eq!((ran.agent, ran.models), (AgentKind::Claude, vec!["claude-opus-5-5".to_owned()]));

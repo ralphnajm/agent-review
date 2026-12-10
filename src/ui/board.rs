@@ -1228,6 +1228,8 @@ impl WorkspaceView {
         let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
+            .role(gpui::Role::Button)
+            .aria_label(format!("Open task {id} · {}", task.title))
             .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .gap_1p5()
             .px_3()

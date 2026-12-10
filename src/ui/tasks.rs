@@ -13,13 +13,27 @@ use crate::clock::{now, now_millis};
 use crate::runner::{ThreadInit, ThreadRunner};
 use crate::tasks::TaskError;
 use crate::usage::clock_time;
-use ar_agents::delivery::{BotNotice, MessageCard, NoticeKind, Origin, PauseNotice};
+use ar_agents::AgentKind;
+use ar_agents::delivery::{BotNotice, LimitOffer, MessageCard, NoticeKind, Origin, PauseNotice};
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
 use ar_tasks::{Actor, Applied, FileStore, Op, ReviewId, Role, Status, TaskId, ThreadRef, participants::task_party};
 use ar_tools::tasks::{self as task_tools, Call};
 
 /// Where a task starts.
+/// A usage limit pausing a thread ([`WorkspaceView::limit_pause`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LimitPause {
+    /// The agent that's out.
+    pub from: AgentKind,
+    /// Why, such as "Claude Code hit its 5-hour limit (resets 14:30)".
+    pub reason: String,
+    /// The agent the thread could go on with, by routing's rules, if one has room.
+    pub to: Option<AgentKind>,
+    /// Until when `from` stays out of new tickets once the thread moves away from it.
+    pub cooldown_until: Option<i64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartTask {
     /// An existing thread to work in, rather than a new one.
@@ -129,9 +143,6 @@ impl WorkspaceView {
         }
         if matches!(event, ThreadEvent::TurnEnded { .. }) {
             self.worker_finished(thread, cx);
-        }
-        if matches!(event, ThreadEvent::Paused { .. }) {
-            self.hand_over_at_limit(thread, cx);
         }
         // The operator marked it done: they needn't hear it.
         if matches!(event, ThreadEvent::MarkedDone) {
@@ -284,7 +295,8 @@ impl WorkspaceView {
                             .tasks()
                             .get(task)
                             .map_or_else(|| task.to_string(), |task| format!("{} ({})", task.id, task.title));
-                        let notice = PauseNotice { origin: Origin::Task, thread: thread.id, since, label, card };
+                        let offer = self.limit_offer_notice(&thread, cx);
+                        let notice = PauseNotice { origin: Origin::Task, thread: thread.id, since, label, card, offer };
                         runner.update(cx, |runner, cx| runner.queue_pause_notice(task.to_string(), notice, cx));
                     }
                 }
@@ -566,18 +578,29 @@ impl WorkspaceView {
         }
     }
 
-    /// Moves the thread of a ticket naming no agent to another agent with
-    /// room, when its agent's usage limit paused it (`ar_tasks::routing::handover`):
-    /// with a handoff, keeping its folder, putting the limited agent in
-    /// cooldown until its reset and saying so on the ticket. A ticket naming
-    /// its agent, or a thread moved once already, waits for the limit instead.
-    /// Paid extra usage is never turned on.
-    pub(super) fn hand_over_at_limit(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
-        let Some(task) = self.tasks.tasks().executed_by(thread).filter(|task| task.is_open()).cloned() else {
-            return;
+    /// The agent `thread`, paused at its agent's usage limit, could go on
+    /// with, for a notice of the pause.
+    pub(super) fn limit_offer_notice(&self, thread: &ThreadRef, cx: &gpui::App) -> Option<LimitOffer> {
+        let limit = self.limit_pause(thread, cx)?;
+        Some(LimitOffer { to: limit.to?, reason: limit.reason })
+    }
+
+    /// The usage limit pausing `thread`, while one does (not a ticket's
+    /// routed wait, which routing takes up again by itself): why its agent is
+    /// out, and the agent it could go on with by routing's rules
+    /// (`ar_tasks::routing::offer`). Only offered: the thread waits for the
+    /// limit until someone asks to move it ("Continue with", `thread_continue_with`).
+    pub(crate) fn limit_pause(&self, thread: &ThreadRef, cx: &gpui::App) -> Option<LimitPause> {
+        let (pause, from, limit_usage) = if let Some(runner) = self.runners.get(&thread.id) {
+            let runner = runner.read(cx);
+            (runner.pause().cloned()?, runner.agent_kind()?, runner.limit_usage().cloned())
+        } else {
+            let meta = self.workspace.thread(&thread.project, &thread.id)?;
+            (meta.paused.clone()?, meta.agent, None)
         };
-        let Some(runner) = self.runners.get(&thread.id).cloned() else { return };
-        let Some(from) = runner.read(cx).agent_kind() else { return };
+        if !pause.is_limit() || pause.routed {
+            return None;
+        }
         let at = now();
         let mut vendors = self.vendors(cx);
         if !vendors.iter().any(|vendor| vendor.agent == from) {
@@ -586,48 +609,21 @@ impl WorkspaceView {
         // The pause says the agent is limited, even before its usage book does.
         if let Some(vendor) = vendors.iter_mut().find(|vendor| vendor.agent == from) {
             let usage = vendor.usage.get_or_insert_with(|| ar_agents::usage::UsageStatus::new(from));
-            if let Some(update) = runner.read(cx).limit_usage() {
-                usage.apply(update.clone(), at);
+            if let Some(update) = limit_usage {
+                usage.apply(update, at);
             }
             if !usage.is_limited(at) {
-                let until = runner.read(cx).pause().and_then(|pause| pause.until);
-                usage.limited = Some(ar_agents::usage::Limited { until, reason: None });
+                usage.limited = Some(ar_agents::usage::Limited { until: pause.until, reason: None });
             }
         }
-        let Some((to, out)) = ar_tasks::routing::handover(&task, from, &vendors, at) else {
-            tracing::info!("Task {} waits for {}'s limit", task.id, from.name());
-            return;
-        };
-        let reason = out.text(from, |time| clock_time(time, at));
-        let continue_with =
-            crate::runner::ContinueWith { agent: to, model: None, effort: None, reason: Some(reason.clone()) };
-        match self.continue_thread_at_limit(thread, &continue_with, cx) {
-            Ok(mark) => {
-                tracing::info!(thread = %thread.id, "Moved task {} to {}: {reason}", task.id, mark.with);
-                if let (Some(book), Some(until)) =
-                    (crate::usage::UsageBook::global(cx), ar_tasks::routing::cooldown_until(&out))
-                {
-                    book.update(cx, |book, cx| book.cool_down(from, until, cx));
-                }
-                let text = format!("Moved to {}: {reason}.", to.name());
-                if let Err(err) = self.apply_task(&Role::App, Op::Comment { id: task.id, text }, cx) {
-                    tracing::warn!("Couldn't say on {} that it moved: {err}", task.id);
-                }
-            }
-            Err(err) => {
-                // Not moved: it waits for its agent's limit, and the ticket says why.
-                tracing::warn!("Couldn't move task {} to {} at its limit: {err}", task.id, to.name());
-                let text = format!(
-                    "Couldn't move to {}, so it waits for {}'s limit: {}.",
-                    to.name(),
-                    from.name(),
-                    err.trim_end_matches('.')
-                );
-                if let Err(err) = self.apply_task(&Role::App, Op::Comment { id: task.id, text }, cx) {
-                    tracing::warn!("Couldn't say on {} that it didn't move: {err}", task.id);
-                }
-            }
-        }
+        let out = vendors.iter().find(|vendor| vendor.agent == from)?.out(at)?;
+        let to = ar_tasks::routing::offer(from, &vendors, at).map(|(to, _)| to);
+        Some(LimitPause {
+            from,
+            reason: out.text(from, |time| clock_time(time, at)),
+            to,
+            cooldown_until: ar_tasks::routing::cooldown_until(&out),
+        })
     }
 
     /// Starts task `id`'s agent on it: in a new thread, or in the one given or
@@ -947,19 +943,14 @@ impl task_tools::TaskBase for Base<'_, '_> {
 }
 
 /// Whether `kind`'s agent can start a session in a worktree of its own.
-fn supports_worktrees(kind: ar_agents::AgentKind) -> bool {
+fn supports_worktrees(kind: AgentKind) -> bool {
     crate::agents::adapter(kind).is_some_and(ar_agents::Adapter::worktrees)
 }
 
 /// What `task_resume` answers once task `id`'s work in thread `thread` is
 /// resumed: it carries on, unless it went back to `waiting` for an agent
 /// with room (the one routing expects first, and when, if known).
-fn resumed_answer(
-    id: TaskId,
-    thread: &str,
-    waiting: Option<(Option<ar_agents::AgentKind>, Option<i64>)>,
-    now: i64,
-) -> String {
+fn resumed_answer(id: TaskId, thread: &str, waiting: Option<(Option<AgentKind>, Option<i64>)>, now: i64) -> String {
     let Some((agent, until)) = waiting else {
         return format!("Resumed task {id}: its thread {thread} carries on where it left off.");
     };
@@ -990,7 +981,7 @@ mod tests {
         assert_eq!(carries_on, format!("Resumed task {id}: its thread th1 carries on where it left off."));
 
         let until = now + 90 * 60;
-        let waits = resumed_answer(id, "th1", Some((Some(ar_agents::AgentKind::Claude), Some(until))), now);
+        let waits = resumed_answer(id, "th1", Some((Some(AgentKind::Claude), Some(until))), now);
         let at = clock_time(until, now);
         assert!(
             waits.starts_with(&format!(

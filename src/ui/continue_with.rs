@@ -113,32 +113,11 @@ impl WorkspaceView {
         role: &Role,
         cx: &mut Context<Self>,
     ) -> Result<Continued, String> {
-        self.continue_thread_as(thread, to, role, false, cx)
-    }
-
-    /// Carries `thread` on with `to` as the app, as its agent's usage limit
-    /// paused it: its task's agent stays the app's to pick, and the thread
-    /// doesn't move back by itself (`ar_tasks::routing::handover`).
-    pub(crate) fn continue_thread_at_limit(
-        &mut self,
-        thread: &ThreadRef,
-        to: &ContinueWith,
-        cx: &mut Context<Self>,
-    ) -> Result<Continued, String> {
-        self.continue_thread_as(thread, to, &Role::App, true, cx)
-    }
-
-    fn continue_thread_as(
-        &mut self,
-        thread: &ThreadRef,
-        to: &ContinueWith,
-        role: &Role,
-        handover: bool,
-        cx: &mut Context<Self>,
-    ) -> Result<Continued, String> {
         let runner = self
             .load_runner(&thread.project, &thread.id, cx)
             .ok_or_else(|| format!("Thread {} isn't there", thread.id))?;
+        // Moved away from its agent's limit: that agent stays out of new tickets until past its reset.
+        let cooldown = self.limit_pause(thread, cx).filter(|limit| limit.from != to.agent);
         let ticket = self.tasks.tasks().executed_by(thread);
         let task = ticket.map(|task| task.id);
         // A ticket goes on with the agent's setup for its work, unless a model is named.
@@ -157,13 +136,8 @@ impl WorkspaceView {
             let agent = AgentSpec { kind: to.agent, model: to.model.clone(), effort: to.effort.clone() };
             let thread_agent = runner.read(cx).routing_agent(cx);
             let follow = |role: &Role, this: &mut Self| {
-                let op = Op::Continue {
-                    id,
-                    agent: agent.clone(),
-                    with: mark.with.clone(),
-                    reason: mark.reason.clone(),
-                    handover,
-                };
+                let op =
+                    Op::Continue { id, agent: agent.clone(), with: mark.with.clone(), reason: mark.reason.clone() };
                 this.tasks.apply_with_thread_agent(role, op, thread_agent.clone())
             };
             // The thread went on; its task follows whoever asked, as the app if they can't change it.
@@ -178,6 +152,11 @@ impl WorkspaceView {
                     tracing::warn!("Couldn't move task {id} to the agent thread {} goes on with: {err}", thread.id);
                 }
             }
+        }
+        if let Some((limit, book)) = cooldown.zip(UsageBook::global(cx))
+            && let Some(until) = limit.cooldown_until
+        {
+            book.update(cx, |book, cx| book.cool_down(limit.from, until, cx));
         }
         Ok(mark)
     }

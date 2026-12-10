@@ -505,7 +505,6 @@ fn on(
         agent: None,
         any_agent: false,
         picked_because: None,
-        handed_over: false,
         strongest: false,
         ran: None,
         status: if row.status.is_open() { Status::InReview } else { row.status },

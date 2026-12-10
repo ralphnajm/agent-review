@@ -130,9 +130,10 @@ impl ChatView {
 }
 
 impl ChatView {
-    /// The usage limit that holds the thread, while one does: until when its
-    /// agent is out, and the ways to go on now: with another agent that has
-    /// room (named when there's one, else the picker), or trying the same again.
+    /// The usage limit that holds the thread, while one does: why its agent
+    /// is out and until when, and the ways to go on now: with another agent
+    /// that has room by routing's rules (named when there's one, else the
+    /// picker), or trying the same again. Nothing moves until someone asks.
     /// Someone's pause says who paused it and why, with Resume.
     pub(super) fn render_paused(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let thread = self.thread(cx);
@@ -146,7 +147,17 @@ impl ChatView {
                 (crate::usage::UsageBook::global(cx).filter(|_| pause.is_limit())?, thread.agent_kind()?);
             book.read(cx).status(kind)?.limited_until(now)
         });
+        let thread_ref = ar_tasks::ThreadRef { project: self.cwd.clone(), id: self.id.clone() };
+        let limit = self
+            .workspace
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+            .and_then(|workspace| workspace.read(cx).limit_pause(&thread_ref, cx));
         let when: SharedString = match (&pause.by, until) {
+            (None, _) if limit.is_some() => {
+                let reason = limit.as_ref().map_or_default(|limit| limit.reason.clone());
+                format!("{reason}.").into()
+            }
             (Some(by), until) => {
                 let why = by.reason.as_ref().map_or_default(|reason| format!(": {reason}"));
                 let until = until.map_or_default(|until| format!(" · until {}", crate::usage::clock_time(until, now)));
@@ -160,8 +171,8 @@ impl ChatView {
             .into(),
             (None, None) => format!("{agent} is out until its usage limit resets").into(),
         };
-        // Another agent that takes work now, with the model it would start with.
-        let other = crate::ui::continue_with::suggested(thread.agent_kind(), cx);
+        // Another agent that takes work now by routing's rules, with the model it would start with.
+        let other = limit.as_ref().and_then(|limit| limit.to);
         let continue_label: SharedString = match other {
             Some(kind) => {
                 let model = thread.model_of(kind, None, cx).ok().flatten();
@@ -170,7 +181,7 @@ impl ChatView {
             None => "Continue with…".into(),
         };
         let continue_with = self.workspace.clone().filter(|_| pause.is_limit()).map(|workspace| {
-            let thread = ar_tasks::ThreadRef { project: self.cwd.clone(), id: self.id.clone() };
+            let thread = thread_ref.clone();
             Button::new("continue-with")
                 .icon(icon(IconName::CornerDownRight, IconSize::Sm))
                 .label(continue_label)
@@ -202,7 +213,17 @@ impl ChatView {
                 .text(Text::Sm, cx)
                 .child(icon(IconName::Pause, IconSize::Sm).text_color(theme.warning))
                 .child(div().font_weight(FontWeight::MEDIUM).child("Paused"))
-                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(when))
+                .child(
+                    div()
+                        .id("paused-why")
+                        .role(gpui::Role::Status)
+                        .aria_label(when.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(when),
+                )
                 .children(continue_with)
                 .child(
                     Button::new("resume-now")

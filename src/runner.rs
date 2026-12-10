@@ -3339,10 +3339,22 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
                 let resumes = if notices.len() == 1 { "It goes on by itself" } else { "They go on by themselves" };
                 let threads =
                     notices.iter().map(|notice| format!("\"{}\"", notice.thread)).collect::<Vec<_>>().join(", ");
-                format!(
-                    "{heading} {resumes} {when}. To go on sooner, use thread_continue_with with \
-                     a thread from {threads} and an agent that has room (usage_status shows which)."
-                )
+                // The agent with room as they paused, by routing's rules: offered, not taken.
+                let offer = notices.iter().find_map(|notice| notice.offer.as_ref());
+                match offer {
+                    Some(offer) => format!(
+                        "{heading} {}. {resumes} {when}, and nothing moves unless you ask: {} has room, \
+                         so to go on with it now, use thread_continue_with with a thread from {threads} \
+                         and agent \"{}\".",
+                        offer.reason,
+                        offer.to.name(),
+                        offer.to.id()
+                    ),
+                    None => format!(
+                        "{heading} {resumes} {when}. To go on sooner, use thread_continue_with with \
+                         a thread from {threads} and an agent that has room (usage_status shows which)."
+                    ),
+                }
             })
             .collect::<Vec<_>>())
     });
@@ -3585,7 +3597,7 @@ mod tests {
         }))
         .unwrap();
         let card = MessageCard { title: label.into(), text: String::new(), source: None };
-        let pause = PauseNotice { origin: Origin::Task, thread, since, label: label.into(), card };
+        let pause = PauseNotice { origin: Origin::Task, thread, since, label: label.into(), card, offer: None };
         let queued = Queued {
             id: message_id(),
             text: String::new(),
@@ -3671,6 +3683,36 @@ mod tests {
             delivery.observe(&Event::TurnFinished { error: None }).as_slice(),
             [Step::Send(message)] if message.text == "The docs are ready"
         ));
+    }
+
+    #[test]
+    fn the_bot_hears_of_the_agent_with_room_it_may_continue_with() {
+        let hub = crate::data::database();
+        let mut delivery = busy_bot();
+        let (mut notice, meta) = pause_source("t209");
+        let thread = meta.id.clone();
+        hub.apply(&ar_data::Actor::App, &ThreadAction::Create { project: PathBuf::from("/test/pause-offers"), meta })
+            .unwrap();
+        notice.pauses[0].offer = Some(ar_agents::delivery::LimitOffer {
+            to: AgentKind::Claude,
+            reason: "Codex hit its 5-hour limit (resets 14:30)".into(),
+        });
+        assert_eq!(delivery.deliver(notice), []);
+
+        let steps = delivery.observe(&Event::TurnFinished { error: None });
+        let [Step::Send(notice)] = steps.as_slice() else { panic!("expected the notice, got {steps:?}") };
+        assert!(
+            notice.text.starts_with(
+                "t209 is paused: Codex's usage limit is reached. Codex hit its 5-hour limit (resets 14:30). \
+                 It goes on by itself"
+            ),
+            "{}",
+            notice.text
+        );
+        assert!(notice.text.contains("nothing moves unless you ask: Claude Code has room"), "{}", notice.text);
+        assert!(
+            notice.text.contains(&format!("thread_continue_with with a thread from \"{thread}\" and agent \"claude\""))
+        );
     }
 }
 

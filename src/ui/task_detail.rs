@@ -615,6 +615,7 @@ impl WorkspaceView {
                     .child(title)
                     .when(task.idle, |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(&task, cx))
+                    .children(self.limit_offer(&task, cx))
                     .children(self.waiting_mark(&task, cx))
                     .children(review)
                     .child(purpose),
@@ -694,6 +695,39 @@ impl WorkspaceView {
                     )
                     .child(split.handle(window, cx, None))
                 })
+                .into_any_element(),
+        )
+    }
+
+    /// While a usage limit pauses `task`'s thread and another agent has room
+    /// by routing's rules: why its agent is out, and going on with that one
+    /// (the thread, its folder and a handoff). Only offered: nothing moves
+    /// until someone asks.
+    fn limit_offer(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let thread = task.threads.executing.clone().filter(|_| task.is_open())?;
+        let limit = self.limit_pause(&thread, cx)?;
+        let to = limit.to?;
+        let why = SharedString::from(format!("{}.", limit.reason));
+        Some(
+            h_flex()
+                .id("limit-offer")
+                .gap_2()
+                .text(Text::Sm, cx)
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    div().id("limit-offer-why").role(gpui::Role::Status).aria_label(why.clone()).min_w_0().child(why),
+                )
+                .child(
+                    Button::new("limit-continue-with")
+                        .icon(icon(IconName::CornerDownRight, IconSize::Sm))
+                        .label(SharedString::from(format!("Continue with {}", to.name())))
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let to = crate::runner::ContinueWith { agent: to, model: None, effort: None, reason: None };
+                            this.continue_now(&thread, &to, window, cx);
+                        })),
+                )
                 .into_any_element(),
         )
     }

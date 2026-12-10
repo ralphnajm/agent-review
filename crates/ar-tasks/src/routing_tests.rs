@@ -164,8 +164,6 @@ fn a_pinned_ticket_keeps_its_agent_and_waits_at_its_limit() {
     let pinned = task(false);
     let pick = pick(&[claude(95.0), codex(10.0)], NOW);
     assert_eq!(route_op(&pinned, pick.as_ref(), |_| String::new()), None);
-    let out = limited(claude(10.0), Some(NOW + HOUR));
-    assert_eq!(handover(&pinned, AgentKind::Claude, &[out, codex(10.0)], NOW), None);
 }
 
 #[test]
@@ -185,19 +183,16 @@ fn a_ticket_naming_none_is_routed_once_and_its_thread_keeps_its_agent() {
 }
 
 #[test]
-fn a_limited_thread_moves_once_to_an_agent_with_room() {
-    let mut open = task(true);
+fn a_limited_thread_is_offered_an_agent_with_room() {
     let out = limited(claude(10.0), Some(NOW + HOUR));
-    let (to, left) = handover(&open, AgentKind::Claude, &[out.clone(), codex(40.0)], NOW).unwrap();
+    let (to, left) = offer(AgentKind::Claude, &[out.clone(), codex(40.0)], NOW).unwrap();
     assert_eq!(to, AgentKind::Codex);
     assert_eq!(left.text(AgentKind::Claude, clock), "Claude Code hit its 5-hour limit (resets +60m)");
     assert_eq!(cooldown_until(&left), Some(NOW + HOUR + COOLDOWN_GRACE));
-    // Not to one left out too: it waits.
-    assert_eq!(handover(&open, AgentKind::Claude, &[out.clone(), codex(90.0)], NOW), None);
+    // Not one left out too: it waits.
+    assert_eq!(offer(AgentKind::Claude, &[out.clone(), codex(90.0)], NOW), None);
     // Nor when its own agent isn't out after all.
-    assert_eq!(handover(&open, AgentKind::Claude, &[claude(20.0), codex(10.0)], NOW), None);
-    // Moved once, it doesn't move back by itself.
-    open.handed_over = true;
-    let codex_out = limited(codex(10.0), Some(NOW + HOUR));
-    assert_eq!(handover(&open, AgentKind::Codex, &[claude(10.0), codex_out], NOW), None);
+    assert_eq!(offer(AgentKind::Claude, &[claude(20.0), codex(10.0)], NOW), None);
+    // Nor with no other agent on.
+    assert_eq!(offer(AgentKind::Claude, &[out], NOW), None);
 }

@@ -44,6 +44,11 @@ impl AgentKind {
         }
     }
 
+    /// Its id, as tools and settings name it (`claude`, `codex`).
+    pub fn id(self) -> &'static str {
+        self.program()
+    }
+
     /// The name of the agent's command.
     fn program(self) -> &'static str {
         match self {

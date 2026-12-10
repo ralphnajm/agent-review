@@ -8,16 +8,17 @@
 //!
 //! - It leaves out an agent that refuses work, whose tightest plan window is
 //!   at or above [`NEAR_LIMIT`] percent, or that's in cooldown after a
-//!   thread moved away from it at its limit.
+//!   thread was moved away from it at its limit.
 //! - Of the rest it takes the one with the most headroom (100 − its tightest
 //!   window's percent used). Within [`CLOSE`] points it prefers the one whose
 //!   weekly window resets sooner, since unused weekly usage is lost then.
 //! - With every agent left out, it waits for the one that frees up first.
 //!
 //! A ticket naming its agent (a pin) is never routed, and a thread keeps its
-//! agent: only a ticket starting without a thread is ([`route_op`]). The
-//! one exception is a thread its agent's limit paused, which the app moves
-//! to another agent ([`handover`]) once, never back by itself.
+//! agent: only a ticket starting without a thread is ([`route_op`]). A
+//! thread its agent's limit paused waits for the limit to reset; Agent Hub
+//! never moves it by itself, but offers the agent it could go on with
+//! ([`offer`]) to whoever runs it, who may move it with "Continue with".
 
 use ar_agents::AgentKind;
 use ar_agents::usage::{UsageStatus, UsageWindow};
@@ -33,8 +34,8 @@ pub const NEAR_LIMIT: f64 = 85.0;
 /// window that resets sooner decides.
 pub const CLOSE: f64 = 10.0;
 
-/// How long past its reset an agent stays out once a thread moved away from
-/// it at its limit, in seconds, so the next ticket doesn't start just as it
+/// How long past its reset an agent stays out once a thread was moved away
+/// from it at its limit, in seconds, so the next ticket doesn't start just as it
 /// comes back (and isn't refused again by a reset that's late).
 pub const COOLDOWN_GRACE: i64 = 5 * 60;
 
@@ -49,8 +50,8 @@ const PLAN_WINDOWS: [&str; 4] = ["five_hour", "seven_day", "primary", "secondary
 pub struct Vendor {
     pub agent: AgentKind,
     pub usage: Option<UsageStatus>,
-    /// Out of the running until then, in Unix seconds, after a thread moved
-    /// away from it at its limit.
+    /// Out of the running until then, in Unix seconds, after a thread was
+    /// moved away from it at its limit.
     pub cooldown_until: Option<i64>,
 }
 
@@ -79,7 +80,7 @@ impl Vendor {
     }
 
     /// Why it's left out at `now`, if it is.
-    fn out(&self, now: i64) -> Option<Out> {
+    pub fn out(&self, now: i64) -> Option<Out> {
         if let Some(usage) = self.usage.as_ref().filter(|usage| usage.is_limited(now)) {
             let window = self.tightest(now).filter(|window| window.used_at(now) >= 100.0);
             return Some(Out::Limited {
@@ -118,7 +119,7 @@ pub enum Out {
     Limited { window: Option<String>, until: Option<i64> },
     /// Its tightest window is at or past [`NEAR_LIMIT`].
     Near { window: String, used: f64, resets_at: Option<i64> },
-    /// A thread moved away from it at its limit.
+    /// A thread was moved away from it at its limit.
     Cooldown { until: i64 },
 }
 
@@ -257,15 +258,12 @@ pub fn pick(vendors: &[Vendor], now: i64) -> Option<Pick> {
     Some(Pick { agent: best.agent, why })
 }
 
-/// The agent a thread of `from` moves to as its limit paused it at `now`,
-/// and why `from` is left: another of `vendors` that takes new work by
-/// [`pick`]'s rules. None when none does (the thread waits), or for a
-/// thread that may not move: its task names its agent (a pin), or the
-/// thread moved once already and doesn't move back by itself.
-pub fn handover(task: &Task, from: AgentKind, vendors: &[Vendor], now: i64) -> Option<(AgentKind, Out)> {
-    if !task.any_agent || task.handed_over {
-        return None;
-    }
+/// The agent a thread of `from` could go on with as `from`'s limit paused
+/// it at `now`, and why `from` is out: another of `vendors` that takes new
+/// work by [`pick`]'s rules. None when `from` isn't out or no other agent
+/// has room. Only offered: the thread moves when a person or bot asks
+/// ("Continue with", `thread_continue_with`), never by itself.
+pub fn offer(from: AgentKind, vendors: &[Vendor], now: i64) -> Option<(AgentKind, Out)> {
     let left = vendors.iter().find(|vendor| vendor.agent == from)?.out(now)?;
     let others: Vec<Vendor> = vendors.iter().filter(|vendor| vendor.agent != from).cloned().collect();
     let to = pick(&others, now).filter(|pick| !pick.waits())?;

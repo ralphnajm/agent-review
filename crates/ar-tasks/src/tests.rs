@@ -533,7 +533,6 @@ fn a_task_follows_its_thread_to_another_agent() {
         agent: codex.clone(),
         with: "Codex GPT-6.2-Sol".into(),
         reason: reason.map(str::to_owned),
-        handover: false,
     };
     // Its bot, the agent that runs it and the operator may all move it; it stays where it was.
     let applied = tasks.apply(&bot(), continued(Some(" Claude Code reached its usage limit ")), 102).unwrap();
@@ -996,41 +995,34 @@ fn a_task_naming_no_agent_gets_the_apps_pick_as_it_starts_until_one_is_given() {
     // Started in a thread, it keeps the thread's agent.
     tasks.apply(&Role::App, Op::Start { id, thread: thread("w") }, 102).unwrap();
     assert_eq!(route_op(tasks.get(id).unwrap(), Some(&pick(AgentKind::Claude)), why), None);
-    // The app moves the thread at Codex's limit: the app still picks, and it doesn't move back by itself.
+    // Continuing with another agent at Codex's limit, as someone asked, gives the ticket that agent.
     let claude = AgentSpec { kind: AgentKind::Claude, model: None, effort: None };
-    let moved = |handover| Op::Continue {
+    let moved = || Op::Continue {
         id,
         agent: claude.clone(),
         with: "Claude Code".into(),
         reason: Some("Codex hit its 5-hour limit".into()),
-        handover,
     };
-    assert!(matches!(tasks.apply(&role, moved(true), 103), Err(Refused::NotAllowed(_))));
-    tasks.apply(&Role::App, moved(true), 103).unwrap();
+    tasks.apply(&role, moved(), 103).unwrap();
     let task = tasks.get(id).unwrap();
-    assert!(task.any_agent && task.handed_over);
-    assert_eq!(
-        (task.agent.as_ref(), task.picked_because.as_deref()),
-        (Some(&claude), Some("Codex hit its 5-hour limit"))
-    );
+    assert!(!task.any_agent && task.picked_because.is_none());
+    assert_eq!(task.agent.as_ref(), Some(&claude));
     // An agent given by hand is used as it is, and the app no longer picks.
     let given = AgentChange::Set(Some(agent()));
     tasks.apply(&role, Op::Assign { id, assignee: None, agent: given }, 104).unwrap();
     let task = tasks.get(id).unwrap();
-    assert!(!task.any_agent && !task.handed_over && task.picked_because.is_none());
+    assert!(!task.any_agent && task.picked_because.is_none());
     assert_eq!(task.agent, Some(agent()));
     let pick_op = Op::Route { id, agent: codex, why: None };
     assert!(matches!(tasks.apply(&Role::App, pick_op, 105), Err(Refused::Invalid(_))));
-    // It isn't the app's to move at a limit either: it waits.
-    assert!(matches!(tasks.apply(&Role::App, moved(true), 105), Err(Refused::Invalid(_))));
     // Any agent again leaves the pick to the app.
     tasks.apply(&role, Op::Assign { id, assignee: None, agent: AgentChange::Any }, 106).unwrap();
     let task = tasks.get(id).unwrap();
     assert!(task.any_agent && task.agent.is_none());
     // Continuing with another agent by hand gives it.
-    tasks.apply(&Role::App, moved(false), 107).unwrap();
+    tasks.apply(&Role::App, moved(), 107).unwrap();
     let task = tasks.get(id).unwrap();
-    assert!(!task.any_agent && !task.handed_over && task.picked_because.is_none());
+    assert!(!task.any_agent && task.picked_because.is_none());
 }
 
 #[test]

@@ -61,6 +61,18 @@ pub struct PauseNotice {
     pub since: i64,
     pub label: String,
     pub card: MessageCard,
+    /// Another agent the thread could go on with, as it paused, if one had room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<LimitOffer>,
+}
+
+/// An agent with room a thread paused at its agent's usage limit could go on
+/// with (`thread_continue_with`): only offered, never moved to by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitOffer {
+    pub to: crate::AgentKind,
+    /// Why its agent is out, such as "Claude Code hit its 5-hour limit (resets 14:30)".
+    pub reason: String,
 }
 
 /// One update in the conversation. Several updates may share a single prompt.

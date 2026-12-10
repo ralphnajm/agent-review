@@ -95,6 +95,7 @@ fn convert(message: &Queued, read: &Reader<'_>) -> Result<Vec<Queued>, Error> {
                         since: pause.since,
                         label: label.to_owned(),
                         card: card.clone(),
+                        offer: None,
                     });
                 }
             }
@@ -117,6 +118,7 @@ fn convert(message: &Queued, read: &Reader<'_>) -> Result<Vec<Queued>, Error> {
                 since: pause.since,
                 label: label.to_owned(),
                 card: card.clone(),
+                offer: None,
             });
         }
         ordinary.text.clear();

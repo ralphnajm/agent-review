@@ -467,6 +467,7 @@ impl WorkspaceView {
                             since,
                             label: name.clone(),
                             card,
+                            offer: self.limit_offer_notice(thread, cx),
                         };
                         runner
                             .update(cx, |runner, cx| runner.queue_pause_notice(self.notice_group(thread), notice, cx));

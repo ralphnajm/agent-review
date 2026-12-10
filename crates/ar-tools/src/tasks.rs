@@ -1449,7 +1449,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<name> or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
-        "description": "Agent working for the assignee: claude, codex, or any to have Agent Hub start the one with the most usage left (a thread keeps its agent, unless the app moves it at a usage limit). Set to null to remove it."
+        "description": "Agent working for the assignee: claude, codex, or any to have Agent Hub start the one with the most usage left (a thread keeps its agent: at a usage limit it waits, unless someone continues it with another agent through thread_continue_with). Set to null to remove it."
     });
     let model = id(
         "Optional model for the agent, used as given. Left out, the agent runs its own defaults for a ticket: Claude Code plans on Opus and implements on Sonnet once the plan is approved, and Codex runs its recommended model.",
@@ -1761,7 +1761,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     tools.extend(crate::processes::definitions());
     tools.push(json!({
         "name": "task_assign",
-        "description": "Changes the assignee or the agent working for them. Omit a field to keep its current value. Use it to give the task another party, or an agent: any to have Agent Hub start the one with the most usage left (and move its thread to another at a usage limit), or one by name (which stays and waits at a limit), with a model or effort only for a specific reason (what you give is used as it is).",
+        "description": "Changes the assignee or the agent working for them. Omit a field to keep its current value. Use it to give the task another party, or an agent: any to have Agent Hub start the one with the most usage left, or one by name, with a model or effort only for a specific reason (what you give is used as it is).",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The task's id."), "assignee": id(assignee), "agent": agent, "model": model, "effort": effort },

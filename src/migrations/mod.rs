@@ -40,6 +40,8 @@ mod reviews_merge_into_local_branches;
 mod routing_without_kinds;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
+#[path = "2026_12_10_tasks_without_handover.rs"]
+mod tasks_without_handover;
 #[path = "2026_12_04_thread_participants.rs"]
 mod thread_participants;
 #[path = "2026_12_08_threads_without_review_state.rs"]
@@ -64,6 +66,7 @@ pub const SCRIPTS: &[Script] = &[
     interrupted_usage_pauses::SCRIPT,
     // Raw rows too: typed history fails on the kinds of work's entries.
     routing_without_kinds::SCRIPT,
+    tasks_without_handover::SCRIPT,
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,

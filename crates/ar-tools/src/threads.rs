@@ -348,7 +348,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "thread_continue_with",
-            "description": "Carries another thread on with another agent or model, in place: the same thread, the same folder and branch (uncommitted work stays where it is, nothing to apply), in a new session that Agent Hub hands the task, the conversation so far, the plan and the folder's state. Its old session ends and stops waiting for its usage limit, and the task it works on gets the new agent. Use it when a thread working for you (you're its bot) or one whose task you started is paused by its agent's usage limit, failed or stalled, and another agent has room (usage_status says which); not while it's in a turn.",
+            "description": "Carries another thread on with another agent or model, in place: the same thread, the same folder and branch (uncommitted work stays where it is, nothing to apply), in a new session that Agent Hub hands the task, the conversation so far, the plan and the folder's state. Its old session ends and stops waiting for its usage limit, and the task it works on gets the new agent. Use it when a thread working for you (you're its bot) or one whose task you started is paused by its agent's usage limit, failed or stalled, and another agent has room (usage_status says which; a usage limit's notice names it); not while it's in a turn. Agent Hub never moves a thread to another agent by itself: a paused thread waits for its limit to reset unless someone asks.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -26,8 +26,9 @@ click 835 795
 type hit the limit
 key Return
 entity thread "title=write the notes" state=paused
-# Codex says until when it's out, and the banner offers the agent that has room.
+# Codex says until when it's out, and the banner says so and offers the agent that has room.
 within 20 sql SELECT json_extract(body, '$.status.limited.until') > unixepoch() FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
+textmatch Codex hit its .*limit \(resets .*\)\.
 text Continue with Claude Haiku
 text Resume now
 shot paused
