@@ -474,6 +474,9 @@ pub struct ReviewScreen {
     root: PathBuf,
     /// The project folder, whose operator writes the comments.
     project: PathBuf,
+    /// The folder of the work, held while the review is open: its watch, which
+    /// reads its branch again as it moves, lives as long.
+    _folder: Entity<Folder>,
     pub tab: ScreenTab,
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
@@ -612,6 +615,7 @@ impl ReviewScreen {
             reviews,
             root,
             project: path,
+            _folder: folder.clone(),
             tab,
             mode,
             loaded: None,

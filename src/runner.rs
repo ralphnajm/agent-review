@@ -262,6 +262,9 @@ pub struct ThreadRunner {
     auto_resumes: u32,
     /// Set while the agent's usage limit holds the thread; it goes on when the limit resets.
     pause: Option<Pause>,
+    /// A ticket's wait for an agent that just ended, while its ticket is routed
+    /// again ([`RoutedWaitOver`]): [`Self::wait_for_own_agent`] takes it up again.
+    routed_over: Option<Pause>,
     /// Adds the reset note to the bot's batch or the first message released.
     limit_reset_note: bool,
     /// Whether the conversation shows the error of the usage limit that holds
@@ -547,6 +550,7 @@ impl ThreadRunner {
             auto_resumes: 0,
             limit_shown: pause.as_ref().is_some_and(Pause::is_limit),
             pause,
+            routed_over: None,
             limit_reset_note: false,
             resume_timer: None,
             pause_notices: Vec::new(),
@@ -1629,11 +1633,13 @@ impl ThreadRunner {
         self.end_pause(cx);
         if pause.routed {
             tracing::info!(thread = %self.id, "An agent takes work: routing the work that waited again");
+            self.routed_over = Some(pause.clone());
             cx.emit(RoutedWaitOver);
             // After the event's handlers, which run first, in order.
             let this = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = this.update(cx, |this, cx| {
+                    this.routed_over = None;
                     // Unless paused again meanwhile.
                     if this.pause.is_none() {
                         this.go_on_after_limit(&pause, cx);
@@ -1643,6 +1649,29 @@ impl ThreadRunner {
             return;
         }
         self.go_on_after_limit(&pause, cx);
+    }
+
+    /// Keeps a ticket's work whose wait for an agent just ended waiting when
+    /// its ticket can't go to the agent that took work ([`RoutedWaitOver`]: it
+    /// names its agent now, or the thread keeps its own): until the thread's
+    /// own agent takes work, as for its own usage limit, if that still holds.
+    pub fn wait_for_own_agent(&mut self, cx: &mut Context<Self>) {
+        let Some(over) = self.routed_over.take() else { return };
+        let now = now();
+        let Some(status) = UsageBook::global(cx)
+            .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()))
+            .filter(|status| status.is_limited(now))
+        else {
+            return;
+        };
+        let until = status.limited_until(now).filter(|until| *until > now);
+        tracing::info!(thread = %self.id, ?until, "The ticket's work waits for its own agent");
+        // The wait that ended wasn't the agent refusing it: it may go on early when the agent frees up.
+        self.auto_resumes = 0;
+        self.pause = Some(Pause::limit(now, until, over.interrupted));
+        self.arm_pause(cx);
+        cx.emit(SaveThread);
+        cx.notify();
     }
 
     /// What [`Self::resume_after_limit`] sends once `pause` is over.
@@ -4879,6 +4908,44 @@ mod continue_tests {
         assert_eq!(bench.meta().agent, AgentKind::Codex);
         // Work that never started never met a limit: it isn't told one reset.
         assert!(!bench.lines().iter().any(|line| line.contains(LIMIT_RESET_NOTE)), "{:#?}", bench.lines());
+    }
+
+    #[test]
+    fn a_ticket_pinned_while_waiting_for_an_agent_waits_for_that_agent() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        let days = now() + 3 * 86_400;
+        let book = both_limited(&mut bench, days);
+        // As the app does for a ticket that names its agent now (Claude Code, the thread's):
+        // it isn't routed again as the wait ends, and waits on for its own agent.
+        let _route = bench.cx.update(|cx| {
+            cx.subscribe(&bench.runner, |runner, _: &RoutedWaitOver, cx| {
+                runner.update(cx, ThreadRunner::wait_for_own_agent);
+            })
+        });
+        routed(&mut bench, days);
+        assert!(still_waiting(&mut bench));
+
+        // Codex frees up: nothing goes to Claude Code, still at its limit.
+        frees_up(&mut bench, &book, AgentKind::Codex);
+        bench.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(300));
+        bench.cx.run_until_parked();
+        let pause = bench.read(|runner| runner.pause().cloned()).expect("the work still waits");
+        assert!(pause.is_limit() && !pause.routed, "{pause:?}");
+        assert!(!bench.read(|runner| runner.transcript.busy || runner.transcript.items.iter().any(answered_any)));
+        assert_eq!(bench.meta().agent, AgentKind::Claude);
+        assert!(bench.meta().paused.is_some_and(|pause| !pause.routed));
+
+        // Claude Code frees up (a read since the wait began says so): the work starts on it,
+        // without waiting out the spacing between threads going on by themselves.
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.pause.as_mut().unwrap().since -= 10;
+            cx.default_global::<LimitResumes>().next = None;
+        });
+        frees_up(&mut bench, &book, AgentKind::Claude);
+        bench.wait("the ticket's work", |runner| answered(runner, "OK: Port the parser"));
+        assert!(bench.read(|runner| runner.pause().is_none()));
+        assert_eq!(bench.meta().agent, AgentKind::Claude);
     }
 
     #[test]

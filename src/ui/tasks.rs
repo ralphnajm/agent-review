@@ -508,7 +508,9 @@ impl WorkspaceView {
     /// Routes the ticket of `runner`'s thread again as its wait for an agent
     /// ends ([`crate::runner::RoutedWaitOver`]), before its session starts:
     /// the agent picked when every agent was out may not be the best one now.
-    /// The thread takes the agent picked, and the ticket says why.
+    /// The thread takes the agent picked, and the ticket says why. A ticket
+    /// that names its agent now, or a thread that can't change agents, isn't
+    /// routed: its work waits on for that agent while it's at its limit.
     pub(super) fn route_again(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
         let thread = {
             let runner = runner.read(cx);
@@ -519,7 +521,19 @@ impl WorkspaceView {
         };
         let at = now();
         let pick = ar_tasks::routing::pick(&self.vendors(cx), at).filter(|pick| !pick.waits());
-        let Some(pick) = pick.filter(|_| task.any_agent) else { return };
+        let Some(pick) = pick.filter(|_| task.any_agent) else {
+            // Pinned while it waited: the thread takes the agent named, while it can.
+            if let Some(spec) = task.agent.as_ref().filter(|_| !task.any_agent) {
+                let model = crate::agents::ticket_model(spec, task.strongest);
+                runner.update(cx, |runner, _| {
+                    if runner.choose(spec.kind, model, spec.effort.clone()) {
+                        runner.in_worktree &= supports_worktrees(spec.kind);
+                    }
+                });
+            }
+            runner.update(cx, ThreadRunner::wait_for_own_agent);
+            return;
+        };
         let from = runner.read(cx).agent_kind();
         let agent = ar_tasks::AgentSpec { kind: pick.agent, model: None, effort: None };
         if from != Some(pick.agent) {
@@ -533,6 +547,7 @@ impl WorkspaceView {
                 chosen
             });
             if !chosen {
+                runner.update(cx, ThreadRunner::wait_for_own_agent);
                 return;
             }
         }
@@ -832,7 +847,13 @@ impl WorkspaceView {
             return Ok(format!("Task {id}'s work isn't paused."));
         }
         tracing::info!(task = %id, thread = %thread.id, by = %caller.id, "Resumed a task's work");
-        Ok(format!("Resumed task {id}: its thread {} carries on where it left off.", thread.id))
+        // Under the pause, it was waiting for an agent with room: it waits for one again.
+        let at = now();
+        let waiting = runner.read(cx).pause().filter(|pause| pause.routed).map(|pause| {
+            let first = ar_tasks::routing::pick(&self.vendors(cx), at).map(|pick| pick.agent);
+            (first, pause.until)
+        });
+        Ok(resumed_answer(id, &thread.id, waiting, at))
     }
 
     /// Has the thread working on task `id`, moved into development, go on
@@ -928,4 +949,58 @@ impl task_tools::TaskBase for Base<'_, '_> {
 /// Whether `kind`'s agent can start a session in a worktree of its own.
 fn supports_worktrees(kind: ar_agents::AgentKind) -> bool {
     crate::agents::adapter(kind).is_some_and(ar_agents::Adapter::worktrees)
+}
+
+/// What `task_resume` answers once task `id`'s work in thread `thread` is
+/// resumed: it carries on, unless it went back to `waiting` for an agent
+/// with room (the one routing expects first, and when, if known).
+fn resumed_answer(
+    id: TaskId,
+    thread: &str,
+    waiting: Option<(Option<ar_agents::AgentKind>, Option<i64>)>,
+    now: i64,
+) -> String {
+    let Some((agent, until)) = waiting else {
+        return format!("Resumed task {id}: its thread {thread} carries on where it left off.");
+    };
+    let first = match (agent, until.filter(|until| *until > now)) {
+        (Some(agent), Some(until)) => format!(
+            " ({} until {} local time, in {})",
+            agent.name(),
+            clock_time(until, now),
+            crate::usage::span(until - now)
+        ),
+        (Some(agent), None) => format!(" ({} first)", agent.name()),
+        (None, _) => String::new(),
+    };
+    format!(
+        "Resumed task {id}: its thread {thread} is waiting for an agent with room{first}, as before the pause. Its work \
+         starts as soon as one takes work, routed again then."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resuming_work_that_waited_for_an_agent_says_it_waits_again() {
+        let (id, now) = (TaskId(7), 1_700_000_000);
+        let carries_on = resumed_answer(id, "th1", None, now);
+        assert_eq!(carries_on, format!("Resumed task {id}: its thread th1 carries on where it left off."));
+
+        let until = now + 90 * 60;
+        let waits = resumed_answer(id, "th1", Some((Some(ar_agents::AgentKind::Claude), Some(until))), now);
+        let at = clock_time(until, now);
+        assert!(
+            waits.starts_with(&format!(
+                "Resumed task {id}: its thread th1 is waiting for an agent with room (Claude Code until {at} local \
+                 time, in 1h 30m)"
+            )),
+            "{waits}"
+        );
+        assert!(!waits.contains("carries on"), "{waits}");
+        let unknown = resumed_answer(id, "th1", Some((None, None)), now);
+        assert!(unknown.contains("waiting for an agent with room, as before the pause"), "{unknown}");
+    }
 }

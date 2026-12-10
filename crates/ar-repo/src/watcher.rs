@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind};
+use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind, RemoveKind, RenameMode};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
 use crate::git::Repo;
@@ -286,7 +286,14 @@ impl Watched for RepoWatch {
         if !is_relevant(&self.repo, event) {
             return false;
         }
-        if matches!(event.kind, EventKind::Create(CreateKind::Folder | CreateKind::Any)) {
+        // A folder deleted or moved away: the system let its watch go, so it's
+        // forgotten, to be watched again if it comes back.
+        if is_gone(event.kind) {
+            for path in &event.paths {
+                self.forget_dirs(watches, path);
+            }
+        }
+        if is_new(event.kind) {
             for path in &event.paths {
                 watch_new_dir(&self.repo, watches, &mut self.dirs, path);
             }
@@ -295,8 +302,15 @@ impl Watched for RepoWatch {
     }
 
     fn rescan(&mut self, watches: &mut Watches) {
-        for dir in self.repo.watched_dirs().unwrap_or_default() {
-            if !self.dirs.contains(&dir) && watches.add(&dir, RecursiveMode::NonRecursive).is_ok() {
+        let listed = self.repo.watched_dirs().unwrap_or_default();
+        // Events were missed: a folder may have gone, or gone and come back without
+        // its watch. The folders gone are forgotten, and every other is watched anew.
+        let gone: Vec<PathBuf> = self.dirs.difference(&listed).cloned().collect();
+        for dir in gone {
+            self.forget_dirs(watches, &dir);
+        }
+        for dir in listed {
+            if watches.renew(&dir).is_ok() {
                 self.dirs.insert(dir);
             }
         }
@@ -327,6 +341,18 @@ impl Watched for RepoWatch {
         }
         self.looked = Some(look);
         look
+    }
+}
+
+impl RepoWatch {
+    /// Forgets the folder `path` and the folders watched under it: they're gone.
+    fn forget_dirs(&mut self, watches: &mut Watches, path: &Path) {
+        let gone: Vec<PathBuf> =
+            self.dirs.range(path.to_path_buf()..).take_while(|dir| dir.starts_with(path)).cloned().collect();
+        for dir in gone {
+            self.dirs.remove(&dir);
+            watches.forget(&dir);
+        }
     }
 }
 
@@ -396,7 +422,9 @@ fn watch_new_dir(repo: &Repo, watches: &mut Watches, dirs: &mut BTreeSet<PathBuf
     if !path.is_dir() || dirs.contains(path) || repo.is_ignored(path) {
         return;
     }
-    if watches.add(path, RecursiveMode::NonRecursive).is_ok() {
+    // Asked of the system even if the path is watched for another watch: a folder made
+    // again where one was deleted is a new folder, which the old one's watch doesn't follow.
+    if watches.renew(path).is_ok() {
         dirs.insert(path.to_path_buf());
     }
     // Directories created together with their contents (`mkdir -p`, `git checkout`).
@@ -415,6 +443,24 @@ fn is_write(kind: EventKind) -> bool {
             | EventKind::Remove(_)
             | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any)
             | EventKind::Access(AccessKind::Close(AccessMode::Write))
+    )
+}
+
+/// Whether an event says its paths are gone: deleted, or moved away.
+fn is_gone(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Remove(RemoveKind::Folder | RemoveKind::Any | RemoveKind::Other)
+            | EventKind::Modify(ModifyKind::Name(RenameMode::From))
+    )
+}
+
+/// Whether an event says its paths may be new folders: made, or moved in.
+fn is_new(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Create(CreateKind::Folder | CreateKind::Any)
+            | EventKind::Modify(ModifyKind::Name(RenameMode::To | RenameMode::Both | RenameMode::Any))
     )
 }
 
@@ -541,7 +587,9 @@ impl Routes {
 struct Watches {
     hub: &'static Hub,
     id: u64,
-    paths: Vec<PathBuf>,
+    /// Each path watched, with the names it's routed by ([`names_of`], kept:
+    /// a path gone can't be canonicalized any more).
+    paths: Vec<(PathBuf, Vec<PathBuf>)>,
 }
 
 impl Watches {
@@ -555,15 +603,25 @@ impl Watches {
 
     /// Watches `path` too; fails when the notifier can't watch it, or there's none.
     fn add(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
-        let names = names_of(path);
+        self.add_as(path, mode, false)
+    }
+
+    /// Watches the folder `path` (not what's under it), asking the system again
+    /// even if it's watched already: the folder there may not be the one watched.
+    fn renew(&mut self, path: &Path) -> notify::Result<()> {
+        self.add_as(path, RecursiveMode::NonRecursive, true)
+    }
+
+    fn add_as(&mut self, path: &Path, mode: RecursiveMode, renew: bool) -> notify::Result<()> {
         let mut notifier = lock(&self.hub.notifier);
-        {
+        if !self.paths.iter().any(|(watched, _)| watched == path) {
+            let names = names_of(path);
             let mut routes = lock(&self.hub.routes);
             for name in &names {
                 routes.by_path.entry(name.clone()).or_default().push((self.id, mode));
             }
+            self.paths.push((path.to_path_buf(), names));
         }
-        self.paths.push(path.to_path_buf());
         if notifier.watcher.is_none() {
             notifier.watcher = Some((self.hub.make)(Arc::clone(&self.hub.routes))?);
             #[cfg(test)]
@@ -574,7 +632,8 @@ impl Watches {
         // A path watched already stays as it is, unless this watch needs what's under it too.
         let needed = match notifier.watching.get(path) {
             None => true,
-            Some(watched) => *watched == RecursiveMode::NonRecursive && mode == RecursiveMode::Recursive,
+            Some(RecursiveMode::NonRecursive) => renew || mode == RecursiveMode::Recursive,
+            Some(RecursiveMode::Recursive) => false,
         };
         if needed {
             let watcher = notifier.watcher.as_mut().expect("made above");
@@ -584,6 +643,45 @@ impl Watches {
             }
         }
         Ok(())
+    }
+
+    /// Stops watching `path`, a folder gone: the notifier lets it go, unless
+    /// another watch still has it (which hears it's gone too).
+    fn forget(&mut self, path: &Path) {
+        let Some(at) = self.paths.iter().position(|(watched, _)| watched == path) else { return };
+        let (path, names) = self.paths.swap_remove(at);
+        let mut notifier = lock(&self.hub.notifier);
+        let unwatched = {
+            let mut routes = lock(&self.hub.routes);
+            self.unroute(&mut routes, &names);
+            !routes.by_path.contains_key(&path)
+        };
+        if unwatched {
+            Self::unwatch(&mut notifier, &path);
+        }
+    }
+
+    /// Takes this watch off the routes of `names`.
+    fn unroute(&self, routes: &mut Routes, names: &[PathBuf]) {
+        for name in names {
+            if let Some(watching) = routes.by_path.get_mut(name) {
+                watching.retain(|(id, _)| *id != self.id);
+                if watching.is_empty() {
+                    routes.by_path.remove(name);
+                }
+            }
+        }
+    }
+
+    /// Has the notifier let `path` go.
+    fn unwatch(notifier: &mut Notifier, path: &Path) {
+        if notifier.watching.remove(path).is_some()
+            && let Some(watcher) = notifier.watcher.as_mut()
+        {
+            // Fails for a folder deleted, which the system let go already.
+            let _ = watcher.unwatch(path);
+            tracing::debug!(path = %path.display(), "Released watch path");
+        }
     }
 }
 
@@ -595,27 +693,15 @@ impl Drop for Watches {
         {
             let mut routes = lock(&self.hub.routes);
             routes.senders.remove(&self.id);
-            for path in &self.paths {
-                for name in names_of(path) {
-                    if let Some(watching) = routes.by_path.get_mut(&name) {
-                        watching.retain(|(id, _)| *id != self.id);
-                        if watching.is_empty() {
-                            routes.by_path.remove(&name);
-                        }
-                    }
-                }
+            for (path, names) in &self.paths {
+                self.unroute(&mut routes, names);
                 if !routes.by_path.contains_key(path) {
                     unwatched.push(path.clone());
                 }
             }
         }
         for path in unwatched {
-            if notifier.watching.remove(&path).is_some()
-                && let Some(watcher) = notifier.watcher.as_mut()
-            {
-                let _ = watcher.unwatch(&path);
-                tracing::debug!(path = %path.display(), "Released watch path");
-            }
+            Self::unwatch(&mut notifier, &path);
         }
     }
 }
@@ -824,6 +910,131 @@ mod tests {
         wait_until("both report it", || {
             dir_changes.load(Ordering::Relaxed) == 2 && repo_changes.load(Ordering::Relaxed) == 2
         });
+    }
+
+    #[test]
+    fn a_folder_deleted_and_made_again_is_watched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo::init(dir.path()).unwrap();
+        let src = repo.root.join("src");
+        std::fs::create_dir_all(src.join("deep")).unwrap();
+        std::fs::write(src.join("deep/main.rs"), "x").unwrap();
+        // A hub of its own, with the system's notifier.
+        let hub: &'static Hub = Box::leak(Box::new(Hub::new(make_watcher, POLL)));
+        let (changes, on_change) = counter();
+        let _watch = watch_on(hub, repo, None, on_change);
+        let start = Instant::now();
+        while !hub.is_watching(&src.join("deep")) {
+            if lock(&hub.notifier).watcher.is_none() && start.elapsed() > Duration::from_secs(1) {
+                // Every inotify instance the user may have is taken, by other programs.
+                eprintln!("No notifier to test with");
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "the folders are watched");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Deleted, the folder and the one inside it are let go…
+        std::fs::remove_dir_all(&src).unwrap();
+        wait_until("the deleted folders are let go", || !hub.is_watching(&src) && !hub.is_watching(&src.join("deep")));
+        // …and made again, they're watched again, and a file written in them is heard.
+        std::fs::create_dir_all(src.join("deep")).unwrap();
+        wait_until("the folders made again are watched", || {
+            hub.is_watching(&src) && hub.is_watching(&src.join("deep"))
+        });
+        std::thread::sleep(SETTLE * 2);
+        let before = changes.load(Ordering::Relaxed);
+        std::fs::write(src.join("deep/main.rs"), "y").unwrap();
+        wait_until("the file written is heard", || changes.load(Ordering::Relaxed) > before);
+    }
+
+    /// A notifier that records the paths it's asked to watch.
+    struct Recording(Arc<Mutex<Vec<PathBuf>>>);
+
+    impl Watcher for Recording {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            Err(notify::Error::generic("made by the test"))
+        }
+
+        fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+            lock(&self.0).push(path.to_path_buf());
+            Ok(())
+        }
+
+        fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+            Ok(())
+        }
+
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    /// A repo with `src/deep` and `docs` in it, each with a file, watched on a
+    /// hub of its own whose notifier records the paths it's asked to watch.
+    fn recorded_repo(dir: &Path) -> (RepoWatch, Watches, &'static Hub, Arc<Mutex<Vec<PathBuf>>>) {
+        let repo = Repo::init(dir).unwrap();
+        for name in ["src/deep", "docs"] {
+            std::fs::create_dir_all(repo.root.join(name)).unwrap();
+            std::fs::write(repo.root.join(name).join("file"), "x").unwrap();
+        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&asked);
+        let make =
+            move |_| -> notify::Result<Box<dyn Watcher + Send>> { Ok(Box::new(Recording(Arc::clone(&recorded)))) };
+        let hub: &'static Hub = Box::leak(Box::new(Hub::new(make, POLL)));
+        let mut watches = Watches::new(hub, channel().0);
+        let mut target = RepoWatch { repo, common_dir: None, dirs: BTreeSet::new(), polled: None, looked: None };
+        target.register(&mut watches).unwrap();
+        assert!(["src", "src/deep", "docs"].iter().all(|name| hub.is_watching(&target.repo.root.join(name))));
+        (target, watches, hub, asked)
+    }
+
+    #[test]
+    fn a_folder_deleted_is_forgotten_and_made_again_watched_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut target, mut watches, hub, asked) = recorded_repo(dir.path());
+        let (src, deep) = (target.repo.root.join("src"), target.repo.root.join("src/deep"));
+
+        // Deleted: the folder and the one inside it leave the watch and the notifier.
+        std::fs::remove_dir_all(&src).unwrap();
+        let removed = |path: &Path| Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(path.to_path_buf());
+        assert!(target.accept(&mut watches, &removed(&deep)));
+        assert!(target.accept(&mut watches, &removed(&src)));
+        assert!(!target.dirs.contains(&src) && !target.dirs.contains(&deep));
+        assert!(!hub.is_watching(&src) && !hub.is_watching(&deep));
+        assert!(!lock(&hub.routes).by_path.contains_key(&src));
+
+        // Made again, the system is asked to watch both again.
+        std::fs::create_dir_all(&deep).unwrap();
+        lock(&asked).clear();
+        let made = Event::new(EventKind::Create(CreateKind::Folder)).add_path(src.clone());
+        assert!(target.accept(&mut watches, &made));
+        assert_eq!(*lock(&asked), [src.clone(), deep.clone()]);
+        assert!(target.dirs.contains(&src) && hub.is_watching(&deep));
+        assert_eq!(lock(&hub.routes).by_path[&src].len(), 1);
+    }
+
+    #[test]
+    fn a_rescan_watches_the_folders_again_and_forgets_those_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut target, mut watches, hub, asked) = recorded_repo(dir.path());
+        let root = target.repo.root.clone();
+
+        // Events were missed: docs was deleted, and src deleted and made again,
+        // which its old watch doesn't follow.
+        std::fs::remove_dir_all(root.join("docs")).unwrap();
+        std::fs::remove_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/file"), "x").unwrap();
+        lock(&asked).clear();
+        target.rescan(&mut watches);
+        assert!(lock(&asked).contains(&root.join("src")), "src is target anew: {:?}", lock(&asked));
+        for gone in ["docs", "src/deep"] {
+            assert!(!target.dirs.contains(&root.join(gone)) && !hub.is_watching(&root.join(gone)), "{gone}");
+        }
+        // Watched anew, it isn't routed twice.
+        assert_eq!(lock(&hub.routes).by_path[&root.join("src")].len(), 1);
     }
 
     #[test]

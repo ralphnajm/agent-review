@@ -266,7 +266,12 @@ same on Linux, macOS and Windows.
   work, though `AGENT_HUB_LOG` and `AGENT_HUB_TRACE` are now the names to use.
 
 ### Fixed
-- A ticket waiting for an agent because every agent was at or near its limit no longer starts on one still at its limit after a bot pauses and resumes it: resumed, it goes back to waiting.
+- A ticket waiting for an agent with room that you then pin to an agent no longer starts on that agent while it's still at its limit because another agent freed up: it waits for the agent it names. The same goes for work whose conversation already started and so keeps its agent.
+- A ticket waiting for an agent with room keeps waiting across a restart, and starts when one frees up, even when the agent it was first given is turned off.
+- When a bot resumes a ticket's paused work that was waiting for an agent with room, it's told the work is waiting again (and for which agent, until when), instead of that it carries on.
+- Opening a code review of a conversation that isn't open no longer starts watching its folder only to stop at once, every time: the review keeps the folder's watch while it's open, so it keeps following its branch.
+- A folder deleted and made again in a repo or worktree, as some build tools and branch switches do, is watched again, so changes to files in it show up. After the system drops file events, every folder is watched afresh.
+- `make check` fails when it can't search the tracked files for conflict markers, instead of passing, and names files with `:` in their names correctly.
 - A ticket waiting for an agent starts as soon as one frees up, such as after you apply a banked limit reset, instead of at the time its comment gave, which could be days away. It's routed again then, so it starts on whichever agent has room, and the ticket says so when that's another agent.
 - An agent that reports the merge of a review whose diff couldn't be pinned, or completes its ticket with a commit, hears at once that the review has no pinned diff and to ask for review again. It used to be told the merge was being checked and then hear nothing.
 - Expanding folders in Repos and in a conversation's Files panel keeps the app responsive while it reads their files.

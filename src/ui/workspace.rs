@@ -58,7 +58,7 @@ use ar_store::bots::{Bot, BotStore};
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
 use ar_store::thread_data::{self, StoredThread, ThreadAction, TranscriptAction};
-use ar_store::threads::{Draft, ThreadState, ThreadStore, Workspace, new_thread_id};
+use ar_store::threads::{Draft, ThreadMeta, ThreadState, ThreadStore, Workspace, new_thread_id};
 use ar_store::ui_state::{RepoPick, SidebarState};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
@@ -1051,20 +1051,17 @@ impl WorkspaceView {
         let homes = self.bots.iter().map(|bot| self.bot_store.home(&bot.id));
         let projects = self.workspace.chat_projects().map(Path::to_path_buf).chain(homes).collect::<Vec<_>>();
         let hub = data::database();
+        let enabled: Vec<AgentKind> = self.agents.iter().map(|agent| agent.kind).collect();
         for project in projects {
             let waiting: Vec<String> = self
                 .workspace
                 .threads(&project)
                 .iter()
-                // Paused ones too, to go on when their agent's usage limit resets.
                 .filter(|thread| {
-                    !thread.resume_on_start
-                        && !matches!(thread.state, ThreadState::Failed | ThreadState::Done)
-                        && self.agents.iter().any(|agent| agent.kind == thread.agent)
-                        && (thread.paused.is_some()
-                            || hub
-                                .read(|read| thread_data::queue(read, &thread.id))
-                                .is_ok_and(|queue| !queue.held && (!queue.items.is_empty() || queue.notices.is_some())))
+                    waits_at_start(thread, &enabled, || {
+                        hub.read(|read| thread_data::queue(read, &thread.id))
+                            .is_ok_and(|queue| !queue.held && (!queue.items.is_empty() || queue.notices.is_some()))
+                    })
                 })
                 .map(|thread| thread.id.clone())
                 .collect();
@@ -1731,6 +1728,19 @@ impl Render for WorkspaceView {
     }
 }
 
+/// Whether `thread` is loaded as the app starts, to go on with what waited
+/// for its agent (`queued` says whether messages or notices wait for it):
+/// paused ones too, to go on when their agent's usage limit resets. Its agent
+/// must be on, of those `enabled`, except for a ticket's work waiting for any
+/// agent with room (a routed wait), which any agent on can take.
+fn waits_at_start(thread: &ThreadMeta, enabled: &[AgentKind], queued: impl FnOnce() -> bool) -> bool {
+    let routed = thread.paused.as_ref().is_some_and(|pause| pause.routed);
+    !thread.resume_on_start
+        && !matches!(thread.state, ThreadState::Failed | ThreadState::Done)
+        && (enabled.contains(&thread.agent) || (routed && !enabled.is_empty()))
+        && (thread.paused.is_some() || queued())
+}
+
 /// The agents of `detected` the user enabled, which the app can drive.
 fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent> {
     detected
@@ -1824,4 +1834,50 @@ type ThreadsSnapshot = (i64, Vec<StoredThread>);
 
 fn threads_snapshot(read: &ar_data::Reader<'_>) -> Result<ThreadsSnapshot, ar_data::Error> {
     Ok((read.revision(thread_data::KINDS)?, thread_data::all(read)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ar_store::threads::{Participants, Pause};
+
+    fn paused(agent: AgentKind, pause: Pause) -> ThreadMeta {
+        ThreadMeta {
+            id: "t1".into(),
+            agent,
+            title: "Port the parser".into(),
+            created: 0,
+            updated: 0,
+            finished_at: None,
+            session_id: None,
+            model: None,
+            effort: None,
+            workspace: None,
+            session_folder: None,
+            branch: None,
+            state: ThreadState::Paused,
+            plan: Vec::new(),
+            checkpoint: None,
+            resume_on_start: false,
+            paused: Some(pause),
+            participants: Participants::default(),
+        }
+    }
+
+    #[test]
+    fn a_routed_wait_is_taken_up_at_start_while_any_agent_is_on() {
+        let nothing_queued = || false;
+        // A ticket's work waiting for any agent with room, on Claude Code, which is off: Codex can take it.
+        let routed = paused(AgentKind::Claude, Pause { routed: true, ..Pause::limit(100, Some(1_000), false) });
+        assert!(waits_at_start(&routed, &[AgentKind::Codex], nothing_queued));
+        // With no agent on, it isn't.
+        assert!(!waits_at_start(&routed, &[], nothing_queued));
+        // A thread's own usage pause waits for its own agent: not taken up while that's off.
+        let own = paused(AgentKind::Claude, Pause::limit(100, Some(1_000), false));
+        assert!(!waits_at_start(&own, &[AgentKind::Codex], nothing_queued));
+        assert!(waits_at_start(&own, &[AgentKind::Claude], nothing_queued));
+        // Nor is a thread that's done.
+        let done = ThreadMeta { state: ThreadState::Done, ..routed };
+        assert!(!waits_at_start(&done, &[AgentKind::Codex], nothing_queued));
+    }
 }

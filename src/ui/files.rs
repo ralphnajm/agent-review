@@ -1540,6 +1540,67 @@ mod tests {
         true
     }
 
+    /// What git says of `repo`'s folder: where the repository is, which has the folder watch it.
+    fn known(repo: &Repo) -> GitState {
+        GitState {
+            folder: repo.root.clone(),
+            info: WorkspaceInfo {
+                folder: repo.root.clone(),
+                root: Some(repo.root.clone()),
+                worktree_of: None,
+                branch: None,
+                base_branch: None,
+            },
+            changes: Changes::default(),
+            git_dir: Some(repo.git_dir.clone()),
+            branches: Vec::new(),
+            removal: None,
+            at: 0,
+        }
+    }
+
+    #[test]
+    fn an_open_review_holds_its_folder_and_watch() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::data::use_hub(Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        // A thread's worktree, whose thread isn't loaded: nothing else holds its folder.
+        let repo = Repo::init(dir.path()).unwrap();
+        let reviews = cx.new(crate::reviews::Reviews::new);
+        let window = cx.add_empty_window();
+        let mut folders = Folders::default();
+        let folder = window.update(|_, cx| folders.folder(&repo.root, false, cx));
+        window.update(|_, cx| folder.update(cx, |folder, cx| folder.take(known(&repo), cx)));
+        assert!(wait_until(|| watcher::is_followed(&repo.root)), "the folder is watched");
+
+        // The review opens with the folder, and the one who asked for it lets go.
+        let screen = window.update(|window, cx| {
+            cx.new(|cx| {
+                let id = ar_tasks::ReviewId(1);
+                crate::ui::review::ReviewScreen::new(id, None, None, reviews, &folder, window, cx)
+            })
+        });
+        drop(folder);
+        window.update(|_, _| {});
+        // The review holds it: it isn't made again on the next look, and its watch goes on.
+        let held = folders.get(&repo.root).expect("the open review holds its folder");
+        drop(held);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(watcher::is_followed(&repo.root), "the open review's folder is still watched");
+
+        // Closed, it lets the folder go, and its watch with it.
+        let closed = screen.downgrade();
+        drop(screen);
+        // Released entities are dropped as effects are flushed, at the end of an update.
+        window.update(|_, _| {});
+        assert!(closed.upgrade().is_none(), "the screen is gone");
+        assert!(folders.get(&repo.root).is_none());
+        assert!(wait_until(|| !watcher::is_followed(&repo.root)), "the closed review's folder is still watched");
+    }
+
     #[test]
     fn a_folder_nothing_uses_goes_with_its_watch() {
         let mut cx = gpui::TestAppContext::single();
@@ -1553,23 +1614,7 @@ mod tests {
         let mut folders = Folders::default();
         let [repo, worktree] = [(&repos[0], true), (&repos[1], false)].map(|(repo, keep)| {
             let folder = cx.update(|cx| folders.folder(&repo.root, keep, cx));
-            // Git said where the repository is: the folder watches it.
-            let state = GitState {
-                folder: repo.root.clone(),
-                info: WorkspaceInfo {
-                    folder: repo.root.clone(),
-                    root: Some(repo.root.clone()),
-                    worktree_of: None,
-                    branch: None,
-                    base_branch: None,
-                },
-                changes: Changes::default(),
-                git_dir: Some(repo.git_dir.clone()),
-                branches: Vec::new(),
-                removal: None,
-                at: 0,
-            };
-            folder.update(&mut cx, |folder, cx| folder.take(state, cx));
+            folder.update(&mut cx, |folder, cx| folder.take(known(repo), cx));
             folder
         });
         // Watched with the notifier, or by looking every few seconds when there's none.
