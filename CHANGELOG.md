@@ -283,6 +283,7 @@ same on Linux, macOS and Windows.
 ### Fixed
 - A ticket's conversation restored with its first message still waiting keeps its approved plan and its choice of no worktree, instead of planning again in a new worktree.
 - Tickets picked for any agent that were already being worked on keep that conversation's agent after an update, instead of going back to the default.
+- Terminals: hiding them with Ctrl+` from the Tasks, Repos, Settings or History screens gives the keys back to that screen instead of leaving them on a terminal that is not shown; a shell that exits while a background job is still running closes its tab at once; a process log stops checking for new output while it is hidden or its process has ended; and a terminal that fails to open shows its error above the terminals that work instead of replacing them.
 - Opening a code review of a conversation that isn't open no longer starts watching its folder only to stop at once, every time: the review keeps the folder's watch while it's open, so it keeps following its branch.
 - A folder deleted and made again in a repo or worktree, as some build tools and branch switches do, is watched again, so changes to files in it show up. After the system drops file events, every folder is watched afresh.
 - `make check` fails when it can't search the tracked files for conflict markers, instead of passing, and names files with `:` in their names correctly.

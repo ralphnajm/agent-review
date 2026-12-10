@@ -227,6 +227,8 @@ pub struct WorkspaceView {
     pub(super) deleted_bots: Vec<Bot>,
     /// The Bots side's main area, which takes Delete for the bot it shows.
     pub(super) bot_focus: gpui::FocusHandle,
+    /// The window's content, which takes the keys when nothing on screen does.
+    root_focus: gpui::FocusHandle,
     /// The bot shown on the Bots side.
     pub(super) open_bot_id: Option<String>,
     /// The bot worker whose chat is open in the main area.
@@ -368,11 +370,9 @@ impl WorkspaceView {
         let terminals = cx.new(super::terminal::TerminalPanel::new);
         super::terminal::register(&terminals, cx);
         cx.observe(&terminals, |_, _, cx| cx.notify()).detach();
-        // The keys go back to the message box when the terminals hide with them.
+        // The keys go back to the screen when the terminals hide with them.
         cx.subscribe_in(&terminals, window, |this, _, super::terminal::PanelEvent::Left, window, cx| {
-            if let Some(chat) = this.visible_chat().cloned() {
-                chat.update(cx, |chat, cx| chat.focus_input(window, cx));
-            }
+            this.focus_main(window, cx);
         })
         .detach();
         let hover_cards = HoverCards::install(cx.entity().downgrade(), cx);
@@ -431,6 +431,7 @@ impl WorkspaceView {
             answering_comments: HashSet::new(),
             deleted_bots: Vec::new(),
             bot_focus: cx.focus_handle(),
+            root_focus: cx.focus_handle(),
             open_bot_id: None,
             open_worker: None,
             running: super::running_tasks::RunningPanel::new(cx),
@@ -1538,10 +1539,20 @@ impl WorkspaceView {
         let folder = self.terminal_folder(cx);
         let terminals = self.terminals.clone();
         terminals.update(cx, |terminals, cx| terminals.toggle(&folder, window, cx));
-        if !self.terminals.read(cx).is_open()
-            && let Some(chat) = self.visible_chat().cloned()
-        {
+    }
+
+    /// Gives the keys to the screen shown: the history's search, the chat's
+    /// message box, the review, or else the window's content, which takes
+    /// the board's and the app's keys.
+    fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.history_open {
+            self.focus_history(window, cx);
+        } else if let Some(chat) = self.visible_chat().cloned() {
             chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+        } else if let Some(review) = self.review_screen.clone() {
+            review.update(cx, |review, cx| review.focus(window, cx));
+        } else {
+            self.root_focus.focus(window, cx);
         }
     }
 
@@ -1649,6 +1660,9 @@ impl Render for WorkspaceView {
         let content = v_flex()
             .size_full()
             .relative()
+            // Where the keys rest when nothing shown takes them: a child nothing can click, so a click
+            // on bare ground doesn't move them there, under the handlers of this element.
+            .child(div().absolute().size_0().track_focus(&self.root_focus))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {

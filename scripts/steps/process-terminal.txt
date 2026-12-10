@@ -10,6 +10,13 @@ click Show the output of web
 within 10 textmatch Serving HTTP on 127\.0\.0\.1 port \d+ .*
 settled
 shot attached
+# A log that's hidden stops reading its file, and reads on once it's shown again.
+click Tasks
+text Search tasks
+sh printf 'written while hidden\r\n' >> "$XDG/data/agent-hub/processes/p1.log"
+click Conversations
+within 15 text written while hidden
+click Terminal
 key ctrl+c
 within 10 entity process id=p1 status=exited
 textmatch .*Keyboard interrupt received, exiting\.

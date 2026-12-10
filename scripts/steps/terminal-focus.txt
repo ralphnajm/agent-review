@@ -1,0 +1,20 @@
+# Hiding the terminals from a screen with no message box (the Tasks board)
+# gives the keys back to the screen: Ctrl+` twice leaves the board's keys
+# (N for a new task) working, and Ctrl+` opens the terminal again.
+# env: SHELL=/bin/bash
+click Tasks
+text Search tasks
+key ctrl+grave
+text bash in demo
+textmatch .*\$
+key ctrl+grave
+notext bash in demo
+key n
+text Task title
+key Escape
+notext Task title
+key ctrl+grave
+text bash in demo
+textmatch .*\$
+key ctrl+grave
+notext bash in demo

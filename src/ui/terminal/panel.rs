@@ -57,7 +57,10 @@ pub struct TerminalPanel {
 
 impl TerminalPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let height = places::store().read(|state| state.terminal_height).map_or(HEIGHT, px);
+        Self::with_height(places::store().read(|state| state.terminal_height).map_or(HEIGHT, px), cx)
+    }
+
+    fn with_height(height: Pixels, cx: &mut Context<Self>) -> Self {
         Self { tabs: Vec::new(), active: 0, open: false, error: None, height, focus: cx.focus_handle() }
     }
 
@@ -83,7 +86,11 @@ impl TerminalPanel {
             Err(err) => {
                 tracing::warn!(folder = %folder.display(), "Couldn't open a terminal: {err:#}");
                 self.error = Some(format!("Couldn't open a terminal: {err:#}"));
-                window.focus(&self.focus, cx);
+                if self.tabs.is_empty() {
+                    window.focus(&self.focus, cx);
+                } else {
+                    self.focus_active(window, cx);
+                }
                 cx.notify();
             }
         }
@@ -94,6 +101,7 @@ impl TerminalPanel {
     pub fn toggle(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.open && self.has_focus(window, cx) {
             self.open = false;
+            cx.emit(PanelEvent::Left);
             cx.notify();
             return;
         }
@@ -239,16 +247,39 @@ impl Render for TerminalPanel {
                 }
                 cx.notify();
             }));
-        let body = match (self.tabs.get(self.active), &self.error) {
-            (_, Some(error)) => div()
-                .p_3()
+        let tab = self.tabs.get(self.active);
+        // The error is a notice over the working terminal, or all there is.
+        let notice = self.error.clone().map(|error| {
+            h_flex()
+                .id("terminal-error")
+                .role(gpui::Role::Alert)
+                .aria_label(SharedString::from(error.clone()))
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
                 .text(Text::Sm, cx)
                 .text_color(theme.danger)
-                .child(SharedString::from(error.clone()))
-                .into_any_element(),
-            (Some(tab), None) => tab.view.clone().into_any_element(),
-            (None, None) => div().into_any_element(),
-        };
+                .child(div().flex_1().child(SharedString::from(error)))
+                .when(tab.is_some(), |row| {
+                    row.child(
+                        Button::new("dismiss-terminal-error")
+                            .label("Dismiss")
+                            .ghost()
+                            .small()
+                            .accessibility_label("Dismiss terminal error")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    )
+                })
+        });
+        let body = v_flex()
+            .size_full()
+            .children(notice)
+            .when_some(tab, |body, tab| body.child(div().flex_1().min_h_0().child(tab.view.clone())));
         v_flex()
             .id("terminals")
             .track_focus(&self.focus)
@@ -291,5 +322,29 @@ impl Render for TerminalPanel {
                         cx.notify();
                     })),
             )
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_that_cant_start_keeps_the_working_tabs() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(gpui_component::init);
+        let dir = tempfile::tempdir().unwrap();
+        let panel = cx.new(|cx| TerminalPanel::with_height(HEIGHT, cx));
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.open_shell(dir.path(), window, cx));
+            assert_eq!(panel.read(cx).tabs.len(), 1);
+            let missing = dir.path().join("missing");
+            panel.update(cx, |panel, cx| panel.open_shell(&missing, window, cx));
+            let panel = panel.read(cx);
+            assert_eq!(panel.tabs.len(), 1, "the working tab stays");
+            assert!(panel.is_open());
+            assert!(panel.error.as_deref().is_some_and(|error| error.contains("missing")));
+        });
     }
 }

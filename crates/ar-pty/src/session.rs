@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use anyhow::{Context as _, Result, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -67,7 +67,7 @@ impl std::fmt::Debug for Session {
 impl Session {
     /// Starts `spec`'s shell. What it writes, and its end, go to `sink`, on
     /// a thread of its own.
-    pub fn start(spec: &ShellSpec, sink: impl Fn(Output) + Send + 'static) -> Result<Self> {
+    pub fn start(spec: &ShellSpec, sink: impl Fn(Output) + Send + Sync + 'static) -> Result<Self> {
         if !spec.folder.is_dir() {
             bail!("There's no folder {}", spec.folder.display());
         }
@@ -86,25 +86,41 @@ impl Session {
             pty.slave.spawn_command(command).with_context(|| format!("Couldn't start {}", program.display()))?;
         drop(pty.slave);
         let pid = child.process_id().unwrap_or_default();
-        let mut reader = pty.master.try_clone_reader().context("Couldn't read its terminal")?;
-        let writer = pty.master.take_writer().context("Couldn't write to its terminal")?;
+        let streams = pty
+            .master
+            .try_clone_reader()
+            .context("Couldn't read its terminal")
+            .and_then(|reader| Ok((reader, pty.master.take_writer().context("Couldn't write to its terminal")?)));
+        let (mut reader, writer) = match streams {
+            Ok(streams) => streams,
+            Err(err) => {
+                abandon(child.as_mut());
+                return Err(err);
+            }
+        };
         let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
         running().insert(number, pid);
         let input = writing(format!("shell-{number}-in"), writer);
+        let sink = Arc::new(sink);
+        let output = Arc::clone(&sink);
         let reading = std::thread::Builder::new().name(format!("shell-{number}-out")).spawn(move || {
             let mut buffer = [0_u8; 16 * 1024];
             loop {
                 match reader.read(&mut buffer) {
                     // Linux says EIO once the terminal's other end is closed.
                     Ok(0) | Err(_) => break,
-                    Ok(read) => sink(Output::Bytes(buffer[..read].to_vec())),
+                    Ok(read) => output(Output::Bytes(buffer[..read].to_vec())),
                 }
             }
+        });
+        // The shell is waited on apart from its output: it can end while a job
+        // of its still holds the terminal open.
+        let waiting = std::thread::Builder::new().name(format!("shell-{number}-wait")).spawn(move || {
             let code = child.wait().ok().and_then(|status| i32::try_from(status.exit_code()).ok());
             running().remove(&number);
             sink(Output::Exited(code));
         });
-        if let Err(err) = reading {
+        if let Err(err) = reading.map_err(|err| err.to_string()).and(waiting.map_err(|err| err.to_string())) {
             signal_group(pid, Signal::Kill);
             running().remove(&number);
             bail!("Couldn't read the shell's output: {err}");
@@ -155,6 +171,12 @@ pub fn hang_up_all() -> usize {
         signal_group(*pid, Signal::Hangup);
     }
     pids.len()
+}
+
+/// Kills a shell that started but can't be used, and reaps it.
+fn abandon(child: &mut dyn portable_pty::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// The user's shell.
@@ -267,6 +289,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(!alive(), "the shell is hung up");
+    }
+
+    #[test]
+    fn a_shell_that_exits_with_a_job_running_ends_at_once() {
+        let mut shell = Started::new("/bin/sh");
+        let pid = shell.session.pid();
+        shell.session.write(b"sleep 30 & echo \"bg=$!\"; exit 3\r".to_vec());
+        let started = Instant::now();
+        assert_eq!(shell.until("never shown"), Seen::Ended(Some(3)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // The typed command echoes `bg=$!`; the shell's answer has the number.
+        let job = shell
+            .seen
+            .split("bg=")
+            .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>())
+            .find(|digits| !digits.is_empty());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let there = || std::path::Path::new(&format!("/proc/{pid}")).exists();
+        while there() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!there(), "the shell is reaped");
+        if let Some(job) = job {
+            let _ = std::process::Command::new("kill").arg(job).status();
+        }
     }
 
     fn zombie(pid: u32) -> bool {

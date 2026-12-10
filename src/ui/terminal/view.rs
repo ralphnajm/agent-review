@@ -8,7 +8,7 @@
 //! scrolls the scrollback; Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight,
@@ -35,6 +35,9 @@ const START_FROM: u64 = 2 * 1024 * 1024;
 const CHUNK: u64 = 512 * 1024;
 /// How often it looks for more of a process's output.
 const POLL: Duration = Duration::from_millis(40);
+/// How long it can go undrawn before it's taken to be hidden, and stops
+/// looking until it's drawn again (a running process's log redraws each second).
+const HIDDEN: Duration = Duration::from_secs(3);
 /// The room around the cells.
 const PADDING: Pixels = px(8.);
 /// Lines are this much taller than the text.
@@ -73,6 +76,9 @@ pub struct TerminalView {
     selecting: bool,
     /// What a wheel turned that didn't make a whole line yet.
     wheel: Pixels,
+    /// When it was last drawn, and what wakes its log reading when it is.
+    drawn: Option<Instant>,
+    wake: async_channel::Sender<()>,
     _io: Task<()>,
 }
 
@@ -124,22 +130,28 @@ impl TerminalView {
             }
         });
         let terminal = Terminal::new(Size { columns: 80, rows: 24 }, SHELL_SCROLLBACK);
-        Self::with(terminal, Source::Shell(session), folder, io, cx)
+        Self::with(terminal, Source::Shell(session), folder, io, async_channel::bounded(1).0, cx)
     }
 
     /// Process `id`, attached: its log so far, then what it writes as it
     /// writes it; what's typed goes to it while it runs.
     pub fn process(id: String, folder: PathBuf, cx: &mut Context<Self>) -> Self {
         let path = processes::log_file(&id);
+        let (wake, woken) = async_channel::bounded(1);
+        let log_id = id.clone();
         let io = cx.spawn(async move |this, cx| {
             // Read at the view's size, once it's laid out, so the lines don't rewrap.
             while this.read_with(cx, |this, _| this.grid.is_none()).unwrap_or(false) {
-                cx.background_executor().timer(POLL).await;
+                if woken.recv().await.is_err() {
+                    return;
+                }
             }
             let mut from = ar_pty::log::size(&path).saturating_sub(START_FROM);
             // Its answers to what the log asked before the view attached went long ago.
             let mut caught_up = false;
             loop {
+                // Sampled before reading, so what it wrote last is read.
+                let ended = ar_pty::run::running(&log_id).is_none();
                 let reading = path.clone();
                 let (bytes, end) = cx
                     .background_spawn(async move { ar_pty::log::bytes_from(&reading, from, CHUNK).unwrap_or_default() })
@@ -155,7 +167,17 @@ impl TerminalView {
                 from = end;
                 caught_up |= !more;
                 if !more {
-                    cx.background_executor().timer(POLL).await;
+                    let hidden = this.read_with(cx, |this, _| this.drawn.is_none_or(|at| at.elapsed() > HIDDEN));
+                    match hidden {
+                        Err(_) => break,
+                        // Nothing more to come, or nobody looking: until it's drawn again.
+                        Ok(hidden) if hidden || ended => {
+                            if woken.recv().await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(_) => cx.background_executor().timer(POLL).await,
+                    }
                 }
                 if this.upgrade().is_none() {
                     break;
@@ -163,16 +185,26 @@ impl TerminalView {
             }
         });
         let source = Source::Process { id };
-        Self::with(Terminal::new(Size { columns: 200, rows: 50 }, PROCESS_SCROLLBACK), source, folder, io, cx)
+        let terminal = Terminal::new(Size { columns: 200, rows: 50 }, PROCESS_SCROLLBACK);
+        Self::with(terminal, source, folder, io, wake, cx)
     }
 
-    fn with(terminal: Terminal, source: Source, folder: PathBuf, io: Task<()>, cx: &mut Context<Self>) -> Self {
+    fn with(
+        terminal: Terminal,
+        source: Source,
+        folder: PathBuf,
+        io: Task<()>,
+        wake: async_channel::Sender<()>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             terminal,
             source,
             folder,
             focus: cx.focus_handle(),
             grid: None,
+            drawn: None,
+            wake,
             selecting: false,
             wheel: Pixels::ZERO,
             _io: io,
@@ -443,6 +475,8 @@ impl TerminalView {
         self.fit(bounds, cell);
         let origin = bounds.origin + point(PADDING, PADDING);
         self.grid = Some(Grid { origin, cell });
+        self.drawn = Some(Instant::now());
+        let _ = self.wake.try_send(());
         let focused = self.focus.is_focused(window);
         let screen = self.terminal.screen(focused);
         let color = |paint: Paint| paint_color(paint, cx);
