@@ -14,15 +14,15 @@ sql SELECT count(*) FROM entities WHERE kind = 'routing_work' => 0
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id":"t1","status":"in_development"}'
 sql SELECT json_extract(body, '$.task') || ' ' || json_extract(body, '$.picks[0].agent') FROM entities WHERE kind = 'routing_work' => t1 codex
 sql SELECT json_extract(body, '$.picks[0].usage.tokens') FROM entities WHERE kind = 'routing_work' => 23947
-entity thread "title=Task t1: Keep the notes" state=idle
-sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread":"@Task t1: Keep the notes","message":"Reach the limit.","reply":false}'
-entity thread "title=Task t1: Keep the notes" state=paused
+entity thread "title=Task AH-1: Keep the notes" state=idle
+sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread":"@Task AH-1: Keep the notes","message":"Reach the limit.","reply":false}'
+entity thread "title=Task AH-1: Keep the notes" state=paused
 sql SELECT json_extract(body, '$.picks[0].usage_limit_pauses') FROM entities WHERE kind = 'routing_work' => 1
-sh python3 scripts/mcp-call.py "hello watcher" thread_continue_with '{"thread":"@Task t1: Keep the notes","agent":"claude"}' "goes on with Claude"
-entity thread "title=Task t1: Keep the notes" agent=claude state=idle
+sh python3 scripts/mcp-call.py "hello watcher" thread_continue_with '{"thread":"@Task AH-1: Keep the notes","agent":"claude"}' "goes on with Claude"
+entity thread "title=Task AH-1: Keep the notes" agent=claude state=idle
 sql SELECT json_extract(body, '$.picks[1].agent') FROM entities WHERE kind = 'routing_work' => claude
 sql SELECT json_extract(body, '$.picks[1].usage.cost_usd_nanos') > 0 FROM entities WHERE kind = 'routing_work' => 1
-sh python3 scripts/mcp-call.py "Task t1: Keep the notes" task_complete '{"id":"t1","outcome":"The notes are ready."}'
+sh python3 scripts/mcp-call.py "Task AH-1: Keep the notes" task_complete '{"id":"t1","outcome":"The notes are ready."}'
 # Its work waits in review on the bot, its assignee, which finishes it.
 entity task id=t1 status=in_review
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id":"t1","status":"done"}'

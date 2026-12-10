@@ -151,7 +151,7 @@ fn a_request_is_recorded_at_once_and_the_connector_pins_it() {
     assert_eq!((snapshot.head.as_str(), snapshot.branch.as_deref()), (head.as_str(), Some("work")));
     assert_eq!(snapshot.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
     // The head is kept alive for the review's history.
-    assert_eq!(git(&fixture.main, &["rev-parse", &format!("refs/agent-hub/reviews/{id}/head")]), head);
+    assert_eq!(git(&fixture.main, &["rev-parse", &format!("refs/agent-hub/reviews/{}/head", id.key())]), head);
     // What the views read: no request left, the range, its files and commits.
     let book = fixture.hub.read(book).unwrap();
     assert!(!book.is_updating(id));

@@ -4,9 +4,9 @@ click 835 444
 type hello from the demo
 key Return
 item OK: hello from the demo
-sh python3 scripts/mcp-call.py "hello from the demo" task_create "{\"title\": \"Follow up elsewhere\", \"project\": \"$(dirname "$PROJECT")/other\"}" "Made t1"
+sh python3 scripts/mcp-call.py "hello from the demo" task_create "{\"title\": \"Follow up elsewhere\", \"project\": \"$(dirname "$PROJECT")/other\"}" "Made AH-1"
 sql SELECT json_extract(body, '$.project') LIKE '%/other' FROM entities WHERE kind = 'task' AND id = 't1' => 1
-sh python3 scripts/mcp-call.py "hello from the demo" task_update "{\"id\": \"t1\", \"project\": \"$PROJECT\", \"status\": \"done\"}"
+sh python3 scripts/mcp-call.py "hello from the demo" task_update "{\"id\": \"AH-1\", \"project\": \"$PROJECT\", \"status\": \"done\"}"
 entity task id=t1 status=done
 sql SELECT json_extract(body, '$.project') LIKE '%/demo' FROM entities WHERE kind = 'task' AND id = 't1' => 1
 sh python3 scripts/mcp-call.py "hello from the demo" task_update '{"id": "t1", "status": "to_do"}'

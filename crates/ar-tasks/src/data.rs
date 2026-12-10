@@ -22,7 +22,7 @@ use crate::tasks::{Applied, Op, Refused, Tasks};
 impl Entity for Task {
     const KIND: &'static str = "task";
     fn id(&self) -> String {
-        self.id.to_string()
+        self.id.key()
     }
 }
 
@@ -39,7 +39,7 @@ impl Entity for HistoryEntry {
     const KIND: &'static str = "task_entry";
     fn id(&self) -> String {
         // Zero-padded, so the ids sort in the task's order.
-        format!("{}.{:08}", self.task, self.n)
+        format!("{}.{:08}", self.task.key(), self.n)
     }
 }
 
@@ -59,7 +59,7 @@ impl Entity for Counter {
 impl Entity for CodeReview {
     const KIND: &'static str = "review";
     fn id(&self) -> String {
-        self.id.to_string()
+        self.id.key()
     }
 }
 
@@ -90,12 +90,12 @@ pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
 
 /// Review `id`, if it's kept.
 pub fn review(read: &Reader<'_>, id: ReviewId) -> Result<Option<CodeReview>, Error> {
-    read.get::<CodeReview>(&id.to_string())
+    read.get::<CodeReview>(&id.key())
 }
 
 /// Everything that happened to `id`, oldest first.
 pub fn history(read: &Reader<'_>, id: TaskId) -> Result<Vec<Entry>, Error> {
-    let task = id.to_string();
+    let task = id.key();
     let entries = read.filter::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&task])?;
     Ok(entries.into_iter().map(|entry| entry.entry).collect())
 }
@@ -140,7 +140,7 @@ pub fn select(read: &Reader<'_>, filter: &Filter) -> Result<Vec<Task>, Error> {
         conditions.push(format!("json_extract(body, '$.status') IN ({})", names.join(", ")));
     }
     if let Some(parent) = filter.parent {
-        let at = place(parent.to_string(), &mut values);
+        let at = place(parent.key(), &mut values);
         conditions.push(format!("json_extract(body, '$.parent') = {at}"));
     }
     if let Some(assignee) = &filter.assignee {
@@ -325,7 +325,7 @@ fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> R
         }
     }
     for id in applied.changed() {
-        let task = id.to_string();
+        let task = id.key();
         let kept =
             tx.read().count_where::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&task]).map_err(invalid)?;
         let first = u64::try_from(kept).unwrap_or(u64::MAX - 1) + 1;

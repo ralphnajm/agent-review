@@ -39,8 +39,8 @@ impl Editor {
     pub fn draft(self) -> String {
         match self {
             Self::NewTask => "new".into(),
-            Self::Purpose(id) => format!("{id}-description"),
-            Self::Comment(id) => format!("{id}-comment"),
+            Self::Purpose(id) => format!("{}-description", id.key()),
+            Self::Comment(id) => format!("{}-comment", id.key()),
         }
     }
 

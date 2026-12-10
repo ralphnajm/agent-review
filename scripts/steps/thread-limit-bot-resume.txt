@@ -22,11 +22,11 @@ entity thread "title=hit the limit" state=paused
 # gone has every thread it paused go on.
 sh python3 scripts/mcp-call.py "first thread" task_create "{\"title\": \"Hit the limit briefly\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "first thread" task_update '{"id": "t1", "status": "in_development"}'
-entity thread "title=Task t1: Hit the limit briefly" state=paused
+entity thread "title=Task AH-1: Hit the limit briefly" state=paused
 # The reset has to pass, which nothing shows.
 wait 2500
 sh python3 scripts/mcp-call.py "first thread" task_update '{"id": "t1", "status": "in_development"}' 'so it went on'
-entity thread "title=Task t1: Hit the limit briefly" state=idle
+entity thread "title=Task AH-1: Hit the limit briefly" state=idle
 click 350 60
 text New chat
 click 296 92

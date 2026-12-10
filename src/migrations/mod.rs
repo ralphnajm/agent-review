@@ -42,6 +42,8 @@ mod split_task_assignments;
 mod thread_participants;
 #[path = "2026_12_08_threads_without_review_state.rs"]
 mod threads_without_review_state;
+#[path = "2026_12_10_ticket_and_review_keys.rs"]
+mod ticket_and_review_keys;
 #[path = "2026_12_08_tickets_have_people.rs"]
 mod tickets_have_people;
 #[path = "2026_12_09_update_summaries_as_comments.rs"]
@@ -74,6 +76,8 @@ pub const SCRIPTS: &[Script] = &[
     general_comments_as_comments::SCRIPT,
     update_summaries_as_comments::SCRIPT,
     review_request_versions::SCRIPT,
+    // After every script that changes reviews' shape or text.
+    ticket_and_review_keys::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

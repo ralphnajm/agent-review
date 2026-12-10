@@ -679,8 +679,12 @@ mod tests {
                 Path::new("/w"),
                 is_file,
             ),
-            "See [`t59`](agent-hub://ticket/t59) and **[Review t12](agent-hub://review/t12)**, \
+            "See [`t59`](agent-hub://ticket/AH-59) and **[Review t12](agent-hub://review/t12)**, \
              [README.md](ar-file:README.md) or [Review details](agent-hub://review/t12)."
+        );
+        assert_eq!(
+            link_markdown("See `AH-59`, CR-3 and WW-9512.", Path::new("/w"), is_file),
+            "See [`AH-59`](agent-hub://ticket/AH-59), [CR-3](agent-hub://review/CR-3) and WW-9512."
         );
     }
 }

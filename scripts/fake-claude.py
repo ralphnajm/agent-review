@@ -687,7 +687,7 @@ class Session:
         reset = text.startswith(notice)
         text = text.removeprefix(notice)
         lowered = text.lower()
-        if re.match(r"Review r\d+: (?:changes requested|comments)\n\n", text):
+        if re.match(r"Review (?:CR-|r)\d+: (?:changes requested|comments)\n\n", text):
             # Match fixture keywords in the review feedback, without the app's instructions at the end.
             lowered = text.rsplit("\n\n", 1)[0].lower()
         if "spend limit" in lowered or self.spend_until > time.time():
@@ -697,8 +697,8 @@ class Session:
         if "Reply from thread " in text and "**Checked:** the index is ready." in text:
             return self.reply(["Noted."], 0.01)
         merge = re.search(r"Squash-merge (\S+) into (\S+) as one commit", text)
-        review = re.search(r'review_answer with review "(\w+)"', text)
-        ticket = re.search(r'task_complete with id "(\w+)"', text)
+        review = re.search(r'review_answer with review "([\w-]+)"', text)
+        ticket = re.search(r'task_complete with id "([\w-]+)"', text)
         if merge and (review or ticket):
             return self.reply(
                 self.squash(*merge.groups(), review and review.group(1), ticket and ticket.group(1)).split(), 0.01)

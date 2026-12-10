@@ -9,29 +9,64 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use ar_agents::AgentKind;
 
-/// A task's id, `t42`: short, so people and agents can say it.
+/// A ticket's id: `AH-42` (Agent Hub) as people and agents see and write it,
+/// a key like a tracker's. The store keys it as [`Self::key`], `t42`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaskId(pub u64);
 
-impl fmt::Display for TaskId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "t{}", self.0)
+impl TaskId {
+    /// What comes before the number where it's shown: `AH-42`.
+    pub const PREFIX: &str = "AH-";
+
+    /// How the store keys it, in rows, history entries, its files' folder
+    /// and what other rows say of it: `t42`.
+    pub fn key(self) -> String {
+        format!("t{}", self.0)
+    }
+
+    /// The ticket a word of text names: `AH-42` in any case or, as before
+    /// keys, `t42`; not a bare number.
+    pub fn named(word: &str) -> Option<Self> {
+        let digits = strip_key(word, Self::PREFIX).or_else(|| word.strip_prefix(['t', 'T']))?;
+        number(digits).map(Self)
     }
 }
 
+impl fmt::Display for TaskId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", Self::PREFIX, self.0)
+    }
+}
+
+/// Reads `AH-42` in any case, and the forms people and agents wrote before
+/// keys: `t42` and `42`.
 impl FromStr for TaskId {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let text = text.trim();
-        let digits = text.strip_prefix('t').or_else(|| text.strip_prefix('T')).unwrap_or(text);
-        digits.parse().map(Self).map_err(|_| format!("{text} isn't a task id, such as t42"))
+        let digits = strip_key(text, Self::PREFIX).or_else(|| text.strip_prefix(['t', 'T'])).unwrap_or(text);
+        number(digits).map(Self).ok_or_else(|| format!("{text} isn't a ticket id, such as AH-42"))
     }
+}
+
+/// `text` after `prefix` (such as `AH-`), in any case.
+pub(crate) fn strip_key<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
+}
+
+/// An id's number: digits only, no sign.
+pub(crate) fn number(digits: &str) -> Option<u64> {
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 impl Serialize for TaskId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+        serializer.collect_str(&self.key())
     }
 }
 
@@ -1138,12 +1173,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_read_and_write_as_t_and_a_number() {
-        assert_eq!(TaskId(42).to_string(), "t42");
+    fn ids_show_as_keys_read_old_forms_too_and_keep_their_stored_form() {
+        assert_eq!(TaskId(42).to_string(), "AH-42");
+        assert_eq!(TaskId(42).key(), "t42");
+        assert_eq!("AH-42".parse::<TaskId>(), Ok(TaskId(42)));
+        assert_eq!(" ah-7 ".parse::<TaskId>(), Ok(TaskId(7)));
         assert_eq!("t42".parse::<TaskId>(), Ok(TaskId(42)));
         assert_eq!(" T7 ".parse::<TaskId>(), Ok(TaskId(7)));
         assert_eq!("12".parse::<TaskId>(), Ok(TaskId(12)));
-        assert!("tx".parse::<TaskId>().is_err());
+        for wrong in ["tx", "AH-", "AH-+3", "CR-3", "WW-9512", "r3", "AH42"] {
+            assert!(wrong.parse::<TaskId>().is_err(), "{wrong}");
+        }
         assert_eq!(serde_json::to_string(&TaskId(3)).unwrap(), "\"t3\"");
         assert_eq!(serde_json::from_str::<TaskId>("\"t3\"").unwrap(), TaskId(3));
     }

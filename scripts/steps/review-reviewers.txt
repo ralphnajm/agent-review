@@ -11,21 +11,21 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo","assignee":"bot:watcher"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review r1 is open for the bot watcher on t1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the bot watcher on AH-1"
 entity review id=r1 reviewers.0.party.id=watcher
 # The bot hears it's ready (with its ticket's news, in one message).
-within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Review r1 (Check the demo) is ready for you.%' => 1
+within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Review CR-1 (Check the demo) is ready for you.%' => 1
 # Its author can't ask you past its bot.
 sh python3 scripts/mcp-call.py "review the demo" review_add_reviewer '{"review":"r1","reviewer":"operator"}' 2>&1 | grep -q "is yours"
 noentity review id=r1 reviewers.1.party.id=operator
 # The bot can.
-sh python3 scripts/mcp-call.py "Watcher chat" review_add_reviewer '{"review":"r1","reviewer":"operator","note":"The README wording is yours to settle."}' "Review r1 now waits on bot:watcher, the operator"
+sh python3 scripts/mcp-call.py "Watcher chat" review_add_reviewer '{"review":"r1","reviewer":"operator","note":"The README wording is yours to settle."}' "Review CR-1 now waits on bot:watcher, the operator"
 entity review id=r1 reviewers.1.party.id=operator reviewers.1.added_by.id=watcher
 sql SELECT json_extract(body, '$.reviewers[1].note') FROM entities WHERE kind = 'review' AND id = 'r1' => The README wording is yours to settle.
 type Look at Review r1
 key Return
 item OK: Look at Review r1
-click 600 395                 # the reply's Review r1
+click 600 395                 # the reply's Review CR-1
 text Submit review
 click 102 61                  # Overview
 text Reviewer Watcher

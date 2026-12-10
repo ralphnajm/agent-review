@@ -16,8 +16,8 @@ Following [Local first](architecture.md#local-first):
 
 - **Messages are stored as sent**, block and all, in the thread's transcript. Nothing about a
   card is stored apart from the message.
-- **Cards bind to the local store when they're drawn.** A card naming a ticket (`t154`) or a
-  review (`r12`) reads its title, status and review state from the tasks each time the message
+- **Cards bind to the local store when they're drawn.** A card naming a ticket (`AH-154`) or a
+  review (`CR-12`) reads its title, status and review state from the tasks each time the message
   shows, not from what the agent wrote, so it stays right after the work moves on. An item
   naming a ticket but no review shows the ticket's review. A ticket or review that isn't there
   shows the agent's title, muted.
@@ -32,13 +32,13 @@ Following [Local first](architecture.md#local-first):
   "kind": "work-items",
   "title": "Where things stand",
   "items": [
-    {"ticket": "t154", "review": "r12",
+    {"ticket": "AH-154", "review": "CR-12",
      "facts": [{"label": "Preview", "value": "https://t154.example.com"}],
      "actions": [{"do": "approve"}, {"do": "open", "url": "https://t154.example.com", "label": "Try it"}]},
-    {"ticket": "t160", "facts": [{"label": "Env", "value": "vault"}], "note": "not deployed",
+    {"ticket": "AH-160", "facts": [{"label": "Env", "value": "vault"}], "note": "not deployed",
      "actions": [{"do": "start"}]}
   ],
-  "actions": [{"do": "reply", "label": "Start the rest", "message": "Start t160, t157 and t159"}],
+  "actions": [{"do": "reply", "label": "Start the rest", "message": "Start AH-160, AH-157 and AH-159"}],
   "fallback": "Optional Markdown for where cards can't show"
 }
 ```
@@ -78,6 +78,6 @@ disabled, saying why.
   shows as code, without the note.
 - A kind the app doesn't know shows its `fallback`, or else the code with a note.
 - Exports (a thread mentioned in another, as a Markdown file) show each block as its fallback:
-  the block's `fallback`, or a line an item (`- t154 · r12 · Preview: https://…`) with the
+  the block's `fallback`, or a line an item (`- AH-154 · CR-12 · Preview: https://…`) with the
   replies it offers.
 - Search, selection and copying read the same text.

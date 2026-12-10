@@ -67,7 +67,7 @@ impl Entity for ImportedDraft {
 impl Entity for ReviewDraft {
     const KIND: &'static str = "review_draft";
     fn id(&self) -> String {
-        self.review.to_string()
+        self.review.key()
     }
 }
 
@@ -150,11 +150,11 @@ impl Action for ReviewAction {
             Self::Draft { review, draft: Some(draft) } => {
                 tx.put(&ReviewDraft { review: *review, draft: draft.clone() });
             }
-            Self::Draft { review, draft: None } => tx.delete::<ReviewDraft>(&review.to_string()),
+            Self::Draft { review, draft: None } => tx.delete::<ReviewDraft>(&review.key()),
             Self::Answer { review, answer, done } => {
                 let op = Op::Answer { id: *review, answer: answer.clone() };
                 let result = crate::data::run(tx, &Role::Operator, &op, None)?;
-                tx.delete::<ReviewDraft>(&review.to_string());
+                tx.delete::<ReviewDraft>(&review.key());
                 *done.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
             }
         }
@@ -188,7 +188,7 @@ impl Action for Import {
             }
         }
         for (review, draft) in &self.drafts {
-            tx.put(&ImportedDraft { review: crate::model::TaskId(*review).to_string(), draft: draft.clone() });
+            tx.put(&ImportedDraft { review: crate::model::TaskId(*review).key(), draft: draft.clone() });
         }
         tx.put(&Imported { domain: DOMAIN.into(), at: tx.now() });
         Ok(())

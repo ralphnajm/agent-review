@@ -34,7 +34,7 @@ key ctrl+Return
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 1
 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => 0
 restart
-within 28 item Comment on t1 from the operator: Please double-check the access list
+within 28 item Comment on AH-1 from the operator: Please double-check the access list
 # Taking yourself off leaves the bot.
 text Leave a comment…
 mark

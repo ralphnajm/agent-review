@@ -4,11 +4,11 @@
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$PROJECT")/wt" idle
 # env: AR_TEST_THREAD=19e0000000a-1-0
 item OK: Work in a worktree
-sh python3 scripts/mcp-call.py "Work in a worktree" task_create '{"title":"Keep the notes","purpose":"[Notes](files/notes.txt)"}' "Made t1"
+sh python3 scripts/mcp-call.py "Work in a worktree" task_create '{"title":"Keep the notes","purpose":"[Notes](files/notes.txt)"}' "Made AH-1"
 sh python3 scripts/mcp-call.py "Work in a worktree" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "Work in a worktree" task_add_file '{"path":"files/notes.txt"}' "Added notes.txt to t1"
-sh python3 scripts/mcp-call.py "Work in a worktree" task_add_file "{\"path\":\"$PROJECT/absolute.txt\"}" "Added absolute.txt to t1"
-sh python3 scripts/mcp-call.py "Work in a worktree" task_comment '{"text":"[More notes](files/notes.txt)"}' t1
+sh python3 scripts/mcp-call.py "Work in a worktree" task_add_file '{"path":"files/notes.txt"}' "Added notes.txt to AH-1"
+sh python3 scripts/mcp-call.py "Work in a worktree" task_add_file "{\"path\":\"$PROJECT/absolute.txt\"}" "Added absolute.txt to AH-1"
+sh python3 scripts/mcp-call.py "Work in a worktree" task_comment '{"text":"[More notes](files/notes.txt)"}' AH-1
 entity task id=t1 files.0.name=notes.txt files.1.name=notes.txt files.2.name=absolute.txt files.3.name=notes.txt
 file data/agent-hub/tasks/t1/files/*/notes.txt worktree
 file data/agent-hub/tasks/t1/files/*/absolute.txt absolute

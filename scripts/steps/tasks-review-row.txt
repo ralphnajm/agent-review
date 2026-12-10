@@ -9,7 +9,7 @@ item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the demo" task_update '{"id":"t1","purpose":"The greeting should name the demo."}'
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Names the demo now."}' "Review r1 is open for the operator on t1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Names the demo now."}' "Review CR-1 is open for the operator on AH-1"
 entity task id=t1 status=in_review
 click 26 105
 click 1166 19
@@ -21,7 +21,7 @@ textcount 1 Waiting on you
 notext Review requested
 shot waiting
 move 640 131                  # the review row
-text Review r1 Check the greeting · Review requested
+text Review CR-1 Check the greeting · Review requested
 shot waiting-hover
 # The whole row opens the review; approving it merges the work.
 click 640 131

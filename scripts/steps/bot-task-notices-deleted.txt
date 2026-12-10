@@ -28,4 +28,4 @@ entity task "title=Check access" status=cancelled assignee.type=person assignee.
 # Nothing to wait for: this checks that no notice reaches the deleted bot's thread.
 wait 2200
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 0
-noitem t1: to do → cancelled
+noitem AH-1: to do → cancelled

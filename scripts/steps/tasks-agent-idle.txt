@@ -27,7 +27,7 @@ changed 1010 177 130 35
 type development
 shot status
 key Return                    # In development: its agent starts on it
-item OK: Task t1: Tidy the readme
+item OK: Task AH-1: Tidy the readme
 entity task "title=Tidy the readme" status=in_development idle=true outcome=null
 shot idle
 click 392 19                  # back to the board: its card is marked too

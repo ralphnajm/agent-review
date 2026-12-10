@@ -138,7 +138,7 @@ fn a_review_is_its_own_record_on_its_ticket_never_a_task() {
     assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
     let id = ask(&mut tasks, "Fixed the redirect", None, &[], 3);
     assert_eq!(id, ReviewId(1));
-    assert_eq!(id.to_string(), "r1");
+    assert_eq!(id.to_string(), "CR-1");
     let review = the(&tasks, id);
     assert_eq!(review.on, ReviewOn::Ticket { ticket: work });
     assert_eq!(

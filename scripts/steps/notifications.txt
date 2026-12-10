@@ -16,8 +16,8 @@ sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thre
 # The bot starts a task: its thread works for the bot, whom its question is for.
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Ask a question\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
-sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t1%' => [{"bot":"watcher"}]
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t1%') AND body LIKE '%"asking":%' => 1
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-1%' => [{"bot":"watcher"}]
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-1%') AND body LIKE '%"asking":%' => 1
 # Nothing to wait for: this checks that nothing more comes.
 wait 500
 nolog Desktop notification
@@ -52,11 +52,11 @@ log Desktop notification: first thread: The agent has a question
 sh python3 scripts/mcp-call.py "second thread" task_create "{\"title\": \"Pick a logo\", \"project\": \"$PROJECT\", \"assignee\": \"operator\"}"
 # Nothing to wait for: this checks that nothing more comes.
 wait 500
-nolog Desktop notification: t2
+nolog Desktop notification: AH-2
 sh python3 scripts/mcp-call.py "second thread" task_update '{"id": "t2", "status": "to_do"}'
-log Desktop notification: t2: Pick a logo: Assigned to you
+log Desktop notification: AH-2: Pick a logo: Assigned to you
 shot notified
 restart
 # Nothing to wait for: no second notification comes after the restart.
 wait 2000
-sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c 'Desktop notification: t2')" = 1
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c 'Desktop notification: AH-2')" = 1

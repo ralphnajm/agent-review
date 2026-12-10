@@ -86,7 +86,7 @@ mod tests {
         let items = vec![Item::Agent { text: format!("Status:\n\n```agent-hub-cards\n{block}\n```\n"), at: None }];
         assert_eq!(
             thread_markdown(&meta, &items),
-            "# Fix the login\n\nA conversation with Claude Code.\n\n## The agent\n\nStatus:\n\n- t1 · not deployed\n"
+            "# Fix the login\n\nA conversation with Claude Code.\n\n## The agent\n\nStatus:\n\n- AH-1 · not deployed\n"
         );
     }
 

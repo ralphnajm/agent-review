@@ -326,7 +326,7 @@ impl Action for Import {
         if let Some(folder) = &self.0 {
             for task in &folder.tasks {
                 // A task made since (there are none before the import) keeps its place.
-                if tx.read().get::<Task>(&task.id.to_string()).map_err(crate::data::invalid)?.is_none() {
+                if tx.read().get::<Task>(&task.id.key()).map_err(crate::data::invalid)?.is_none() {
                     tx.put(task);
                 }
             }

@@ -80,12 +80,12 @@ impl Action for Purge {
             .collect();
         for review in reviews {
             tasks.review_records_mut().remove(&review.id);
-            tx.delete::<CodeReview>(&review.id.to_string());
-            tx.delete::<ReviewDraft>(&review.id.to_string());
+            tx.delete::<CodeReview>(&review.id.key());
+            tx.delete::<ReviewDraft>(&review.id.key());
             if let Some(project) = review.project.clone() {
-                let refs = std::iter::once(review.id.to_string());
-                let refs = refs.chain(review.request.aliases.iter().map(ToString::to_string)).collect();
-                tx.put(&Cleanup { task: review.id.to_string(), review_project: Some(project), refs });
+                let refs = std::iter::once(review.id.key());
+                let refs = refs.chain(review.request.aliases.iter().map(|alias| alias.key())).collect();
+                tx.put(&Cleanup { task: review.id.key(), review_project: Some(project), refs });
             }
         }
         for task in tasks.records_mut().values_mut() {
@@ -104,7 +104,7 @@ impl Action for Purge {
 }
 
 fn purge_record(tx: &mut Tx<'_>, id: TaskId) -> Result<(), Refused> {
-    let key = id.to_string();
+    let key = id.key();
     for entry in tx.read().filter::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&key]).map_err(invalid)? {
         tx.delete::<HistoryEntry>(&entry.id());
     }
@@ -214,6 +214,6 @@ mod tests {
         let hub = Hub::open(&db).unwrap();
         purge_expired(&hub, &files, 0).unwrap();
         assert!(!files.draft_dir("t1-comment").exists());
-        assert!(hub.read(|read| read.get::<Cleanup>(&task.to_string())).unwrap().is_none());
+        assert!(hub.read(|read| read.get::<Cleanup>(&task.key())).unwrap().is_none());
     }
 }

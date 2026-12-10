@@ -8,7 +8,7 @@
 item OK: Work in a worktree
 sh python3 scripts/mcp-call.py "Work in a worktree" task_create '{"title":"Update the demo"}'
 sh python3 scripts/mcp-call.py "Work in a worktree" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "Work in a worktree" task_complete "{\"id\":\"t1\",\"commit\":\"$(git -C "$PROJECT" rev-parse main)\"}" 2>&1 | grep -q "doesn't squash-merge"
+sh python3 scripts/mcp-call.py "Work in a worktree" task_complete "{\"id\":\"AH-1\",\"commit\":\"$(git -C "$PROJECT" rev-parse main)\"}" 2>&1 | grep -q "doesn't squash-merge"
 entity task id=t1 status=in_development
 click 26 105
 text Search tasks

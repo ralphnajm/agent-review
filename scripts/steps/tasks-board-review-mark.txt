@@ -7,15 +7,15 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Names the demo now.","target":"main"}' "Review r1 is open for the operator on t1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Names the demo now.","target":"main"}' "Review CR-1 is open for the operator on AH-1"
 entity task id=t1 status=in_review
 click 26 105
-text Review r1 · Waiting on you · Open the review
+text Review CR-1 · Waiting on you · Open the review
 notext Review requested
 hscroll 800 400 20             # the board, to In review
 shot board
-move 782 151                  # the review mark
+move 810 151                  # the review mark
 wait 800                      # the tooltip shows after a rest, with nothing new in the tree
 shot hover
-click 782 151
+click 810 151
 text Filter files

@@ -53,7 +53,7 @@ impl FileStore {
 
     /// The folder task `id`'s text links its files from.
     pub fn task_dir(&self, id: TaskId) -> PathBuf {
-        self.root.join(id.to_string())
+        self.root.join(id.key())
     }
 
     /// The folder what's added to the draft `draft` waits in until its text
@@ -124,16 +124,16 @@ impl FileStore {
     pub(crate) fn purge(&self, id: TaskId) -> io::Result<()> {
         remove_dir(&self.task_dir(id))?;
         for draft in ["description", "comment", "add"] {
-            self.discard(&format!("{id}-{draft}"))?;
+            self.discard(&format!("{}-{draft}", id.key()))?;
         }
         Ok(())
     }
 
     /// Copies the file at `source` straight to task `id`, added by `by` at `now`.
     pub fn add(&self, id: TaskId, source: &Path, by: &Actor, now: i64) -> io::Result<TaskFile> {
-        let staged = self.stage_copy(&format!("{id}-add"), source)?;
+        let staged = self.stage_copy(&format!("{}-add", id.key()), source)?;
         let file = file_record(&staged.id, &staged.name, std::fs::metadata(&staged.path)?.len(), by, now);
-        self.adopt(&format!("{id}-add"), id, std::slice::from_ref(&file))?;
+        self.adopt(&format!("{}-add", id.key()), id, std::slice::from_ref(&file))?;
         Ok(file)
     }
 
@@ -491,7 +491,7 @@ impl FileStore {
 
 /// Whether a link's target `target` is a path on this machine, rather than
 /// a URL (`https:`, `mailto:`, a ticket's `agent-hub:`), an anchor, a ticket
-/// (`t12`) or a task's file (`files/<id>/<name>`).
+/// or review (`AH-12`, `CR-3`, or `t12` as before keys) or a task's file (`files/<id>/<name>`).
 fn is_local(target: &str) -> bool {
     let scheme = target.split_once(':').is_some_and(|(scheme, _)| {
         // `C:\` is a drive.
@@ -499,8 +499,8 @@ fn is_local(target: &str) -> bool {
             && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
             && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
-    let ticket =
-        target.strip_prefix(['t', 'T']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let ticket = TaskId::named(target).is_some()
+        || crate::model::strip_key(target, crate::ReviewId::PREFIX).and_then(crate::model::number).is_some();
     !(scheme || ticket || target.starts_with(['#', '?']) || split_link(target).is_some())
 }
 

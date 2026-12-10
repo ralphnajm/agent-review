@@ -190,7 +190,7 @@ fn expired_trash_removes_a_deletion_batch_with_its_comments_and_files() {
 
         fn apply(&self, tx: &mut ar_data::Tx<'_>) -> Result<(), ar_data::Refused> {
             for (id, updated) in self.0.into_iter().zip([10, 10, 11]) {
-                let mut task = tx.read().get::<Task>(&id.to_string()).unwrap().unwrap();
+                let mut task = tx.read().get::<Task>(&id.key()).unwrap().unwrap();
                 task.updated = updated;
                 tx.put(&task);
             }
@@ -453,7 +453,7 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     assert_eq!(tasks.review(review).unwrap().status, crate::ReviewStatus::Closed);
     assert!(hub.read(reviews::drafts).unwrap().is_empty());
     let delivered = sync::effects(&tasks, &applied).into_iter().any(|effect| {
-        matches!(effect, Effect::ReviewRound { thread, text, .. } if thread == asker && text == "Review r1: approved\n\nGood")
+        matches!(effect, Effect::ReviewRound { thread, text, .. } if thread == asker && text == "Review CR-1: approved\n\nGood")
     });
     assert!(delivered);
     let [effect] = hub.pending_effects("review-delivery").unwrap().try_into().unwrap();
@@ -921,7 +921,7 @@ mod routing_evidence {
         let thread = thread("worker");
         start(&hub, task, &thread);
         let codex = spec(AgentKind::Codex);
-        let ran = |hub: &Hub| hub.read(|read| read.get::<Task>(&task.to_string())).unwrap().unwrap().ran;
+        let ran = |hub: &Hub| hub.read(|read| read.get::<Task>(&task.key())).unwrap().unwrap().ran;
         let turn = Turn::begin(&hub, &thread, &codex, Some("gpt-6.2-sol"), true).unwrap().unwrap();
         let expected = |models: &[&str]| crate::Ran {
             agent: AgentKind::Codex,

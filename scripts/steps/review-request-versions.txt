@@ -9,7 +9,7 @@ sh ! python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check t
 sh grep -F 'request_review requires target for a new review. Local branches: main, alternative, work. Include {"target":"main"}' "$XDG/missing-target"
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 0
 sh git -C "$PROJECT" rev-parse HEAD main > "$XDG/first-version"
-sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the demo","summary":"Updates the demo.","target":"main"}' "Review r1 is open for the operator"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the demo","summary":"Updates the demo.","target":"main"}' "Review CR-1 is open for the operator"
 type Look at Review r1
 key Return
 item OK: Look at Review r1
@@ -32,7 +32,7 @@ entity review id=r1 status=open
 # Update without a target. Both versions keep the complete comparison from their request.
 sh printf 'One more tip.\n' >> "$PROJECT/tips.md"
 sh scripts/commit-work.sh "$PROJECT" "Add a tip"
-sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the demo","summary":"Added a tip."}' "Review r1 is updated"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the demo","summary":"Added a tip."}' "Review CR-1 is updated"
 entity review id=r1 request.snapshot.base_branch=main
 textmatch Claude Code asked you to review · [0-9a-f]{7}
 textmatch Claude Code asked you to review again · [0-9a-f]{7}

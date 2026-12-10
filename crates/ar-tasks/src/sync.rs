@@ -752,7 +752,7 @@ mod tests {
             [Effect::BotComment {
                 task,
                 id: "planner".into(),
-                text: "Comment on t1 from the operator: Needs access".into()
+                text: "Comment on AH-1 from the operator: Needs access".into()
             }]
         );
         tasks.apply(&bot, Op::SetWatch { id: task, watch: false }, 3).unwrap();
@@ -768,7 +768,7 @@ mod tests {
             [Effect::BotComment {
                 task,
                 id: "planner".into(),
-                text: "Comment on t1 from the operator: Access granted".into()
+                text: "Comment on AH-1 from the operator: Access granted".into()
             }]
         );
     }
@@ -784,7 +784,7 @@ mod tests {
         let child = NewTask { assignee, watchers, parent: Some(parent), ..new("Child") };
         let child = started(&mut tasks, &operator, child, "worker");
         let comment = tasks.apply(&operator, Op::Comment { id: child, text: "Check access".into() }, 3).unwrap();
-        let text = "Comment on t2 from the operator: Check access".to_owned();
+        let text = "Comment on AH-2 from the operator: Check access".to_owned();
         assert_eq!(
             effects(&tasks, &comment),
             [
@@ -797,7 +797,7 @@ mod tests {
         let worker = Role::Agent { thread: thread("worker") };
         let complete = Op::Complete { id: child, outcome: "Checked".into() };
         let completed = tasks.apply(&worker, complete, 4).unwrap();
-        let text = "t2 (Child) is in review: Checked".to_owned();
+        let text = "AH-2 (Child) is in review: Checked".to_owned();
         assert_eq!(
             effects(&tasks, &completed),
             [
@@ -843,7 +843,7 @@ mod tests {
                 task: id,
                 thread: thread("a"),
                 to: Actor::Operator,
-                text: "The agent on t1 (Fix) stopped without completing it: I'll wait for `make check`".into()
+                text: "The agent on AH-1 (Fix) stopped without completing it: I'll wait for `make check`".into()
             }]
         );
         assert_eq!(follow(&mut tasks, &thread("a"), &ended("Still here", false, false)), []);
@@ -869,7 +869,7 @@ mod tests {
                 task: id,
                 thread: thread("a"),
                 to: Actor::Bot { id: "hubie".into() },
-                text: "The agent on t1 (Index) stopped without completing it".into()
+                text: "The agent on AH-1 (Index) stopped without completing it".into()
             }]
         );
         assert!(tasks.get(id).unwrap().idle);
@@ -998,7 +998,7 @@ mod tests {
             let notice = |text| Effect::Notify {
                 task: id,
                 to: Actor::Bot { id: bot.into() },
-                text: format!("t1 (Index) {text}"),
+                text: format!("AH-1 (Index) {text}"),
             };
             for status in [Status::InReview, Status::Done] {
                 let mut changed = tasks.clone();
@@ -1035,7 +1035,7 @@ mod tests {
             }]
         );
         let event = ThreadEvent::Failed { error: "Overloaded".into() };
-        let text = "t2 (Split) failed: Overloaded".to_owned();
+        let text = "AH-2 (Split) failed: Overloaded".to_owned();
         assert_eq!(
             thread_notices(&tasks, &thread("b"), &event, |_| false),
             [Effect::Notify { task: child, to: Actor::Agent { thread: thread("a") }, text }]
@@ -1074,7 +1074,7 @@ mod tests {
         let id = tasks.apply(&lead, Op::Create(NewTask { watch: true, ..new("Fix") }), 1).unwrap().created.unwrap();
         tasks.apply(&Role::App, Op::Start { id, thread: thread("a") }, 2).unwrap();
         let applied = tasks.apply(&Role::Operator, Op::Comment { id, text: "Use the new API".into() }, 3).unwrap();
-        let text = "Comment on t1 from the operator: Use the new API".to_owned();
+        let text = "Comment on AH-1 from the operator: Use the new API".to_owned();
         assert_eq!(
             effects_of(&tasks, &applied),
             [
@@ -1107,7 +1107,7 @@ mod tests {
         let applied = tasks.apply(&agent, Op::Comment { id, text: "Halfway".into() }, 4).unwrap();
         let effects = effects_of(&tasks, &applied);
         assert!(effects.contains(&Effect::NotifyOperator { task: id, notice: Notice::Comment }));
-        assert!(effects.contains(&to_hubie("Comment on t1 from the agent of thread a: Halfway")), "{effects:?}");
+        assert!(effects.contains(&to_hubie("Comment on AH-1 from the agent of thread a: Halfway")), "{effects:?}");
         // The bot's own comment doesn't come back to it, and reaches the operator.
         let bot = Role::Bot { id: "hubie".into() };
         let applied = tasks.apply(&bot, Op::Comment { id, text: "Noted".into() }, 5).unwrap();
@@ -1135,7 +1135,7 @@ mod tests {
         tasks.apply(&agent, Op::Complete { id, outcome: "Fixed".into() }, 3).unwrap();
         assert_eq!(tasks.get(id).unwrap().status, Status::InReview);
         let applied = tasks.apply(&Role::Operator, Op::Comment { id, text: "Why this way?".into() }, 4).unwrap();
-        let text = "Comment on t1 from the operator: Why this way?\n\nt1 is in review: answer in its comments with \
+        let text = "Comment on AH-1 from the operator: Why this way?\n\nAH-1 is in review: answer in its comments with \
                     task_comment. If they ask for more, do it and call task_complete again; otherwise it stays in \
                     review until someone moves it on.";
         let answer = Effect::AnswerComment { task: id, thread: thread("a"), text: text.into() };
@@ -1229,8 +1229,10 @@ mod tests {
         let id = tasks.apply(&Role::Operator, Op::Create(task), 3).unwrap().created.unwrap();
         let files = FileStore::new("/data/tasks");
         let text = task_message(&tasks, id, &files).unwrap();
-        assert!(text.starts_with("Task t3: Search UI\n\nWire the query to the box.\n\nIt's part of t1: Ship search."));
-        assert!(text.contains("- t2 Schema: Added the index"));
+        assert!(
+            text.starts_with("Task AH-3: Search UI\n\nWire the query to the box.\n\nIt's part of AH-1: Ship search.")
+        );
+        assert!(text.contains("- AH-2 Schema: Added the index"));
         assert!(text.ends_with("call task_complete with a short summary of the outcome."));
     }
 
@@ -1336,11 +1338,11 @@ mod tests {
             replies: Vec::new(),
         };
         let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer }, 4).unwrap();
-        let text = "Review r1: changes requested\n\nClose, but not yet.\n\n\
+        let text = "Review CR-1: changes requested\n\nClose, but not yet.\n\n\
                     - src/login.rs:42 (thread 1): Check for None\n- README.md (thread 2): Say how\n\
                     - src/user.rs:L45–R894 (thread 3): Why one?\n  ```diff\n  -let a = 1;\n  -let b = 2;\n  \
                     +let ab = (1, 2);\n  ```\n\n\
-                    When you make a change as asked, resolve its thread with review_comment (review \"r1\", the thread number, resolve: true, no text). \
+                    When you make a change as asked, resolve its thread with review_comment (review \"CR-1\", the thread number, resolve: true, no text). \
                     Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. \
                     Commit the changes and call request_review again with one update of a few lines, without repeating each thread.";
         assert!(
@@ -1364,7 +1366,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewRound {
             review: id,
             thread: thread("a"),
-            text: "Review r1: approved".into()
+            text: "Review CR-1: approved".into()
         }));
     }
 
@@ -1404,7 +1406,7 @@ mod tests {
             [Effect::ReviewDeliver {
                 review: id,
                 thread: thread("a"),
-                text: "The operator said in thread 1 of review r1 (src/login.rs:42): It can, after logout\n\n\
+                text: "The operator said in thread 1 of review CR-1 (src/login.rs:42): It can, after logout\n\n\
                        Reply there, or resolve it, with review_comment."
                     .into()
             }]
@@ -1459,11 +1461,11 @@ mod tests {
                 Effect::ReviewDeliver {
                     review: id,
                     thread: thread("a"),
-                    text: "The operator commented on review r1 (Login fix): Why a new table?\n\n\
+                    text: "The operator commented on review CR-1 (Login fix): Why a new table?\n\n\
                            Answer with review_comment, naming no thread, if it needs an answer."
                         .into()
                 },
-                to_hubie("The operator commented on review r1 (Login fix): Why a new table?"),
+                to_hubie("The operator commented on review CR-1 (Login fix): Why a new table?"),
             ]
         );
         // The agent's reaches the operator, its reviewer, as a notification, and the bot; not itself.
@@ -1472,7 +1474,7 @@ mod tests {
             effects_of(&tasks, &applied),
             [
                 Effect::ReviewNotify { review: id, to: Actor::Operator, text: "New comment".into() },
-                to_hubie("The agent of thread a commented on review r1 (Login fix): The old one is shared"),
+                to_hubie("The agent of thread a commented on review CR-1 (Login fix): The old one is shared"),
             ]
         );
         // A bot's reaches the author and the operator, not the bot.
@@ -1500,7 +1502,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
             to: Actor::Bot { id: "reviewer".into() },
-            text: "Review r1 (Login fix) is ready for you. Use review_get to read it.".into()
+            text: "Review CR-1 (Login fix) is ready for you. Use review_get to read it.".into()
         }));
         let bot = Role::Bot { id: "reviewer".into() };
         let changes =
@@ -1513,7 +1515,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
             to: Actor::Bot { id: "reviewer".into() },
-            text: "Review r1 (Login fix) was updated: Tested".into()
+            text: "Review CR-1 (Login fix) was updated: Tested".into()
         }));
         // A bot asked to review it too hears so, with what it was told.
         let add = Op::AddReviewer { id, party: Party::Bot { id: "second".into() }, note: Some("Check the SQL".into()) };
@@ -1523,7 +1525,7 @@ mod tests {
             [Effect::ReviewNotify {
                 review: id,
                 to: Actor::Bot { id: "second".into() },
-                text: "The operator asked you to review r1 (Login fix) too: Check the SQL\n\nUse review_get to \
+                text: "The operator asked you to review CR-1 (Login fix) too: Check the SQL\n\nUse review_get to \
                        read it."
                     .into()
             }]
@@ -1541,7 +1543,7 @@ mod tests {
             panic!("the agent is told: {:?}", effects_of(&tasks, &applied))
         };
         assert_eq!(*to, thread("a"));
-        assert!(text.starts_with("Review r1: approved\n\nSquash-merge fix into main as one commit"), "{text}");
+        assert!(text.starts_with("Review CR-1: approved\n\nSquash-merge fix into main as one commit"), "{text}");
         assert!(text.contains("verdict \"merged\""), "{text}");
         // Approved, the work isn't done before it's merged.
         assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
@@ -1588,7 +1590,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
             to: Actor::Agent { thread: thread("a") },
-            text: "Review r1 (Login fix) was cancelled".into()
+            text: "Review CR-1 (Login fix) was cancelled".into()
         }));
     }
 
@@ -1612,7 +1614,7 @@ mod tests {
         });
         let asked = asked.expect("Hubie is asked");
         assert!(
-            asked.starts_with("t1 (Ship) is blocked waiting on you. The agent of thread w asked: @hubie which key?"),
+            asked.starts_with("AH-1 (Ship) is blocked waiting on you. The agent of thread w asked: @hubie which key?"),
             "{asked}"
         );
         assert!(asked.contains("moves it back to in development"), "{asked}");
@@ -1638,8 +1640,8 @@ mod tests {
             effects.contains(&Effect::Deliver {
                 task: id,
                 thread: worker,
-                text: "The bot hubie responded on t1 (Ship), which was blocked waiting on them: The staging key\n\n\
-                   t1 moved back to In development: go on with it."
+                text: "The bot hubie responded on AH-1 (Ship), which was blocked waiting on them: The staging key\n\n\
+                   AH-1 moved back to In development: go on with it."
                     .into(),
             }),
             "{effects:?}"

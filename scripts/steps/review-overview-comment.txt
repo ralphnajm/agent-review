@@ -20,7 +20,7 @@ notext Reply
 notext Resolve
 sql SELECT json_array_length(coalesce(json_extract(body, '$.request.threads'), '[]')) FROM entities WHERE kind = 'review' AND id = 'r1' => 0
 # Five seconds is shorter than the reviewer-tool quiet window.
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 'The operator commented on review r1 (Check the demo): Looks good so far.%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 'The operator commented on review CR-1 (Check the demo): Looks good so far.%' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 text Add a comment…
 entity review id=r1 status=open

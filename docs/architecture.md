@@ -268,7 +268,8 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
 ## Reviews
 
 A review is an entity of its own, like a pull request, never a task: a `CodeReview` (kind
-`review`, ids `r1`, `r2`… from the `review_counter` entity) in
+`review`, numbered from the `review_counter` entity and shown as `CR-1`, `CR-2`…; see Ticket and
+review keys below) in
 [`ar_tasks::review`](../crates/ar-tasks/src/review.rs). It's on the ticket whose work it
 reviews (`ReviewOn::Ticket`), or, for work on no ticket, on the thread that asked for it
 (`ReviewOn::Thread`). It keeps its `reviewers`, whom it waits on (see Reviewers and answers below), the thread that asked
@@ -688,7 +689,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
-| `review_list`, `review_get` | List the reviews of every repo with their state, reviewers, open threads and last update, and read one (`r12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline with recorded request versions. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
+| `review_list`, `review_get` | List the reviews of every repo with their state, reviewers, open threads and last update, and read one (`CR-12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline with recorded request versions. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
 | `review_add_reviewer` | Asks another party (`operator`, `bot:<id>` or `person:<id>`) to review a review too, with an optional note: it then waits on them as well, and they hear of it. Refused for the review's author. |
 | `review_comment` | Comments on a review's conversation (no thread or path), replies in one of its threads, resolves it or opens it again, or starts a thread on a file, a line or a range of lines (`start_line`/`start_side` to `line`/`side`, as GitHub's API has them; a range can run from removed lines to added ones). Any bot or conversation agent can use it. Separate reviewer comments are batched before delivery. |
 | `review_answer` | A reviewer bot submits the round in one call with its verdict, comments and optional summary. Bots also use it to relay the user's review feedback from chat. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
@@ -1132,7 +1133,22 @@ thread's scratch folder.
 The tasks live in the data layer ([`ar_tasks::data`](../crates/ar-tasks/src/data.rs)): a `task`
 entity per task (deleted ones too, with what restoring needs), a `task_entry` per history entry,
 the `task_counter`, and a `review` entity per code review with its `review_counter`, with expression indexes for the board's queries (status, kind of
-assignee, repo, parent, last change) and for a task's history. Every change is a
+assignee, repo, parent, last change) and for a task's history.
+
+#### Ticket and review keys
+
+A ticket is `AH-155` (Agent Hub) and a review `CR-9` (code review) wherever people and agents
+see or write one: the `Display` of `TaskId` and `ReviewId`, in the app, notices, tool output
+and tool descriptions. Their numbers are what they are. The store keeps the forms from before
+keys: `TaskId::key` (`t155`) and `ReviewId::key` (`r9`) are the ids of their rows, of history
+entries (`t155.00000003`), of what other rows say of them, of a ticket's files folder and of the
+ref that keeps what a review shows (`refs/agent-hub/reviews/r9/head`); serde writes those forms
+too. `FromStr` reads `AH-155` and `CR-9` in any case, and the old forms people, agents and
+older text still use (`t155`, `155`, `r9`, and `t12` for the review a task id once was): that's
+input read at the edge, not a second shape in the domain. The chat links `AH-155` and `CR-9`
+bare, and still links the old forms (`t155`, `Review r9`, `review:t12`,
+`agent-hub://ticket/t155`); no other tracker's key (`WW-9512`) links. The data migration
+`2026_12_10_ticket_and_review_keys` renames the old forms in tickets' and reviews' text. Every change is a
 `TaskAction` for a role, which must be the action's actor: it loads the tasks in its
 transaction, runs the `ar_tasks` rules and permission checks on them, and writes back what
 changed with its history, or refuses and writes nothing. The app's `TaskBook`

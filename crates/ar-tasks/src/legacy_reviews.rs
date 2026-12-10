@@ -83,7 +83,7 @@ pub struct ReviewTask {
 impl Entity for ReviewTask {
     const KIND: &'static str = Task::KIND;
     fn id(&self) -> String {
-        self.id.to_string()
+        self.id.key()
     }
 }
 
@@ -437,7 +437,7 @@ impl Action for ReviewsAsEntities {
 
         // What happened to a review is its timeline now.
         for id in gone.iter().chain(renamed.keys()).collect::<BTreeSet<_>>() {
-            let key = id.to_string();
+            let key = id.key();
             tx.delete::<Task>(&key);
             let entries =
                 tx.read().filter::<EntryRow>("json_extract(body, '$.task') = ?2", &[&key]).map_err(invalid)?;
@@ -450,7 +450,7 @@ impl Action for ReviewsAsEntities {
             let cause = &mut entry.0["change"]["cause"];
             let named = cause["review"].as_str().and_then(|id| id.parse::<TaskId>().ok());
             match named.and_then(|old| renamed.get(&old)) {
-                Some(review) => cause["review"] = Value::String(review.to_string()),
+                Some(review) => cause["review"] = Value::String(review.key()),
                 None => {
                     if let Some(change) = entry.0["change"].as_object_mut() {
                         change.remove("cause");
@@ -464,7 +464,7 @@ impl Action for ReviewsAsEntities {
             tx.delete::<DraftRow>(&draft.id());
             let named = draft.review.parse::<TaskId>().ok().and_then(|old| renamed.get(&old));
             if let Some(review) = named {
-                tx.put(&DraftRow { review: review.to_string(), draft: draft.draft });
+                tx.put(&DraftRow { review: review.key(), draft: draft.draft });
             }
         }
         Ok(())
@@ -535,7 +535,7 @@ fn on(
 /// `id`'s history entries, as they're kept: a review task's held changes
 /// only reviews had.
 fn raw_history(tx: &Tx<'_>, id: TaskId) -> Result<Vec<Value>, Refused> {
-    let key = id.to_string();
+    let key = id.key();
     let entries = tx.read().filter::<EntryRow>("json_extract(body, '$.task') = ?2", &[&key]).map_err(invalid)?;
     Ok(entries.into_iter().map(|entry| entry.0).collect())
 }

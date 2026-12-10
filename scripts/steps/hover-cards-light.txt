@@ -3,7 +3,7 @@
 # env: AR_TEST_THREAD=19e0000000d-1-0
 # env: AR_TEST_THEME=light
 item I made t1
-sh python3 scripts/mcp-call.py "Show the ticket" task_create "{\"title\": \"Check the greeting\", \"purpose\": \"Links should show what they point at.\\n\\nA card opens after a short rest on a link.\", \"project\": \"$PROJECT\", \"priority\": \"high\", \"assignee\": \"operator\"}" "t1"
+sh python3 scripts/mcp-call.py "Show the ticket" task_create "{\"title\": \"Check the greeting\", \"purpose\": \"Links should show what they point at.\\n\\nA card opens after a short rest on a link.\", \"project\": \"$PROJECT\", \"priority\": \"high\", \"assignee\": \"operator\"}" "AH-1"
 move 533 182                  # the ticket link
-text Ticket t1 Check the greeting · Backlog
+text Ticket AH-1 Check the greeting · Backlog
 shot ticket

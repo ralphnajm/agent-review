@@ -53,10 +53,7 @@ fn legacy_card(text: &str, origin: Origin, view: &Entity<ChatView>, cx: &App) ->
         return MessageCard { title: "Thread update".into(), text: display, source: None };
     }
     if origin == Origin::Task {
-        let id = text
-            .split_whitespace()
-            .take(4)
-            .find_map(|word| word.strip_prefix('t')?.trim_end_matches(':').parse().ok().map(TaskId));
+        let id = text.split_whitespace().take(4).find_map(|word| TaskId::named(word.trim_end_matches(':')));
         if let (Some(workspace), Some(id)) = (workspace, id) {
             return workspace.task_card(id, text.to_owned());
         }

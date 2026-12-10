@@ -978,7 +978,7 @@ impl Args<'_> {
             Some(Value::Array(ids)) => ids
                 .iter()
                 .map(|id| {
-                    id.as_str().context("task ids are strings, such as t42")?.parse().map_err(|e: String| anyhow!(e))
+                    id.as_str().context("task ids are strings, such as AH-42")?.parse().map_err(|e: String| anyhow!(e))
                 })
                 .collect(),
             Some(Value::String(id)) => Ok(vec![id.parse().map_err(|e: String| anyhow!(e))?]),
@@ -1445,7 +1445,7 @@ fn actor_name(actor: &Actor) -> String {
 pub fn definitions(role: ToolRole) -> Vec<Value> {
     let id = |what: &str| json!({ "type": "string", "description": what });
     let side_property = |what: &str| json!({ "type": "string", "enum": ["LEFT", "RIGHT"], "description": what });
-    let own = "The task's id, such as t42; your own task (the one this conversation works on) when left out.";
+    let own = "The task's id, such as AH-42; your own task (the one this conversation works on) when left out.";
     let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<name> or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
@@ -1465,7 +1465,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "task_get",
-            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, files (by their paths), outcome and recent history with comments. Use it to read your own task again, or a task someone mentions by id. Write a ticket's id, such as t42, in chat to link to it.",
+            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, files (by their paths), outcome and recent history with comments. Use it to read your own task again, or a task someone mentions by id. Write a ticket's id, such as AH-42, in chat to link to it.",
             "inputSchema": { "type": "object", "properties": { "id": id(own) } },
             "annotations": { "readOnlyHint": true },
         }),
@@ -1504,7 +1504,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "strongest": strongest("Run the agent's strongest model"),
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "parent": id("The task it's part of."),
-                    "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks this task waits for, such as [\"t3\"]." },
+                    "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks this task waits for, such as [\"AH-3\"]." },
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and comments (a task thread hears the operator's)." },
                     "project": id(match role {
@@ -1585,7 +1585,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": id("The task's id, such as t42."),
+                    "id": id("The task's id, such as AH-42."),
                     "thread": id("The thread's id; this conversation's when left out."),
                     "executing": { "type": "boolean", "description": "Pick up the task in this conversation when thread is omitted. Only bots can name another executing thread." },
                     "detach": { "type": "boolean", "description": "Unlinks the thread instead." },
@@ -1600,7 +1600,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "id": id("The task's id, such as t42."),
+                "id": id("The task's id, such as AH-42."),
                 "with_subtasks": { "type": "boolean", "description": "Also deletes every descendant. Defaults to false." }
             },
             "required": ["id"],
@@ -1612,7 +1612,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "id": id("The deleted task's id, such as t42."),
+                "id": id("The deleted task's id, such as AH-42."),
                 "with_subtasks": { "type": "boolean", "description": "Also restores the subtasks deleted together with it. Defaults to false." }
             },
             "required": ["id"],
@@ -1671,12 +1671,12 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_list",
-        "description": "Lists reviews in all repos, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one review, which stays open through updates. Use it to find a review or see what is pending for the operator. Write Review r12 in chat to link to that review, and a bare ticket id to link to its ticket.",
+        "description": "Lists reviews in all repos, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one review, which stays open through updates. Use it to find a review or see what is pending for the operator. Write CR-12 in chat to link to that review, and a ticket's id, such as AH-42, to link to its ticket.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "status": { "type": "string", "enum": ["open", "changes_requested", "approved", "merged", "closed"] },
-                "ticket": id("Only reviews on this ticket, such as t42."),
+                "ticket": id("Only reviews on this ticket, such as AH-42."),
                 "project": id("Only this repo's reviews, by its folder."),
                 "pending_for_operator": { "type": "boolean", "description": "Only open reviews waiting for the operator: the operator is one of their reviewers." },
             },
@@ -1685,10 +1685,10 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_get",
-        "description": "Reads a review: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, commented on its conversation, merged). For each recorded request, the history lists the head, target tip, merge base and time. Use it to read a review by id. Write Review r12 in chat to link to it, or use a Markdown link like [Review r12](agent-hub://review/r12).",
+        "description": "Reads a review: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, commented on its conversation, merged). For each recorded request, the history lists the head, target tip, merge base and time. Use it to read a review by id. Write CR-12 in chat to link to it, or use a Markdown link like [the login review](agent-hub://review/CR-12).",
         "inputSchema": {
             "type": "object",
-            "properties": { "id": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too).") },
+            "properties": { "id": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too).") },
             "required": ["id"],
         },
         "annotations": { "readOnlyHint": true },
@@ -1699,7 +1699,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "review": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too)."),
+                "review": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too)."),
                 "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review's answer and review_get give it. Leave out to comment on the review's conversation, or, with a path, to start a thread on a file." },
                 "text": id("What to say (markdown)."),
                 "resolve": { "type": "boolean", "description": "With a thread, true resolves it. Omit text when you made the change as asked. A reply alone opens a resolved thread again." },
@@ -1718,7 +1718,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "review": id("The review's id, such as r12 (a task id it had before reviews had their own, such as t12, names it too)."),
+                "review": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too)."),
                 "verdict": { "type": "string", "enum": ["comment", "approve", "request_changes", "close", "merged"] },
                 "note": id("What goes with the answer. Recording the user's answer: their words, quoted. Closing: why."),
                 "commit": id("For merged: the id of the one commit the work became on the base branch."),
@@ -1750,7 +1750,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "review": id("The review's id, such as r12."),
+                "review": id("The review's id, such as CR-12."),
                 "reviewer": id("Whom to add: operator, bot:<id> or person:<id>."),
                 "note": id("What to tell them: why they should look, and at what."),
             },
@@ -1983,11 +1983,12 @@ mod tests {
             let detail = call(&mut base, role, &caller, "review_get", json!({"id": elsewhere})).unwrap();
             assert!(detail.contains("Other project"), "{detail}");
         }
-        // A ticket's id doesn't name its review.
-        for id in [ticket.to_string(), "r999".into()] {
+        // A ticket's id doesn't name its review, nor does its old form.
+        assert!(parse("review_get", &json!({"id": ticket.to_string()})).is_err());
+        for (id, shown) in [(ticket.key(), ticket.key()), ("r999".into(), "CR-999".into())] {
             assert_eq!(
                 call(&mut base, &agent, &caller, "review_get", json!({"id": id})),
-                Err(format!("There's no review {id}"))
+                Err(format!("There's no review {shown}"))
             );
         }
         assert!(parse("review_get", &json!({"id": "x1"})).is_err());
@@ -2606,8 +2607,8 @@ mod tests {
         let history: Vec<Entry> = applied.entries.into_iter().map(|(_, entry)| entry).collect();
         let store = FileStore::new("/data/tasks");
         let text = full(&tasks, tasks.get(child).unwrap(), &history, &store);
-        assert!(text.starts_with("t2 [to_do, high] UI (unassigned)"), "{text}");
-        assert!(text.contains("Part of: t1 [to_do] Ship search"), "{text}");
+        assert!(text.starts_with("AH-2 [to_do, high] UI (unassigned)"), "{text}");
+        assert!(text.contains("Part of: AH-1 [to_do] Ship search"), "{text}");
         assert!(text.contains("Wire it up.") && text.contains("- the operator commented: Use the box"), "{text}");
         let all: Vec<&Task> = tasks.all().collect();
         assert_eq!(lines(&all).lines().count(), 2);

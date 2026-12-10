@@ -276,6 +276,8 @@ impl WorkspaceView {
                 &task.title,
                 &task.purpose,
                 &task.id.to_string(),
+                // As it was written before keys.
+                &task.id.key(),
                 task.status.label(),
                 match &task.assignee {
                     Assignee::Person { .. } if task.assignee.is_operator() => "You",

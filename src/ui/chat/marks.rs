@@ -138,12 +138,12 @@ pub(super) fn old_task_status(item: &Item) -> Option<String> {
         return None;
     }
     let (id, rest) = text.split_once(" (")?;
-    let id: TaskId = TaskId(id.strip_prefix('t')?.parse().ok()?);
+    let id = TaskId::named(id)?;
     let status = match (origin, cards.as_slice()) {
         (Origin::Task, []) => rest.rsplit_once(") ")?.1,
         (Origin::Task | Origin::App, [card]) if card.text == *text => {
             let (card_id, title) = card.title.split_once(" · ")?;
-            if card_id != id.to_string() {
+            if TaskId::named(card_id) != Some(id) {
                 return None;
             }
             rest.strip_prefix(title)?.strip_prefix(") ")?
@@ -233,7 +233,7 @@ mod tests {
             cards,
             at: None,
         };
-        let expected = Some("t31 was cancelled".to_owned());
+        let expected = Some("AH-31 was cancelled".to_owned());
         assert_eq!(old_task_status(&message(Origin::Task, vec![])), expected);
         assert_eq!(old_task_status(&message(Origin::User, vec![])), None);
         assert_eq!(old_task_status(&message(Origin::App, vec![])), None);

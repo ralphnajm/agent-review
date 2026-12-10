@@ -69,7 +69,7 @@ impl Entity for Work {
     const KIND: &'static str = "routing_work";
 
     fn id(&self) -> String {
-        format!("{}.{:08}", self.task, self.cycle)
+        format!("{}.{:08}", self.task.key(), self.cycle)
     }
 }
 
@@ -123,18 +123,18 @@ const OPEN_FOR_TASK: &str = "json_extract(body, '$.task') = ?2 AND json_extract(
 
 /// All recorded work on this ticket, in start order.
 pub fn for_task(read: &Reader<'_>, task: TaskId) -> Result<Vec<Work>, Error> {
-    read.filter(FOR_TASK, &[&task.to_string()])
+    read.filter(FOR_TASK, &[&task.key()])
 }
 
 fn open(tx: &Tx<'_>, task: TaskId) -> Result<Option<Work>, Refused> {
-    Ok(tx.read().filter(OPEN_FOR_TASK, &[&task.to_string()]).map_err(invalid)?.pop())
+    Ok(tx.read().filter(OPEN_FOR_TASK, &[&task.key()]).map_err(invalid)?.pop())
 }
 
 fn open_or_new(tx: &Tx<'_>, task: TaskId) -> Result<Work, Refused> {
     if let Some(work) = open(tx, task)? {
         return Ok(work);
     }
-    let count = tx.read().count_where::<Work>(FOR_TASK, &[&task.to_string()]).map_err(invalid)?;
+    let count = tx.read().count_where::<Work>(FOR_TASK, &[&task.key()]).map_err(invalid)?;
     Ok(Work::new(task, count + 1))
 }
 
@@ -278,7 +278,7 @@ impl Action for BeginTurn<'_> {
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let Some(task) = tx
             .read()
-            .get::<Task>(&self.task.to_string())
+            .get::<Task>(&self.task.key())
             .map_err(invalid)?
             .filter(|task| is_working(task, self.thread, self.moves_from_review))
         else {
@@ -377,7 +377,7 @@ impl Action for FinishTurn {
             let agent = pick.route.agent;
             tx.put(&work);
             // Even after the task closed: the report comes at the turn's end.
-            if let Some(task) = tx.read().get::<Task>(&work.task.to_string()).map_err(invalid)?
+            if let Some(task) = tx.read().get::<Task>(&work.task.key()).map_err(invalid)?
                 && let Some(ran) = ran(&task, agent, self.models.iter().map(String::as_str), None)
             {
                 tx.put(&Task { ran: Some(ran), ..task });

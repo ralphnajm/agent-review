@@ -7,7 +7,7 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"A small change"}' "Review r1 is open for the operator on t1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"A small change"}' "Review CR-1 is open for the operator on AH-1"
 click 26 105
 click 1166 19
 entity review id=r1 on.ticket=t1
@@ -49,8 +49,8 @@ text Summary (optional)
 type Nearly there.
 click 704 511
 entity review id=r1 status=open request.waiting_on=author
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review r1: changes requested%Nearly there.%README.md:3 (thread 1): Say what the checks cover.%README.md (thread 2): Keep the example current.%the review (thread 3): Cover the empty input.%' => 1
-item OK: Review r1: changes requested
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review CR-1: changes requested%Nearly there.%README.md:3 (thread 1): Say what the checks cover.%README.md (thread 2): Keep the example current.%the review (thread 3): Cover the empty input.%' => 1
+item OK: Review CR-1: changes requested
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') IN ('review_round', 'task') AND (body LIKE '%Say what the checks cover.%' OR body LIKE '%Keep the example current.%' OR body LIKE '%Cover the empty input.%') => 1
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 # A draft with a summary is open even before it has comments. A reply
@@ -73,7 +73,7 @@ noitem Use the short example.
 click 1216 61
 text Comment
 click 585 511
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review r1: comments%A follow-up.%README.md (thread 2): Use the short example.%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review CR-1: comments%A follow-up.%README.md (thread 2): Use the short example.%' => 1
 sql SELECT json_array_length(body, '$.request.threads[1].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 2
 text Filter files
 text Submit review

@@ -21,17 +21,17 @@ text Restore
 rclick 520 74
 text Delete forever
 key Down Return
-text Delete t2 for good?
+text Delete AH-2 for good?
 text This can't be undone.
 text Cancel
 key Escape
-notext Delete t2 for good?
+notext Delete AH-2 for good?
 entity task id=t2 deleted=true
 click 520 74
 text Delete forever
 shot deleted-page
 click 1130 19
-text Delete t2 for good?
+text Delete AH-2 for good?
 shot confirm
 key Tab Return
 noentity task id=t2

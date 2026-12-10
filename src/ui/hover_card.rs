@@ -956,18 +956,18 @@ mod tests {
         let (assignee, agent) = names();
         let card = ticket_card(id, &tasks, &Names { assignee: &assignee, agent: &agent }, 1_000 + 2 * 3_600);
         assert_eq!(card.kind, Kind::Ticket);
-        assert_eq!(card.id.as_deref(), Some("t2"));
+        assert_eq!(card.id.as_deref(), Some("AH-2"));
         assert_eq!(card.title, "Ticket cards");
         assert_eq!(card.state, Some(state("To do", Tone::Muted)));
         assert_eq!(fact_of(&card, "Priority"), Some("High"));
         assert_eq!(fact_of(&card, "Assignee"), Some("You"));
         assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · opus"));
         assert_eq!(fact_of(&card, "Repo"), Some("app"));
-        assert_eq!(fact_of(&card, "Parent"), Some("t1 Ship hover cards"));
+        assert_eq!(fact_of(&card, "Parent"), Some("AH-1 Ship hover cards"));
         assert_eq!(fact_of(&card, "Review"), None);
         assert_eq!(card.excerpt.as_deref(), Some("Why Links should show what they point at. one thing"));
         assert_eq!(card.footer.as_deref(), Some("Updated 2h ago"));
-        assert_eq!(card.label(), "Ticket t2 Ticket cards · To do");
+        assert_eq!(card.label(), "Ticket AH-2 Ticket cards · To do");
         assert!(card.description().starts_with("Priority: High\nAssignee: You\n"));
     }
 
@@ -983,7 +983,7 @@ mod tests {
         assert_eq!(card.state, Some(state("Deleted", Tone::Muted)));
         assert_eq!((card.facts.as_slice(), card.excerpt), (&[][..], None));
         let unknown = ticket_card(TaskId(99), &tasks, &names, 1_002);
-        assert_eq!((unknown.title.as_str(), unknown.state), ("t99", Some(state("Deleted", Tone::Muted))));
+        assert_eq!((unknown.title.as_str(), unknown.state), ("AH-99", Some(state("Deleted", Tone::Muted))));
     }
 
     #[test]
@@ -1014,9 +1014,9 @@ mod tests {
         let facts = ReviewFacts { requester: Some("Claude Code".into()) };
         let card = review_card(review.into(), &tasks, &Names { assignee: &assignee, agent: &agent }, &facts, 1_060);
         assert_eq!(card.kind, Kind::Review);
-        assert_eq!((card.id.as_deref(), card.title.as_str()), (Some("r1"), "Check the greeting"));
+        assert_eq!((card.id.as_deref(), card.title.as_str()), (Some("CR-1"), "Check the greeting"));
         assert_eq!(card.state, Some(state("Review requested", Tone::Accent)));
-        assert_eq!(fact_of(&card, "Ticket"), Some("t1 Greet by name"));
+        assert_eq!(fact_of(&card, "Ticket"), Some("AH-1 Greet by name"));
         assert_eq!(fact_of(&card, "Round"), None);
         assert_eq!(fact_of(&card, "Files"), Some("2 files"));
         assert_eq!(fact_of(&card, "Threads"), None);
@@ -1025,7 +1025,7 @@ mod tests {
         assert_eq!(card.footer.as_deref(), Some("Updated 1m ago"));
         // Its ticket's card says where its review stands.
         let names = Names { assignee: &assignee, agent: &agent };
-        assert_eq!(fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"), Some("r1 · Review requested"));
+        assert_eq!(fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"), Some("CR-1 · Review requested"));
 
         // Changes requested with a comment: the author's turn, an open thread, and nothing stands out.
         let comment = ar_tasks::model::LineComment {
@@ -1052,7 +1052,7 @@ mod tests {
         assert_eq!(card.footer.as_deref(), Some("Updated 2m ago"));
         assert_eq!(
             fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"),
-            Some("r1 · Changes requested · 1 open thread")
+            Some("CR-1 · Changes requested · 1 open thread")
         );
         // A ticket's id doesn't name a review; a task id the review had does.
         let names = Names { assignee: &assignee, agent: &agent };
@@ -1063,7 +1063,7 @@ mod tests {
         kept[0].request.aliases = vec![TaskId(71)];
         let tasks = tasks.with_reviews(kept, 2);
         let by_alias = review_card("t71".parse().unwrap(), &tasks, &names, &facts, 1_060);
-        assert_eq!((by_alias.id.as_deref(), by_alias.title.as_str()), (Some("r1"), "Check the greeting"));
+        assert_eq!((by_alias.id.as_deref(), by_alias.title.as_str()), (Some("CR-1"), "Check the greeting"));
     }
 
     #[test]
@@ -1084,7 +1084,7 @@ mod tests {
         assert_eq!(card.title, "Add hover cards");
         assert_eq!(card.state, Some(state("Paused until 14:05", Tone::Warning)));
         assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · Opus"));
-        assert_eq!(fact_of(&card, "Works on"), Some("t91 Hover cards"));
+        assert_eq!(fact_of(&card, "Works on"), Some("AH-91 Hover cards"));
         assert_eq!(card.footer.as_deref(), Some("Active 5m ago"));
         assert_eq!(fact_of(&card, "Review"), None);
         let running = ThreadFacts { state: ThreadState::Running, ..facts.clone() };
@@ -1092,12 +1092,12 @@ mod tests {
         // A thread that asked for a review is idle, not in review: the review has its own state.
         let asked = ThreadFacts {
             state: ThreadState::Idle,
-            review: Some(("r1".into(), "Review requested".into())),
+            review: Some(("CR-1".into(), "Review requested".into())),
             ..facts.clone()
         };
         let card = thread_card(Some(&asked), 1_000);
         assert_eq!(card.state, Some(state("Idle", Tone::Muted)));
-        assert_eq!(fact_of(&card, "Review"), Some("r1 · Review requested"));
+        assert_eq!(fact_of(&card, "Review"), Some("CR-1 · Review requested"));
         let working = ThreadFacts { state: ThreadState::Running, ..asked };
         assert_eq!(thread_card(Some(&working), 1_000).state, Some(state("Running", Tone::Info)));
         let done = ThreadFacts { state: ThreadState::Done, ..facts };

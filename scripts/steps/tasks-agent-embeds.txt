@@ -6,9 +6,9 @@
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000b-1-0 "Fix the header" "" idle
 # env: AR_TEST_THREAD=19e0000000b-1-0
 item OK: Fix the header
-sh python3 scripts/mcp-call.py "Fix the header" task_create '{"title":"Fix the header","purpose":"The header overlaps the page:\n\n![](shots/bug.png)\n\nMove it up."}' "Made t1"
+sh python3 scripts/mcp-call.py "Fix the header" task_create '{"title":"Fix the header","purpose":"The header overlaps the page:\n\n![](shots/bug.png)\n\nMove it up."}' "Made AH-1"
 sh python3 scripts/mcp-call.py "Fix the header" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "Fix the header" task_comment '{"text":"Fixed. Before:\n\n![before](shots/before.png)\n\nAnd after, with the header in place: ![after](<shots/after.png>)\n\nSee `shots/` for more."}' t1
+sh python3 scripts/mcp-call.py "Fix the header" task_comment '{"text":"Fixed. Before:\n\n![before](shots/before.png)\n\nAnd after, with the header in place: ![after](<shots/after.png>)\n\nSee `shots/` for more."}' AH-1
 entity task id=t1 files.2.name=after.png files.1.name=before.png files.0.name=bug.png
 file data/agent-hub/tasks/t1/files/*/after.png PNG
 # A missing file fails the call and changes nothing.

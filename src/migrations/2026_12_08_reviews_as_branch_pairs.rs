@@ -37,7 +37,7 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
         match pinned::legacy(&info) {
             Ok(Some(pinned)) => {
                 if let Some(root) = info.root
-                    && let Err(err) = pinned::keep(&root, &pinned::head_ref(&review.id.to_string()), &pinned.head)
+                    && let Err(err) = pinned::keep(&root, &pinned::head_ref(&review.id.key()), &pinned.head)
                 {
                     tracing::warn!("Couldn't retain the snapshot for review {}: {err:#}", review.id);
                 }

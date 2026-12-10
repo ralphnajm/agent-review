@@ -62,7 +62,8 @@ impl Filter {
 }
 
 fn contains_words(task: &Task, text: &str) -> bool {
-    let haystack = format!("{} {} {}", task.id, task.title, task.purpose).to_lowercase();
+    // Its id as shown (`AH-42`) and as it was written before keys (`t42`).
+    let haystack = format!("{} {} {} {}", task.id, task.id.key(), task.title, task.purpose).to_lowercase();
     text.to_lowercase().split_whitespace().all(|word| haystack.contains(word))
 }
 

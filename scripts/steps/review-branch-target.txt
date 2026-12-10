@@ -7,7 +7,7 @@ key Return
 item OK: review the release
 sh python3 scripts/mcp-call.py "review the release" task_create '{"title":"Check the release work"}'
 sh python3 scripts/mcp-call.py "review the release" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Updates the demo.","target":"release"}' "Review r1 is open for the operator on t1"
+sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Updates the demo.","target":"release"}' "Review CR-1 is open for the operator on AH-1"
 entity review id=r1 request.snapshot.base_branch=release request.snapshot.branch=work
 sh test "$(git -C "$PROJECT" rev-parse release)" != "$(git -C "$PROJECT" rev-parse main)"
 click 26 105
@@ -23,7 +23,7 @@ notext Collapse draft.txt
 # The snapshot still belongs to the original request.
 sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 # An update also keeps the original target when the caller supplies another.
-sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Adds a follow-up.","target":"main"}' "Review r1 on t1 is updated"
+sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Adds a follow-up.","target":"main"}' "Review CR-1 on AH-1 is updated"
 entity review id=r1 request.snapshot.base_branch=release
 # The fake agent uses the stored target when it squashes.
 click 1116 62                 # Merge, on the Files tab row

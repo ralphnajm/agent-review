@@ -43,9 +43,9 @@ use ar_tasks::{
 /// The page's text column, at most this wide.
 const TEXT_WIDTH: f32 = 760.;
 
-/// A task's id in words, `t42`.
+/// A ticket's id in words, `AH-42` (or `t42`, as before keys).
 static TASK_ID: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"\bt[0-9]+\b").expect("task id regex"));
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:AH-|t)[0-9]+\b").expect("task id regex"));
 
 impl WorkspaceView {
     /// Opens the operator's delete confirmation from any task surface.
@@ -1446,13 +1446,11 @@ pub fn describe(change: &Change) -> String {
             (Field::Project, _) => "removed the repo".into(),
             (Field::Priority, Value::String(priority)) => format!("set the priority to {priority}"),
             (Field::Priority, _) => "changed the priority".into(),
-            (Field::Parent, Value::String(parent)) => format!("made it a subtask of {parent}"),
+            (Field::Parent, Value::String(parent)) => format!("made it a subtask of {}", shown_id(parent)),
             (Field::Parent, _) => "made it a task of its own".into(),
             (Field::BlockedBy, _) => {
                 let ids = |value: &Value| -> Vec<String> {
-                    value
-                        .as_array()
-                        .map_or_default(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    value.as_array().map_or_default(|ids| ids.iter().filter_map(Value::as_str).map(shown_id).collect())
                 };
                 let (before, after) = (ids(from), ids(to));
                 let added: Vec<_> = after.iter().filter(|id| !before.contains(id)).cloned().collect();
@@ -1507,6 +1505,11 @@ pub fn describe(change: &Change) -> String {
     }
 }
 
+/// A ticket's id as history keeps it (`t42`), as it's shown: `AH-42`.
+fn shown_id(kept: &str) -> String {
+    kept.parse::<TaskId>().map_or_else(|_| kept.to_owned(), |id| id.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1528,7 +1531,7 @@ mod tests {
             from: serde_json::json!([]),
             to: serde_json::json!(["t1"]),
         };
-        assert_eq!(describe(&blocked), "marked it blocked by t1");
+        assert_eq!(describe(&blocked), "marked it blocked by AH-1");
         assert_eq!(describe(&Change::Created), "created the task");
     }
 }

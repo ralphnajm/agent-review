@@ -18,8 +18,8 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Index 
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the build\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
-entity thread "title=Task t1: Index the docs" state=running
-entity thread "title=Task t2: Fix the build" state=running
+entity thread "title=Task AH-1: Index the docs" state=running
+entity thread "title=Task AH-2: Fix the build" state=running
 # The limit refuses the bot's turn.
 click 835 795                 # the message box, below the running tasks
 type spend limit
@@ -30,8 +30,8 @@ text Resume now
 wait 3000
 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => paused
 # Both workers finish: their notices wait for the bot.
-sh python3 scripts/mcp-call.py "Task t1: Index the docs" task_complete '{"outcome": "Indexed"}'
-sh python3 scripts/mcp-call.py "Task t2: Fix the build" task_complete '{"outcome": "Fixed"}'
+sh python3 scripts/mcp-call.py "Task AH-1: Index the docs" task_complete '{"outcome": "Indexed"}'
+sh python3 scripts/mcp-call.py "Task AH-2: Fix the build" task_complete '{"outcome": "Fixed"}'
 entity task "title=Index the docs" status=in_review
 entity task "title=Fix the build" status=in_review
 sql SELECT json_array_length(body, '$.notices.entries') FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' => 2

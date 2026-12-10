@@ -19,16 +19,16 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status
 log Asked the bot what its thread asks
 within 28 item A thread working for you waits on you.
 item Noted.
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task t1%') AND body LIKE '%"asking":%' => 1
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-1%') AND body LIKE '%"asking":%' => 1
 # A task of the bot's, handed in: it waits on the bot, its assignee.
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Handed in\", \"purpose\": \"Done.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_review"}'
 entity task "title=Handed in" status=in_review assignee.type=bot assignee.id=watcher
 # The worker asks for a code review: it waits on the bot, whose ticket it is, as the ticket does.
-sh python3 scripts/mcp-call.py "Task t1: Probe the fixture" request_review '{"target":"main","title": "Look at the run", "summary": "Ran it."}' "for the bot watcher on t1"
+sh python3 scripts/mcp-call.py "Task AH-1: Probe the fixture" request_review '{"target":"main","title": "Look at the run", "summary": "Ran it."}' "for the bot watcher on AH-1"
 entity task "title=Probe the fixture" status=in_review assignee.type=bot assignee.id=watcher
 # The bot hears of both, and is done with them.
-within 28 item t1: in development → in review
+within 28 item AH-1: in development → in review
 entity thread "title=hello watcher" state=idle
 # Away from the bot, in a chat of the user's own.
 click 350 60

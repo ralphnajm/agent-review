@@ -32,8 +32,8 @@ type Why this layout?
 key ctrl+Return
 entity task_entry task=t1 actor.type=operator change.type=comment "change.text=Why this layout?"
 # The idle chat's agent gets it and answers; the ticket stays in review, not idle.
-within 15 item OK: Comment on t1 from the operator: Why this layout?
-item t1 is in review: answer in its comments with task_comment.
+within 15 item OK: Comment on AH-1 from the operator: Why this layout?
+item AH-1 is in review: answer in its comments with task_comment.
 entity thread "title=Investigate the layout" state=idle
 entity task id=t1 status=in_review
 sql SELECT coalesce(json_extract(body, '$.idle'), 0) FROM entities WHERE kind = 'task' AND id = 't1' => 0

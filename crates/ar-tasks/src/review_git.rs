@@ -163,7 +163,7 @@ pub struct ReviewGit {
 impl Entity for ReviewGit {
     const KIND: &'static str = "review_git";
     fn id(&self) -> String {
-        self.review.to_string()
+        self.review.key()
     }
 }
 
@@ -230,7 +230,7 @@ pub struct ReviewGitRequest {
 impl Entity for ReviewGitRequest {
     const KIND: &'static str = "review_git_request";
     fn id(&self) -> String {
-        self.review.to_string()
+        self.review.key()
     }
 }
 
@@ -275,8 +275,8 @@ pub struct MergeClaim {
 impl MergeClaim {
     fn key(of: &Claimed) -> String {
         match of {
-            Claimed::Review { review } => review.to_string(),
-            Claimed::Work { task } => task.to_string(),
+            Claimed::Review { review } => review.key(),
+            Claimed::Work { task } => task.key(),
         }
     }
 }
@@ -293,7 +293,7 @@ pub const KINDS: &[&str] = &[ReviewGit::KIND, ReviewGitRequest::KIND, MergeClaim
 
 /// What the connector last read of review `id`.
 pub fn of(read: &Reader<'_>, id: ReviewId) -> Result<Option<ReviewGit>, Error> {
-    read.get::<ReviewGit>(&id.to_string())
+    read.get::<ReviewGit>(&id.key())
 }
 
 /// What the connector last read of every review.
@@ -417,7 +417,7 @@ impl Action for ReviewGitAction {
                 if !app {
                     return Err(Refused::NotAllowed("Only the app asks for a review to be read".into()));
                 }
-                let id = review.to_string();
+                let id = review.key();
                 let pin = tx.read().get::<ReviewGitRequest>(&id).map_err(invalid)?.and_then(|asked| asked.pin);
                 tx.put(&ReviewGitRequest { review: *review, at: tx.now(), pin });
             }
@@ -442,7 +442,7 @@ impl Action for ReviewGitAction {
                 if crate::data::review(&tx.read(), id).map_err(invalid)?.is_some() {
                     keep(tx, git)?;
                     if let Some(snapshot) = snapshot {
-                        let asked = tx.read().get::<ReviewGitRequest>(&id.to_string()).map_err(invalid)?;
+                        let asked = tx.read().get::<ReviewGitRequest>(&id.key()).map_err(invalid)?;
                         let threads = asked.and_then(|asked| asked.pin).map_or(u64::MAX, |pin| pin.threads);
                         let (snapshot, version) = snapshot.as_ref().clone();
                         let op = Op::ReviewPinned { id, snapshot, version, texts: texts.clone(), threads };
@@ -513,7 +513,7 @@ fn keep(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
 /// Retires review `id`'s request once a read started at `asked_at` answered
 /// it: not one asked again since, nor one asking for a pin unless this was it.
 fn retire(tx: &mut Tx<'_>, id: ReviewId, asked_at: i64, pinned: bool) -> Result<(), Refused> {
-    let key = id.to_string();
+    let key = id.key();
     let request = tx.read().get::<ReviewGitRequest>(&key).map_err(invalid)?;
     if request.is_some_and(|request| request.at <= asked_at && (pinned || request.pin.is_none())) {
         tx.delete::<ReviewGitRequest>(&key);
@@ -678,7 +678,7 @@ pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<
     };
     let pinned = pinned::pin(&info, &target).map_err(|err| err.to_string())?;
     let texts = texts(&root, &pinned.head, review.request.threads.iter());
-    if let Err(err) = pinned::keep(&root, &pinned::head_ref(&review.id.to_string()), &pinned.head) {
+    if let Err(err) = pinned::keep(&root, &pinned::head_ref(&review.id.key()), &pinned.head) {
         tracing::warn!("Couldn't keep the head of review {}: {err:#}", review.id);
     }
     let version =

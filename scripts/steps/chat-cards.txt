@@ -7,34 +7,34 @@
 item Here's where the greeting work stands
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "Where things stand" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1}]}' "on t1"
+sh python3 scripts/mcp-call.py "Where things stand" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1}]}' "on AH-1"
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Greet by name"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Translate the greeting"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Log each greeting"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_update '{"id":"t4","status":"done"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Write the greeting copy"}'
-text Work item t1 Check the greeting · In review · Review r1 Waiting on you
-text Work item t4 Log each greeting · Done
-text Work item t5 Write the greeting copy · To do
+text Work item AH-1 Check the greeting · In review · Review CR-1 Waiting on you
+text Work item AH-4 Log each greeting · Done
+text Work item AH-5 Write the greeting copy · To do
 shot cards
 # A ticket that changes shows it in the card at once, though the message stays as sent.
 sh python3 scripts/mcp-call.py "Where things stand" task_update '{"id":"t3","status":"backlog"}'
-text Work item t3 Translate the greeting · Backlog
+text Work item AH-3 Translate the greeting · Backlog
 # An id shows its hover card, as anywhere else.
-move 514 332                  # t2
-text Ticket t2 Greet by name · To do
+move 514 332                  # AH-2
+text Ticket AH-2 Greet by name · To do
 shot hover
 move 1000 720
-notext Ticket t2 Greet by name · To do
+notext Ticket AH-2 Greet by name · To do
 # Approve can't be taken back, so it asks first; Cancel leaves the review as it was.
 click 1068 294
-text Approve r1?
+text Approve CR-1?
 shot approve
 key Escape
-notext Approve r1?
-text Work item t1 Check the greeting · In review · Review r1 Waiting on you
+notext Approve CR-1?
+text Work item AH-1 Check the greeting · In review · Review CR-1 Waiting on you
 # A reply sends its message to the agent as the user, and the card says it's sent.
 click 1117 561
-item OK: Start t2, t3 and t5
+item OK: Start AH-2, AH-3 and AH-5
 text Start the next three: Sent
 shot reply

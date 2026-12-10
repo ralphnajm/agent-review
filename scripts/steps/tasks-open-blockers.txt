@@ -19,7 +19,7 @@ mark
 click 125 241                # Blocked in the sidebar
 changed 395 105 258 145      # The backlog cards disappear
 mark
-move 718 151                 # Blocker mark on the To do card
+move 736 151                 # Blocker mark on the To do card
 changed 685 176 270 65        # The tooltip appears below the card
 shot board
 click 1166 19                # List
