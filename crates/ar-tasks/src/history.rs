@@ -127,6 +127,7 @@ pub enum Cause {
     ReviewRequested { review: ReviewId },
     /// Blocked by a comment asking these parties to respond.
     WaitingOn { parties: Vec<Party> },
-    /// `party`, whom it waited on, commented: back to where it was.
+    /// `party`, whom it waited on, commented: back to where it was. Only in
+    /// older history: an answer now leaves it blocked for its owner to move on.
     Responded { party: Party },
 }

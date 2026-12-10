@@ -314,6 +314,14 @@ impl WorkspaceView {
                     }
                 }
                 Effect::NotifyOperator { task, notice: Notice::Comment } => self.notify_task(task, "New comment", cx),
+                // Their blocked ticket was answered: it's theirs to move on.
+                Effect::NotifyOperator { task, notice: Notice::Answered(party) } => {
+                    if !self.operator_requests.contains(&task) {
+                        let who = super::mentions::names(&[party], |party| self.party_name(party));
+                        let reason = format!("{who} answered");
+                        self.notify_task(task, reason, cx);
+                    }
+                }
                 // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
                     if let Err(err) = self.start_task(&Role::App, id, &StartTask::default(), cx) {

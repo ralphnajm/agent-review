@@ -94,6 +94,8 @@ pub enum Notice {
     Status(Status),
     /// Someone else commented on it.
     Comment,
+    /// This party, whom it was blocked waiting on, answered: it waits on its owner.
+    Answered(crate::model::Party),
 }
 
 /// The ops that follow from `event` in `thread`: none unless the thread
@@ -209,11 +211,8 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     {
                         effects.push(Effect::StopTurn(thread.clone()));
                     }
-                    // Moved out of Blocked by hand, its agent goes on (a response comes with the reply).
-                    if *from == Status::Blocked
-                        && *to == Status::InDevelopment
-                        && !matches!(cause, Some(Cause::Responded { .. }))
-                    {
+                    // Moved out of Blocked by someone else, its agent goes on.
+                    if *from == Status::Blocked && *to == Status::InDevelopment {
                         let text = format!(
                             "{} ({}) is no longer blocked: {} moved it back to in development. Go on with it.",
                             task.id,
@@ -254,9 +253,9 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     .collect();
                 let said = crate::mentions::plain(text);
                 let text = format!("Comment on {} from {}: {said}", task.id, actor_name(&entry.actor));
-                if responded(applied, *id, &entry.actor) {
-                    effects.extend(response(task, &entry.actor, &said, by_executor));
-                    let told = [task.assignee.actor(), Some(Actor::Operator)];
+                if answered(applied, *id, &entry.actor) {
+                    effects.extend(answer(task, &entry.actor, &said, by_executor));
+                    let told = [Some(owner(task)), Some(Actor::Operator)];
                     let watching =
                         party_watchers(task, &entry.actor).into_iter().filter(|to| !told.contains(&Some(to.clone())));
                     tell(&mut effects, task.id, watching, &text, &Notice::Comment);
@@ -431,52 +430,67 @@ fn commented(
     effects
 }
 
-/// Whether `actor`'s comment on `id` in `applied` was the response that
-/// moved it out of Blocked.
-fn responded(applied: &Applied, id: TaskId, actor: &Actor) -> bool {
-    applied.entries.iter().any(|(task, entry)| {
-        *task == id
-            && matches!(&entry.change, Change::Status { from: Status::Blocked, cause: Some(Cause::Responded { party }), .. }
-                if party.is(actor))
-    })
+/// Whether `actor`'s comment on `id` in `applied` answered it while it was
+/// blocked waiting on them.
+fn answered(applied: &Applied, id: TaskId, actor: &Actor) -> bool {
+    applied.answered.iter().any(|(task, party)| *task == id && party.is(actor))
 }
 
-/// Who hears the response `said` by `actor`, which moved `task` out of
-/// Blocked, as a message: the thread working on it (which goes on with it,
-/// unless it's the one that answered) and its assignee, but the one who answered.
-fn response(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effect> {
+/// Whose `task` is: its assignee, or the operator when it has none. Its
+/// status is theirs (or the agent's working on it for them) to change.
+fn owner(task: &Task) -> Actor {
+    task.assignee.actor().unwrap_or(Actor::Operator)
+}
+
+/// Who hears the answer `said` by `actor` to `task`, which stays blocked
+/// for its owner to move on: the thread working on it (unless it's the one
+/// that answered), which goes on with it, and its owner, but the one who
+/// answered.
+fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effect> {
     let who = capitalised(&actor_name(actor));
-    let back = task.status.label();
+    let name = format!("{} ({})", task.id, task.title);
+    let back = task.unblocks_to.unwrap_or(Status::ToDo).label().to_lowercase();
     let mut effects = Vec::new();
-    if let Some(thread) = task.threads.executing.clone().filter(|_| !by_executor) {
+    let worker = task.threads.executing.clone().filter(|_| !by_executor);
+    if let Some(thread) = worker.clone() {
         let text = format!(
-            "{who} responded on {} ({}), which was blocked waiting on them: {said}\n\n{} moved back to {back}: go on with it.",
-            task.id, task.title, task.id
+            "{who} answered on {name}, which is blocked waiting on them: {said}\n\n{} stays blocked until you move \
+             it: when you can go on, move it back to {back} with task_update and go on with it; if you need more, \
+             ask again in a comment that mentions them.",
+            task.id
         );
         effects.push(Effect::Deliver { task: task.id, thread, text });
     }
-    match task.assignee.actor().filter(|to| to != actor) {
-        Some(Actor::Operator) => effects.push(Effect::NotifyOperator { task: task.id, notice: Notice::Comment }),
-        Some(to) => {
-            let text = format!("{who} responded on {} ({}): {said}\n\nIt moved back to {back}.", task.id, task.title);
-            effects.push(Effect::Notify { task: task.id, to, text });
+    let to = owner(task);
+    if to == *actor {
+        return effects;
+    }
+    if to == Actor::Operator {
+        if let Some(party) = actor.party() {
+            effects.push(Effect::NotifyOperator { task: task.id, notice: Notice::Answered(party) });
         }
-        None => {}
+    } else {
+        let next = if worker.is_some() {
+            "Its agent heard it too, and moves it on when it goes on."
+        } else {
+            "It stays blocked until it's moved: move it back with task_update when it can go on."
+        };
+        let text = format!("{who} answered on {name}, which is blocked waiting on them: {said}\n\n{next}");
+        effects.push(Effect::Notify { task: task.id, to, text });
     }
     effects
 }
 
 /// What the bot `bot` hears of `actor`'s comment `said` on `task`, which
 /// mentions it: it's asked to respond, and when the task is blocked waiting
-/// on it, that its response moves the task on.
+/// on it, that its owner hears its answer.
 fn asked_notice(task: &Task, bot: &str, actor: &Actor, said: &str) -> String {
     let who = capitalised(&actor_name(actor));
     let name = format!("{} ({})", task.id, task.title);
     if task.waiting_on().iter().any(|party| matches!(party, crate::model::Party::Bot { id } if id == bot)) {
-        let back = task.unblocks_to.unwrap_or(Status::ToDo).label().to_lowercase();
         format!(
-            "{name} is blocked waiting on you. {who} asked: {said}\n\nRespond with task_comment on {}: your comment \
-             moves it back to {back}.",
+            "{name} is blocked waiting on you. {who} asked: {said}\n\nAnswer with task_comment on {}: its owner \
+             hears your answer and moves it on, or move it back yourself with task_update if your answer settles it.",
             task.id
         )
     } else {
@@ -1595,7 +1609,7 @@ mod tests {
     }
 
     #[test]
-    fn blocking_on_a_bot_asks_it_and_its_response_goes_to_the_worker_and_the_assignee() {
+    fn blocking_on_a_bot_asks_it_and_its_answer_goes_to_the_worker_and_the_owner() {
         let mut tasks = Tasks::default();
         let planner = Role::Bot { id: "planner".into() };
         let task = NewTask { assignee: Assignee::Bot { id: "planner".into() }, ..new("Ship") };
@@ -1617,7 +1631,7 @@ mod tests {
             asked.starts_with("AH-1 (Ship) is blocked waiting on you. The agent of thread w asked: @hubie which key?"),
             "{asked}"
         );
-        assert!(asked.contains("moves it back to in development"), "{asked}");
+        assert!(asked.contains("its owner hears your answer and moves it on, or move it back yourself"), "{asked}");
         // The assignee hears of the move; Hubie only through the question.
         let moved: Vec<&str> = effects
             .iter()
@@ -1635,26 +1649,65 @@ mod tests {
 
         let answer = Op::Comment { id, text: "The staging key".into() };
         let applied = tasks.apply(&Role::Bot { id: "hubie".into() }, answer, 4).unwrap();
+        // It stays blocked, answered, for its owner to move on.
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.answered(), task.waiting_on()), (Status::Blocked, &[hubie][..], &[][..]));
+        assert_eq!(task.unblocks_to, Some(Status::InDevelopment));
         let effects = effects_of(&tasks, &applied);
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::BotStatus { .. })), "{effects:?}");
         assert!(
             effects.contains(&Effect::Deliver {
                 task: id,
-                thread: worker,
-                text: "The bot hubie responded on AH-1 (Ship), which was blocked waiting on them: The staging key\n\n\
-                   AH-1 moved back to In development: go on with it."
+                thread: worker.clone(),
+                text: "The bot hubie answered on AH-1 (Ship), which is blocked waiting on them: The staging key\n\n\
+                   AH-1 stays blocked until you move it: when you can go on, move it back to in development with \
+                   task_update and go on with it; if you need more, ask again in a comment that mentions them."
                     .into(),
             }),
             "{effects:?}"
         );
         assert!(
             effects.iter().any(|effect| matches!(effect,
-            Effect::Notify { to: Actor::Bot { id }, text, .. } if id == "planner" && text.contains("The staging key"))),
+            Effect::Notify { to: Actor::Bot { id }, text, .. }
+                if id == "planner" && text.contains("The staging key") && text.contains("Its agent heard it too"))),
             "{effects:?}"
         );
         assert!(
             !effects.iter().any(|effect| matches!(effect, Effect::BotComment { id, .. } if id == "planner")),
             "{effects:?}"
         );
+    }
+
+    #[test]
+    fn an_answer_on_the_operators_ticket_waits_on_them_to_move_it_on() {
+        let mut tasks = Tasks::default();
+        let id = tasks.apply(&Role::Operator, Op::Create(new("Pick a name")), 1).unwrap().created.unwrap();
+        let hubie = Party::Bot { id: "hubie".into() };
+        let ask = format!("{} which name?", crate::mentions::link(&hubie, "Hubie"));
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Blocked, comment: Some(ask) }, 2).unwrap();
+        let waiting = |tasks: &Tasks| tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id);
+        assert!(!waiting(&tasks));
+        let answer = Op::Comment { id, text: "Lumen".into() };
+        let applied = tasks.apply(&Role::Bot { id: "hubie".into() }, answer, 3).unwrap();
+        assert_eq!(tasks.get(id).unwrap().status, Status::Blocked);
+        assert_eq!(
+            effects_of(&tasks, &applied),
+            [Effect::NotifyOperator { task: id, notice: Notice::Answered(hubie.clone()) }]
+        );
+        // Theirs, with nobody at work on it: it waits on them now.
+        assert!(waiting(&tasks));
+        // A further question waits on whom it asks again.
+        let again = format!("{} and a short one?", crate::mentions::link(&hubie, "Hubie"));
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Blocked, comment: Some(again) }, 4).unwrap();
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.answered(), task.waiting_on()), (&[][..], &[hubie.clone()][..]));
+        assert!(!waiting(&tasks));
+        tasks.apply(&Role::Bot { id: "hubie".into() }, Op::Comment { id, text: "Lum".into() }, 5).unwrap();
+        // The owner moves it on.
+        let to_do = Op::SetStatus { id, status: Status::ToDo, comment: None };
+        tasks.apply(&Role::Operator, to_do, 6).unwrap();
+        let task = tasks.get(id).unwrap();
+        assert_eq!((task.status, task.answered.len(), task.asked.len(), task.unblocks_to), (Status::ToDo, 0, 0, None));
     }
 
     #[test]

@@ -571,6 +571,23 @@ fn a_bot_can_answer_a_review_requested_from_another_bot() {
 }
 
 #[test]
+fn a_reviewer_who_isnt_its_owner_still_moves_the_ticket_through_the_review() {
+    let mut tasks = Tasks::default();
+    let work = ticket_for(&mut tasks, Assignee::Bot { id: "owner".into() });
+    let reviewer = Role::Bot { id: "reviewer".into() };
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
+    // The review integration moves it: changes requested take it back into development…
+    let changes = answer(Verdict::ChangesRequested, Some("Nearly"), vec![]);
+    tasks.apply(&reviewer, Op::Answer { id, answer: changes }, 4).unwrap();
+    assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
+    // …and approving it finishes it.
+    ask(&mut tasks, "Done now", None, &[], 5);
+    tasks.apply(&reviewer, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 6).unwrap();
+    assert_eq!(tasks.get(work).unwrap().status, Status::Done);
+}
+
+#[test]
 fn only_the_app_pins_what_an_old_review_showed_or_hands_it_to_another_thread() {
     let mut tasks = Tasks::default();
     ticket(&mut tasks);

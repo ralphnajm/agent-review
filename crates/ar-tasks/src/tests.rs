@@ -861,7 +861,7 @@ fn asking(party: &Party, text: &str) -> String {
 }
 
 #[test]
-fn blocking_asks_someone_and_their_response_moves_it_back() {
+fn blocking_asks_someone_whose_answer_leaves_it_for_its_owner_to_move() {
     let mut tasks = Tasks::default();
     let planner = Assignee::Bot { id: "planner".into() };
     let id = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), assignee: planner, ..new("Ship it") });
@@ -889,24 +889,30 @@ fn blocking_asks_someone_and_their_response_moves_it_back() {
     // Others' comments leave it waiting.
     tasks.apply(&Role::Operator, Op::Comment { id, text: "Hm".into() }, 104).unwrap();
     assert_eq!(status(&tasks, id), Status::Blocked);
-    // The response moves it back, and its thread goes on rather than a new start.
+    // The answer leaves it blocked: it's recorded, and it waits on its owner.
     let hubie_role = Role::Bot { id: "hubie".into() };
     let applied = tasks.apply(&hubie_role, Op::Comment { id, text: "The staging key".into() }, 105).unwrap();
     let task = tasks.get(id).unwrap();
-    assert_eq!((task.status, task.asked.len(), task.unblocks_to), (Status::InDevelopment, 0, None));
-    assert_eq!(applied.start, []);
     assert_eq!(
-        applied.entries.last().unwrap().1.change,
-        Change::Status {
-            from: Status::Blocked,
-            to: Status::InDevelopment,
-            cause: Some(Cause::Responded { party: hubie() })
-        }
+        (task.status, task.asked.len(), task.answered(), task.waiting_on(), task.unblocks_to),
+        (Status::Blocked, 0, &[hubie()][..], &[][..], Some(Status::InDevelopment))
     );
+    assert_eq!(applied.answered, [(id, hubie())]);
+    assert_eq!(applied.entries.len(), 1);
+    assert!(matches!(&applied.entries[0].1.change, Change::Comment { .. }));
+    // A second comment from them isn't another answer.
+    let applied = tasks.apply(&hubie_role, Op::Comment { id, text: "Or the old one".into() }, 106).unwrap();
+    assert_eq!(applied.answered, []);
+    // Its worker moves it back, and its thread goes on rather than a new start.
+    let develop = Op::SetStatus { id, status: Status::InDevelopment, comment: None };
+    let applied = tasks.apply(&worker, develop, 107).unwrap();
+    let task = tasks.get(id).unwrap();
+    assert_eq!((task.status, task.answered.len(), task.unblocks_to), (Status::InDevelopment, 0, None));
+    assert_eq!(applied.start, []);
 }
 
 #[test]
-fn the_first_of_several_answers_and_anyone_unblocks_by_hand() {
+fn the_first_of_several_answers_and_anyone_moves_it_on_by_hand() {
     let mut tasks = Tasks::default();
     let id = create(&mut tasks, &bot(), new("Decide the name"));
     let both = format!(
@@ -918,9 +924,18 @@ fn the_first_of_several_answers_and_anyone_unblocks_by_hand() {
     assert_eq!(tasks.get(id).unwrap().waiting_on(), [Party::operator(), hubie()]);
     assert!(tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
     tasks.apply(&Role::Operator, Op::Comment { id, text: "Lumen".into() }, 102).unwrap();
-    assert_eq!(status(&tasks, id), Status::ToDo);
-    assert_eq!(tasks.get(id).unwrap().asked, []);
+    // It waits on nobody it asked now, but on its owner to move it.
+    let task = tasks.get(id).unwrap();
+    assert_eq!(
+        (task.status, task.asked.as_slice(), task.answered()),
+        (Status::Blocked, &[hubie()][..], &[Party::operator()][..])
+    );
+    assert_eq!(task.waiting_on(), []);
+    // Nobody's, it's the operator's to move on.
+    assert!(tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
+    set(&mut tasks, &bot(), id, Status::ToDo).unwrap();
     assert!(!tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == id));
+    assert_eq!(tasks.get(id).unwrap().asked, []);
 
     // By hand, it waits on nobody any more.
     tasks

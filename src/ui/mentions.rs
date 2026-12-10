@@ -371,13 +371,22 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Whom `task` waits on while it's blocked, in words: "Waiting on @Hubie".
+    /// Whom `task` waits on while it's blocked, in words: "Waiting on
+    /// @Hubie", or "@Hubie answered" once they did, until its owner moves it.
     pub(super) fn waiting_on_label(&self, task: &Task) -> Option<String> {
-        let parties = task.waiting_on();
-        (!parties.is_empty()).then(|| format!("Waiting on {}", names(parties, |party| self.party_name(party))))
+        let name = |party: &Party| self.party_name(party);
+        let (waiting, answered) = (task.waiting_on(), task.answered());
+        if !answered.is_empty() {
+            let who = names(answered, name);
+            let mut chars = who.chars();
+            let who: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
+            return Some(format!("{who} answered"));
+        }
+        (!waiting.is_empty()).then(|| format!("Waiting on {}", names(waiting, name)))
     }
 
-    /// A blocked task's mark on its card, list row and page: whom it waits on.
+    /// A blocked task's mark on its card, list row and page: whom it waits
+    /// on, or who answered.
     pub(super) fn waiting_mark(&self, task: &Task, cx: &App) -> Option<AnyElement> {
         let label = SharedString::from(self.waiting_on_label(task)?);
         Some(

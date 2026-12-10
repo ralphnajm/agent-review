@@ -69,6 +69,7 @@ pub(super) fn new_requests(
 fn task_reason(task: &Task) -> &'static str {
     let asked = task.asked.contains(&Party::operator());
     match task.status {
+        Status::Blocked if !task.answered().is_empty() => "Blocked: answered",
         Status::Blocked if asked => "Blocked: waiting on you",
         _ if asked => "Mentioned you",
         Status::InReview => "Waiting for your review",
@@ -218,11 +219,11 @@ impl WorkspaceView {
         self.notify_task(task.id, "The agent stopped without completing it", cx);
     }
 
-    pub(super) fn notify_task(&mut self, id: TaskId, reason: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn notify_task(&mut self, id: TaskId, reason: impl Into<String>, cx: &mut Context<Self>) {
         if let Some(task) = self.tasks.tasks().get(id)
             && !self.task_visible(id)
         {
-            self.desktop_notify(format!("{id}: {}", task.title), reason.to_owned(), Opens::Task(id), cx);
+            self.desktop_notify(format!("{id}: {}", task.title), reason.into(), Opens::Task(id), cx);
         }
     }
 

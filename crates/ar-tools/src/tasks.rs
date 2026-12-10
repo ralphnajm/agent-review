@@ -1124,7 +1124,9 @@ pub fn line(task: &Task) -> String {
     if task.strongest {
         assignment.push_str(", strongest model");
     }
-    let waiting = if task.waiting_on().is_empty() {
+    let waiting = if !task.answered().is_empty() {
+        format!(", answered by {}", mentions::plain_list(task.answered()))
+    } else if task.waiting_on().is_empty() {
         String::new()
     } else {
         format!(", waiting on {}", mentions::plain_list(task.waiting_on()))
@@ -1323,11 +1325,13 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
     if let Some(parent) = task.parent.and_then(|id| tasks.get(id)) {
         let _ = write!(text, "\nPart of: {}", line(parent));
     }
-    if !task.waiting_on().is_empty() {
-        let back = task
-            .unblocks_to
-            .map_or_else(String::new, |status| format!(", back to {} once they respond", status_name(status)));
-        let _ = write!(text, "\nBlocked, waiting on: {}{back}", mentions::plain_list(task.waiting_on()));
+    let back = task.unblocks_to.map_or("its status", status_name);
+    if !task.answered().is_empty() {
+        let who = mentions::plain_list(task.answered());
+        let _ = write!(text, "\nBlocked, answered by: {who}; its owner moves it back to {back}");
+    } else if !task.waiting_on().is_empty() {
+        let who = mentions::plain_list(task.waiting_on());
+        let _ = write!(text, "\nBlocked, waiting on: {who}; its owner moves it back to {back} once they answer");
     }
     for by in task.blocked_by.iter().filter_map(|id| tasks.get(*id)) {
         let _ = write!(text, "\nWaits for: {}", line(by));
@@ -1381,6 +1385,7 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::Status { to: Status::Blocked, cause: Some(Cause::WaitingOn { parties }), .. } => {
             format!("blocked it: waiting on {}", mentions::plain_list(parties))
         }
+        // Only in older history: an answer no longer moves it.
         Changed::Status { to, cause: Some(Cause::Responded { party }), .. } => {
             format!("responded as {}; back to {}", mentions::plain_name(party), status_name(*to))
         }
@@ -1518,7 +1523,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent (or any agent) to in_development starts that agent (for any, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it, and the first of them to comment moves it back to the status it had, while its thread keeps its session and gets their reply as a message. For a quick question to your bot, use thread_send instead. Anyone can reopen a closed ticket or set any other status, including done once the work is verified. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task with an agent (or any agent) to in_development starts that agent (for any, the one Agent Hub picks) on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it. The first of them to answer in a comment is shown on it, which stays blocked: its owner and the thread working on it (which keeps its session) get the answer as a message, and its owner moves it back to the status it had once the work can go on (whoever answered may move it back too, when their answer settles it). For a quick question to your bot, use thread_send instead. A ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Anyone can still read, comment on and change any ticket's fields, and reopen a closed one. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1540,7 +1545,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, and the people and bots watching it hear everyone's, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment moves it back. ".to_owned() + &embeds("the text"),
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: the operator's comments come to the agents working on or waiting on the task, and the people and bots watching it hear everyone's, but other agents never get yours, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. ".to_owned() + &embeds("the text"),
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment.") },
@@ -1562,7 +1567,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Anyone may move a task in review to done with task_update. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. When the operator tells you to skip the review, merge the work yourself where they say and complete the ticket: with an outcome saying where it landed, or, for a squash merge of your worktree's branch into its base, its id and the squash commit instead, which Agent Hub verifies. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Complete your own task, the one you work on: a ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Its owner, or the review integration, moves a task in review to done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. When the operator tells you to skip the review, merge the work yourself where they say and complete the ticket: with an outcome saying where it landed, or, for a squash merge of your worktree's branch into its base, its id and the squash commit instead, which Agent Hub verifies. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

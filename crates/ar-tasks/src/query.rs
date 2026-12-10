@@ -99,8 +99,10 @@ impl Tasks {
     /// agent is at work on), their finished work in review, and the tickets
     /// with a review requested of them (the reviews themselves are reached
     /// through their ticket), tasks a comment mentioned them in that they
-    /// haven't answered (blocked waiting on them, or not), and tasks whose
-    /// thread needs them (`thread_needs_user`: failed, interrupted). A code
+    /// haven't answered (blocked waiting on them, or not), their blocked
+    /// tasks no agent works on that were answered, for them to move on, and
+    /// tasks whose thread needs them (`thread_needs_user`: failed,
+    /// interrupted). A code
     /// review follows its reviewer even when the ticket belongs to someone
     /// else. Watching a task doesn't make it wait on them, nor does a task of
     /// theirs blocked waiting on someone else.
@@ -119,7 +121,8 @@ impl Tasks {
                 let to_review = self.awaits_operator_review(task);
                 let thread = mine && task.threads.executing.as_ref().is_some_and(&thread_needs_user);
                 let asked = task.asked.contains(&Party::operator());
-                theirs || to_review || thread || asked
+                let answered = mine && !task.answered().is_empty() && task.threads.executing.is_none();
+                theirs || to_review || thread || asked || answered
             })
             .collect();
         sort(&mut tasks);

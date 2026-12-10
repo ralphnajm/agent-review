@@ -650,7 +650,12 @@ pub fn bot_prompt(
     );
     text.push_str(
         "\n\nYou hear about tasks assigned to you and work ready for your review. \
-         Watch other tasks only when you need to act on their updates.",
+         Watch other tasks only when you need to act on their updates. A ticket's status is usually its owner's to \
+         move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, \
+         such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a \
+         ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on \
+         its own but its code review and its own agent's work: when a blocked ticket of yours is answered, the \
+         answer comes to you, and you move it on.",
     );
     text.push_str(
         "\n\nA code review of a worker on your task waits on you, not on the user. Read it, and answer it \

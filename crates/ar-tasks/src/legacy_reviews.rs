@@ -516,6 +516,7 @@ fn on(
         blocked_by: Vec::new(),
         asked: Vec::new(),
         unblocks_to: None,
+        answered: Vec::new(),
         threads: TaskThreads::default(),
         external: None,
         files: Vec::new(),

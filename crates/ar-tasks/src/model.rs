@@ -132,10 +132,14 @@ pub struct Task {
     /// [`Status::Blocked`] it waits on them (see [`crate::mentions`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Party>,
-    /// The status it had before it was blocked, which a response moves it
-    /// back to; set while it's [`Status::Blocked`].
+    /// The status it had before it was blocked, which its owner moves it
+    /// back to once they have their answer; set while it's [`Status::Blocked`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unblocks_to: Option<Status>,
+    /// Those it waited on who answered while it's [`Status::Blocked`], in the
+    /// order they did: it stays blocked, waiting on its owner to move it on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<Party>,
     #[serde(default)]
     pub threads: TaskThreads,
     /// The ticket it mirrors in another tracker, such as Linear.
@@ -174,9 +178,16 @@ impl Task {
         self.threads.executing.as_ref() == Some(thread) || self.threads.attached.contains(thread)
     }
 
-    /// Who it waits on while it's blocked: the parties asked, in the order they were.
+    /// Who it waits on while it's blocked: the parties asked, in the order
+    /// they were, until one of them answers ([`Task::answered`]).
     pub fn waiting_on(&self) -> &[Party] {
-        if self.status == Status::Blocked { &self.asked } else { &[] }
+        if self.status == Status::Blocked && self.answered.is_empty() { &self.asked } else { &[] }
+    }
+
+    /// Who answered while it's blocked: it waits on its owner (its assignee,
+    /// or the agent working on it) to move it on.
+    pub fn answered(&self) -> &[Party] {
+        if self.status == Status::Blocked { &self.answered } else { &[] }
     }
 
     /// Whether an agent does the work: it has one, or one is picked as it starts.
@@ -439,7 +450,7 @@ pub enum Status {
     #[serde(alias = "in_progress")]
     InDevelopment,
     /// Waits on a response from someone a comment mentioned and asked
-    /// ([`Task::asked`]); their answer moves it back to where it was.
+    /// ([`Task::asked`]). Their answer goes to its owner, who moves it on.
     Blocked,
     /// The finished work waits on its assignee.
     InReview,

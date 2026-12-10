@@ -402,6 +402,8 @@ pub struct Applied {
     pub review_opened: bool,
     /// What happened to reviews, in order: by whom, and what.
     pub reviews: Vec<(ReviewId, Actor, ReviewNews)>,
+    /// Blocked tasks a comment answered, by whom: their owners hear it.
+    pub answered: Vec<(TaskId, Party)>,
 }
 
 impl Applied {
@@ -1063,6 +1065,7 @@ impl Run<'_> {
             blocked_by,
             asked: Vec::new(),
             unblocks_to: None,
+            answered: Vec::new(),
             threads: TaskThreads::default(),
             external: None,
             files: self.files_added(Vec::new(), new.files),
@@ -1600,7 +1603,8 @@ impl Run<'_> {
     }
 
     /// Blocks `id` on whoever `comment` mentions: it asks them, and the first
-    /// of them to comment moves it back to the status it has now.
+    /// of them to comment answers it ([`Task::answered`]); its owner moves it
+    /// back to the status it has now. Blocked again, it waits on them anew.
     fn block_on(&mut self, id: TaskId, comment: Option<String>) -> Result<(), Refused> {
         let task = self.task(id)?;
         if !task.is_open() {
@@ -1622,6 +1626,8 @@ impl Run<'_> {
         let back_to = if task.status == Status::Blocked { task.unblocks_to } else { Some(task.status) };
         self.comment(id, text);
         if self.tasks.tasks[&id].status == Status::Blocked {
+            // Asked again: it waits on them rather than on its owner.
+            self.task_mut(id).answered.clear();
             return Ok(());
         }
         let task = self.task_mut(id);
@@ -1637,8 +1643,8 @@ impl Run<'_> {
 
     /// Records `text` as a comment on `id`: the parties it mentions (but
     /// whoever wrote it) are asked, and its writer no longer is. When it's
-    /// blocked waiting on them, that's their response: it goes back to where
-    /// it was.
+    /// blocked waiting on them, that's their answer: it stays blocked, and
+    /// its owner hears it and moves it on ([`Applied::answered`]).
     fn comment(&mut self, id: TaskId, text: String) {
         let own = self.actor.party();
         let mentioned = crate::mentions::parties(&text);
@@ -1654,10 +1660,12 @@ impl Run<'_> {
                 }
             }
         }
-        let task = &self.tasks.tasks[&id];
+        let task = self.task_mut(id);
         if let Some(party) = responded.filter(|_| task.status == Status::Blocked) {
-            let back_to = task.unblocks_to.unwrap_or(Status::ToDo);
-            self.move_to(id, back_to, Some(Cause::Responded { party }));
+            if !task.answered.contains(&party) {
+                task.answered.push(party.clone());
+            }
+            self.applied.answered.push((id, party));
         }
     }
 
@@ -1924,9 +1932,10 @@ impl Run<'_> {
         task.status = to;
         // Moved on, it no longer waits on its agent going on.
         task.idle = false;
-        // Out of Blocked, by a response or by hand, or closed, it waits on nobody.
+        // Out of Blocked, or closed, it waits on nobody.
         if from == Status::Blocked || !to.is_open() {
             task.asked.clear();
+            task.answered.clear();
             task.unblocks_to = None;
         }
         self.record(id, Change::Status { from, to, cause });

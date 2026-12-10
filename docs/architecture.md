@@ -506,7 +506,13 @@ remote-tracking base (`origin/main`, the default before) into the local branch i
    tickets), and its watchers hear it. Work no agent does on someone's behalf is done
    once completed. That's routing, not approval or a permission: anyone (the operator, a
    bot or an agent) may set any status on any ticket, done included, as in Linear, so a
-   bot finishes its worker's ticket, or the operator's, once it has verified the work.
+   bot finishes its worker's ticket once it has verified the work. A ticket's status is
+   usually its owner's to move, though: its assignee's (the operator's when it has
+   none), or the agent's working on it for them. Anyone may still move it when it makes
+   sense, such as whoever answers a Blocked ticket's question moving it back. The bot
+   prompt and the `task_update` and `task_complete` descriptions say so. Nothing moves a
+   ticket on its own but the code review integration and its own worker's lifecycle.
+   That's guidance only; nothing refuses a move.
    There's no ticket approval, only the code review below. The operator answers an In review ticket in its comments: an operator
    comment on it is delivered to the executing thread (`Effect::AnswerComment`), waking
    it if idle, with a hint to answer with `task_comment`, or to do more and complete it
@@ -754,8 +760,17 @@ Done and Cancelled. Blocked means waiting on a response from someone: moving a
 ticket there takes a comment that @-mentions whom it waits on (`block_on` in
 `ar_tasks::tasks` refuses one without), and the ticket keeps those parties in
 `asked` and the status to go back to in `unblocks_to`. The first of them to
-comment moves it back (`Cause::Responded`); anyone can move it by hand too. Its
-worker keeps its session and gets the response as a message. A mention in any
+comment answers it: it stays Blocked, the answer's party goes into `answered`
+(`Task::answered`, cleared as it leaves Blocked), and `Applied::answered` tells
+`sync::effects` to send the answer to its owner, who moves it on (or whoever
+answered moves it back themselves, when that settles it): to the thread
+working on it (which keeps its session and moves it back itself with
+`task_update`) and to its assignee (`Notice::Answered` for the operator, a notice
+for a bot). The card, list row and page show "@Hubie answered" instead of
+"Waiting on @Hubie" until then, and the operator's own ticket no agent works on
+waits on them in Waiting on me. Blocking it again with a new question waits on
+whom it asks again. History from before this kept the automatic move back
+(`Cause::Responded`), which only older entries have. A mention in any
 comment adds the party to `asked` until they comment, which is what puts a
 ticket in the operator's Waiting on me, while bots get the comment as a notice.
 Mentions are stored in the comment as Markdown links with the `ar-mention:`
