@@ -124,7 +124,8 @@ impl ChatView {
             .flex()
             .items_center()
             .justify_center()
-            .child(ProgressCircle::new("context-progress").value(percent).color(theme.primary).small());
+            // As big as the send button's arrow, so its ring (a share of its width) reads as a gauge.
+            .child(ProgressCircle::new("context-progress").value(percent).color(theme.primary).size(IconSize::Lg.px()));
         Some(
             HoverCard::new("context")
                 .anchor(gpui::Anchor::BottomRight)
