@@ -1,5 +1,5 @@
-# Stage a line comment, a file comment and an Overview comment. They survive
-# a restart and reach the fake author in a single turn with the verdict and summary.
+# Add a line comment and a file comment: both are pending (the header's button counts
+# them), survive a restart and reach the fake author in a single turn as changes requested.
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 click 835 444
 type review the demo
@@ -17,68 +17,34 @@ textmatch Review CR-1 · .*
 click 520 105
 text Open review
 click 700 131
-text Submit review
+text Approve
 # The diff viewer prepares its highlights off the UI thread and redraws when
 # they're in; a click on a line number before then is lost (gpui-component).
 text 0 / 2 viewed
 text More about the demo.
 settled
 click 847 173
-text Start review
+text Comment
 type Say what the checks cover.
 key ctrl+Return
-text Submit review · 1
+text Request changes · 1
 shot pending-line
 click 1195 101
-text Add to review
+text Comment
 type Keep the example current.
 key ctrl+Return
-text Submit review · 2
-click 102 61
-click 693 480
-type Cover the empty input.
-key ctrl+Return
-text Submit review · 3
-sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND json_array_length(json_extract(body, '$.draft.comments')) = 3 => 1
+text Request changes · 2
+sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND json_array_length(json_extract(body, '$.draft.comments')) = 2 => 1
 noitem Say what the checks cover.
 restart
 text Open review
 click 700 131
-text Submit review · 3
-click 102 61
-sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%Cover the empty input.%' => 1
+text Request changes · 2
 shot restored
-noitem Cover the empty input.
-click 1200 62
-text Summary (optional)
-type Nearly there.
-click 704 511
+noitem Keep the example current.
+click Request changes · 2
 entity review id=r1 status=open request.waiting_on=author
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review CR-1: changes requested%Nearly there.%README.md:3 (thread 1): Say what the checks cover.%README.md (thread 2): Keep the example current.%the review (thread 3): Cover the empty input.%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review CR-1: changes requested%README.md:3 (thread 1): Say what the checks cover.%README.md (thread 2): Keep the example current.%' => 1
 item OK: Review CR-1: changes requested
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') IN ('review_round', 'task') AND (body LIKE '%Say what the checks cover.%' OR body LIKE '%Keep the example current.%' OR body LIKE '%Cover the empty input.%') => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') IN ('review_round', 'task') AND (body LIKE '%Say what the checks cover.%' OR body LIKE '%Keep the example current.%') => 1
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
-# A draft with a summary is open even before it has comments. A reply
-# to the file thread joins it, then Comment submits the second round.
-click 700 163
-text Filter files
-click 1216 61
-text Summary (optional)
-type A follow-up.
-key Escape
-text Thread on README.md
-click 1020 248
-type Use the short example.
-text Add to review
-key ctrl+Return
-text Submit review · 1
-entity review_draft draft.replies.0.thread=2 "draft.replies.0.text=Use the short example."
-sql SELECT json_array_length(body, '$.request.threads[1].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 1
-noitem Use the short example.
-click 1216 61
-text Comment
-click 585 511
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review CR-1: comments%A follow-up.%README.md (thread 2): Use the short example.%' => 1
-sql SELECT json_array_length(body, '$.request.threads[1].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 2
-text Filter files
-text Submit review

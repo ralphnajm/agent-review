@@ -25,7 +25,7 @@ text Search tasks
 click 520 105
 textcount 1 Open review
 notext Merge                   # merging happens in the review
-notext Submit review
+notext Approve
 notext Cancel task
 # Details › Id is the only copy button.
 textcount 1 Copy ticket ID
@@ -34,7 +34,7 @@ click 700 131                 # Review row
 text Filter files
 text Merge
 shot files
-click 1116 62                 # Merge, on the Files tab row
+click Merge
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed
 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work

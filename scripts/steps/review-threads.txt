@@ -30,21 +30,19 @@ text Filter files
 wait 1000
 # Stage a comment on line 7, then one on line 3 above it.
 click 847 261
-text Start review
+text Comment
 type Say hi instead?
 key ctrl+Return
-text Submit review · 1
+text Request changes · 1
 click 847 173
-text Add to review
+text Comment
 type Greet the user by their name.
 key ctrl+Return
-text Submit review · 2
+text Request changes · 2
 shot commented
 # Requesting changes keeps the review open: it waits on its author now, and
 # nothing on the ticket stands out.
-click 1200 62                 # Submit review
-text Request changes
-click 704 511
+click Request changes · 2
 entity review id=r1 status=open request.waiting_on=author
 entity task id=t1 status=in_development
 text Changes requested
@@ -104,9 +102,7 @@ text You reopened the thread on src/main.rs:7
 shot overview
 # Approving ends it: the agent squash-merges the branch into main as one
 # commit and reports it, and the ticket is done with its one review.
-click 1240 62                 # Approve on Overview
-text Approve
-click 818 511
+click Approve
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed request.answer.verdict.type=approved
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
@@ -120,7 +116,7 @@ shot approved
 click 700 131
 text Filter files
 text Collapse src/main.rs
-notext Submit review
+notext Approve
 click 102 61
 text You approved
 text Approved

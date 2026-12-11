@@ -32,7 +32,7 @@ shot header
 click 832 120                 # the main chip
 clipboard main
 text Copied
-click 1116 62                 # Merge, on the tab row
+click Merge
 within 30 entity review id=r1 status=closed
 entity task id=t1 status=done
 sh test "$(git -C "$PROJECT" log -1 --format=%s main)" = "Merge the work of work"

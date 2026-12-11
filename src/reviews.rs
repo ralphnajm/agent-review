@@ -280,15 +280,6 @@ impl Reviews {
         self.drafts.get(&id).map_or("", |draft| draft.summary.as_str())
     }
 
-    pub fn set_summary(&mut self, id: ReviewId, text: &str, cx: &mut Context<Self>) {
-        let draft = self.drafts.entry(id).or_default();
-        if draft.summary != text {
-            text.clone_into(&mut draft.summary);
-            self.keep_draft(id, cx);
-            cx.notify();
-        }
-    }
-
     pub fn replies(&self, id: ReviewId) -> &[ReviewReply] {
         self.drafts.get(&id).map_or(&[], |draft| draft.replies.as_slice())
     }
@@ -314,10 +305,7 @@ impl Reviews {
 
     /// Submits the round. The workspace forgets the draft after it commits.
     pub fn answer(&self, id: ReviewId, verdict: Verdict, cx: &mut Context<Self>) {
-        let mut draft = self.drafts.get(&id).cloned().unwrap_or_default();
-        if !draft.overall.trim().is_empty() {
-            draft.comments.push(LineComment::on(String::new(), None, draft.overall.trim().into(), None));
-        }
+        let draft = self.drafts.get(&id).cloned().unwrap_or_default();
         let comment = Some(draft.summary.trim().to_owned()).filter(|c| !c.is_empty());
         let answer = ReviewAnswer { verdict, comment, line_comments: draft.comments, replies: draft.replies };
         cx.emit(ReviewEvent::Answer { id, answer });
@@ -331,17 +319,6 @@ impl Reviews {
     pub fn post_single(id: ReviewId, comment: LineComment, cx: &mut Context<Self>) {
         if !comment.text.trim().is_empty() {
             cx.emit(ReviewEvent::Single { id, comment });
-        }
-    }
-
-    pub fn stage_overall(&mut self, id: ReviewId, cx: &mut Context<Self>) {
-        let Some(draft) = self.drafts.get_mut(&id) else { return };
-        let text = draft.overall.trim();
-        if !text.is_empty() {
-            draft.comments.push(LineComment::on(String::new(), None, text.to_owned(), None));
-            draft.overall.clear();
-            self.keep_draft(id, cx);
-            cx.notify();
         }
     }
 
@@ -480,22 +457,19 @@ mod tests {
         reviews.update(&mut cx.clone(), |reviews, cx| {
             reviews.add_comment(id, comment("Handle the empty list"), cx);
             reviews.set_overall(id, "Add a test.", cx);
-            reviews.stage_overall(id, cx);
             reviews.reply(id, 3, Some("One more case.".into()), None, cx);
-            reviews.set_summary(id, "Nearly there.", cx);
         });
         let stored = hub.read(ar_tasks::reviews::drafts).unwrap();
         let draft: Draft = serde_json::from_value(stored[0].draft.clone()).unwrap();
-        assert_eq!(draft.written(), 3);
-        assert_eq!(draft.overall, "");
-        assert_eq!(draft.summary, "Nearly there.");
+        assert_eq!(draft.written(), 2);
+        assert_eq!(draft.overall, "Add a test.");
 
         reviews.update(&mut cx.clone(), |reviews, cx| reviews.answer(id, Verdict::Commented, cx));
         let sent = sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].verdict, Verdict::Commented);
-        assert_eq!(sent[0].comment.as_deref(), Some("Nearly there."));
-        assert_eq!(sent[0].line_comments.len(), 2);
+        assert_eq!(sent[0].comment, None);
+        assert_eq!(sent[0].line_comments.len(), 1);
         assert_eq!(sent[0].replies[0].thread, 3);
         // Draft deletion belongs to the commit that records the answer.
         assert_eq!(hub.read(ar_tasks::reviews::drafts).unwrap().len(), 1);

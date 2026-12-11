@@ -333,12 +333,10 @@ impl WorkspaceView {
                 Ok(applied) => {
                     self.reviews.update(cx, |reviews, cx| reviews.submitted(*id, cx));
                     self.applied_task(&applied, cx);
-                    if let Some(screen) = self.review_screen.clone().filter(|screen| screen.read(cx).id == *id) {
-                        if answer.verdict == ar_tasks::model::Verdict::Commented {
-                            screen.update(cx, |screen, cx| screen.submitted(window, cx));
-                        } else {
-                            self.close_review(window, cx);
-                        }
+                    // A plain comment (not offered in the UI) keeps the screen open.
+                    let showing = self.review_screen.as_ref().is_some_and(|screen| screen.read(cx).id == *id);
+                    if showing && answer.verdict != ar_tasks::model::Verdict::Commented {
+                        self.close_review(window, cx);
                     }
                 }
                 Err(err) => {

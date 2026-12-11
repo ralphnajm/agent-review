@@ -457,10 +457,12 @@ review, as it does every ticket.
   agent records an answer the user gave in that conversation with `review_answer` (`approve`,
   `request_changes`, `close`), quoting the user's words in `note`. The timeline says
   "Approved by you in chat (recorded by <agent>)".
-- **Pending reviews.** The operator can save comments on lines, files or the Overview as a
-  pending review. Replies in existing threads join an open draft. **Submit review** sends
-  Comment, Request changes or Approve with the optional summary and all pending comments.
-  **Add single comment** posts immediately. Drafts are local and survive a restart.
+- **Pending reviews.** A comment on a line, range or file always joins the pending round, as
+  do replies in existing threads. The review screen has one answer button: **Approve** with
+  nothing pending, **Request changes · N** with N pending, each sending the round at once with
+  no dialog. A comment in the Overview box posts immediately as a plain conversation comment.
+  The `Commented` verdict and a draft's summary and overall text stay in the data layer for
+  agents and old drafts; the UI doesn't offer them. Drafts are local and survive a restart.
 - **Who hears what.** A submitted round goes to the author in one turn, with the verdict,
   summary and comments by thread number, file and line. The action records the review and
   queues the delivery in the same transaction. The review delivery connector acknowledges

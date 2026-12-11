@@ -27,7 +27,7 @@ text This branch has conflicts with main
 text README.md
 disabled Merge
 shot conflicts
-click 1116 62
+click Merge
 entity review id=r1 status=open
 # Update without a target. Both versions keep the complete comparison from their request.
 sh printf 'One more tip.\n' >> "$PROJECT/tips.md"

@@ -17,7 +17,7 @@ shot keys
 # Another tracker's key and a review there isn't open nothing.
 click 612 395                 # WW-9512
 click 740 395                 # CR-9999
-notext Submit review
+notext Approve
 notext Open review
 # A key's hover card names it.
 move 567 395                  # AH-1
@@ -26,10 +26,10 @@ move 1000 600
 notext Ticket AH-1 Check the greeting · In development
 # The review's key opens the review; Escape returns to the chat.
 click 521 395                 # CR-1
-text Submit review
+text Approve
 text Filter files
 key Escape
-notext Submit review
+notext Approve
 # The ticket's key opens the ticket page.
 click 567 395                 # AH-1
 text Open review

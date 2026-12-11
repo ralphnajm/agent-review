@@ -8,12 +8,12 @@
 # env: AR_TEST_REVIEW=Check the code|Highlighted|src/main.rs:2
 # env: AR_TEST_TIMING=1
 # env: AR_TEST_THEME=dark
-text Submit review
+text Approve
 # The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.
 wait 1000
 shot review
 click 391 19                  # back to the chat
-notext Submit review
+notext Approve
 shot chat
 click 1179 228                # copy the code block
 clipboard let count: u32 = 42; // the answer

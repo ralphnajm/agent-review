@@ -2,7 +2,7 @@
 # It keeps the review open and appears in the timeline without a thread.
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
-text Submit review
+text Approve
 click 102 61
 text Add a comment…
 click 693 480
@@ -14,7 +14,7 @@ text Filter files
 click 102 61
 notext Filter files
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Looks good so far."%' => 1
-click 880 542
+click Comment
 text You commented: Looks good so far.
 notext Reply
 notext Resolve
@@ -25,5 +25,5 @@ sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 text Add a comment…
 entity review id=r1 status=open
 noentity review id=r1 request.waiting_on=author
-text Submit review
+text Approve
 shot posted

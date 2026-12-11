@@ -29,7 +29,7 @@ sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FRO
 sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Adds a follow-up.","target":"main"}' "Review CR-1 on AH-1 is updated"
 entity review id=r1 request.snapshot.base_branch=release
 # The fake agent uses the stored target when it squashes.
-click 1116 62                 # Merge, on the Files tab row
+click Merge
 within 30 entity review id=r1 status=closed
 entity task id=t1 status=done
 sh test "$(git -C "$PROJECT" rev-list --count main)" = 1

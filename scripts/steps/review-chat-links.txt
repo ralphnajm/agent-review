@@ -18,9 +18,9 @@ shot references
 # The unknown review stays plain, and both the reply and the user message
 # open the known one. Escape returns to the chat without another click.
 click 737 395
-notext Submit review
+notext Approve
 click 538 395
-text Submit review
+text Approve
 text Filter files
 # Navigate both ways and mark the selected file without clicking the review.
 key j k v
@@ -28,12 +28,12 @@ sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"
 key j v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 key Escape
-notext Submit review
+notext Approve
 notext Filter files
 click 946 317
-text Submit review
+text Approve
 key Escape
-notext Submit review
+notext Approve
 notext Filter files
 # The ticket reference opens the ticket page.
 click 638 395
@@ -53,9 +53,9 @@ item the greeting review
 shot card
 text Show more
 click 591 310
-text Submit review
+text Approve
 text Filter files
 shot from-card
 key Escape
-notext Submit review
+notext Approve
 notext Filter files

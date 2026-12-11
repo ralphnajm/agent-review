@@ -15,7 +15,7 @@ key Return
 item OK: Look at Review r1
 shot asked
 click 600 395                 # the reply's Review CR-1
-text Submit review
+text Approve
 text Filter files
 text 0 / 2 viewed
 text Merge
@@ -28,7 +28,7 @@ click 102 61                  # Overview
 textmatch Claude Code asked you to review · [0-9a-f]{7}
 text 0 / 2 viewed
 text Merge
-text Submit review
+text Approve
 text Add a comment…
 notext Side by side
 notext Unified
@@ -45,16 +45,16 @@ key ctrl+a BackSpace
 restored 60 125 280 130
 # Dragging across the new side's line numbers opens a comment box on them.
 drag 847 151 847 195
-text Start review
+text Comment
 shot composer
 type Say why it greets by name.
 click 1240 340
 shot commented
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%Say why it greets by name.%' AND body LIKE '%"line":2%' AND body LIKE '%"end_line":4%' => 1
-text Submit review · 1
+text Request changes · 1
 # Deleting it clears the pending count.
 click 1249 252
-text Submit review
+text Approve
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 # Viewed folds the file away and keeps the mark for this version of it.
 click 1222 101
@@ -62,8 +62,6 @@ sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"
 shot viewed
 # Approving answers the agent and goes back to the chat; still no ticket.
 key ctrl+Return
-text Approve
-click 818 511
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review CR-1: approved%' => 1
 entity review id=r1 request.answer.verdict.type=approved
 notext Filter files

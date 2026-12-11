@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- A code review has one answer button: Approve with no comments pending, Request changes · N once you've commented, switching as you go and sending at once (Ctrl+Enter too), with no Submit review dialog. A comment on code is always part of the pending round (Cancel and Comment), and the Overview box has one Comment button that posts right away.
 - While an agent works, the message box has one button in one place: Stop while the box is empty, Send once you type (clear the box to stop instead), so the buttons no longer shift.
 - A resolved conversation in a code review folds to its one head line (where it is and Resolved), without the first comment under it.
 - Voice input records in a strip above the message box, with live microphone levels, Stop (transcribes) and Cancel (the X, or Escape), while the box gets an accent border and glow and nothing in it moves. Voice input problems, such as a missing OpenAI API key (with Open Settings), show as notifications instead of a line above the box.
