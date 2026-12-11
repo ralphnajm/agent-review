@@ -17,6 +17,7 @@ textmatch Review CR-1 · .*
 click 520 105
 textcount 1 Open review
 click 700 131                 # Review row
+click Files
 text Filter files
 text 0 / 2 viewed
 key v j v
@@ -45,6 +46,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 entity task id=t1 status=in_review
 text Waiting on you
 click 700 131
+click Files
 text Filter files
 text 1 / 3 viewed
 text Changed since you viewed

@@ -36,6 +36,7 @@ shot closed
 click 600 395
 text Open full
 click Open full
+click Files
 text Filter files
 text Side by side
 notext Open full

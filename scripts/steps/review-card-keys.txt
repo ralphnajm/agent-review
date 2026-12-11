@@ -8,6 +8,7 @@ click 620 106
 text Open full
 click Open full
 text Approve
+click Files
 text Filter files
 key j k v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"README.md"%' AND body LIKE '%"reviewed":true%' => 1

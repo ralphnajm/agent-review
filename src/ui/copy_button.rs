@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Task, anchored, deferred, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, anchored, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -63,10 +63,14 @@ impl CopyFeedback {
             .text_color(theme.secondary_foreground)
             .font_family(theme.mono_font_family.clone())
             .text(Text::Xs, cx)
-            .whitespace_nowrap()
+            .truncate()
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary_hover))
-            .when(!copied, |chip| chip.tooltip(|window, cx| Tooltip::new("Copy").build(window, cx)))
+            .when(!copied, |chip| {
+                // The whole text, for one the row cut short.
+                let tip = SharedString::from(format!("Copy {text}"));
+                chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
             .on_click({
                 let text = text.clone();
                 move |_, _, cx| {

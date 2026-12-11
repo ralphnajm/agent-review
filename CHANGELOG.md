@@ -13,6 +13,7 @@ same on Linux, macOS and Windows.
 
 ### Changed
 - A review opened from a chat (a link, a card or a hover card) opens beside the chat, in a side view you can resize, so you can keep talking to your agent while you read it; **Open full** shows it on its own page, and Close or Escape gives the chat its width back. Reviews opened from the board, a ticket or Waiting on me still open on their own page.
+- A code review opens on its Overview (the "Open reviews on their files" setting is gone), with `main ← branch` beside the Overview and Files tabs, where the head branch shortens with an ellipsis on a narrow screen, instead of on a row of its own. In the Overview, a thread on a line opens in place from its compact card, with its code, every comment, Reply and Resolve, and a **Show in Files** button that takes you to its lines; click its head to fold it again.
 - A code review has one answer button: Approve with no comments pending, Request changes · N once you've commented, switching as you go and sending at once (Ctrl+Enter too), with no Submit review dialog. A comment on code is always part of the pending round (Cancel and Comment), and the Overview box has one Comment button that posts right away.
 - While an agent works, the message box has one button in one place: Stop while the box is empty, Send once you type (clear the box to stop instead), so the buttons no longer shift.
 - A resolved conversation in a code review folds to its one head line (where it is and Resolved), without the first comment under it.

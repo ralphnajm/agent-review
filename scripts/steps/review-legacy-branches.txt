@@ -24,6 +24,7 @@ textmatch Review CR-1 · .*
 click 520 105
 text Open review
 click 700 131
+click Files
 text Collapse upstream.txt
 notext Collapse README.md
 click 102 61                  # Overview

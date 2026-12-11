@@ -21,6 +21,7 @@ textmatch Review CR-1 · .*
 click 520 105
 text Open review
 click 700 131                 # Review row
+click Files
 text Collapse README.md
 notext Collapse landed.txt
 click 102 61                  # Overview
@@ -29,7 +30,7 @@ text Copy main
 text Copy work
 notext behind origin/main
 shot header
-click 832 120                 # the main chip
+click Copy main               # the main chip
 clipboard main
 text Copied
 click Merge

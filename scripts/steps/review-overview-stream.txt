@@ -2,7 +2,7 @@
 # conversation: the commits pushed, the bot that asked you to review with its
 # note, a comment on the conversation (posted at once, with no Reply or
 # Resolve), the agent asking again with what it said as a comment of its
-# own, a thread on a line as a compact card that opens it in Files, and the
+# own, a thread on a line as a compact card that opens in place, and the
 # approval.
 # setup: for bot in watcher:Watcher:19d0000000a-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more about the demo"
@@ -63,19 +63,20 @@ within 10 sql SELECT json_extract(body, '$.request.timeline[6].text') FROM entit
 text You commented: Agreed, ship it.
 notext Resolve
 shot commented
-# The thread's card opens it in Files, at its line.
+# The thread's card opens in place, and Show in Files goes to its line.
 click Thread on README.md:3: Is this line too long?
+click Show in Files
 text Filter files
 text Thread on README.md:3
 shot thread-in-files
 click 102 61
-# A commit's subject opens what it changed alone, and All changes goes back.
+# A commit's subject opens what it changed alone, and Back to all changes goes back.
 click Say more about the demo
-text All changes
+text Back to all changes
 notext Thread on README.md:3
 shot commit
-click All changes
-notext All changes
+click Back to all changes
+notext Back to all changes
 click 102 61
 click Approve
 within 30 entity review id=r1 request.answer.verdict.type=approved
@@ -86,6 +87,7 @@ settled 460 620 735 101
 click last Review CR-1        # in the merge reply
 text Open full
 click Open full
+click Files
 text Filter files
 click 102 61                  # Overview
 text You approved

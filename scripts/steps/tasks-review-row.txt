@@ -28,6 +28,7 @@ text Review CR-1 Check the greeting · Review requested
 shot waiting-hover
 # The whole row opens the review; approving it merges the work.
 click 640 131
+click Files
 text Filter files
 click Approve
 within 30 entity task id=t1 status=done

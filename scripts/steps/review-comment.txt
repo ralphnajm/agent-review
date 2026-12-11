@@ -21,6 +21,7 @@ text Approve
 # The diff viewer prepares its highlights off the UI thread and redraws when
 # they're in; a click on a line number before then is lost (gpui-component).
 text 0 / 2 viewed
+click Files
 text More about the demo.
 settled
 click 847 173

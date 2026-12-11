@@ -291,6 +291,8 @@ struct ThreadCard {
     expanded: bool,
     /// Whether its review still takes replies.
     open: bool,
+    /// Opened in place in the Overview: its code shows, and Files is a link away.
+    inline: bool,
     /// The reply being written in it.
     reply: Option<Entity<TextareaState>>,
     pending: Vec<(usize, String)>,
@@ -512,6 +514,8 @@ pub struct ReviewScreen {
     authors_of: Vec<String>,
     /// The resolved and outdated threads opened by hand.
     expanded: HashSet<u64>,
+    /// The threads opened in place in the Overview.
+    overview_open: HashSet<u64>,
     /// The reply being written, and the thread it's in.
     reply: Option<(u64, Entity<TextareaState>)>,
     /// Who the review's actors are, in words.
@@ -601,8 +605,6 @@ impl ReviewScreen {
                 }
             }),
         ];
-        let tab =
-            if crate::ui::settings::open_reviews_on_first_file() { ScreenTab::Files } else { ScreenTab::Overview };
         let mut this = Self {
             id,
             ticket,
@@ -611,7 +613,7 @@ impl ReviewScreen {
             root,
             project: path,
             _folder: folder.clone(),
-            tab,
+            tab: ScreenTab::Overview,
             pane: false,
             mode,
             loaded: None,
@@ -630,6 +632,7 @@ impl ReviewScreen {
             commit: None,
             authors_of: Vec::new(),
             expanded: HashSet::new(),
+            overview_open: HashSet::new(),
             reply: None,
             names: Vec::new(),
             parties: Vec::new(),
@@ -1050,6 +1053,14 @@ impl ReviewScreen {
         }
     }
 
+    /// Opens a thread's compact card in the Overview in place, or folds it again.
+    fn toggle_in_overview(&mut self, thread: u64, cx: &mut Context<Self>) {
+        if !self.overview_open.remove(&thread) {
+            self.overview_open.insert(thread);
+        }
+        cx.notify();
+    }
+
     /// Unfolds a resolved or outdated thread, or folds it again.
     fn toggle_thread(&mut self, thread: u64, cx: &mut Context<Self>) {
         if !self.expanded.remove(&thread) {
@@ -1295,11 +1306,18 @@ impl ReviewScreen {
                 .id("review-lands")
                 .role(gpui::Role::Group)
                 .aria_label(format!("{} ← {}", lands.base, lands.head))
-                .flex_none()
+                .flex_shrink(1.)
+                .min_w_0()
+                .ml_2()
                 .gap_1()
                 .child(CopyFeedback::chip(&self.copy, "review-base-branch".into(), lands.base.clone(), cx))
-                .child(icon(IconName::ArrowLeft, IconSize::Sm).text_color(theme.muted_foreground))
-                .child(CopyFeedback::chip(&self.copy, "review-head-branch".into(), lands.head.clone(), cx)),
+                .child(icon(IconName::ArrowLeft, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                // The head branch gives way first, ending in an ellipsis.
+                .child(
+                    CopyFeedback::chip(&self.copy, "review-head-branch".into(), lands.head.clone(), cx)
+                        .flex_shrink(1.)
+                        .min_w_0(),
+                ),
         )
     }
 
@@ -1467,6 +1485,7 @@ impl ReviewScreen {
             .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
             .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
             .when(additions + deletions > 0 && !self.pane, |this| this.child(line_counts(additions, deletions, cx)))
+            .children(self.render_lands(cx))
             // The git connector is reading the review again: what shows is what it read last.
             .when(self.updating() && self.loaded.is_some(), |this| {
                 this.child(
@@ -1643,6 +1662,7 @@ impl ReviewScreen {
             pending,
             authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
             open: self.open(cx),
+            inline: false,
             reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
             now: crate::clock::now(),
             thread,
@@ -2041,9 +2061,7 @@ impl ReviewScreen {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(SharedString::from(task.title.clone())),
                         )
-                        .child(
-                            h_flex().flex_none().gap_3().children(self.render_lands(cx)).child(status_chip(task, cx)),
-                        ),
+                        .child(h_flex().flex_none().gap_3().child(status_chip(task, cx))),
                 )
                 .child(div().text_color(theme.muted_foreground).child(SharedString::from(facts.join(" · "))))
                 .children(self.render_behind(cx))
@@ -2223,6 +2241,13 @@ impl ReviewScreen {
             let view = cx.entity().downgrade();
             return render_note(&Note::Thread(self.thread_card(thread, thread.place(), cx)), &view, cx);
         }
+        if self.overview_open.contains(&thread.id) {
+            let view = cx.entity().downgrade();
+            let mut card = self.thread_card(thread, thread.place(), cx);
+            card.inline = true;
+            card.expanded = true;
+            return render_note(&Note::Thread(card), &view, cx);
+        }
         let theme = cx.theme();
         let mut current = thread.clone();
         current.outdated = self.live_thread(thread).outdated;
@@ -2250,7 +2275,7 @@ impl ReviewScreen {
             .bg(theme.secondary)
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary_hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_thread(id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_in_overview(id, cx)))
             .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
             .child(
                 div()
@@ -2432,6 +2457,7 @@ impl ReviewScreen {
                 .border_color(theme.border)
                 .bg(theme.secondary)
                 .child(icon(IconName::GitCommitVertical, IconSize::Sm).text_color(theme.muted_foreground))
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Showing one commit ·"))
                 .child(
                     div()
                         .flex_none()
@@ -2443,7 +2469,7 @@ impl ReviewScreen {
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(commit.subject.clone())))
                 .child(
                     Button::new("review-all-changes")
-                        .label("All changes")
+                        .label("Back to all changes")
                         .ghost()
                         .small()
                         .on_click(cx.listener(|this, _, _, cx| this.show_all_changes(cx))),
@@ -2726,9 +2752,16 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
     };
     let settled = thread.is_settled();
     let toggle = view.clone();
+    let inline = card.inline;
     let glyph = if thread.resolved { IconName::CircleCheck } else { IconName::MessageSquare };
-    let head = h_flex()
+    let chevron = if card.expanded { IconName::ChevronDown } else { IconName::ChevronRight };
+    let title = h_flex()
         .id(("thread-head", id))
+        .when(inline, |this| {
+            this.role(gpui::Role::Button).aria_label(SharedString::from(format!("Fold thread on {}", thread.place())))
+        })
+        .flex_1()
+        .min_w_0()
         .gap_2()
         .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
         .child(
@@ -2752,14 +2785,27 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                 .text_color(theme.muted_foreground)
                 .child(state)
         }))
-        .when(settled, |this| {
-            let chevron = if card.expanded { IconName::ChevronDown } else { IconName::ChevronRight };
+        .when(settled || card.inline, |this| {
             this.cursor_pointer().child(icon(chevron, IconSize::Sm).text_color(theme.muted_foreground)).on_click(
                 move |_, _, cx| {
-                    let _ = toggle.update(cx, |this, cx| this.toggle_thread(id, cx));
+                    let _ = toggle.update(cx, |this, cx| {
+                        if inline {
+                            this.toggle_in_overview(id, cx);
+                        } else {
+                            this.toggle_thread(id, cx);
+                        }
+                    });
                 },
             )
         });
+    let show = view.clone();
+    let head = h_flex().gap_2().child(title).when(inline, |this| {
+        this.child(Button::new(("thread-show-in-files", id)).label("Show in Files").ghost().small().on_click(
+            move |_, _, cx| {
+                let _ = show.update(cx, |this, cx| this.open_thread(id, cx));
+            },
+        ))
+    });
     let label = match state {
         Some(state) => format!("Thread on {} · {state}", thread.place()),
         None => format!("Thread on {}", thread.place()),
@@ -2776,9 +2822,12 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
             .child(div().truncate().text_color(theme.muted_foreground).child(SharedString::from(first.to_owned())))
             .into_any_element();
     }
-    if let Some(code) = thread.code.as_ref().filter(|_| thread.outdated) {
+    if let Some(code) = thread.code.as_ref().filter(|_| thread.outdated || card.inline) {
         body = body.child(
             div()
+                .id(("thread-code", id))
+                .role(gpui::Role::Note)
+                .aria_label(SharedString::from(code.clone()))
                 .p_2()
                 .rounded_md()
                 .border_1()

@@ -220,13 +220,15 @@ mod tests {
         // The global defaults for new bots, since removed.
         let bots = json!({"agent": "codex", "model": "legacy", "max_workers": 1});
         hub.apply(&Actor::App, &PutRow("bots", bots)).unwrap();
+        // The review defaults, since removed.
+        hub.apply(&Actor::App, &PutRow("reviews", json!({"open_first_file": false}))).unwrap();
         assert_eq!(hub.read(read::<Settings>).unwrap(), Settings::default());
         // Editing the settings still works beside it.
         let edited = edit(&hub, &Actor::App, "settings.update", |settings: &mut Settings| {
-            settings.reviews.open_first_file = false;
+            settings.setup_done = true;
             Ok(())
         });
         assert!(edited.unwrap());
-        assert!(!hub.read(read::<Settings>).unwrap().reviews.open_first_file);
+        assert!(hub.read(read::<Settings>).unwrap().setup_done);
     }
 }

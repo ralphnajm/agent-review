@@ -15,6 +15,7 @@ click 1166 19
 click 520 105
 text Open review
 click 700 131
+click Files
 text Collapse README.md
 notext Collapse moved.txt
 shot before

@@ -18,6 +18,7 @@ click 600 395                 # the reply's Review CR-1
 text Open full
 click Open full
 text Approve
+click Files
 text Filter files
 text 0 / 2 viewed
 text Merge

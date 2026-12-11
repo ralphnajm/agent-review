@@ -2,6 +2,7 @@
 # setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 # The filter is visible while the diff is still loading. Wait for both expanded files.
+click Files
 text Collapse README.md
 text Collapse src/main.rs
 window

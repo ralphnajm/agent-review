@@ -7,6 +7,7 @@
 text Approve
 # The toolbar's buttons move left once the files are in and it counts them.
 text 0 / 1 viewed
+click Files
 click Unified
 textcount 1 fn main() {
 # The diff viewer prepares its highlights off the UI thread and redraws when

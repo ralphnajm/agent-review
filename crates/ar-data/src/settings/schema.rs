@@ -325,7 +325,7 @@ fn choice(value: impl Into<Value>, label: &str) -> Choice {
 }
 
 fn build() -> Vec<Def> {
-    use Tab::{About, Agents, Appearance, General, Keyboard, Storage, Tasks};
+    use Tab::{About, Agents, Appearance, General, Keyboard, Storage};
     let mut defs = vec![
         // First in General; the page draws who the user is under it.
         Def::new("profile.refresh", General, "GitHub account", Kind::Action { button: "Refresh" })
@@ -404,11 +404,6 @@ fn build() -> Vec<Def> {
             .map(|def| def.group(name)),
         );
     }
-    defs.push(
-        Def::new("reviews.open_first_file", Tasks, "Open reviews on their files", Kind::Toggle)
-            .describe("Opening a review shows its files and their changes, rather than its overview")
-            .group("Reviews"),
-    );
     for (id, label, keys) in shortcuts() {
         let rebindable = !id.starts_with("fixed.");
         let mut def = Def::new(format!("shortcuts.{id}"), Keyboard, label, Kind::Shortcut { rebindable });
@@ -533,16 +528,7 @@ mod tests {
         // Integrations waits for integrations.
         assert_eq!(
             shown,
-            [
-                Tab::General,
-                Tab::Appearance,
-                Tab::Agents,
-                Tab::Projects,
-                Tab::Tasks,
-                Tab::Keyboard,
-                Tab::Storage,
-                Tab::About
-            ]
+            [Tab::General, Tab::Appearance, Tab::Agents, Tab::Projects, Tab::Keyboard, Tab::Storage, Tab::About]
         );
     }
 

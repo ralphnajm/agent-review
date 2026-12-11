@@ -17,6 +17,7 @@ textmatch Review CR-1 · .*
 click 520 105
 text Open review
 click 700 131                 # Review row
+click Files
 text Filter files
 text 0 / 1 viewed
 click Merge

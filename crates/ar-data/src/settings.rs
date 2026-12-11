@@ -160,21 +160,6 @@ pub struct Settings {
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
     /// The keys of the shortcuts the user changed, by shortcut id.
     pub shortcuts: BTreeMap<String, String>,
-    pub reviews: ReviewDefaults,
-}
-
-/// How reviews open.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ReviewDefaults {
-    /// Whether opening a review shows its files, rather than its overview.
-    pub open_first_file: bool,
-}
-
-impl Default for ReviewDefaults {
-    fn default() -> Self {
-        Self { open_first_file: true }
-    }
 }
 
 impl Default for Settings {
@@ -195,7 +180,6 @@ impl Default for Settings {
             permission_mode: PermissionMode::default(),
             agent_defaults: AgentKind::ALL.into_iter().map(|kind| (kind, AgentDefaults::default())).collect(),
             shortcuts: BTreeMap::new(),
-            reviews: ReviewDefaults::default(),
         }
     }
 }

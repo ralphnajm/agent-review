@@ -16,6 +16,7 @@ item OK: Look at Review r1
 click 600 395
 text Open full
 click Open full
+click Files
 text Filter files
 click 102 61
 textmatch Claude Code asked you to review · [0-9a-f]{7}

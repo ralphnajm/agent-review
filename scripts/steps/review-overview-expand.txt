@@ -1,0 +1,82 @@
+# A review opens on its Overview, with the branches beside the tabs. In the
+# Overview, a thread on a line opens in place from its compact card: its
+# lines, every comment in full, and Reply; replying from there is stored,
+# and the thread folds again.
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Greet by name"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the greeting"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review CR-1 is open for the operator on AH-1"
+entity task id=t1 status=in_review
+click 26 105
+text Search tasks
+click 1166 19
+sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
+entity review id=r1 on.ticket=t1
+textmatch Review CR-1 · .*
+click 520 105
+textcount 1 Open review
+text Waiting on you
+click 700 131
+# It opens on the Overview, not the files, and the branches are in the tab row.
+text Demo pushed 1 commit
+notext Filter files
+text Copy main
+text Copy work
+click Files
+text Filter files
+# The branches stay in the tab row on Files.
+text Copy main
+text Copy work
+# The diff viewer prepares its highlights off the UI thread, and a click on a
+# line number while they arrive is lost (gpui-component); nothing tells when
+# they're in.
+wait 1000
+click 847 261
+text Comment
+type Say hi instead?
+key ctrl+Return
+text Request changes · 1
+click Request changes · 1
+entity review id=r1 status=open request.waiting_on=author
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review CR-1"
+# It changes the commented line too, so the thread is outdated.
+sh printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hi {name}");\n}\n' > "$PROJECT/src/main.rs"
+sh scripts/commit-work.sh "$PROJECT" "Say hi"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Said hi."}' "Review CR-1 on AH-1 is updated"
+entity task id=t1 status=in_review
+textcount 1 Open review
+text Waiting on you
+click 700 131
+text Copy main
+# Compact: the first comment and the reply count, not the reply.
+text Thread on src/main.rs:7: Say hi instead? · Outdated
+notext Claude Code: Kept hello: it matches the README.
+click Thread on src/main.rs:7: Say hi instead? · Outdated
+text Claude Code: Kept hello: it matches the README.
+text You: Say hi instead?
+text Show in Files
+text Reply
+# The lines it was written on are in its card.
+textmatch (?s).*hello .name.*
+shot expanded
+# Reply from there.
+click Reply
+type Then say so in a comment.
+click last Reply
+sql SELECT json_extract(body, '$.request.threads[0].comments[2].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Then say so in a comment.
+text You: Then say so in a comment.
+# Fold it again.
+click Fold thread on src/main.rs:7
+notext Claude Code: Kept hello: it matches the README.
+text Thread on src/main.rs:7: Say hi instead? · Outdated
+# Show in Files is the current code: the new line is there, the old one only in the thread's card.
+click Thread on src/main.rs:7: Say hi instead? · Outdated
+click Show in Files
+text Filter files
+text Thread on src/main.rs:7 · Outdated
+textmatch (?s).*hi .name.*
+textmatch (?s).*hello .name.*

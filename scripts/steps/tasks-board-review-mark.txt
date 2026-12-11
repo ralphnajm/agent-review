@@ -18,4 +18,5 @@ move 810 151                  # the review mark
 wait 800                      # the tooltip shows after a rest, with nothing new in the tree
 shot hover
 click 810 151
+click Files
 text Filter files

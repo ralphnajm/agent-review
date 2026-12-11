@@ -14,6 +14,7 @@ shot review-link
 click 1150 317
 text Open full
 click Open full
+click Files
 text Filter files
 text Preview image
 shot review-files
