@@ -229,8 +229,9 @@ mod tests {
             })
             .unwrap()
         };
+        // Before the scripts run, an old database may not load typed yet: count none then.
         let comments = |hub: &Hub| {
-            let tasks = hub.read(ar_tasks::data::load).unwrap();
+            let Ok(tasks) = hub.read(ar_tasks::data::load) else { return 0 };
             let events = tasks.review_records().flat_map(|review| &review.request.timeline);
             events.filter(|event| matches!(event.what, ar_tasks::model::ReviewChange::Comment { .. })).count()
         };
