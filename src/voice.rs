@@ -228,6 +228,17 @@ impl Capture {
         Ok(Self::Microphone(recorder.start(&std::env::temp_dir())?))
     }
 
+    /// How loud it is now, 0 to 1. The test hook's is a gentle wobble.
+    pub fn level(&self) -> f32 {
+        match self {
+            Self::Microphone(recording) => recording.level(),
+            Self::Fake(started) => {
+                let t = started.elapsed().as_secs_f32();
+                (0.45 + 0.3 * (t * 7.).sin() + 0.2 * (t * 17.).sin()).clamp(0., 1.)
+            }
+        }
+    }
+
     /// Stops recording and returns what was recorded. Blocks.
     pub fn stop(self) -> Result<Audio> {
         match self {

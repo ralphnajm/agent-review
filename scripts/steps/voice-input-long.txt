@@ -1,0 +1,13 @@
+# Voice input in a long conversation: the strip opens above the box, and the end of the conversation
+# stays in view above it (the transcript's room shrinks rather than the strip covering it).
+# setup: python3 "$ROOT/scripts/seed-long-thread.py" "$XDG" "$PROJECT" 19c0000000a-1-0 200
+# setup: mkdir -p "$XDG/data/agent-hub" && printf 'sk-test' > "$XDG/data/agent-hub/openai-api-key"
+# env: AR_TEST_THREAD=19c0000000a-1-0
+# env: AR_TEST_VOICE=Fix the failing parser test.
+within 10 text Voice input
+shot idle
+click Voice input
+text Stop recording
+shot recording
+click Cancel recording
+notext Stop recording

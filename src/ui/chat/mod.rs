@@ -765,7 +765,7 @@ impl Render for ChatView {
             } else {
                 v_flex().justify_end().items_center().pb_6().child(self.render_welcome(cx))
             };
-            let space_below = Self::composer_space(started, window, cx);
+            let space_below = Self::composer_space(started, self.is_recording(), window, cx);
             let find = self.render_find(cx);
             v_flex()
                 .flex_1()

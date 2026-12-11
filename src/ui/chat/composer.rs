@@ -29,7 +29,12 @@ use ar_repo::worktree::{Kept, Landed};
 impl ChatView {
     /// Keep a new chat's box centered until its first message. Animate only
     /// if the centered box was already visible in this chat.
-    pub(super) fn composer_space(started: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn composer_space(
+        started: bool,
+        recording: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = cx.entity_id();
         let centered = window.use_keyed_state(("composer-centered", id), cx, |_, _| !started);
         let space = div().flex_basis(px(0.)).flex_grow(1.);
@@ -37,7 +42,8 @@ impl ChatView {
             if !*centered.read(cx) {
                 centered.update(cx, |centered, _| *centered = true);
             }
-            return space.into_any_element();
+            // The recording strip takes room above the box; as much below it keeps the box where it was.
+            return space.when(recording, |space| space.pb(px(super::voice::STRIP_HEIGHT))).into_any_element();
         }
         if *centered.read(cx) {
             if window.is_window_active() && crate::ui::settings::prefs(cx).animations {
@@ -476,50 +482,60 @@ impl ChatView {
             .children(self.render_paused(cx))
             .when(!answering, |composer| composer.children(self.render_waiting(cx)).children(self.render_mention(cx)))
             .children(questionnaire)
-            .when(!answering, |composer| composer.children(self.render_voice_problem(cx)))
             .when(!answering, |composer| {
+                let recording = self.is_recording();
                 composer.child(
-                    v_flex()
-                        .id("composer")
-                        .relative()
-                        .gap_1()
-                        .p_2()
-                        .rounded(px(COMPOSER_RADIUS))
-                        .border_1()
-                        // A quiet accent edge while the agent works.
-                        .border_color(if self.transcript(cx).busy { theme.primary.opacity(0.55) } else { theme.input })
-                        .bg(theme.muted)
-                        .capture_action(cx.listener(Self::paste))
-                        // While the `@` picker is open, it takes the keys that move through it.
-                        .capture_action(cx.listener(Self::mention_up))
-                        .capture_action(cx.listener(Self::mention_down))
-                        .capture_action(cx.listener(Self::mention_enter))
-                        .capture_action(cx.listener(Self::mention_tab))
-                        .capture_action(cx.listener(Self::mention_escape))
-                        .capture_action(cx.listener(Self::history_up))
-                        .capture_action(cx.listener(Self::history_down))
-                        .capture_action(cx.listener(Self::escape_stops))
-                        .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
-                        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                            this.attach_paths(paths.paths().to_vec(), window, cx);
-                        }))
-                        .child(
-                            Textarea::new(&self.input)
-                                .appearance(false)
-                                .large()
-                                .token({
-                                    let view = cx.entity().downgrade();
-                                    move |token, _, cx| render_chip(token, view.clone(), cx)
-                                })
-                                .on_token_click({
-                                    let view = cx.entity();
-                                    move |click, window, cx| {
-                                        let id = click.token().id().to_string();
-                                        view.update(cx, |this, cx| this.chip_clicked(&id, window, cx));
-                                    }
-                                }),
-                        )
-                        .child(toolbar),
+                    v_flex().children(self.render_voice_strip(cx)).child(
+                        v_flex()
+                            .id("composer")
+                            .relative()
+                            .gap_1()
+                            .p_2()
+                            .rounded(px(COMPOSER_RADIUS))
+                            // Its top joins the recording strip.
+                            .when(recording, |composer| composer.rounded_t_none().shadow(Self::recording_glow(cx)))
+                            .border_1()
+                            // A quiet accent edge while the agent works, the full accent while recording.
+                            .border_color(if recording {
+                                theme.primary
+                            } else if self.transcript(cx).busy {
+                                theme.primary.opacity(0.55)
+                            } else {
+                                theme.input
+                            })
+                            .bg(theme.muted)
+                            .capture_action(cx.listener(Self::paste))
+                            // While the `@` picker is open, it takes the keys that move through it.
+                            .capture_action(cx.listener(Self::mention_up))
+                            .capture_action(cx.listener(Self::mention_down))
+                            .capture_action(cx.listener(Self::mention_enter))
+                            .capture_action(cx.listener(Self::mention_tab))
+                            .capture_action(cx.listener(Self::mention_escape))
+                            .capture_action(cx.listener(Self::history_up))
+                            .capture_action(cx.listener(Self::history_down))
+                            .capture_action(cx.listener(Self::escape_stops))
+                            .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
+                            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                                this.attach_paths(paths.paths().to_vec(), window, cx);
+                            }))
+                            .child(
+                                Textarea::new(&self.input)
+                                    .appearance(false)
+                                    .large()
+                                    .token({
+                                        let view = cx.entity().downgrade();
+                                        move |token, _, cx| render_chip(token, view.clone(), cx)
+                                    })
+                                    .on_token_click({
+                                        let view = cx.entity();
+                                        move |click, window, cx| {
+                                            let id = click.token().id().to_string();
+                                            view.update(cx, |this, cx| this.chip_clicked(&id, window, cx));
+                                        }
+                                    }),
+                            )
+                            .child(toolbar),
+                    ),
                 )
             })
             .into_any_element()

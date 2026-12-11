@@ -1,29 +1,54 @@
-# Voice input: a click on the microphone records, the next transcribes, and the text lands at
-# the cursor. The test hook records a tone and transcribes it to its text, slowly.
+# Voice input: a click on the microphone records in a strip above the message box (live levels, Stop,
+# Cancel), the strip's Stop transcribes, and the text lands at the cursor. The test hook records a
+# tone and transcribes it to its text, slowly.
 # setup: mkdir -p "$XDG/data/agent-hub" && printf 'sk-test' > "$XDG/data/agent-hub/openai-api-key"
 # env: AR_TEST_VOICE=Fix the failing parser test.
 text Voice input
 click 835 444
 type Please:
+settled
 shot idle
-click 1138 484
-text Recording
+mark
+click Voice input
+text Stop recording
+text Cancel recording
 shot recording
-click 1138 484
+# The box, its text and its buttons stay where they are; only the strip appears above it.
+unchanged 490 472 200 30
+unchanged 490 435 50 20
+# The levels move.
+changed 820 395 300 30
+click Stop recording
 text Transcribing
 shot transcribing
 within 10 text Voice input
 shot inserted
+notext Stop recording
 # Sent, it's the message as typed and dictated, on one line.
 key Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: Please: Fix the failing parser test.%' => 1
 # The key is the app's own, outside the settings file.
 sh ! grep -rq sk-test "$XDG/config"
+# Cancel throws the recording away: nothing is transcribed.
+click Voice input
+text Cancel recording
+click Cancel recording
+notext Stop recording
+notext Transcribing
+text Voice input
+# So does Escape.
+click Voice input
+text Cancel recording
+key Escape
+notext Stop recording
+notext Transcribing
 # The shortcut works like the button: a quick press starts recording, the next one transcribes.
 key ctrl+shift+space
-text Recording
+text Stop recording
 key ctrl+shift+space
 text Transcribing
 within 10 text Voice input
 key Return
 within 10 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: Fix the failing parser test.%' => 1
+# Nothing was sent for the cancelled recordings.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%OK: Fix the failing parser test.%' => 1
