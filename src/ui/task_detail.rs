@@ -1242,6 +1242,24 @@ impl WorkspaceView {
             let name = if party.is_operator() { "you".to_owned() } else { self.party_name(party) };
             return if *watch { format!("added {name} as a watcher") } else { format!("removed {name} as a watcher") };
         }
+        if let Change::Set { field: ar_tasks::history::Field::Project, to, .. } = change {
+            return match to.as_str().and_then(|key| key.parse::<ar_tasks::ProjectId>().ok()) {
+                Some(id) => {
+                    let name = self.tasks.project(id).map_or_else(|| id.to_string(), |project| project.name.clone());
+                    format!("put it in project {name}")
+                }
+                None => "took it out of its project".into(),
+            };
+        }
+        if let Change::Set { field: ar_tasks::history::Field::Project, to, .. } = change {
+            return match to.as_str().and_then(|key| key.parse::<ar_tasks::ProjectId>().ok()) {
+                Some(id) => {
+                    let name = self.tasks.project(id).map_or_else(|| id.to_string(), |project| project.name.clone());
+                    format!("put it in project {name}")
+                }
+                None => "took it out of its project".into(),
+            };
+        }
         describe_with(change, &|kept| self.shown_key(kept))
     }
 
@@ -1353,10 +1371,20 @@ impl WorkspaceView {
         );
         let project = chip(
             self,
-            Field::Project,
+            Field::Repo,
             muted_icon(IconName::Folder),
             task.repo.as_deref().map_or_else(|| "No repo".to_owned(), path_name),
             task.repo.is_none(),
+            cx,
+        );
+        let in_project = chip(
+            self,
+            Field::Project,
+            muted_icon(IconName::Boxes),
+            task.project
+                .and_then(|key| self.tasks.project(key))
+                .map_or_else(|| "No project".to_owned(), |project| project.name.clone()),
+            task.project.is_none(),
             cx,
         );
         let watchers = self.watcher_rows(task, cx);
@@ -1406,7 +1434,8 @@ impl WorkspaceView {
                     .child(assignee)
                     .child(agent)
                     .children(self.ran_line(task, cx))
-                    .child(project),
+                    .child(project)
+                    .child(in_project),
             )
             .child(v_flex().child(property_heading("Watching", cx)).children(watchers))
             .child(
@@ -1582,10 +1611,12 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
             (Field::Title, Value::String(title)) if title.len() < 60 => format!("renamed it to {title}"),
             (Field::Title, _) => "renamed it".into(),
             (Field::Purpose, _) => "changed the description".into(),
-            (Field::Project, Value::String(project)) => {
-                format!("moved it to {}", path_name(std::path::Path::new(project)))
+            (Field::Repo, Value::String(repo)) => {
+                format!("moved it to {}", path_name(std::path::Path::new(repo)))
             }
-            (Field::Project, _) => "removed the repo".into(),
+            (Field::Repo, _) => "removed the repo".into(),
+            (Field::Project, Value::String(project)) => format!("put it in project {}", shown_project(project)),
+            (Field::Project, _) => "took it out of its project".into(),
             (Field::Priority, Value::String(priority)) => format!("set the priority to {priority}"),
             (Field::Priority, _) => "changed the priority".into(),
             (Field::Parent, Value::String(parent)) => format!("made it a subtask of {}", shown(parent)),
@@ -1656,6 +1687,11 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
             }
         }
     }
+}
+
+/// A project's key as stored (`p3`) as it's shown (`P-3`).
+fn shown_project(kept: &str) -> String {
+    kept.parse::<ar_tasks::ProjectId>().map_or_else(|_| kept.to_owned(), |id| id.to_string())
 }
 
 /// A ticket's id as history keeps it (`t42`), as it's shown: `AH-42`.

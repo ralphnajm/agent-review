@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use ar_agents::AgentKind;
-use ar_tasks::{Actor, Assignee, Host, Priority, Status, Task, TaskId, Tasks, ThreadRef};
+use ar_tasks::{Actor, Assignee, Host, Priority, Project, ProjectId, Status, Task, TaskId, Tasks, ThreadRef};
 
 use crate::ui::filter::{Choice, Field, FilterSet, Kind, Mark, ON, QuickFilter, Subject, Tone, count_choices};
 use crate::ui::icons::IconName;
@@ -18,7 +18,7 @@ const fn field(key: &'static str, label: &'static str, icon: IconName, kind: Kin
 }
 
 /// The fields, in the menu's order and groups.
-pub const FIELDS: [Field; 16] = [
+pub const FIELDS: [Field; 17] = [
     field("review", "To review", IconName::Eye, Kind::Toggle, 0),
     field("waiting", "Waiting on me", IconName::Inbox, Kind::Toggle, 0),
     field("status", "Status", IconName::CircleDashed, Kind::Choices, 1),
@@ -31,6 +31,7 @@ pub const FIELDS: [Field; 16] = [
     field("updated", "Updated", IconName::CalendarClock, Kind::Dates, 2),
     field("finished", "Finished", IconName::CalendarCheck, Kind::Dates, 2),
     field("host", "Host", IconName::CloudCheck, Kind::Choices, 3),
+    field("project", "Project", IconName::Boxes, Kind::Choices, 3),
     field("repo", "Repo", IconName::Folder, Kind::Choices, 3),
     field("branch", "Branch or workspace", IconName::GitBranch, Kind::Choices, 3),
     field("thread", "Linked thread", IconName::MessageSquare, Kind::Choices, 3),
@@ -174,6 +175,7 @@ impl Subject for TaskItem<'_> {
                 }
                 values
             }
+            "project" => one(&task.project.map_or_else(|| "none".to_owned(), ProjectId::key)),
             "repo" => one(&task.repo.as_ref().map_or_else(|| "none".to_owned(), |path| path.display().to_string())),
             "branch" => linked(task)
                 .filter_map(|thread| self.facts.threads.get(thread)?.place.clone())
@@ -227,6 +229,8 @@ pub struct Known<'a> {
     pub bots: Vec<(&'a str, &'a str)>,
     pub agents: Vec<AgentKind>,
     pub projects: &'a [PathBuf],
+    /// The projects tickets are grouped in.
+    pub named_projects: &'a [Project],
 }
 
 /// The choices of each field, counted over `items` (the tasks the list could show).
@@ -306,6 +310,16 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         .chain([Choice::new("none", "No repo", icon(IconName::FolderX, Tone::Muted))])
         .collect();
 
+    // A project archived since still shows while a ticket is in it.
+    let used: HashSet<ProjectId> = items.iter().filter_map(|item| item.task.project).collect();
+    let grouped = known
+        .named_projects
+        .iter()
+        .filter(|project| !project.archived || used.contains(&project.id))
+        .map(|project| Choice::new(project.id.key(), project.name.clone(), icon(IconName::Boxes, Tone::Muted)))
+        .chain([Choice::new("none", "No project", icon(IconName::CircleDashed, Tone::Muted))])
+        .collect();
+
     let places: BTreeSet<String> = facts.threads.values().filter_map(|thread| thread.place.clone()).collect();
     let branch = places
         .into_iter()
@@ -364,6 +378,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
                 Choice::new(host_key(Some(Host::Linear)), Host::Linear.label(), Mark::Host(Host::Linear)),
             ],
         ),
+        ("project", grouped),
         ("repo", project),
         ("branch", branch),
         ("thread", thread),
@@ -705,7 +720,7 @@ mod tests {
         assert_eq!(found(&tasks, &facts, &set(&[("thread", "any")])), [1]);
         assert_eq!(found(&tasks, &facts, &set(&[("thread", &thread_key(&thread))])), [1]);
         let items: Vec<_> = tasks.all().map(|task| facts.item(task)).collect();
-        let known = Known { bots: vec![], agents: vec![AgentKind::Codex], projects: &[] };
+        let known = Known { bots: vec![], agents: vec![AgentKind::Codex], projects: &[], named_projects: &[] };
         let choices = choices(&known, &facts, &items);
         let count =
             |field: &str, value: &str| choices[field].iter().find(|choice| choice.value == value).unwrap().count;

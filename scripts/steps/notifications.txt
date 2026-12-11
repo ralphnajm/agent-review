@@ -15,7 +15,7 @@ key Return
 item OK: hello watcher
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'hello watcher' => ["operator"]
 # The bot starts a task: its thread works for the bot, whom its question is for.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Ask a question\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Ask a question\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-1%' => [{"bot":"watcher"}]
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-1%') AND body LIKE '%"asking":%' => 1
@@ -50,7 +50,7 @@ nolog Desktop notification
 sh python3 scripts/mcp-call.py "second thread" thread_send '{"thread": "@first thread", "message": "A question for the user", "reply": false}' 'Sent to thread'
 log Desktop notification: first thread: The agent has a question
 # A task an agent gives the user notifies once it's theirs to do (not in the backlog), once.
-sh python3 scripts/mcp-call.py "second thread" task_create "{\"title\": \"Pick a logo\", \"project\": \"$PROJECT\", \"assignee\": \"operator\"}"
+sh python3 scripts/mcp-call.py "second thread" task_create "{\"title\": \"Pick a logo\", \"repo\": \"$PROJECT\", \"assignee\": \"operator\"}"
 # Nothing to wait for: this checks that nothing more comes.
 wait 500
 nolog Desktop notification: AH-2

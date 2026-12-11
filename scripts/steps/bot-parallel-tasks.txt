@@ -12,7 +12,7 @@ click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
-sh for n in 1 2 3 4; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Busy task $n\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
+sh for n in 1 2 3 4; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Busy task $n\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
 sh for n in 1 2 3 4; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 sql SELECT count(DISTINCT thread.id) FROM entities AS task JOIN entities AS thread ON thread.kind = 'thread' AND thread.id = json_extract(task.body, '$.threads.executing.id') WHERE task.kind = 'task' AND json_extract(task.body, '$.status') = 'in_development' AND json_extract(thread.body, '$.state') = 'running' AND json_extract(thread.body, '$.participants[0].bot') = 'watcher' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%sleep 20%') => 4
 shot four-running

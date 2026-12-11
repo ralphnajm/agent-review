@@ -15,7 +15,7 @@ notext Mark done
 key Escape
 notext Delete
 notext Mark done
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tidy the readme\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tidy the readme\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 item OK: Task AH-1: Tidy the readme
 entity thread "title=Task AH-1: Tidy the readme" state=idle

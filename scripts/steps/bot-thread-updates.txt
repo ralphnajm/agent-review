@@ -10,7 +10,7 @@ click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"purpose\": \"Work slowly.\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task AH-1: Check the index" state=running
 sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread": "@Task AH-1: Check the index", "message": "Give a status-for-bot reply and leave the task as it is."}' 'Sent to thread'

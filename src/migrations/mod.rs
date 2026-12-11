@@ -30,6 +30,8 @@ mod person_external_as_accounts;
 mod plans_as_documents;
 #[path = "2026_12_11_project_as_repo.rs"]
 mod project_as_repo;
+#[path = "2026_12_11_project_history_as_repo.rs"]
+mod project_history_as_repo;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_10_review_pins_and_claims_numbered.rs"]
@@ -76,6 +78,8 @@ pub const SCRIPTS: &[Script] = &[
     // repo folder as `repo`. None of them writes a `project` back: the legacy review rows they
     // read (`legacy_reviews`) read either name.
     project_as_repo::SCRIPT,
+    // Raw history rows only: what a ticket's repo changes were called when the repo was `project`.
+    project_history_as_repo::SCRIPT,
     // Normalize old states before scripts that read typed threads, tasks and
     // history: those fail on a state the app no longer knows. Both scripts
     // read raw rows only, so they need nothing before them.

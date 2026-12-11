@@ -8,7 +8,7 @@ click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Choose a colour\", \"purpose\": \"Ask a question.\", \"project\": \"$PROJECT\", \"assignee\": \"bot:watcher\", \"agent\": \"claude\", \"model\": \"opus\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Choose a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$PROJECT\", \"assignee\": \"bot:watcher\", \"agent\": \"claude\", \"model\": \"opus\"}"
 entity task "title=Choose a colour" assignee.type=bot assignee.id=watcher agent.kind=claude agent.model=opus
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 within 28 item A thread working for you waits on you.

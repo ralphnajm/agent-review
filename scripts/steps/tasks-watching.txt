@@ -17,12 +17,12 @@ changed 694 106 155 45
 click 780 135                 # its card opens its page
 text Leave a comment…
 mark
-click 1078 327                # You, under Watching, opens the picker
-changed 1015 385 110 25       # under Add watchers…
+click 1078 359                # You, under Watching, opens the picker
+changed 1015 417 110 25       # under Add watchers…
 mark
-click 1076 528                # Watcher, among the bots
+click 1076 560                # Watcher, among the bots
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"person","id":"operator"},{"type":"bot","id":"watcher"}]
-changed 1035 350 250 20       # its row joins yours
+changed 1035 382 250 20       # its row joins yours
 shot picker
 key Escape
 shot watching
@@ -38,9 +38,9 @@ within 28 item Comment on AH-1 from the operator: Please double-check the access
 # Taking yourself off leaves the bot.
 text Leave a comment…
 mark
-click 1078 327                # You
-changed 1015 417 110 25       # under Add watchers…, a row lower
-click 1061 496                # You, in the picker
+click 1078 359                # You
+changed 1015 449 110 25       # under Add watchers…, a row lower
+click 1061 528                # You, in the picker
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"bot","id":"watcher"}]
 key Escape
 shot bot-only

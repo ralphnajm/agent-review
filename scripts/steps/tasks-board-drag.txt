@@ -5,7 +5,7 @@ click Tasks
 text Search tasks
 key n
 text Task title
-click 785 374                 # Create more
+click Create more
 click 600 199                 # back in the title
 type Draft the plan
 key ctrl+Return

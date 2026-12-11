@@ -23,7 +23,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
 const PANEL_WIDTH: f32 = 248.;
-const LIST_HEIGHT: f32 = 420.;
+const LIST_HEIGHT: f32 = 480.;
 /// Values listed at most when "Add filter…" finds them across fields.
 const MAX_FOUND: usize = 40;
 

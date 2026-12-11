@@ -96,6 +96,7 @@ pub const KINDS: &[&str] = &[
     PlanRecord::KIND,
     DocVersion::KIND,
     crate::people::Person::KIND,
+    crate::projects::Project::KIND,
 ];
 
 /// Every task (the deleted ones too, for restoring) and every review, and
@@ -107,7 +108,11 @@ pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
     for record in read.all::<PlanRecord>()? {
         plans.push(Plan::from_record(&record, documents::versions(read, record.document)?));
     }
-    Ok(Tasks::new(read.all::<Task>()?, next).with_reviews(read.all::<CodeReview>()?, next_review).with_plans(plans))
+    let projects = read.all::<crate::projects::Project>()?.into_iter().filter(|project| !project.archived);
+    Ok(Tasks::new(read.all::<Task>()?, next)
+        .with_reviews(read.all::<CodeReview>()?, next_review)
+        .with_plans(plans)
+        .with_projects(projects.map(|project| project.id)))
 }
 
 /// Review `id`, if it's kept.
@@ -160,6 +165,14 @@ pub fn select(read: &Reader<'_>, filter: &Filter) -> Result<Vec<Task>, Error> {
         });
         let names: Vec<String> = written.map(|name| place(name, &mut values)).collect();
         conditions.push(format!("json_extract(body, '$.status') IN ({})", names.join(", ")));
+    }
+    match filter.project {
+        Some(Some(project)) => {
+            let at = place(project.key(), &mut values);
+            conditions.push(format!("json_extract(body, '$.project') = {at}"));
+        }
+        Some(None) => conditions.push("json_extract(body, '$.project') IS NULL".into()),
+        None => {}
     }
     if let Some(parent) = filter.parent {
         let at = place(parent.key(), &mut values);

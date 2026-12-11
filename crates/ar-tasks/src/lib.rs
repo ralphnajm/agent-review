@@ -38,6 +38,7 @@ pub mod participants;
 pub mod people;
 pub mod permissions;
 pub mod plan;
+pub mod projects;
 pub mod query;
 pub mod remote;
 pub mod review;
@@ -69,6 +70,7 @@ pub use model::{
     Actor, AgentSpec, Assignee, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,
 };
 pub use permissions::Role;
+pub use projects::{NewProject, Project, ProjectAction, ProjectEdit, ProjectId, ProjectStatus};
 pub use query::{ReviewInbox, review_activity};
 pub use remote::{Account, Host, Remote, RemoteId};
 pub use review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};

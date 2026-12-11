@@ -13,6 +13,7 @@ use ar_tasks::data::{self as stored, TaskAction};
 use ar_tasks::history::Entry;
 use ar_tasks::model::ReviewAnswer;
 use ar_tasks::people::{self, Person};
+use ar_tasks::projects::{self, Project, ProjectAction, ProjectId};
 use ar_tasks::reviews::ReviewAction;
 use ar_tasks::{Applied, Op, ReviewId, Role, TaskId, Tasks};
 
@@ -23,11 +24,18 @@ pub struct Snapshot {
     pub seq: i64,
     pub tasks: Tasks,
     pub people: Vec<Person>,
+    /// Every project, archived ones too, in the order the lists show.
+    pub projects: Vec<Project>,
 }
 
 /// Reads [`Snapshot`]: the tasks and people, and the last commit that changed them.
 pub fn snapshot(read: &Reader<'_>) -> Result<Snapshot, Error> {
-    Ok(Snapshot { seq: read.revision(stored::KINDS)?, tasks: stored::load(read)?, people: people::all(read)? })
+    Ok(Snapshot {
+        seq: read.revision(stored::KINDS)?,
+        tasks: stored::load(read)?,
+        people: people::all(read)?,
+        projects: projects::list(read, true)?,
+    })
 }
 
 /// Why a change to the tasks wasn't made.
@@ -154,17 +162,39 @@ impl TaskBook {
         let committed = self.hub.apply(&ar_data::Actor::App, &action)?;
         let settled = action.take().ok_or_else(|| TaskError::Data("the claim wasn't settled".into()))?;
         if let Ok((_, tasks)) = &settled.result {
-            let people = std::mem::take(&mut self.snapshot.people);
-            self.snapshot = Snapshot { seq: committed.changes.seq, tasks: tasks.clone(), people };
+            let (people, projects) =
+                (std::mem::take(&mut self.snapshot.people), std::mem::take(&mut self.snapshot.projects));
+            self.snapshot = Snapshot { seq: committed.changes.seq, tasks: tasks.clone(), people, projects };
         }
         Ok(settled)
     }
 
     fn done(&mut self, seq: i64, done: Option<(Applied, Tasks)>) -> Result<Applied, TaskError> {
         let (applied, tasks) = done.ok_or_else(|| TaskError::Data("the change wasn't made".into()))?;
-        let people = std::mem::take(&mut self.snapshot.people);
-        self.snapshot = Snapshot { seq, tasks, people };
+        let (people, projects) =
+            (std::mem::take(&mut self.snapshot.people), std::mem::take(&mut self.snapshot.projects));
+        self.snapshot = Snapshot { seq, tasks, people, projects };
         Ok(applied)
+    }
+
+    /// Every project, those archived too, in the order the lists show.
+    pub fn projects(&self) -> &[Project] {
+        &self.snapshot.projects
+    }
+
+    /// Project `id`, archived or not.
+    pub fn project(&self, id: ProjectId) -> Option<&Project> {
+        self.snapshot.projects.iter().find(|project| project.id == id)
+    }
+
+    /// Applies a project action for the operator: committed before it returns, the view refreshed.
+    /// The project it made or changed.
+    pub fn apply_project(&mut self, op: projects::Op) -> Result<ProjectId, TaskError> {
+        let action = ProjectAction::new(Role::Operator, op);
+        self.hub.apply(&stored::actor(&Role::Operator), &action)?;
+        let id = action.take().ok_or_else(|| TaskError::Data("the change wasn't made".into()))?;
+        self.snapshot = self.hub.read(snapshot)?;
+        Ok(id)
     }
 
     /// Everything that happened to `id`, oldest first.

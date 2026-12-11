@@ -8,6 +8,7 @@ pub mod gateway;
 pub mod ipc;
 pub mod mcp;
 pub mod processes;
+mod projects;
 pub mod tasks;
 pub mod threads;
 pub mod usage;

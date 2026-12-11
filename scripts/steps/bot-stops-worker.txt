@@ -13,7 +13,7 @@ click 835 444
 type hello hubie
 key Return
 item OK: hello hubie
-sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Review the index\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Review the index\", \"purpose\": \"Work slowly.\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task AH-1: Review the index" state=running
 item slowly: step 1.

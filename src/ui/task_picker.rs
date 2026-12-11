@@ -23,7 +23,7 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
-use ar_tasks::{AgentChange, AgentSpec, Assignee, Edit, Op, Party, Priority, Status, Task, TaskId};
+use ar_tasks::{AgentChange, AgentSpec, Assignee, Edit, Op, Party, Priority, ProjectId, Status, Task, TaskId};
 
 /// A property a chip shows and its picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub enum Field {
     Priority,
     Assignee,
     Agent,
+    Repo,
+    /// The project it's part of.
     Project,
     BlockedBy,
     Blocking,
@@ -47,7 +49,8 @@ impl Field {
             Self::Priority => "Set priority…",
             Self::Assignee => "Assign to…",
             Self::Agent => "Choose agent…",
-            Self::Project => "Move to repo…",
+            Self::Repo => "Move to repo…",
+            Self::Project => "Add to project…",
             Self::BlockedBy => "Blocked by…",
             Self::Blocking => "Blocking…",
             Self::Watchers => "Change watchers…",
@@ -100,6 +103,8 @@ pub struct Props {
     /// It runs its agent's strongest model.
     pub strongest: bool,
     pub project: Option<PathBuf>,
+    /// The project it's part of.
+    pub in_project: Option<ProjectId>,
     pub blocked_by: Vec<TaskId>,
     pub parent: Option<TaskId>,
 }
@@ -113,6 +118,7 @@ impl Default for Props {
             agent: None,
             strongest: false,
             project: None,
+            in_project: None,
             blocked_by: Vec::new(),
             parent: None,
         }
@@ -134,7 +140,8 @@ enum Pick {
     Back,
     Model(Option<String>),
     Effort(Option<String>),
-    Project(Option<PathBuf>),
+    Repo(Option<PathBuf>),
+    Project(Option<ProjectId>),
     BlockedBy(TaskId),
     Blocking(TaskId),
     /// Starts or stops `party` watching.
@@ -227,6 +234,7 @@ impl WorkspaceView {
                     agent: task.agent.clone(),
                     strongest: task.strongest,
                     project: task.repo.clone(),
+                    in_project: task.project,
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
                 })
@@ -423,20 +431,42 @@ impl WorkspaceView {
                 Some(kind) => self.agent_choices(kind, props.agent.as_ref(), cx),
                 None => self.agent_kinds(&props, cx),
             },
-            Field::Project => std::iter::once(Choice::new(
+            Field::Repo => std::iter::once(Choice::new(
                 "No repo",
                 Mark::Icon(IconName::FolderX, theme.muted_foreground),
                 props.project.is_none(),
-                Pick::Project(None),
+                Pick::Repo(None),
             ))
             .chain(self.workspace.projects().iter().map(|project| {
                 Choice::new(
                     path_name(project),
                     Mark::Icon(IconName::Folder, theme.muted_foreground),
                     props.project.as_deref() == Some(project.as_path()),
-                    Pick::Project(Some(project.clone())),
+                    Pick::Repo(Some(project.clone())),
                 )
             }))
+            .collect(),
+            Field::Project => std::iter::once(Choice::new(
+                "No project",
+                Mark::Icon(IconName::CircleDashed, theme.muted_foreground),
+                props.in_project.is_none(),
+                Pick::Project(None),
+            ))
+            .chain(
+                self.tasks
+                    .projects()
+                    .iter()
+                    // An archived project shows only while the ticket is still in it.
+                    .filter(|project| !project.archived || props.in_project == Some(project.id))
+                    .map(|project| {
+                        Choice::new(
+                            project.name.clone(),
+                            Mark::Icon(IconName::Boxes, theme.muted_foreground),
+                            props.in_project == Some(project.id),
+                            Pick::Project(Some(project.id)),
+                        )
+                    }),
+            )
             .collect(),
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
             Field::Watchers => match picker.target {
@@ -490,7 +520,7 @@ impl WorkspaceView {
     }
 
     /// The people, you first, then the bots.
-    fn people_and_bots(&self) -> Vec<Party> {
+    pub(super) fn people_and_bots(&self) -> Vec<Party> {
         let people = self.tasks.people().iter().map(ar_tasks::people::Person::party);
         let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
         people.chain(bots).collect()
@@ -714,8 +744,11 @@ impl WorkspaceView {
                     Pick::Priority(priority) if priority != props.priority => {
                         Some(Op::Edit { id, edit: Edit { priority: Some(priority), ..Edit::default() } })
                     }
-                    Pick::Project(project) if project != props.project => {
+                    Pick::Repo(project) if project != props.project => {
                         Some(Op::Edit { id, edit: Edit { repo: Some(project), ..Edit::default() } })
+                    }
+                    Pick::Project(project) if project != props.in_project => {
+                        Some(Op::Edit { id, edit: Edit { project: Some(project), ..Edit::default() } })
                     }
                     Pick::BlockedBy(by) if props.blocked_by.contains(&by) => Some(Op::Unblock { id, by }),
                     Pick::BlockedBy(by) => Some(Op::Block { id, by }),
@@ -748,7 +781,8 @@ impl WorkspaceView {
                     match pick {
                         Pick::Status(status) => form.props.status = status,
                         Pick::Priority(priority) => form.props.priority = priority,
-                        Pick::Project(project) => form.props.project = project,
+                        Pick::Repo(project) => form.props.project = project,
+                        Pick::Project(project) => form.props.in_project = project,
                         Pick::BlockedBy(by) => {
                             if let Some(at) = form.props.blocked_by.iter().position(|known| *known == by) {
                                 form.props.blocked_by.remove(at);
@@ -990,6 +1024,7 @@ mod tests {
             agent: Some(AgentSpec { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) }),
             strongest: true,
             project: Some("/work/demo".into()),
+            in_project: Some(ProjectId(2)),
             blocked_by: vec![TaskId(3)],
             parent: Some(TaskId(1)),
         };

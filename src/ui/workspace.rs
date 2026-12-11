@@ -265,6 +265,7 @@ pub struct WorkspaceView {
     pub(super) review_events: Option<Subscription>,
     /// The Reviews screen's screens and keys.
     pub(super) reviews_page: super::reviews_page::ReviewsPage,
+    pub(super) projects_page: super::projects_page::ProjectsPage,
 }
 
 /// Where a repo just added shows.
@@ -492,6 +493,7 @@ impl WorkspaceView {
             review_screen: None,
             review_events: None,
             reviews_page: super::reviews_page::ReviewsPage::new(cx),
+            projects_page: super::projects_page::ProjectsPage::new(),
         };
         this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
         this.tasks_changed(cx);
@@ -1643,6 +1645,7 @@ impl Render for WorkspaceView {
         let repos = section == Rail::Repos;
         let documents = section == Rail::Documents;
         let reviews = section == Rail::Reviews;
+        let projects = section == Rail::Projects;
         let history = section == Rail::Conversations && self.sidebar.history_open;
         let bots = section == Rail::Conversations && !history && self.bot_side();
         let threads = section == Rail::Conversations && !history && !bots;
@@ -1661,6 +1664,7 @@ impl Render for WorkspaceView {
                     .unwrap_or_else(|| self.render_tasks_header(cx)),
             ),
             _ if reviews => Some(self.render_reviews_header(cx)),
+            _ if projects => Some(self.render_projects_header(cx)),
             _ if repos => Some(self.render_repos_header(cx)),
             _ if documents => Some(self.documents.read(cx).render_header(cx)),
             _ if history => Some(Self::render_history_header(cx)),
@@ -1682,6 +1686,7 @@ impl Render for WorkspaceView {
             }
             _ if tasks => self.render_tasks_main(window, cx),
             _ if reviews => self.render_reviews_main(cx),
+            _ if projects => self.render_projects_main(window, cx),
             _ if repos => self.render_repos_main(window, cx),
             _ if documents => self.documents.update(cx, super::documents::Documents::render_main),
             _ if history => self.render_history(cx),

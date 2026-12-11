@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::documents;
 use crate::ipc::{self, Request, Response};
+use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
 use ar_agents::mcp::{Server as SessionServer, Transport};
@@ -31,7 +32,7 @@ pub const TOOLS: [&str; 6] = ["workspace_info", "changed_files", "file_diff", "r
 
 /// Every tool a session of `role` gets, by name: the workspace's and the tasks'.
 pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
-    TOOLS.iter().chain(role.tools()).chain(documents::NAMES).copied().collect()
+    TOOLS.iter().chain(role.tools()).chain(documents::NAMES).chain(projects::NAMES).copied().collect()
 }
 
 /// How the app shows a call of one of its own tools.
@@ -53,6 +54,10 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     let shown = |title, file| Some(Described::Shown { title, file });
     match tool {
         "set_plan" => Some(Described::Hidden),
+        "project_list" => shown("Listed projects", None),
+        "project_get" => shown("Read a project", None),
+        "project_create" => shown("Created a project", None),
+        "project_update" => shown("Changed a project", None),
         "doc_create" => shown("Created a document", None),
         "doc_get" => shown("Read a document", None),
         "doc_update" => shown("Saved a document version", None),
@@ -366,6 +371,7 @@ impl<H: Host> Server<H> {
                 if let Value::Array(list) = &mut tools {
                     list.extend(task_tools::definitions(self.role));
                     list.extend(documents::definitions());
+                    list.extend(projects::definitions());
                 }
                 json!({ "tools": tools })
             }
@@ -401,7 +407,11 @@ impl<H: Host> Server<H> {
                     .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
                 Ok(usage::report(&self.host.usage(), now))
             }
-            Some(tool) if self.role.tools().contains(&tool) || documents::NAMES.contains(&tool) => {
+            Some(tool)
+                if self.role.tools().contains(&tool)
+                    || documents::NAMES.contains(&tool)
+                    || projects::NAMES.contains(&tool) =>
+            {
                 self.host.task(tool, arguments.clone())
             }
             other => Err(anyhow!("Unknown tool {}", other.unwrap_or("(none)"))),

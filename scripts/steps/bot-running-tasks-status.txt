@@ -28,7 +28,7 @@ key Return
 item OK: fourth filler line of words
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
 # Two tasks whose agents answer and stop: all idle.
-sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Quick task $n\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
+sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Quick task $n\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-_: Quick task _' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%OK:%') => 2
 text All idle
@@ -40,7 +40,7 @@ key Escape
 restored 625 612 425 115
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"cancelled\"}" || exit; done
 # Two Codex tasks that hit the usage limit: all paused.
-sh for n in 3 4; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Limited task $n\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}" || exit; done
+sh for n in 3 4; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Limited task $n\", \"purpose\": \"Reach the limit.\", \"repo\": \"$PROJECT\", \"assignee\": \"codex\"}" || exit; done
 sh for n in 3 4; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 within 20 entity thread "title=Task AH-3: Limited task 3" state=paused
 within 20 entity thread "title=Task AH-4: Limited task 4" state=paused
@@ -66,7 +66,7 @@ click 836 697
 changed 472 100 300 500
 # One task at work and one done with its turn, beside the paused ones: the
 # running one leads the panel, the idle one ends it.
-sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"$([ $n = 5 ] && echo Busy || echo Quick) task $n\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
+sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"$([ $n = 5 ] && echo Busy || echo Quick) task $n\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
 sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-6: Quick task 6' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%OK:%') => 1
 entity thread "title=Task AH-5: Busy task 5" state=running

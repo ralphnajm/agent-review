@@ -422,6 +422,8 @@ pub enum SidebarSection {
     #[default]
     Conversations,
     Tasks,
+    /// The projects tickets are grouped in, each with its own page.
+    Projects,
     /// Every code review, those waiting on the operator first.
     Reviews,
     /// The repos added, each opening onto its files.
@@ -436,6 +438,7 @@ impl SidebarSection {
         match self {
             Self::Conversations => "sidebar:conversations",
             Self::Tasks => "sidebar:tasks",
+            Self::Projects => "sidebar:projects",
             Self::Reviews => "sidebar:reviews",
             Self::Repos => "sidebar:repos",
             Self::Documents => "sidebar:documents",
@@ -460,6 +463,8 @@ pub enum SidebarGroup {
     DocsArchived,
     /// The ended reviews, in Reviews.
     ReviewsDone,
+    /// The archived projects, at the foot of Projects.
+    ProjectsArchived,
 }
 
 /// What Repos shows in the main area: a repo's overview, or one of its files.
@@ -513,6 +518,8 @@ pub struct SidebarState {
     pub repo_page: Option<RepoPage>,
     /// The document open in Documents, by its key (such as `DOC-3`).
     pub document: Option<String>,
+    /// The project open in Projects, by its key (such as `p3`).
+    pub project: Option<String>,
     /// The review open in Reviews, by its number.
     pub review: Option<u64>,
     /// The repo Reviews is narrowed to.
@@ -533,6 +540,7 @@ impl Default for SidebarState {
             bot_worker: None,
             repo_page: None,
             document: None,
+            project: None,
             review: None,
             review_repo: None,
             review_host: None,
@@ -927,6 +935,7 @@ mod tests {
                 SidebarGroup::RepoFolder(project.clone(), "src".into()),
                 SidebarGroup::DocFolder(2),
                 SidebarGroup::DocsArchived,
+                SidebarGroup::ProjectsArchived,
             ]
             .into(),
             history_open: true,
@@ -934,6 +943,7 @@ mod tests {
             bot_worker: Some((project.clone(), "t1".into())),
             repo_page: Some(RepoPage { repo: project, file: Some("src/main.rs".into()) }),
             document: Some("DOC-3".into()),
+            project: Some("p3".into()),
             review: Some(3),
             review_repo: Some(PathBuf::from("/work/demo")),
             review_host: Some("github".into()),

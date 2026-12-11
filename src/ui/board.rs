@@ -380,6 +380,7 @@ impl WorkspaceView {
             bots: self.bots.iter().map(|bot| (bot.id.as_str(), bot.name.as_str())).collect(),
             agents: self.agents.iter().map(|agent| agent.kind).collect(),
             projects: self.workspace.projects(),
+            named_projects: self.tasks.projects(),
         };
         MenuData {
             fields: FIELDS.to_vec(),

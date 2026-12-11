@@ -1,4 +1,4 @@
-//! Finding tasks: by project, assignee, status, parent, creator and text;
+//! Finding tasks: by repo, project, assignee, status, parent, creator and text;
 //! the board's tasks; and what waits on the operator.
 
 use std::path::PathBuf;
@@ -41,6 +41,8 @@ pub const BOARD_KEEPS_CLOSED: i64 = 14 * 24 * 60 * 60;
 pub struct Filter {
     /// `Some(None)` lists the tasks with no repo.
     pub repo: Option<Option<PathBuf>>,
+    /// `Some(None)` lists the tasks in no project.
+    pub project: Option<Option<crate::projects::ProjectId>>,
     pub assignee: Option<AssigneeFilter>,
     pub agent: Option<AgentKind>,
     /// Any of these; all statuses when empty.
@@ -76,6 +78,7 @@ impl AssigneeFilter {
 impl Filter {
     pub fn matches(&self, task: &Task) -> bool {
         self.repo.as_ref().is_none_or(|project| task.repo == *project)
+            && self.project.is_none_or(|project| task.project == project)
             && self.assignee.as_ref().is_none_or(|assignee| assignee.matches(task))
             && self.agent.is_none_or(|kind| task.agent.as_ref().is_some_and(|agent| agent.kind == kind))
             && (self.statuses.is_empty() || self.statuses.contains(&task.status))

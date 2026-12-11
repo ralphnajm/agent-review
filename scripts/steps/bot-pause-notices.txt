@@ -15,9 +15,9 @@ type hello watcher
 key Return
 item OK: hello watcher
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"First worker\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}"
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Second worker\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}"
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Third worker\", \"purpose\": \"Reach the limit.\", \"project\": \"$PROJECT\", \"assignee\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"First worker\", \"purpose\": \"Reach the limit.\", \"repo\": \"$PROJECT\", \"assignee\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Second worker\", \"purpose\": \"Reach the limit.\", \"repo\": \"$PROJECT\", \"assignee\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Third worker\", \"purpose\": \"Reach the limit.\", \"repo\": \"$PROJECT\", \"assignee\": \"codex\"}"
 sh python3 scripts/mcp-call.py "plain chat" thread_send '{"thread": "bot:watcher", "message": "Work slowly as the cache fills.", "reply": false}'
 within 28 entity thread id=19d0000000a-1-0 state=running
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'

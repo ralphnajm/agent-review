@@ -45,7 +45,7 @@ pub(super) fn search_inputs(
 }
 
 pub(super) fn scroll_handles() -> BTreeMap<Rail, ScrollHandle> {
-    [Rail::Conversations, Rail::Tasks, Rail::Reviews, Rail::Repos, Rail::Documents, Rail::Settings]
+    [Rail::Conversations, Rail::Tasks, Rail::Projects, Rail::Reviews, Rail::Repos, Rail::Documents, Rail::Settings]
         .into_iter()
         .map(|section| {
             let handle = ScrollHandle::new();
@@ -222,6 +222,7 @@ impl WorkspaceView {
                 cx,
             ))
             .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
+            .child(entry("rail-projects", IconName::Boxes, "Projects", Rail::Projects, 0, cx))
             .child(entry(
                 "rail-reviews",
                 IconName::GitPullRequest,
@@ -262,11 +263,12 @@ impl WorkspaceView {
         let width = Split::section(window, cx).width;
         let input = match section {
             Rail::Settings => self.app_settings.as_ref().map(|page| page.read(cx).search_input().clone()),
-            Rail::Conversations | Rail::Tasks | Rail::Reviews | Rail::Repos | Rail::Documents => None,
+            Rail::Conversations | Rail::Tasks | Rail::Projects | Rail::Reviews | Rail::Repos | Rail::Documents => None,
         };
         let body = match section {
             Rail::Conversations => self.render_conversations(cx),
             Rail::Tasks => self.render_task_sidebar(cx),
+            Rail::Projects => self.render_projects_sidebar(cx),
             Rail::Reviews => self.render_reviews_sidebar(cx),
             Rail::Repos => self.render_repos_sidebar(cx),
             Rail::Documents => self.documents.update(cx, |documents, cx| documents.render_tree(cx)),

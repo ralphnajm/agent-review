@@ -25,7 +25,7 @@ use ar_tasks::plan::{PlanState, PlanVersion};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
     Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, FileStore, NewReview, NewTask, Op, Party,
-    Priority, ReviewOn, ReviewRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
+    Priority, Project, ProjectId, ReviewOn, ReviewRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
 };
 
 /// Who the tool server serves, for which tools it lists.
@@ -184,12 +184,19 @@ const BOT_TOOLS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     Document(crate::documents::Call),
+    Project(crate::projects::Call),
     Get(Option<TaskId>),
     List {
         filter: Filter,
         mine: bool,
+        /// A project's name or id, looked up when the call is answered.
+        project: Option<String>,
     },
-    Create(NewTask),
+    Create {
+        new: NewTask,
+        /// A project's name or id, looked up when the call is answered.
+        project: Option<String>,
+    },
     Delete {
         id: TaskId,
         with_subtasks: bool,
@@ -324,6 +331,8 @@ pub enum Change {
         assignee: Option<Assignee>,
         agent: AgentChange,
     },
+    /// Put it in the project a name or id says, or take it out of its project (`None`).
+    Project(Option<String>),
     Parent(Option<TaskId>),
     Block(TaskId),
     Unblock(TaskId),
@@ -354,6 +363,7 @@ impl Change {
             Self::Edit(edit) => Op::Edit { id, edit },
             Self::Status { status, comment } => Op::SetStatus { id, status, comment },
             Self::Assign { assignee, agent } => Op::Assign { id, assignee, agent },
+            Self::Project(_) => bail!("A project is looked up before the change is made"),
             Self::Parent(parent) => Op::SetParent { id, parent },
             Self::Block(by) => Op::Block { id, by },
             Self::Unblock(by) => Op::Unblock { id, by },
@@ -497,6 +507,7 @@ fn answer(
     let resolve = |id: Option<TaskId>| id.or(own).ok_or_else(|| "You have no task here; give the task's id".to_owned());
     match call {
         Call::Document(request) => document_answer(base, role, own, request),
+        Call::Project(request) => crate::projects::answer(base.hub(), role, request),
         Call::Get(id) => {
             let id = resolve(id)?;
             let tasks = base.tasks();
@@ -507,7 +518,13 @@ fn answer(
                     Err(_) => format!("There's no task {id}"),
                 });
             };
-            let mut answer = full(tasks, task, &base.history(id), &base.files());
+            let project = match task.project {
+                Some(key) => {
+                    base.hub().read(|read| ar_tasks::projects::project(read, key)).map_err(|err| err.to_string())?
+                }
+                None => None,
+            };
+            let mut answer = full_in(tasks, task, project.as_ref(), &base.history(id), &base.files());
             answer.push_str(&crate::documents::ticket_links(base.hub(), id)?);
             Ok(answer)
         }
@@ -537,13 +554,19 @@ fn answer(
                 store.path(id, &file).display()
             ))
         }
-        Call::List { mut filter, mine } => {
+        Call::List { mut filter, mine, project } => {
             if mine {
                 filter.created_by = Some(role.actor());
             }
+            if let Some(project) = project {
+                filter.project = Some(Some(project_named(base.hub(), &project)?));
+            }
             Ok(lines(&base.tasks().list(&filter)))
         }
-        Call::Create(mut new) => {
+        Call::Create { mut new, project } => {
+            if let Some(project) = project {
+                new.project = Some(project_named(base.hub(), &project)?);
+            }
             let store = base.files();
             let upload = upload(&store, &new.purpose, folder, None, role)?;
             new.purpose.clone_from(&upload.text);
@@ -652,6 +675,11 @@ fn answer(
             Ok(ar_tasks::sync::answer_message(id, request))
         }
     }
+}
+
+/// The project a tool's argument names (its name or id), or why there's none.
+fn project_named(hub: &ar_data::Hub, text: &str) -> std::result::Result<ProjectId, String> {
+    crate::projects::named(hub, text)
 }
 
 /// What a document tool answers. Editing a ticket's plan is writing a version of its Plan, which
@@ -801,6 +829,10 @@ fn apply_change(
     let mentionable = base.mentionable();
     let said = |upload: &ar_tasks::files::Upload| mentions::resolve(&upload.text, &mentionable);
     let op = match (change, upload) {
+        (Change::Project(name), _) => {
+            let project = name.map(|name| project_named(base.hub(), &name)).transpose()?;
+            Op::Edit { id, edit: Edit { project: Some(project), ..Edit::default() } }
+        }
         (Change::Edit(mut edit), Some(upload)) => {
             edit.purpose = Some(upload.text.clone());
             base.apply(role, Op::Edit { id, edit })?;
@@ -895,6 +927,9 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
     if crate::documents::NAMES.contains(&tool) {
         return Ok(Call::Document(crate::documents::parse(tool, arguments)?));
     }
+    if crate::projects::NAMES.contains(&tool) {
+        return Ok(Call::Project(crate::projects::parse(tool, arguments)?));
+    }
     let args = Args(arguments);
     // A review's id is a review id rather than a task's.
     let id = if tool == "review_get" { None } else { args.task("id")? };
@@ -916,6 +951,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             };
             let filter = Filter {
                 repo: args.repo().map(|repo| Some(PathBuf::from(repo))),
+                project: None,
                 assignee: args.text("assignee").map(assignee_filter).transpose()?,
                 agent: args.text("agent").map(agent_kind).transpose()?,
                 statuses,
@@ -923,11 +959,11 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 created_by: None,
                 text: args.text("text").map(str::to_owned),
             };
-            Call::List { filter, mine: args.flag("mine").unwrap_or(false) }
+            Call::List { filter, mine: args.flag("mine").unwrap_or(false), project: args.project() }
         }
         "task_create" => {
             let (assignee, agent) = assignment(&args)?;
-            Call::Create(NewTask {
+            let new = NewTask {
                 title: args.text("title").context("title is missing")?.to_owned(),
                 purpose: args.text("purpose").unwrap_or_default().to_owned(),
                 repo: args.repo().map(PathBuf::from),
@@ -946,7 +982,8 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 watch: args.watch()?.unwrap_or(false),
                 plan: arguments.get("plan").and_then(Value::as_str).map(str::to_owned),
                 ..NewTask::default()
-            })
+            };
+            Call::Create { new, project: args.project() }
         }
         "task_update" => {
             let mut changes = Vec::new();
@@ -955,7 +992,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 purpose: arguments.get("purpose").and_then(Value::as_str).map(str::to_owned),
                 priority: args.text("priority").map(priority).transpose()?,
                 outcome: arguments.get("outcome").and_then(Value::as_str).map(|o| Some(o.to_owned())),
-                repo: match args.repo_value() {
+                repo: match arguments.get("repo") {
                     None => None,
                     Some(Value::Null) => Some(None),
                     Some(value) => Some(Some(PathBuf::from(
@@ -967,10 +1004,12 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                     ))),
                 },
                 strongest: args.flag("strongest"),
+                project: None,
             };
             if edit != Edit::default() {
                 changes.push(Change::Edit(edit));
             }
+            changes.extend(args.project_change()?);
             if arguments.get("parent").is_some() {
                 changes.push(Change::Parent(args.task("parent")?));
             }
@@ -1250,20 +1289,26 @@ impl Args<'_> {
         self.0.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
     }
 
-    /// The `repo` argument. For one release, a `project` whose value is an absolute path is read
-    /// as `repo`, so sessions and bot memories that still say `project` keep working.
-    /// TODO(AH-239): remove the `project` fallback one release after the rename; `project` will
-    /// then only mean a project.
+    /// The repo's folder.
     fn repo(&self) -> Option<&str> {
-        self.text("repo").or_else(|| self.text("project").filter(|path| Path::new(path).is_absolute()))
+        self.text("repo")
     }
 
-    /// The `repo` argument as it was given, `null` included, with the same `project` fallback
-    /// (TODO(AH-239): remove with `repo`'s).
-    fn repo_value(&self) -> Option<&Value> {
-        self.0.get("repo").or_else(|| {
-            let old = self.0.get("project")?;
-            old.as_str().is_some_and(|path| Path::new(path.trim()).is_absolute()).then_some(old)
+    /// The project's name or id, looked up when the call is answered.
+    fn project(&self) -> Option<String> {
+        self.text("project").map(str::to_owned)
+    }
+
+    /// The `project` argument of an update: a name or id to put the task in, or `null` to take it
+    /// out of its project.
+    fn project_change(&self) -> Result<Option<Change>> {
+        Ok(match self.0.get("project") {
+            None => None,
+            Some(Value::Null) => Some(Change::Project(None)),
+            Some(_) => Some(Change::Project(Some(
+                self.project()
+                    .context("project is a project's name or id, such as P-3, or null to leave its project")?,
+            ))),
         })
     }
 
@@ -1608,10 +1653,22 @@ fn full_review(review: &CodeReview) -> String {
 /// A task in full, with its last `history` entries and every comment; its files, and the
 /// links to them in its text, by their paths in `files`.
 pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) -> String {
+    full_in(tasks, task, None, history, files)
+}
+
+/// [`full`], naming the `project` the task is in (its id alone when that isn't given).
+fn full_in(tasks: &Tasks, task: &Task, project: Option<&Project>, history: &[Entry], files: &FileStore) -> String {
     let dir = files.task_dir(task.id);
     let mut text = line(task);
-    let project = task.repo.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
-    let _ = write!(text, "\nRepo: {project}\nCreated by: {}", actor_name(&task.created_by));
+    let repo = task.repo.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
+    let _ = write!(text, "\nRepo: {repo}");
+    if let Some(key) = task.project {
+        let _ = match project {
+            Some(project) => write!(text, "\nProject: {} ({key})", project.name),
+            None => write!(text, "\nProject: {key}"),
+        };
+    }
+    let _ = write!(text, "\nCreated by: {}", actor_name(&task.created_by));
     if !task.watchers.is_empty() {
         let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(party_name).collect::<Vec<_>>().join(", "));
     }
@@ -1718,6 +1775,13 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::FileRemoved { name, .. } => format!("removed the file {name}"),
         Changed::Started { thread } => format!("started it in thread {}", thread.id),
         Changed::Set { field: ar_tasks::history::Field::Documents, .. } => "changed the linked documents".into(),
+        Changed::Set { field: ar_tasks::history::Field::Project, to, .. } => match to.as_str() {
+            Some(key) => format!(
+                "put it in project {}",
+                key.parse::<ProjectId>().map_or_else(|_| key.to_owned(), |id| id.to_string())
+            ),
+            None => "took it out of its project".into(),
+        },
         Changed::Set { field, to, .. } => {
             format!("set {} to {to}", serde_json::to_string(field).ok()?.trim_matches('"'))
         }
@@ -1812,6 +1876,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "parent": id("Only the subtasks of this task."),
                     "text": id("Words that must all appear in the title or purpose."),
                     "repo": id("Only this repo's tasks, by its folder."),
+                    "project": id("Only the tasks in this project, by its name or id (P-3); project_list shows them."),
                     "mine": { "type": "boolean", "description": "Only the tasks you created." },
                 },
             },
@@ -1842,6 +1907,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                         ToolRole::Agent | ToolRole::Worker => "The folder of the repo to file this in. Defaults to your own repo.",
                         ToolRole::Bot => "The repo's folder; none by default.",
                     }),
+                    "project": id("The project it's part of, by its name or id (P-3); project_list shows them. A project is not a repo: give a repo's folder as repo."),
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
                     "plan": id("The ticket's Plan (markdown), when you already know how the work should go: the approach and its steps. Written by the ticket's assignee (or the operator) it's approved at once, and its agent starts implementing it without planning first; anyone else's waits on the assignee's approval. Leave it out to have the agent plan first, for the assignee to approve."),
                 },
@@ -1874,6 +1940,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "title": id("A new title."),
                     "purpose": id("A new purpose."),
                     "repo": { "type": ["string", "null"], "description": "Move the task to this repo folder, or clear its repo with null." },
+                    "project": { "type": ["string", "null"], "description": "Put the task in this project, by its name or id (P-3), or take it out of its project with null. A project is not a repo: give a repo's folder as repo." },
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "strongest": strongest("Whether it runs its agent's strongest model, from its next start"),
                     "outcome": id("What the work ended with so far."),
@@ -2607,7 +2674,7 @@ mod tests {
             &json!({"title": "Split the module", "assignee": "claude:opus", "blocked_by": ["t2"], "priority": "high"}),
         )
         .unwrap();
-        let Call::Create(new) = call else { panic!("a new task") };
+        let Call::Create { new, .. } = call else { panic!("a new task") };
         assert_eq!(new.title, "Split the module");
         assert_eq!(new.assignee, Assignee::Unassigned);
         assert_eq!(new.agent, Some(AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }));
@@ -2791,26 +2858,88 @@ mod tests {
         assert_eq!(base.tasks().get(id).unwrap().repo, Some(PathBuf::from("/work/wg")));
     }
 
-    /// TODO(AH-239): goes with the `project` fallback, one release after the rename.
     #[test]
-    fn a_project_argument_that_is_a_folder_is_read_as_repo_for_one_release() {
+    fn project_means_a_project_and_repo_a_folder() {
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
         let mut base = HubTasks::new(hub).unwrap();
         let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
         let bot = Role::Bot { id: "hubie".into() };
-        let mut call =
-            |tool, args| carry_out(&mut base, &bot, &home, &home.repo, parse(tool, &args).unwrap()).unwrap().unwrap();
-        let made = call("task_create", json!({"title": "Old name", "project": "/work/wg"}));
-        let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
-        // A project's id isn't a folder: `repo` wins.
-        let other = call("task_create", json!({"title": "Id", "project": "p3", "repo": "/work/app"}));
-        let other_id: TaskId = other.split_whitespace().nth(1).unwrap().parse().unwrap();
-        call("task_update", json!({"id": other_id, "project": "/work/old"}));
-        assert!(parse("task_update", &json!({"id": id, "project": null})).is_err(), "null is not a folder");
-        let listed = call("task_list", json!({"project": "/work/wg"}));
-        assert!(listed.contains(&id.to_string()) && !listed.contains(&other_id.to_string()), "{listed}");
-        assert_eq!(base.tasks().get(id).unwrap().repo, Some(PathBuf::from("/work/wg")), "null isn't a folder");
-        assert_eq!(base.tasks().get(other_id).unwrap().repo, Some(PathBuf::from("/work/old")));
+        let mut run = |tool: &str, args: Value| {
+            carry_out(&mut base, &bot, &home, &home.repo, parse(tool, &args).unwrap()).unwrap()
+        };
+        let made =
+            run("project_create", json!({"name": "Website", "lead": "operator", "target": "2027-03-31"})).unwrap();
+        assert!(made.starts_with("Made P-1 [backlog, lead operator, target 2027-03-31] Website"), "{made}");
+        // By name, in any case, or by id.
+        let first =
+            run("task_create", json!({"title": "Pricing page", "project": "website", "repo": "/work/wg"})).unwrap();
+        let id: TaskId = first.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let second = run("task_create", json!({"title": "Contact form", "project": "P-1"})).unwrap();
+        let other: TaskId = second.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let plain = run("task_create", json!({"title": "Unrelated"})).unwrap();
+        let plain: TaskId = plain.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let listed = run("task_list", json!({"project": "Website"})).unwrap();
+        assert!(listed.contains(&id.to_string()) && listed.contains(&other.to_string()), "{listed}");
+        assert!(!listed.contains(&plain.to_string()), "{listed}");
+        let got = run("task_get", json!({"id": id.to_string()})).unwrap();
+        assert!(got.contains("Repo: /work/wg\nProject: Website (P-1)"), "{got}");
+        // Out of the project and into it again, by id.
+        run("task_update", json!({"id": other.to_string(), "project": null})).unwrap();
+        run("task_update", json!({"id": plain.to_string(), "project": "p1"})).unwrap();
+        let listed = run("task_list", json!({"project": "P-1"})).unwrap();
+        assert!(listed.contains(&plain.to_string()) && !listed.contains(&other.to_string()), "{listed}");
+        // Only `repo` is a folder: a path given as `project` is an unknown project, and changes nothing.
+        let err = run("task_create", json!({"title": "Old name", "project": "/work/wg"})).unwrap_err();
+        assert!(err.contains("No project \"/work/wg\""), "{err}");
+        let err = run("task_update", json!({"id": id.to_string(), "project": "/work/old"})).unwrap_err();
+        assert!(err.contains("No project"), "{err}");
+        assert!(run("task_list", json!({"project": "/work/wg"})).is_err());
+        assert_eq!(base.tasks().get(id).unwrap().repo, Some(PathBuf::from("/work/wg")));
+        assert!(parse("task_update", &json!({"id": id.to_string(), "project": ""})).is_err());
+    }
+
+    #[test]
+    fn the_project_tools_read_and_change_projects() {
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let mut base = HubTasks::new(hub).unwrap();
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
+        let bot = Role::Bot { id: "hubie".into() };
+        let mut run = |tool: &str, args: Value| {
+            carry_out(&mut base, &bot, &home, &home.repo, parse(tool, &args).unwrap()).unwrap()
+        };
+        assert_eq!(run("project_list", json!({})).unwrap(), "No projects.");
+        run("project_create", json!({"name": "Website", "description": "Relaunch", "status": "started"})).unwrap();
+        run("project_create", json!({"name": "Docs", "lead": "bot:hubie"})).unwrap();
+        assert!(run("project_create", json!({"name": "website"})).unwrap_err().contains("already a project"));
+        assert!(run("project_create", json!({"name": "Odd", "status": "soon"})).unwrap_err().contains("status is"));
+        assert!(
+            run("project_create", json!({"name": "Odd", "target": "next week"})).unwrap_err().contains("2027-01-15")
+        );
+        assert!(run("project_create", json!({"name": "Odd", "lead": "someone"})).unwrap_err().contains("lead is"));
+        let listed = run("project_list", json!({})).unwrap();
+        let lines: Vec<&str> = listed.lines().collect();
+        assert_eq!(lines.len(), 2, "{listed}");
+        assert!(lines[0].starts_with("P-1 [started] Website (0 tickets, 0 done)"), "{listed}");
+        assert!(lines[1].starts_with("P-2 [backlog, lead bot:hubie] Docs"), "{listed}");
+        assert_eq!(run("project_list", json!({"search": "DOC"})).unwrap().lines().count(), 1);
+        let updated = run(
+            "project_update",
+            json!({"project": "docs", "status": "paused", "lead": null, "start": "2027-01-04", "target": "2027-02-01"}),
+        )
+        .unwrap();
+        assert!(updated.contains("Status: Paused\nLead: none\nStart: 2027-01-04\nTarget: 2027-02-01"), "{updated}");
+        assert!(run("project_update", json!({"project": "docs"})).unwrap_err().contains("Nothing to change"));
+        assert!(run("project_get", json!({"project": "P-9"})).unwrap_err().contains("No project"));
+        run("project_update", json!({"project": "Docs", "archived": true})).unwrap();
+        assert_eq!(run("project_list", json!({})).unwrap().lines().count(), 1);
+        let all = run("project_list", json!({"include_archived": true})).unwrap();
+        assert!(all.contains("archived"), "{all}");
+        let got = run("project_get", json!({"project": "website"})).unwrap();
+        assert!(got.contains("Relaunch") && got.ends_with("No tickets."), "{got}");
+        run("task_create", json!({"title": "Pricing page", "project": "Website"})).unwrap();
+        let got = run("project_get", json!({"project": "P-1"})).unwrap();
+        assert!(got.contains("Tickets:\nAH-1 ") && got.contains("Pricing page"), "{got}");
+        assert!(run("project_list", json!({})).unwrap().contains("(1 tickets, 0 done)"));
     }
 
     #[test]

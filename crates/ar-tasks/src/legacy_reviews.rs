@@ -527,6 +527,7 @@ fn on(
         threads: TaskThreads::default(),
         remote: None,
         aliases: Vec::new(),
+        project: None,
         files: Vec::new(),
         outcome: None,
         idle: false,

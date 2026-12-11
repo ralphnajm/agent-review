@@ -11,7 +11,7 @@ type hello watcher
 key Return
 item OK: hello watcher
 entity thread "title=hello watcher" state=idle
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Check the index" status=in_development idle=true
 click Show task threads

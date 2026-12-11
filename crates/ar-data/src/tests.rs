@@ -249,6 +249,7 @@ fn the_task_queries_use_their_indexes() {
         ("$.status", "tasks_by_status"),
         ("$.assignee.type", "tasks_by_assignee"),
         ("$.repo", "tasks_by_repo"),
+        ("$.project", "tasks_by_project"),
         ("$.parent", "tasks_by_parent"),
         ("$.task", "entries_by_task"),
         ("$.repo_key", "marks_by_repo"),

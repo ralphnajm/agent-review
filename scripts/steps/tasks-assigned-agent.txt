@@ -9,8 +9,8 @@ type hello watcher
 key Return
 item OK: hello watcher
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'usage' AND json_array_length(json_extract(body, '$.status.windows')) > 0 => 2
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Named Codex\", \"purpose\": \"Check the parser.\", \"project\": \"$PROJECT\", \"agent\": \"codex\"}"
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Default agent\", \"purpose\": \"Check the tests.\", \"project\": \"$PROJECT\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Named Codex\", \"purpose\": \"Check the parser.\", \"repo\": \"$PROJECT\", \"agent\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Default agent\", \"purpose\": \"Check the tests.\", \"repo\": \"$PROJECT\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 within 20 entity thread "title=Task AH-1: Named Codex" agent=codex

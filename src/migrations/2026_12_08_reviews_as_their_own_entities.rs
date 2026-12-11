@@ -67,7 +67,7 @@ mod tests {
 
     fn review(id: u64, parent: Option<&str>, kind: &Value, status: &str, by: &Value) -> ReviewRow {
         ReviewRow(json!({
-            "id": format!("t{id}"), "title": format!("Review {id}"), "project": PROJECT, "parent": parent,
+            "id": format!("t{id}"), "title": format!("Review {id}"), "repo": PROJECT, "parent": parent,
             "kind": kind, "assignee": {"type": "person", "id": "operator"}, "status": status,
             "created_by": by, "created": id * 10, "updated": id * 10 + 5
         }))
@@ -88,7 +88,7 @@ mod tests {
             let agent = json!({"type": "agent", "thread": {"project": PROJECT, "id": "a"}});
             let other = json!({"type": "agent", "thread": {"project": PROJECT, "id": "b"}});
             tx.put(&CombinedAssignment(json!({
-                "id": "t1", "title": "Fix login", "project": PROJECT, "status": "in_review",
+                "id": "t1", "title": "Fix login", "repo": PROJECT, "status": "in_review",
                 "assignee": {"type": "person", "id": "operator"},
                 "created_by": {"type": "operator"}, "created": 1, "updated": 2
             })));
@@ -217,7 +217,7 @@ mod tests {
 
             fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
                 tx.put(&CombinedAssignment(json!({
-                    "id": "t1", "title": "Fix login", "project": PROJECT, "status": "in_review",
+                    "id": "t1", "title": "Fix login", "repo": PROJECT, "status": "in_review",
                     "assignee": {"type": "person", "id": "operator"},
                     "created_by": {"type": "operator"}, "created": 1, "updated": 2
                 })));

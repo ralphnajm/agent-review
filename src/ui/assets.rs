@@ -30,6 +30,7 @@ gpui_kit_assets::icon_assets!(
         Archive,
         ArchiveRestore,
         AtSign,
+        Boxes,
         Brain,
         CalendarCheck,
         CalendarClock,

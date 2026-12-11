@@ -87,6 +87,8 @@ pub fn drafts(read: &Reader<'_>) -> Result<Vec<ReviewDraft>, Error> {
 }
 
 /// The operator's changes to reviews.
+// Actions live only while they are applied, so a large variant costs nothing worth boxing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum ReviewAction {
     /// Marks a version of a file of `project` reviewed, or takes the mark back.

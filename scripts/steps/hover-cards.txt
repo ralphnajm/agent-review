@@ -7,7 +7,7 @@ sh python3 scripts/mcp-call.py "Show the links" task_create '{"title":"Check the
 sh python3 scripts/mcp-call.py "Show the links" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "Show the links" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1},{"type":"file","path":"README.md"}]}' "on AH-1"
 sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t1","purpose":"Links should show what they point at.\n\nA card opens after a short rest on a link.","priority":"high"}'
-sh python3 scripts/mcp-call.py "Show the links" task_create "{\"title\": \"Write the card tests\", \"parent\": \"AH-1\", \"project\": \"$PROJECT\"}"
+sh python3 scripts/mcp-call.py "Show the links" task_create "{\"title\": \"Write the card tests\", \"parent\": \"AH-1\", \"repo\": \"$PROJECT\"}"
 sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t2","add_blocked_by":["t1"]}'
 sh python3 scripts/mcp-call.py "Show the links" task_comment '{"id":"t2","text":"Starts once Review CR-1 is approved."}'
 wait 1500
@@ -56,7 +56,7 @@ text Review CR-1 Check the greeting · Review requested
 shot page-comment
 key Escape
 notext Review CR-1 Check the greeting · Review requested
-move 1140 416                 # Relations: blocked by AH-1
+move 1140 448                 # Relations: blocked by AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-relation
 key Escape

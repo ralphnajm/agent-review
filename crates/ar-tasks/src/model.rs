@@ -119,6 +119,9 @@ pub struct Task {
     /// The repo folder it belongs to; none for a bot's task across repos.
     #[serde(default)]
     pub repo: Option<PathBuf>,
+    /// The project it's part of, one at most ([`crate::projects`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::projects::ProjectId>,
     #[serde(default)]
     pub assignee: Assignee,
     #[serde(default, skip_serializing_if = "Option::is_none")]

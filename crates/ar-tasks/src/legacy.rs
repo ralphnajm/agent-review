@@ -256,6 +256,7 @@ pub fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Resu
         value["watchers"] = json!([value["created_by"].clone()]);
     }
     upgrade_people(&mut value);
+    folder_as_repo(&mut value);
     // An earlier pick in a saved ticket is superseded by the default at start,
     // unless a thread already executes it: that keeps the agent it has.
     if value["any_agent"] == true
@@ -265,6 +266,16 @@ pub fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Resu
         task.remove("agent");
     }
     serde_json::from_value(value)
+}
+
+/// A repo's folder was `project` before projects existed: moves it to `repo`.
+fn folder_as_repo(value: &mut Value) {
+    if let Some(task) = value.as_object_mut()
+        && task.get("project").and_then(Value::as_str).is_some_and(|path| path.starts_with('/'))
+        && let Some(folder) = task.remove("project")
+    {
+        task.entry("repo").or_insert(folder);
+    }
 }
 
 /// Upgrades a task written before tasks had people: the operator becomes
@@ -339,7 +350,9 @@ impl Action for Import {
                 }
             }
             for review in &folder.reviews {
-                tx.put(&crate::legacy_reviews::ReviewRow(review.clone()));
+                let mut review = review.clone();
+                folder_as_repo(&mut review);
+                tx.put(&crate::legacy_reviews::ReviewRow(review));
             }
             for (task, entries) in &folder.history {
                 for (n, entry) in (1..).zip(entries) {

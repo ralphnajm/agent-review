@@ -16,7 +16,7 @@ click 835 444
 type my own chat
 key Return
 item OK: my own chat
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tidy the readme\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tidy the readme\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "my own chat" task_attach '{"id": "t1"}'
 mark
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'

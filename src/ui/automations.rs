@@ -207,12 +207,7 @@ impl WorkspaceView {
                 if title.is_empty() {
                     return Err("A task needs a title".into());
                 }
-                // TODO(AH-239): drop the `project` fallback one release after the rename; like the
-                // tools', it's read as `repo` only when it's an absolute path.
-                let repo = Some(field("repo"))
-                    .filter(|repo| !repo.is_empty())
-                    .or_else(|| Some(field("project")).filter(|path| std::path::Path::new(path).is_absolute()))
-                    .map(PathBuf::from);
+                let repo = Some(field("repo")).filter(|repo| !repo.is_empty()).map(PathBuf::from);
                 return Ok(Some(Action::CreateTask { title, purpose: field("purpose"), repo }));
             }
             Ok(text("message").map(|text| Action::Message { text: text.to_owned() }).or_else(|| current.cloned()))

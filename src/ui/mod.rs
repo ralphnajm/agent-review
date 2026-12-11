@@ -39,6 +39,7 @@ mod plans;
 mod process_tools;
 pub(crate) mod processes;
 mod project_settings;
+mod projects_page;
 mod quick_open;
 mod repo_init;
 mod repos;

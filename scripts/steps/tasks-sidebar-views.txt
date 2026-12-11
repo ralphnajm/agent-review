@@ -6,8 +6,8 @@ click Message Claude Code
 type views fixture
 key Return
 item OK: views fixture
-sh python3 scripts/mcp-call.py "views fixture" task_create "{\"title\": \"Write the notes\", \"project\": \"$PROJECT\", \"assignee\": \"operator\"}"
-sh python3 scripts/mcp-call.py "views fixture" task_create "{\"title\": \"Pick a logo\", \"project\": \"$PROJECT\", \"assignee\": \"operator\"}"
+sh python3 scripts/mcp-call.py "views fixture" task_create "{\"title\": \"Write the notes\", \"repo\": \"$PROJECT\", \"assignee\": \"operator\"}"
+sh python3 scripts/mcp-call.py "views fixture" task_create "{\"title\": \"Pick a logo\", \"repo\": \"$PROJECT\", \"assignee\": \"operator\"}"
 sh python3 scripts/mcp-call.py "views fixture" task_update '{"id": "t2", "status": "done"}'
 sh python3 scripts/mcp-call.py "views fixture" task_create '{"title": "Check the greeting"}'
 sh python3 scripts/mcp-call.py "views fixture" task_attach '{"id": "t3", "executing": true}' in_development

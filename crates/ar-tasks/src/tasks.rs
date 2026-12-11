@@ -39,6 +39,7 @@ use crate::model::{
 };
 use crate::permissions::{self, Role};
 use crate::plan::Plan;
+use crate::projects::ProjectId;
 use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
 use crate::review_threads::{self, Texts};
 
@@ -48,6 +49,8 @@ pub struct NewTask {
     pub title: String,
     pub purpose: String,
     pub repo: Option<PathBuf>,
+    /// The project it's part of; it must be one in the lists ([`crate::projects`]).
+    pub project: Option<ProjectId>,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
     /// Runs its agent's strongest model, unless it names a model.
@@ -75,6 +78,8 @@ pub struct Edit {
     pub title: Option<String>,
     pub purpose: Option<String>,
     pub repo: Option<Option<PathBuf>>,
+    /// `Some(None)` takes it out of its project.
+    pub project: Option<Option<ProjectId>>,
     pub priority: Option<Priority>,
     pub outcome: Option<Option<String>>,
     /// Whether it runs its agent's strongest model.
@@ -445,6 +450,8 @@ pub struct Tasks {
     /// The number the next review gets.
     next_review: u64,
     plans: BTreeMap<TaskId, Plan>,
+    /// The projects in the lists (not archived), which a ticket may be put in.
+    projects: BTreeSet<ProjectId>,
 }
 
 impl Default for Tasks {
@@ -459,7 +466,14 @@ impl Tasks {
     pub fn new(tasks: impl IntoIterator<Item = Task>, next: u64) -> Self {
         let tasks: BTreeMap<TaskId, Task> = tasks.into_iter().map(|task| (task.id, task)).collect();
         let past_highest = tasks.keys().rfind(|id| !id.is_hosted()).map_or(1, |id| id.0 + 1);
-        Self { tasks, next: next.max(past_highest), reviews: BTreeMap::new(), next_review: 1, plans: BTreeMap::new() }
+        Self {
+            tasks,
+            next: next.max(past_highest),
+            reviews: BTreeMap::new(),
+            next_review: 1,
+            plans: BTreeMap::new(),
+            projects: BTreeSet::new(),
+        }
     }
 
     /// These tasks with their `plans`.
@@ -467,6 +481,23 @@ impl Tasks {
     pub fn with_plans(mut self, plans: impl IntoIterator<Item = Plan>) -> Self {
         self.plans = plans.into_iter().map(|plan| (plan.task, plan)).collect();
         self
+    }
+
+    /// These tasks with the `projects` a ticket may be put in: those not archived.
+    #[must_use]
+    pub fn with_projects(mut self, projects: impl IntoIterator<Item = ProjectId>) -> Self {
+        self.projects = projects.into_iter().collect();
+        self
+    }
+
+    /// Refuses a project a ticket can't be put in: none in the lists has the id, unless `kept` says
+    /// the ticket is in it already.
+    fn check_project(&self, id: ProjectId, kept: Option<ProjectId>) -> Result<(), Refused> {
+        if self.projects.contains(&id) || kept == Some(id) {
+            Ok(())
+        } else {
+            Err(Refused::Invalid(format!("There's no project {id}")))
+        }
     }
 
     /// The Plan of task `id`, if it has one.
@@ -1135,6 +1166,9 @@ impl Run<'_> {
         for by in &new.blocked_by {
             self.task(*by)?;
         }
+        if let Some(project) = new.project {
+            self.tasks.check_project(project, None)?;
+        }
         let id = TaskId(self.tasks.next);
         if new.agent.is_some() {
             new.assignee = self.party_for_agent(new.assignee);
@@ -1148,6 +1182,7 @@ impl Run<'_> {
             title,
             purpose: new.purpose,
             repo: new.repo,
+            project: new.project,
             assignee: new.assignee,
             agent: new.agent,
             strongest: new.strongest,
@@ -1672,8 +1707,15 @@ impl Run<'_> {
             let from = std::mem::replace(&mut self.task_mut(id).purpose, purpose.clone());
             self.set_if_changed(id, Field::Purpose, &from, &purpose);
         }
-        if let Some(project) = edit.repo {
-            let from = std::mem::replace(&mut self.task_mut(id).repo, project.clone());
+        if let Some(repo) = edit.repo {
+            let from = std::mem::replace(&mut self.task_mut(id).repo, repo.clone());
+            self.set_if_changed(id, Field::Repo, &from, &repo);
+        }
+        if let Some(project) = edit.project {
+            if let Some(project) = project {
+                self.tasks.check_project(project, self.tasks.tasks[&id].project)?;
+            }
+            let from = std::mem::replace(&mut self.task_mut(id).project, project);
             self.set_if_changed(id, Field::Project, &from, &project);
         }
         if let Some(priority) = edit.priority {

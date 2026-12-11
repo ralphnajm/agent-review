@@ -148,6 +148,9 @@ impl WorkspaceView {
             .unwrap_or_else(|| Props { project: self.default_project(), ..Props::default() });
         // Blockers deleted since don't come back.
         props.blocked_by.retain(|id| self.tasks.tasks().get(*id).is_some());
+        // A project archived since doesn't come back either.
+        props.in_project =
+            props.in_project.filter(|id| self.tasks.project(*id).is_some_and(|project| !project.archived));
         NewTaskForm {
             title,
             description,
@@ -204,6 +207,7 @@ impl WorkspaceView {
             title,
             purpose,
             repo: props.project.clone(),
+            project: props.in_project,
             assignee: props.assignee,
             agent: props.agent,
             strongest: props.strongest,
@@ -332,10 +336,21 @@ impl WorkspaceView {
             ),
             chip(
                 self,
-                Field::Project,
+                Field::Repo,
                 icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
                 project.clone(),
                 props.project.is_none(),
+                cx,
+            ),
+            chip(
+                self,
+                Field::Project,
+                icon(IconName::Boxes, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                props
+                    .in_project
+                    .and_then(|id| self.tasks.project(id))
+                    .map_or_else(|| "Project".to_owned(), |project| project.name.clone()),
+                props.in_project.is_none(),
                 cx,
             ),
             chip(

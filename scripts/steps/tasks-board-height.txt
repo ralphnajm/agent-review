@@ -5,7 +5,7 @@ click 25 105
 text Search tasks
 click 1103 19                 # + in the title bar
 text Task title
-click 785 374                 # Create more
+click Create more
 click 600 199                 # back in the title
 type Card 01
 key ctrl+Return

@@ -1,0 +1,34 @@
+# The agent makes, lists, changes and archives projects through the tools, and puts tickets in them by
+# a project's name or id: `project` is only ever a project (a repo's folder is `repo`).
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000028-1-0 "Project tools" "" idle "Plan the website"
+# env: AR_TEST_THREAD=19e00000028-1-0
+item Plan the website
+sh python3 scripts/mcp-call.py "Project tools" project_create '{"name":"Website","description":"Relaunch","status":"started","target":"2027-03-31","lead":"operator"}' 'Made P-1 [started, lead operator, target 2027-03-31] Website'
+entity project id=p1 name=Website status=started target=2027-03-31 lead.id=operator
+sh python3 scripts/mcp-call.py "Project tools" project_create '{"name":"Docs"}' 'Made P-2 [backlog] Docs'
+sh python3 scripts/mcp-call.py "Project tools" project_list '{}' 'P-1 [started, lead operator, target 2027-03-31] Website (0 tickets, 0 done)'
+sh python3 scripts/mcp-call.py "Project tools" project_list '{"search":"doc"}' 'P-2 [backlog] Docs'
+# A ticket goes into a project by its name (any case) or its id, at creation and by update.
+sh python3 scripts/mcp-call.py "Project tools" task_create '{"title":"Pricing page","project":"website"}' AH-1
+sql SELECT json_extract(body, '$.project') FROM entities WHERE kind = 'task' AND id = 't1' => p1
+sh python3 scripts/mcp-call.py "Project tools" task_create '{"title":"Contact form"}' AH-2
+sh python3 scripts/mcp-call.py "Project tools" task_update '{"id":"AH-2","project":"P-1"}' AH-2
+sql SELECT json_extract(body, '$.project') FROM entities WHERE kind = 'task' AND id = 't2' => p1
+sh python3 scripts/mcp-call.py "Project tools" task_list '{"project":"Website"}' 'Contact form'
+sh python3 scripts/mcp-call.py "Project tools" task_get '{"id":"AH-1"}' 'Project: Website (P-1)'
+sh python3 scripts/mcp-call.py "Project tools" project_get '{"project":"P-1"}' 'Tickets:'
+sh python3 scripts/mcp-call.py "Project tools" project_list '{}' '(2 tickets, 0 done)'
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.field') = 'project' AND json_extract(body, '$.change.to') = 'p1' => 1
+# Changing a project, and taking a ticket out of it.
+sh python3 scripts/mcp-call.py "Project tools" project_update '{"project":"docs","status":"paused","target":"2027-04-30","lead":"bot:hubie"}' 'Status: Paused'
+entity project id=p2 status=paused target=2027-04-30 lead.id=hubie
+sh python3 scripts/mcp-call.py "Project tools" project_update '{"project":"P-2","target":null,"lead":null}' 'Target: none'
+sql SELECT json_extract(body, '$.target') IS NULL AND json_extract(body, '$.lead') IS NULL FROM entities WHERE kind = 'project' AND id = 'p2' => 1
+sh python3 scripts/mcp-call.py "Project tools" task_update '{"id":"AH-2","project":null}' AH-2
+sql SELECT json_extract(body, '$.project') IS NULL FROM entities WHERE kind = 'task' AND id = 't2' => 1
+# An archived project leaves the list, and comes back.
+sh python3 scripts/mcp-call.py "Project tools" project_update '{"project":"Docs","archived":true}' archived
+entity project id=p2 archived=true
+sh python3 scripts/mcp-call.py "Project tools" project_list '{"include_archived":true}' 'P-2 [paused, archived]'
+sh python3 scripts/mcp-call.py "Project tools" project_update '{"project":"P-2","archived":false}' 'Status: Paused'
+sql SELECT json_extract(body, '$.archived') IS NULL FROM entities WHERE kind = 'project' AND id = 'p2' => 1
