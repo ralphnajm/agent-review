@@ -27,6 +27,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
 use ar_store::settings::schema::{self, Def, Kind, Tab};
+use ar_tasks::Host;
 use gpui_component::notification::Notification;
 
 /// The widest the settings read.
@@ -34,6 +35,9 @@ pub(super) const COLUMN: f32 = 720.;
 
 /// The group of General the user's profile shows under, after its settings.
 const PROFILE: &str = "Profile";
+
+/// The groups that draw something after their settings: the profile, and each integration's connection.
+const EXTRAS: [&str; 3] = [PROFILE, "Linear", "GitHub"];
 
 /// A text field of a text or path setting.
 pub(super) enum Field {
@@ -84,6 +88,8 @@ pub struct SettingsPage {
     /// The repo picked in the Repos tab, and its setup.
     pub(super) repo: Option<PathBuf>,
     pub(super) repo_view: Option<Entity<crate::ui::repo_settings::RepoSettingsView>>,
+    /// The connections and the connectors' states, in the Integrations tab.
+    pub(super) connections: Entity<crate::data::Live<super::sections::Integrations>>,
     /// The picked repo's worktrees as last swept, and whether a sweep was asked for.
     pub(super) worktrees: Option<(PathBuf, Entity<crate::data::Live<super::sections::Worktrees>>)>,
     /// The MCP servers every session gets, in the Agents tab.
@@ -118,6 +124,9 @@ impl SettingsPage {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let voice_key = crate::voice::changes(cx);
+        let tokens = crate::integrations::changes(cx);
+        crate::integrations::read_soon(cx);
+        let connections = super::sections::watch_connections(cx);
         let mut subscriptions = vec![
             cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
@@ -133,6 +142,8 @@ impl SettingsPage {
             }),
             cx.observe(&catalog, |_, _, cx| cx.notify()),
             cx.observe(&voice_key, |_, _, cx| cx.notify()),
+            cx.observe(&tokens, |_, _, cx| cx.notify()),
+            cx.observe(&connections, |_, _, cx| cx.notify()),
         ];
         if let Some(changes) = changes(cx) {
             subscriptions.push(cx.subscribe_in(&changes, window, |this, _, change: &Change, window, cx| {
@@ -200,6 +211,7 @@ impl SettingsPage {
             profiles_asked: std::collections::HashSet::new(),
             repo: None,
             repo_view: None,
+            connections,
             worktrees: None,
             servers_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
@@ -280,7 +292,10 @@ impl SettingsPage {
         }
         let save = match def.id.as_str() {
             "voice.openai_key" => crate::voice::save(&typed, cx),
-            _ => return,
+            id => match crate::integrations::host_of(id) {
+                Some(host) => crate::integrations::save(host, &typed, cx),
+                None => return,
+            },
         };
         cx.spawn_in(window, async move |this, cx| {
             let saved = save.await;
@@ -303,7 +318,10 @@ impl SettingsPage {
     pub(super) fn clear_secret(def: &'static Def, cx: &mut Context<Self>) {
         let clear = match def.id.as_str() {
             "voice.openai_key" => crate::voice::clear(cx),
-            _ => return,
+            id => match crate::integrations::host_of(id) {
+                Some(host) => crate::integrations::forget(host, cx),
+                None => return,
+            },
         };
         cx.spawn(async move |this, cx| {
             let cleared = clear.await;
@@ -363,11 +381,17 @@ impl SettingsPage {
                             || schema::of_tab(def.tab).nth(at - 1).map(|before| &before.group) != Some(&shown.group))
                 })
                 .count();
-            // The profile, drawn after the Profile group, comes before the groups that follow it.
-            let profile = schema::of_tab(def.tab)
-                .take(index)
-                .any(|before| before.group.as_deref() == Some(PROFILE) && before.group != def.group);
-            self.scroll.scroll_to_item(1 + groups + usize::from(profile) + index);
+            // What a group draws after its settings (one element) comes before the groups that follow it.
+            let mut drawn: Vec<&str> = Vec::new();
+            for before in schema::of_tab(def.tab).take(index) {
+                let group = before.group.as_deref();
+                if let Some(group) = group.filter(|group| EXTRAS.contains(group) && before.group != def.group)
+                    && !drawn.contains(&group)
+                {
+                    drawn.push(group);
+                }
+            }
+            self.scroll.scroll_to_item(1 + groups + drawn.len() + index);
         }
         cx.notify();
     }
@@ -609,8 +633,8 @@ impl SettingsPage {
         let mut group: Option<&str> = None;
         for def in schema::of_tab(self.tab) {
             if def.group.is_some() && def.group.as_deref() != group {
-                if group == Some(PROFILE) {
-                    children.push(self.render_profile(cx));
+                if let Some(done) = group {
+                    children.extend(self.render_group_extras(done, cx));
                 }
                 group = def.group.as_deref();
                 children.push(Self::render_group(def, cx));
@@ -625,8 +649,8 @@ impl SettingsPage {
                     .into_any_element(),
             );
         }
-        if group == Some(PROFILE) {
-            children.push(self.render_profile(cx));
+        if let Some(done) = group {
+            children.extend(self.render_group_extras(done, cx));
         }
         children.extend(self.render_sections(window, cx));
         if self.tab == Tab::Keyboard {
@@ -651,6 +675,16 @@ impl SettingsPage {
             .track_scroll(&self.scroll)
             .children(children)
             .into_any_element()
+    }
+
+    /// What `group` draws after its settings, as one element, if anything.
+    fn render_group_extras(&mut self, group: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match group {
+            PROFILE => Some(self.render_profile(cx)),
+            "Linear" => Some(self.render_connection(Host::Linear, cx)),
+            "GitHub" => Some(self.render_connection(Host::Github, cx)),
+            _ => None,
+        }
     }
 
     pub(super) fn render_group(def: &Def, cx: &App) -> AnyElement {

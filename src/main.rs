@@ -6,6 +6,7 @@ mod clock;
 mod config;
 mod connectors;
 mod data;
+mod integrations;
 mod keyring;
 mod logging;
 mod mcp;

@@ -118,6 +118,21 @@ impl SettingsPage {
                     .into_any_element(),
             );
         }
+        if let Some(host) = crate::integrations::host_of(&def.id)
+            && let Some(error) = self.connection(host, cx).and_then(|connection| connection.token_error)
+        {
+            // Under the field, while the token is invalid.
+            return Some(
+                h_flex()
+                    .pt_2()
+                    .gap_1p5()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.danger)
+                    .child(icon(IconName::TriangleAlert, IconSize::Sm))
+                    .child(SharedString::from(error))
+                    .into_any_element(),
+            );
+        }
         let full_access = def.id == "permission_mode" && store().get(&def.id) == "full_access";
         full_access.then(|| {
             h_flex()
@@ -317,7 +332,7 @@ impl SettingsPage {
                 crate::voice::read_soon(cx);
                 crate::voice::has_key()
             }
-            _ => None,
+            id => crate::integrations::host_of(id).and_then(crate::integrations::has_token),
         };
         match saved {
             // The keyring hasn't answered yet.
@@ -535,7 +550,9 @@ impl SettingsPage {
                 .map(|text| text.lines().next().unwrap_or_default().to_owned()),
             Kind::List => value.as_array().map(|items| format!("{}", items.len())),
             Kind::Info => self.info(&def.id, cx),
-            Kind::Secret { .. } => match crate::voice::has_key() {
+            Kind::Secret { .. } => match crate::integrations::host_of(&def.id)
+                .map_or_else(crate::voice::has_key, crate::integrations::has_token)
+            {
                 Some(true) => Some("Saved".to_owned()),
                 Some(false) => Some("Not set".to_owned()),
                 None => None,

@@ -119,6 +119,8 @@ dependencies = [
  "ar-codex",
  "ar-data",
  "ar-doc",
+ "ar-github",
+ "ar-linear",
  "ar-orbs",
  "ar-profiles",
  "ar-pty",
@@ -330,6 +332,39 @@ version = "0.1.0"
 dependencies = [
  "markdown",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "ar-github"
+version = "0.1.0"
+dependencies = [
+ "ar-data",
+ "ar-http",
+ "ar-profiles",
+ "ar-tasks",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "ar-http"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ar-linear"
+version = "0.1.0"
+dependencies = [
+ "ar-data",
+ "ar-http",
+ "ar-tasks",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

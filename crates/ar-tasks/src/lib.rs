@@ -25,6 +25,7 @@
 //! - [`routing_history`]: what ran on each task and how the work turned out.
 //! - [`widgets`]: cards in agents' messages, bound to the tickets and reviews they name.
 
+pub mod connection;
 pub mod data;
 pub mod documents;
 pub mod files;
@@ -64,6 +65,7 @@ mod review_tests;
 #[cfg(test)]
 mod tests;
 
+pub use connection::{Connection, ConnectionAction};
 pub use data::TaskAction;
 pub use files::FileStore;
 pub use model::{

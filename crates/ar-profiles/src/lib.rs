@@ -14,6 +14,12 @@ use async_channel::{Receiver, Sender};
 use cache::{Cache, Entry};
 use github::{Account, Repository};
 
+/// The GitHub repository a folder's `origin` is, as `owner/name`, if it's on github.com.
+pub fn github_repository(folder: &Path) -> Option<String> {
+    let repository = github::repository(folder)?;
+    Some(format!("{}/{}", repository.owner, repository.name))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Profile {
     pub name: String,

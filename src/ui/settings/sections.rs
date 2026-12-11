@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use super::page::{PageEvent, SettingsPage};
@@ -18,6 +19,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_servers::McpServersView;
 use crate::ui::repo_settings::RepoSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::sync::{ConnectorState, ConnectorStatus};
 use ar_data::{Actor, Entity as _};
 use ar_profiles::{Avatar, GithubStatus, Profile};
 use ar_store::bots::BotStore;
@@ -25,6 +27,8 @@ use ar_store::settings::schema::Tab;
 use ar_store::settings::{bots_dir, bots_trash_dir};
 use ar_store::threads::relative_time;
 use ar_store::worktree_sweep::{self, SweepAction, SweepRequest, WorktreeSummary};
+use ar_tasks::connection::{PullRequests, connections};
+use ar_tasks::{Connection, ConnectionAction, Host};
 
 /// A repo's worktrees as last swept, and whether a sweep waits.
 pub(super) type Worktrees = (Option<WorktreeSummary>, bool);
@@ -406,4 +410,197 @@ fn path_name(path: &Path) -> String {
 /// Who the user is in `repo`, as resolved so far.
 fn seen(repo: &Path, cx: &App) -> Option<Profile> {
     cx.try_global::<crate::ui::avatar::People>()?.operators.get(repo).cloned()
+}
+
+/// The connections to Linear and GitHub, and how their connectors are doing.
+pub(super) type Integrations = (Vec<Connection>, Vec<ConnectorState>);
+
+/// Follows the connections and their connectors' states.
+pub(super) fn watch_connections(cx: &mut App) -> gpui::Entity<crate::data::Live<Integrations>> {
+    crate::data::Live::new(
+        &[Connection::KIND, ConnectorState::KIND],
+        |read| Ok((connections(read)?, read.connector_states()?)),
+        cx,
+    )
+}
+
+/// How a connection is doing, in words: the status row's text.
+fn status_text(connection: Option<&Connection>, state: Option<&ConnectorState>, now: i64) -> String {
+    let Some(connection) = connection.filter(|connection| connection.on) else { return "Not connected".to_owned() };
+    let mut text = match state.map(|state| &state.status) {
+        None | Some(ConnectorStatus::Syncing | ConnectorStatus::Synced { at: 0 }) => "Checking…".to_owned(),
+        Some(ConnectorStatus::Synced { at }) => match relative_time(now, *at).as_str() {
+            "now" => "Synced just now".to_owned(),
+            ago => format!("Synced {ago} ago"),
+        },
+        Some(ConnectorStatus::Offline) => "Offline".to_owned(),
+        Some(ConnectorStatus::NeedsSignIn) => return "Needs sign-in".to_owned(),
+        Some(ConnectorStatus::Error { message }) => format!("Error: {message}"),
+    };
+    if let Some(login) = connection.viewer.as_ref().and_then(|viewer| viewer.login.as_deref()) {
+        text.push_str(" · ");
+        text.push_str(login);
+        if connection.from_cli {
+            text.push_str(" · from the GitHub CLI");
+        }
+    }
+    text
+}
+
+impl SettingsPage {
+    /// The connection to `host`, as last read.
+    pub(super) fn connection(&self, host: Host, cx: &App) -> Option<Connection> {
+        self.connections.read(cx).get().0.iter().find(|connection| connection.host == host).cloned()
+    }
+
+    /// What follows a host's token field: its status with Sync now and Disconnect, and what it syncs.
+    /// One element, so a search's jump counts it as one.
+    pub(super) fn render_connection(&mut self, host: Host, cx: &mut Context<Self>) -> AnyElement {
+        let connection = self.connection(host, cx);
+        let state = self.connections.read(cx).get().1.iter().find(|state| state.name == host.key()).cloned();
+        let connected = connection.as_ref().is_some_and(|connection| connection.on);
+        let description = status_text(connection.as_ref(), state.as_ref(), crate::clock::now());
+        // GitHub can connect with the GitHub CLI's sign-in, so it can always be asked; Linear needs its key.
+        let can_check = connected || host == Host::Github || crate::integrations::has_token(host) == Some(true);
+        let sync_label = if connected { "Sync now" } else { "Connect" };
+        let name = host.label();
+        let sync = Button::new(SharedString::from(format!("sync-{}", host.key())))
+            .label(sync_label)
+            .small()
+            .outline()
+            .disabled(!can_check)
+            .when(!can_check, |this| this.tooltip(format!("Save a {name} API key first")))
+            .on_click(move |_, _, cx| crate::integrations::sync_now(host, cx));
+        let disconnect = Button::new(SharedString::from(format!("disconnect-{}", host.key())))
+            .label("Disconnect")
+            .small()
+            .outline()
+            .disabled(!connected)
+            .when(!connected, |this| this.tooltip(format!("Not connected to {name}")))
+            .on_click(move |_, _, cx| {
+                let disconnected = crate::integrations::disconnect(host, cx);
+                cx.spawn(async move |cx| {
+                    let result = disconnected.await;
+                    cx.update(|cx| match result {
+                        Ok(()) => crate::ui::notifications::toast(
+                            gpui_component::notification::Notification::success(format!("Disconnected from {name}")),
+                            cx,
+                        ),
+                        Err(err) => super::page::report(Some(format!("Could not disconnect: {err:#}")), cx),
+                    });
+                })
+                .detach();
+            });
+        let mut rows: Vec<AnyElement> = vec![
+            row("Status", &description, h_flex().gap_1().child(sync).child(disconnect).into_any_element(), cx)
+                .into_any_element(),
+        ];
+        if connected {
+            rows.extend(match host {
+                Host::Linear => Self::render_teams(connection.as_ref(), cx),
+                Host::Github => Self::render_github_repos(connection.as_ref(), cx),
+            });
+        }
+        column(v_flex().children(rows)).into_any_element()
+    }
+
+    /// The Linear workspace's teams, each with a switch: none are on until picked.
+    fn render_teams(connection: Option<&Connection>, cx: &App) -> Vec<AnyElement> {
+        let Some(connection) = connection.filter(|connection| !connection.teams.is_empty()) else {
+            return vec![muted("Teams appear once the key is checked.", cx).into_any_element()];
+        };
+        let mut rows = vec![
+            row("Teams", "Only the teams switched on sync. None are on until you pick", div().into_any_element(), cx)
+                .into_any_element(),
+        ];
+        for team in &connection.teams {
+            let (id, on) = (team.id.clone(), connection.scope.teams.contains(&team.id));
+            let switch = Switch::new(SharedString::from(format!("team-{}", team.key))).checked(on).on_click(
+                move |on: &bool, _, cx| {
+                    let action = ConnectionAction::SetTeam { host: Host::Linear, team: id.clone(), on: *on };
+                    crate::data::apply(Actor::Operator, action, cx);
+                },
+            );
+            rows.push(row(&team.name, &team.key, switch.into_any_element(), cx).into_any_element());
+        }
+        rows
+    }
+
+    /// Which pull requests sync, and the repos with a github.com origin, each with a switch.
+    fn render_github_repos(connection: Option<&Connection>, cx: &App) -> Vec<AnyElement> {
+        let Some(connection) = connection else { return Vec::new() };
+        let mut rows = Vec::new();
+        let scope = connection.scope.pull_requests;
+        let items = PullRequests::ALL
+            .into_iter()
+            .map(|choice| {
+                let action: Action = Box::new(move |cx| {
+                    let action = ConnectionAction::SetPullRequests { host: Host::Github, pull_requests: choice };
+                    crate::data::apply(Actor::Operator, action, cx);
+                });
+                (choice.label().to_owned(), choice == scope, action)
+            })
+            .collect();
+        rows.push(
+            row(
+                "Pull requests",
+                "Involving me: those you wrote, were asked to review, are assigned or mentioned in",
+                menu("pull-requests-scope", scope.label().to_owned(), items).into_any_element(),
+                cx,
+            )
+            .into_any_element(),
+        );
+        if connection.repos.is_empty() {
+            rows.push(muted("None of your repos has a github.com origin.", cx).into_any_element());
+            return rows;
+        }
+        rows.push(
+            row("Repos", "Your repos whose origin is on github.com", div().into_any_element(), cx).into_any_element(),
+        );
+        for repo in &connection.repos {
+            let name = repo.name.clone();
+            let on = repo.reachable && connection.repo_on(&repo.name);
+            let switch = Switch::new(SharedString::from(format!("repo-{}", repo.name)))
+                .checked(on)
+                .disabled(!repo.reachable)
+                .when(!repo.reachable, |this| this.tooltip("This token can't see the repo on GitHub"))
+                .on_click(move |on: &bool, _, cx| {
+                    let action = ConnectionAction::SetRepo { host: Host::Github, repo: name.clone(), on: *on };
+                    crate::data::apply(Actor::Operator, action, cx);
+                });
+            rows.push(row(&repo.name, &path_name(&repo.path), switch.into_any_element(), cx).into_any_element());
+        }
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ar_tasks::Account;
+
+    use super::*;
+
+    fn state(status: ConnectorStatus) -> ConnectorState {
+        ConnectorState { name: "linear".into(), status, cursor: None, last_synced_at: None, last_error: None }
+    }
+
+    #[test]
+    fn the_status_row_says_how_the_connection_is_doing() {
+        let mut connection = Connection::new(Host::Linear);
+        let said = |connection: Option<&Connection>, status| status_text(connection, Some(&state(status)), 1_000);
+        assert_eq!(said(None, ConnectorStatus::Syncing), "Not connected");
+        assert_eq!(said(Some(&connection), ConnectorStatus::Syncing), "Checking…");
+        assert_eq!(said(Some(&connection), ConnectorStatus::Synced { at: 700 }), "Synced 5m ago");
+        assert_eq!(said(Some(&connection), ConnectorStatus::Synced { at: 1_000 }), "Synced just now");
+        connection.viewer = Some(Account { id: "1".into(), login: Some("ada".into()), url: None });
+        connection.from_cli = true;
+        assert_eq!(
+            said(Some(&connection), ConnectorStatus::Synced { at: 700 }),
+            "Synced 5m ago · ada · from the GitHub CLI"
+        );
+        assert_eq!(said(Some(&connection), ConnectorStatus::NeedsSignIn), "Needs sign-in");
+        assert_eq!(said(Some(&connection), ConnectorStatus::Offline), "Offline · ada · from the GitHub CLI");
+        connection.on = false;
+        assert_eq!(said(Some(&connection), ConnectorStatus::Offline), "Not connected");
+    }
 }

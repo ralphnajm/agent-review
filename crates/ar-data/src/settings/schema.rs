@@ -328,7 +328,7 @@ fn choice(value: impl Into<Value>, label: &str) -> Choice {
 }
 
 fn build() -> Vec<Def> {
-    use Tab::{About, Agents, Appearance, General, Keyboard, Storage};
+    use Tab::{About, Agents, Appearance, General, Integrations, Keyboard, Storage};
     let mut defs = vec![
         // First in General; the page draws who the user is under it.
         Def::new("profile.refresh", General, "GitHub account", Kind::Action { button: "Refresh" })
@@ -407,6 +407,19 @@ fn build() -> Vec<Def> {
             .map(|def| def.group(name)),
         );
     }
+    defs.extend([
+        Def::new("integrations.linear_key", Integrations, "API key", Kind::Secret { placeholder: "lin_api_…" })
+            .describe("A personal API key, from Linear's settings under Security and access. Kept in the system keyring")
+            .group("Linear"),
+        Def::new(
+            "integrations.github_token",
+            Integrations,
+            "Token",
+            Kind::Secret { placeholder: "ghp_… or github_pat_…" },
+        )
+        .describe("Used before the GitHub CLI's sign-in. Needs read access to the repos' pull requests. Kept in the system keyring")
+        .group("GitHub"),
+    ]);
     for (id, label, keys) in shortcuts() {
         let rebindable = !id.starts_with("fixed.");
         let mut def = Def::new(format!("shortcuts.{id}"), Keyboard, label, Kind::Shortcut { rebindable });
@@ -526,12 +539,30 @@ mod tests {
     }
 
     #[test]
+    fn the_integration_tokens_are_secrets_never_in_the_settings_file() {
+        for id in ["integrations.linear_key", "integrations.github_token"] {
+            let token = def(id).unwrap();
+            assert!(matches!(token.kind, Kind::Secret { .. }) && !token.stored(), "{id}");
+            assert_eq!(token.tab, Tab::Integrations);
+        }
+        assert_eq!(search("linear key").len(), 1);
+    }
+
+    #[test]
     fn only_tabs_with_settings_show() {
         let shown = Tab::shown();
-        // Integrations waits for integrations.
         assert_eq!(
             shown,
-            [Tab::General, Tab::Appearance, Tab::Agents, Tab::Repos, Tab::Keyboard, Tab::Storage, Tab::About]
+            [
+                Tab::General,
+                Tab::Appearance,
+                Tab::Agents,
+                Tab::Repos,
+                Tab::Integrations,
+                Tab::Keyboard,
+                Tab::Storage,
+                Tab::About
+            ]
         );
     }
 

@@ -1,0 +1,49 @@
+# Settings › Integrations: GitHub connects with the GitHub CLI's sign-in (a fake `gh` on the PATH),
+# a repo with a github.com origin gets its switch, a bad Linear key is said under its field, a good
+# one reads the viewer and the teams (none on until picked), and Disconnect keeps the choices.
+# Recorded responses only (scripts/fake-curl.sh): nothing reaches Linear or GitHub, and the
+# tokens are kept in files, never in the operator's keyring.
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+sh test "$AGENT_HUB_SECRETS" = file
+sh test "$(readlink -f "$(command -v gh)")" = "$(readlink -f "$REPO/../bin/gh")"
+window
+# GitHub, signed in with the CLI: who it is, and the repo's switch on.
+within 15 entity connection id=github viewer.login=ada from_cli=true on=true
+enabled Sync now
+sql SELECT json_extract(body, '$.repos[0].name') || ' ' || json_extract(body, '$.repos[0].reachable') FROM entities WHERE kind = 'connection' AND id = 'github' => fixture/demo 1
+text Involving me
+shot github
+# A key Linear refuses is said under its field.
+click 930 234
+type lin_api_bad
+key Return
+within 15 entity connection id=linear token_error="Linear didn't accept this key: Authentication required, not authenticated"
+shot linear-refused
+# Clearing it disconnects; a good key reads the viewer and the teams, none of them on.
+click Clear
+within 15 noentity connection id=linear token_error="Linear didn't accept this key: Authentication required, not authenticated"
+entity connection id=linear on=false
+disabled Connect
+click 930 234
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+enabled Sync now
+sql SELECT json_array_length(json_extract(body, '$.scope.teams')) FROM entities WHERE kind = 'connection' AND id = 'linear' => 0
+shot linear-teams
+# Picking a team is saved, and Disconnect keeps the choice and forgets who it was.
+click 1142 441
+entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
+click 1113 747
+entity connection id=github on=false
+shot disconnected
+# No token is in the data layer, the settings or the requests' arguments (the fake curl refuses those).
+sh ! grep -aq -e lin_api_good -e lin_api_bad -e ghp_fixture "$HUB"*
+sh ! grep -rq -e lin_api_good -e ghp_fixture "$XDG/config"
+sh grep -q '^https://api.linear.app/graphql$' "$XDG/state/fake-curl.log"
+sh test "$(grep -vc -e '^https://api.linear.app/graphql$' -e '^https://api.github.com/' "$XDG/state/fake-curl.log")" = 0

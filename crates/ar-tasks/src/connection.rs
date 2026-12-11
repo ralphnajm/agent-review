@@ -1,0 +1,397 @@
+//! Connections: the user's account on a host (Linear, GitHub) that items sync
+//! through. One per host for now; a [`Remote`](crate::Remote)'s `connection`
+//! names it, so a second account later is more rows, not a new model.
+//!
+//! A connection holds who the token belongs to, what that account reaches and
+//! what the user chose to sync. It never holds the token: that's a keyring
+//! item the app keeps, and the connector (named as the connection's id)
+//! reports `NeedsSignIn` without one. The app changes a connection (a token
+//! saved, a choice made); the connector alone records what the host said.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
+use serde::{Deserialize, Serialize};
+
+use crate::remote::{Account, Host};
+
+/// A Linear team.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    pub id: String,
+    /// What its tickets are numbered after: `WW`.
+    pub key: String,
+    pub name: String,
+}
+
+/// A repo of the user's with a github.com origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedRepo {
+    /// The folder.
+    pub path: PathBuf,
+    /// `owner/name`.
+    pub name: String,
+    /// Whether the connected account can see it there.
+    pub reachable: bool,
+}
+
+/// Which pull requests a GitHub connection syncs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullRequests {
+    /// Those the viewer wrote, is asked to review, is assigned or is mentioned in.
+    #[default]
+    InvolvingMe,
+    /// Every open one.
+    AllOpen,
+}
+
+impl PullRequests {
+    pub const ALL: [Self; 2] = [Self::InvolvingMe, Self::AllOpen];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InvolvingMe => "Involving me",
+            Self::AllOpen => "All open",
+        }
+    }
+}
+
+/// What the user chose to sync.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    /// Linear: the teams on. None are until picked, so connecting doesn't import a company.
+    #[serde(default)]
+    pub teams: BTreeSet<String>,
+    /// GitHub: the repos switched off, by `owner/name`; the others are on.
+    #[serde(default)]
+    pub repos_off: BTreeSet<String>,
+    #[serde(default)]
+    pub pull_requests: PullRequests,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connection {
+    /// `linear` or `github`: also the connector's name.
+    pub id: String,
+    pub host: Host,
+    /// Who the token is, once the host said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<Account>,
+    /// Linear: the workspace's teams, as last read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<Team>,
+    /// GitHub: the user's repos that are on github.com, as last read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<HostedRepo>,
+    #[serde(default)]
+    pub scope: Scope,
+    /// Why the host refused the token, for showing under its field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_error: Option<String>,
+    /// Whether the token came from the GitHub CLI rather than the keyring.
+    #[serde(default)]
+    pub from_cli: bool,
+    /// Off after Disconnect, until a token is saved or the user connects again.
+    pub on: bool,
+}
+
+impl Entity for Connection {
+    const KIND: &'static str = "connection";
+    fn id(&self) -> String {
+        self.id.clone()
+    }
+}
+
+impl Connection {
+    /// A connection to `host`, on, with nothing known yet.
+    pub fn new(host: Host) -> Self {
+        Self {
+            id: host.key().to_owned(),
+            host,
+            viewer: None,
+            teams: Vec::new(),
+            repos: Vec::new(),
+            scope: Scope::default(),
+            token_error: None,
+            from_cli: false,
+            on: true,
+        }
+    }
+
+    /// Whether the repo `name` (`owner/name`) syncs.
+    pub fn repo_on(&self, name: &str) -> bool {
+        !self.scope.repos_off.contains(name)
+    }
+}
+
+/// The connection to `host`, if the user has one.
+pub fn connection(read: &Reader<'_>, host: Host) -> Result<Option<Connection>, Error> {
+    read.get(host.key())
+}
+
+/// Every connection.
+pub fn connections(read: &Reader<'_>) -> Result<Vec<Connection>, Error> {
+    read.all()
+}
+
+/// Changes to connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionAction {
+    /// A token for `host` was saved (in the keyring): connect, and check it.
+    TokenSaved {
+        host: Host,
+    },
+    /// Check `host` now. Connects again after Disconnect.
+    SyncNow {
+        host: Host,
+    },
+    /// Stop syncing through `host`. What was synced stays, and so does what was chosen.
+    Disconnect {
+        host: Host,
+    },
+    /// Turns a Linear team on or off.
+    SetTeam {
+        host: Host,
+        team: String,
+        on: bool,
+    },
+    /// Turns a GitHub repo on or off, by `owner/name`.
+    SetRepo {
+        host: Host,
+        repo: String,
+        on: bool,
+    },
+    SetPullRequests {
+        host: Host,
+        pull_requests: PullRequests,
+    },
+    /// What the connector read with the token: who it is and what it reaches.
+    Verified {
+        host: Host,
+        viewer: Account,
+        teams: Vec<Team>,
+        repos: Vec<HostedRepo>,
+        from_cli: bool,
+    },
+    /// The host refused the token, or it isn't a token for it.
+    TokenRejected {
+        host: Host,
+        message: String,
+    },
+}
+
+impl ConnectionAction {
+    fn host(&self) -> Host {
+        match self {
+            Self::TokenSaved { host }
+            | Self::SyncNow { host }
+            | Self::Disconnect { host }
+            | Self::SetTeam { host, .. }
+            | Self::SetRepo { host, .. }
+            | Self::SetPullRequests { host, .. }
+            | Self::Verified { host, .. }
+            | Self::TokenRejected { host, .. } => *host,
+        }
+    }
+}
+
+impl Action for ConnectionAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::TokenSaved { .. } => "connection.token_saved",
+            Self::SyncNow { .. } => "connection.sync_now",
+            Self::Disconnect { .. } => "connection.disconnect",
+            Self::SetTeam { .. } => "connection.set_team",
+            Self::SetRepo { .. } => "connection.set_repo",
+            Self::SetPullRequests { .. } => "connection.set_pull_requests",
+            Self::Verified { .. } => "connection.verified",
+            Self::TokenRejected { .. } => "connection.token_rejected",
+        }
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        let host = self.host();
+        let connector = matches!(tx.actor(), Actor::Connector { name } if name == host.key());
+        let by_connector = matches!(self, Self::Verified { .. } | Self::TokenRejected { .. });
+        if by_connector && !connector {
+            return Err(Refused::NotAllowed(format!("Only the {host} connector records what {host} said")));
+        }
+        if !by_connector && !matches!(tx.actor(), Actor::Operator | Actor::App) {
+            return Err(Refused::NotAllowed("Only the user changes a connection".into()));
+        }
+        let existing = connection(&tx.read(), host).map_err(|err| Refused::Invalid(err.to_string()))?;
+        let missing = || Refused::NotFound(format!("Not connected to {host}"));
+        let mut changed = existing.clone();
+        match self {
+            Self::TokenSaved { .. } | Self::SyncNow { .. } => {
+                let mut now = changed.unwrap_or_else(|| Connection::new(host));
+                now.on = true;
+                if matches!(self, Self::TokenSaved { .. }) {
+                    now.token_error = None;
+                }
+                changed = Some(now);
+            }
+            Self::Disconnect { .. } => {
+                if let Some(now) = changed.as_mut() {
+                    now.on = false;
+                    now.viewer = None;
+                    now.teams.clear();
+                    now.repos.clear();
+                    now.token_error = None;
+                    now.from_cli = false;
+                }
+            }
+            Self::SetTeam { team, on, .. } => {
+                let now = changed.as_mut().ok_or_else(missing)?;
+                if *on {
+                    now.scope.teams.insert(team.clone());
+                } else {
+                    now.scope.teams.remove(team);
+                }
+            }
+            Self::SetRepo { repo, on, .. } => {
+                let now = changed.as_mut().ok_or_else(missing)?;
+                if *on {
+                    now.scope.repos_off.remove(repo);
+                } else {
+                    now.scope.repos_off.insert(repo.clone());
+                }
+            }
+            Self::SetPullRequests { pull_requests, .. } => {
+                changed.as_mut().ok_or_else(missing)?.scope.pull_requests = *pull_requests;
+            }
+            Self::Verified { viewer, teams, repos, from_cli, .. } => match changed.as_mut() {
+                // Disconnected while it was reading: what it read is not wanted.
+                Some(now) if !now.on => {}
+                existing => {
+                    let now = existing.map_or_else(|| Connection::new(host), |now| now.clone());
+                    changed = Some(Connection {
+                        viewer: Some(viewer.clone()),
+                        teams: teams.clone(),
+                        repos: repos.clone(),
+                        from_cli: *from_cli,
+                        token_error: None,
+                        ..now
+                    });
+                }
+            },
+            Self::TokenRejected { message, .. } => {
+                if let Some(now) = changed.as_mut().filter(|now| now.on) {
+                    now.viewer = None;
+                    now.token_error = Some(message.clone());
+                }
+            }
+        }
+        // Nothing is written when nothing changed, so no one is woken for it.
+        if changed != existing
+            && let Some(changed) = changed
+        {
+            tx.put(&changed);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ar_data::Hub;
+
+    use super::*;
+
+    fn connector(host: Host) -> Actor {
+        Actor::Connector { name: host.key().into() }
+    }
+
+    fn viewer() -> Account {
+        Account { id: "u1".into(), login: Some("ada".into()), url: None }
+    }
+
+    fn team(key: &str) -> Team {
+        Team { id: format!("id-{key}"), key: key.into(), name: key.into() }
+    }
+
+    fn verified(host: Host) -> ConnectionAction {
+        ConnectionAction::Verified {
+            host,
+            viewer: viewer(),
+            teams: vec![team("WW"), team("OPS")],
+            repos: Vec::new(),
+            from_cli: false,
+        }
+    }
+
+    #[test]
+    fn saving_a_token_connects_and_the_connector_records_who_it_is() {
+        let hub = Hub::in_memory().unwrap();
+        let linear = Host::Linear;
+        hub.apply(&Actor::App, &ConnectionAction::TokenSaved { host: linear }).unwrap();
+        let saved = hub.read(|read| connection(read, linear)).unwrap().unwrap();
+        assert!(saved.on && saved.viewer.is_none() && saved.scope.teams.is_empty());
+        // Only the host's own connector says what the host said.
+        assert!(hub.apply(&Actor::App, &verified(linear)).is_err());
+        assert!(hub.apply(&connector(Host::Github), &verified(linear)).is_err());
+        hub.apply(&connector(linear), &verified(linear)).unwrap();
+        let known = hub.read(|read| connection(read, linear)).unwrap().unwrap();
+        assert_eq!(known.viewer, Some(viewer()));
+        assert_eq!(known.teams.len(), 2);
+        // The connector can't make the user's choices.
+        let pick = ConnectionAction::SetTeam { host: linear, team: "id-WW".into(), on: true };
+        assert!(hub.apply(&connector(linear), &pick).is_err());
+        hub.apply(&Actor::Operator, &pick).unwrap();
+        assert!(hub.read(|read| connection(read, linear)).unwrap().unwrap().scope.teams.contains("id-WW"));
+    }
+
+    #[test]
+    fn a_refused_token_is_said_until_the_next_is_saved() {
+        let hub = Hub::in_memory().unwrap();
+        let github = Host::Github;
+        hub.apply(&Actor::App, &ConnectionAction::TokenSaved { host: github }).unwrap();
+        hub.apply(&connector(github), &verified(github)).unwrap();
+        let rejected = ConnectionAction::TokenRejected { host: github, message: "Bad credentials".into() };
+        hub.apply(&connector(github), &rejected).unwrap();
+        let now = hub.read(|read| connection(read, github)).unwrap().unwrap();
+        assert_eq!((now.viewer, now.token_error.as_deref()), (None, Some("Bad credentials")));
+        hub.apply(&Actor::App, &ConnectionAction::TokenSaved { host: github }).unwrap();
+        assert_eq!(hub.read(|read| connection(read, github)).unwrap().unwrap().token_error, None);
+    }
+
+    #[test]
+    fn disconnecting_keeps_what_was_chosen_and_ignores_what_a_late_read_found() {
+        let hub = Hub::in_memory().unwrap();
+        let linear = Host::Linear;
+        hub.apply(&Actor::App, &ConnectionAction::TokenSaved { host: linear }).unwrap();
+        hub.apply(&connector(linear), &verified(linear)).unwrap();
+        hub.apply(&Actor::Operator, &ConnectionAction::SetTeam { host: linear, team: "id-WW".into(), on: true })
+            .unwrap();
+        hub.apply(&Actor::Operator, &ConnectionAction::Disconnect { host: linear }).unwrap();
+        let off = hub.read(|read| connection(read, linear)).unwrap().unwrap();
+        assert!(!off.on && off.viewer.is_none() && off.teams.is_empty());
+        assert!(off.scope.teams.contains("id-WW"), "the chosen teams stay");
+        // A read that finished after Disconnect isn't kept, nor a refusal.
+        hub.apply(&connector(linear), &verified(linear)).unwrap();
+        hub.apply(&connector(linear), &ConnectionAction::TokenRejected { host: linear, message: "no".into() }).unwrap();
+        assert_eq!(hub.read(|read| connection(read, linear)).unwrap().unwrap(), off);
+        // Sync now connects again.
+        hub.apply(&Actor::App, &ConnectionAction::SyncNow { host: linear }).unwrap();
+        assert!(hub.read(|read| connection(read, linear)).unwrap().unwrap().on);
+    }
+
+    #[test]
+    fn choices_need_a_connection_and_repeat_harmlessly() {
+        let hub = Hub::in_memory().unwrap();
+        let github = Host::Github;
+        let off = ConnectionAction::SetRepo { host: github, repo: "o/n".into(), on: false };
+        assert!(hub.apply(&Actor::Operator, &off).is_err());
+        hub.apply(&Actor::App, &ConnectionAction::SyncNow { host: github }).unwrap();
+        hub.apply(&Actor::Operator, &off).unwrap();
+        hub.apply(&Actor::Operator, &off).unwrap();
+        let scope = |hub: &Hub| hub.read(|read| connection(read, github)).unwrap().unwrap();
+        assert!(!scope(&hub).repo_on("o/n") && scope(&hub).repo_on("o/other"));
+        let all = ConnectionAction::SetPullRequests { host: github, pull_requests: PullRequests::AllOpen };
+        hub.apply(&Actor::Operator, &all).unwrap();
+        assert_eq!(scope(&hub).scope.pull_requests, PullRequests::AllOpen);
+        assert_eq!(hub.read(connections).unwrap().len(), 1);
+    }
+}

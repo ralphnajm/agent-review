@@ -1,0 +1,21 @@
+[package]
+name = "ar-linear"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Linear: its GraphQL API, and the connector that checks the connection"
+license = "MIT"
+publish = false
+
+[dependencies]
+ar-data = { path = "../ar-data" }
+ar-http = { path = "../ar-http" }
+ar-tasks = { path = "../ar-tasks" }
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

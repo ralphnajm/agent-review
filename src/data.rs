@@ -179,12 +179,16 @@ pub fn run_connectors(connectors: impl FnOnce() -> Vec<Box<dyn Connector>> + Sen
         .detach();
     }
     let engine = cx.global::<GlobalEngine>().0.clone();
+    // The tokens the connectors of Linear and GitHub use are read from the keyring.
+    crate::integrations::read_soon(cx);
+    let integrations = hub.clone();
     cx.background_spawn(async move {
         let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
         // Its workers stop before the next takes the database's sync lock.
         drop(engine.take());
         let mut connectors = connectors();
         connectors.extend(crate::connectors::app_connectors());
+        connectors.extend(crate::integrations::connectors(&integrations));
         match Engine::start(&hub, connectors) {
             Ok(started) => *engine = Some(started),
             Err(err) => tracing::error!("Could not start syncing: {err}"),

@@ -1,0 +1,17 @@
+[package]
+name = "ar-http"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "HTTP through curl, with the request and its Authorization header on standard input"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
