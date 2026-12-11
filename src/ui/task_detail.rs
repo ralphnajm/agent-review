@@ -1489,6 +1489,7 @@ pub fn describe(change: &Change) -> String {
                     _ => "changed its blockers".into(),
                 }
             }
+            (Field::Documents, _) => "changed the linked documents".into(),
             (Field::Agent, Value::Null) => "removed the agent".into(),
             (Field::Agent, _) => "changed the agent".into(),
             (Field::Review, _) => "changed who it goes to when finished".into(),

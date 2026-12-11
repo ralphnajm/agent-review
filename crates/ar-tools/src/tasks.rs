@@ -182,6 +182,7 @@ const BOT_TOOLS: &[&str] = &[
 /// A task tool's call, read; `None` ids mean the caller's own task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
+    Document(crate::documents::Call),
     Get(Option<TaskId>),
     List {
         filter: Filter,
@@ -369,6 +370,7 @@ impl Change {
 
 /// Where task calls are carried out: the tasks as they are, and their changes.
 pub trait TaskBase {
+    fn hub(&self) -> &ar_data::Hub;
     fn tasks(&self) -> &Tasks;
     /// Applies `op` for `role`, all of it or nothing; what it changed, or why not.
     fn apply(&mut self, role: &Role, op: Op) -> std::result::Result<Applied, String>;
@@ -395,6 +397,10 @@ impl HubTasks {
 }
 
 impl TaskBase for HubTasks {
+    fn hub(&self) -> &ar_data::Hub {
+        &self.hub
+    }
+
     fn tasks(&self) -> &Tasks {
         &self.tasks
     }
@@ -457,6 +463,7 @@ fn answer(
     let own = base.tasks().executed_by(caller).map(|task| task.id);
     let resolve = |id: Option<TaskId>| id.or(own).ok_or_else(|| "You have no task here; give the task's id".to_owned());
     match call {
+        Call::Document(request) => crate::documents::answer(base.hub(), role, own, request),
         Call::Get(id) => {
             let id = resolve(id)?;
             let tasks = base.tasks();
@@ -467,7 +474,9 @@ fn answer(
                     Err(_) => format!("There's no task {id}"),
                 });
             };
-            Ok(full(tasks, task, &base.history(id), &base.files()))
+            let mut answer = full(tasks, task, &base.history(id), &base.files());
+            answer.push_str(&crate::documents::ticket_links(base.hub(), id)?);
+            Ok(answer)
         }
         Call::AddFile { id, path, comment } => {
             let id = resolve(id)?;
@@ -780,6 +789,9 @@ fn thread_state(thread: &ar_tasks::model::CommentThread) -> &'static str {
 
 /// Reads the call of task tool `tool` with `arguments`.
 pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
+    if crate::documents::NAMES.contains(&tool) {
+        return Ok(Call::Document(crate::documents::parse(tool, arguments)?));
+    }
     let args = Args(arguments);
     // A review's id is a review id rather than a task's.
     let id = if tool == "review_get" { None } else { args.task("id")? };
@@ -1576,6 +1588,7 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::FileAdded { name, .. } => format!("added the file {name}"),
         Changed::FileRemoved { name, .. } => format!("removed the file {name}"),
         Changed::Started { thread } => format!("started it in thread {}", thread.id),
+        Changed::Set { field: ar_tasks::history::Field::Documents, .. } => "changed the linked documents".into(),
         Changed::Set { field, to, .. } => {
             format!("set {} to {to}", serde_json::to_string(field).ok()?.trim_matches('"'))
         }
@@ -1654,7 +1667,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "task_get",
-            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, files (by their paths), outcome, recent history and every comment. Use it to read your own task again, or a task someone mentions by id. Write a ticket's id, such as AH-42, in chat to link to it.",
+            "description": "Reads a task in full: what to do, who it's for, where it stands, what it's part of and waits for, its subtasks, threads, files (by their paths), linked documents, outcome, recent history and every comment. Use it to read your own task again, or a task someone mentions by id. Write a ticket's id, such as AH-42, in chat to link to it.",
             "inputSchema": { "type": "object", "properties": { "id": id(own) } },
             "annotations": { "readOnlyHint": true },
         }),

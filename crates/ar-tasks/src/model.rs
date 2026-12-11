@@ -140,6 +140,9 @@ pub struct Task {
     /// description and comments embed, and others (see [`crate::files`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<TaskFile>,
+    /// Documents linked from this ticket. The library resolves their titles.
+    #[serde(default)]
+    pub documents: Vec<crate::documents::DocLink>,
     /// What the work ended with.
     #[serde(default)]
     pub outcome: Option<String>,

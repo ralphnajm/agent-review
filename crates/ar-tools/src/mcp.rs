@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+use crate::documents;
 use crate::ipc::{self, Request, Response};
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
@@ -30,7 +31,7 @@ pub const TOOLS: [&str; 6] = ["workspace_info", "changed_files", "file_diff", "r
 
 /// Every tool a session of `role` gets, by name: the workspace's and the tasks'.
 pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
-    TOOLS.iter().chain(role.tools()).copied().collect()
+    TOOLS.iter().chain(role.tools()).chain(documents::NAMES).copied().collect()
 }
 
 /// How the app shows a call of one of its own tools.
@@ -52,6 +53,20 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     let shown = |title, file| Some(Described::Shown { title, file });
     match tool {
         "set_plan" => Some(Described::Hidden),
+        "doc_create" => shown("Created a document", None),
+        "doc_get" => shown("Read a document", None),
+        "doc_update" => shown("Saved a document version", None),
+        "doc_list" => shown("Listed documents", None),
+        "doc_archive" => shown("Archived a document", None),
+        "doc_restore" => shown("Restored a document", None),
+        "doc_move" => shown("Moved a document", None),
+        "folder_create" => shown("Created a folder", None),
+        "folder_list" => shown("Listed document folders", None),
+        "folder_rename" => shown("Renamed a folder", None),
+        "folder_move" => shown("Moved a folder", None),
+        "folder_delete" => shown("Deleted a folder", None),
+        "task_attach_doc" => shown("Linked a document to a task", None),
+        "task_detach_doc" => shown("Unlinked a document from a task", None),
         "task_get" => shown("Read a task", None),
         "task_plan" if input.get("decision").is_some() => shown("Decided a task's plan", None),
         "task_plan" if input.get("plan").is_some() => shown("Wrote a task's plan", None),
@@ -349,6 +364,7 @@ impl<H: Host> Server<H> {
                 let mut tools = tools();
                 if let Value::Array(list) = &mut tools {
                     list.extend(task_tools::definitions(self.role));
+                    list.extend(documents::definitions());
                 }
                 json!({ "tools": tools })
             }
@@ -384,7 +400,9 @@ impl<H: Host> Server<H> {
                     .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
                 Ok(usage::report(&self.host.usage(), now))
             }
-            Some(tool) if self.role.tools().contains(&tool) => self.host.task(tool, arguments.clone()),
+            Some(tool) if self.role.tools().contains(&tool) || documents::NAMES.contains(&tool) => {
+                self.host.task(tool, arguments.clone())
+            }
             other => Err(anyhow!("Unknown tool {}", other.unwrap_or("(none)"))),
         };
         match outcome {

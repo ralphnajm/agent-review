@@ -26,6 +26,7 @@
 //! - [`widgets`]: cards in agents' messages, bound to the tickets and reviews they name.
 
 pub mod data;
+pub mod documents;
 pub mod files;
 pub mod history;
 pub mod legacy;

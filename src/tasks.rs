@@ -108,6 +108,10 @@ impl TaskBook {
         &self.snapshot.tasks
     }
 
+    pub(crate) fn hub(&self) -> &Hub {
+        &self.hub
+    }
+
     /// The people tasks can be for and watched by: the operator first.
     pub fn people(&self) -> &[Person] {
         &self.snapshot.people

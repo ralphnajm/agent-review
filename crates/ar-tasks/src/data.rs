@@ -347,6 +347,21 @@ fn applied_as(
     Ok(Ok((applied, tasks)))
 }
 
+/// Appends entries to a ticket's persistent history in its current transaction.
+pub(crate) fn append_history<'a>(
+    tx: &mut Tx<'_>,
+    id: TaskId,
+    entries: impl IntoIterator<Item = &'a Entry>,
+) -> Result<(), DataRefused> {
+    let task = id.key();
+    let kept = tx.read().count_where::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&task]).map_err(invalid)?;
+    let first = u64::try_from(kept).unwrap_or(u64::MAX - 1) + 1;
+    for (n, entry) in (first..).zip(entries) {
+        tx.put(&HistoryEntry { task: id, n, entry: entry.clone() });
+    }
+    Ok(())
+}
+
 /// Writes what changed from `before` to `tasks`, with the history `applied` added.
 fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> Result<(), DataRefused> {
     for task in tasks.records() {
@@ -364,13 +379,7 @@ fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> R
         }
     }
     for id in applied.changed() {
-        let task = id.key();
-        let kept =
-            tx.read().count_where::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&task]).map_err(invalid)?;
-        let first = u64::try_from(kept).unwrap_or(u64::MAX - 1) + 1;
-        for (n, (_, entry)) in (first..).zip(applied.entries.iter().filter(|(of, _)| *of == id)) {
-            tx.put(&HistoryEntry { task: id, n, entry: entry.clone() });
-        }
+        append_history(tx, id, applied.entries.iter().filter(|(of, _)| *of == id).map(|(_, entry)| entry))?;
     }
     if tasks.next_number() != before.next_number() {
         tx.put(&Counter { next: tasks.next_number() });

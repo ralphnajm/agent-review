@@ -1140,6 +1140,7 @@ impl Run<'_> {
             created: self.now,
             updated: self.now,
             deleted: false,
+            documents: Vec::new(),
             deletion_batch: None,
         };
         self.tasks.tasks.insert(id, task);

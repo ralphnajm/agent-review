@@ -113,6 +113,7 @@ pub enum Field {
     Priority,
     Parent,
     BlockedBy,
+    Documents,
     /// Who the finished work went to, before it went to the assignee: only in older history.
     Review,
     /// Whether it started by itself once its blockers were done, which tasks

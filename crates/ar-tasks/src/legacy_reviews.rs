@@ -523,6 +523,7 @@ fn on(
         created: row.created,
         updated: row.updated,
         deleted: false,
+        documents: Vec::new(),
         deletion_batch: None,
     };
     tx.put(&ticket);

@@ -805,6 +805,10 @@ struct Base<'a, 'b> {
 }
 
 impl task_tools::TaskBase for Base<'_, '_> {
+    fn hub(&self) -> &ar_data::Hub {
+        self.view.tasks.hub()
+    }
+
     fn tasks(&self) -> &ar_tasks::Tasks {
         self.view.tasks.tasks()
     }

@@ -3,6 +3,7 @@
 //! gateway to the user's own MCP servers (`agent-hub --mcp-gateway`).
 
 pub mod conversation;
+mod documents;
 pub mod gateway;
 pub mod ipc;
 pub mod mcp;
