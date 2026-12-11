@@ -15,6 +15,7 @@ mod conversations;
 mod copy_button;
 mod data_error;
 mod diff_view;
+pub mod doc_editor;
 mod empty;
 pub(crate) mod files;
 mod filter;
@@ -241,6 +242,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         crate::data::follow_other_processes(cx);
         theme::init(store::themes_dir(), cx);
         syntax::init(cx);
+        doc_editor::init(cx);
         // The MCP servers' values, before a thread resumes; the agents' own servers come in the first time.
         crate::mcp::init(cx);
         // Stop the agents an earlier run left behind, record ours, and end them when the app quits.
@@ -308,8 +310,14 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
 }
 
 enum Screen {
-    Setup { view: Entity<setup::SetupView>, _subscription: Subscription },
+    Setup {
+        view: Entity<setup::SetupView>,
+        _subscription: Subscription,
+    },
     Workspace(Entity<workspace::WorkspaceView>),
+    /// A test hook: the window shows a document editor alone (see `doc_editor::TestScreen`).
+    #[cfg(debug_assertions)]
+    DocEditorTest(Entity<doc_editor::TestScreen>),
 }
 
 /// Setup until the user has chosen their agents and projects, then the chat.
@@ -333,7 +341,9 @@ impl MainView {
     ) -> Self {
         let settings = settings::store().settings();
         let set_up = settings.setup_done && !settings.agents.is_empty() && !settings.projects.is_empty();
-        let screen = if set_up {
+        let screen = if let Some(test) = Self::test_screen(window, cx) {
+            test
+        } else if set_up {
             Screen::Workspace(Self::workspace(&installed, settings.clone(), project.clone(), window, cx))
         } else {
             let view = cx.new(|_| {
@@ -356,6 +366,17 @@ impl MainView {
         let geometry = settings.main_window;
         Self::report_newer_files(window, cx);
         Self { installed, project, settings, screen, geometry, _bounds: bounds, _appearance: appearance }
+    }
+
+    /// A test hook (debug builds): the window on one component alone, as `AR_TEST_DOC_EDITOR` says.
+    #[cfg(debug_assertions)]
+    fn test_screen(window: &mut Window, cx: &mut Context<Self>) -> Option<Screen> {
+        doc_editor::TestScreen::requested(window, cx).map(Screen::DocEditorTest)
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn test_screen(_window: &mut Window, _cx: &mut Context<Self>) -> Option<Screen> {
+        None
     }
 
     /// Tells the user about files a newer version of the app wrote, which this one keeps
@@ -470,6 +491,8 @@ impl Render for MainView {
         match &self.screen {
             Screen::Setup { view, .. } => view.clone().into_any_element(),
             Screen::Workspace(view) => view.clone().into_any_element(),
+            #[cfg(debug_assertions)]
+            Screen::DocEditorTest(view) => view.clone().into_any_element(),
         }
     }
 }

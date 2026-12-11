@@ -1,0 +1,15 @@
+[package]
+name = "ar-doc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "The document model behind the rich-text editor: Markdown to blocks and back, and the editing operations"
+license = "MIT"
+publish = false
+
+[dependencies]
+markdown = "1.0.0"
+unicode-segmentation = "1.12.0"
+
+[lints]
+workspace = true

@@ -18,6 +18,7 @@ ar-agents = { path = "crates/ar-agents" }
 ar-claude = { path = "crates/ar-claude" }
 ar-codex = { path = "crates/ar-codex" }
 ar-data = { path = "crates/ar-data" }
+ar-doc = { path = "crates/ar-doc" }
 ar-orbs = { path = "crates/ar-orbs" }
 ar-profiles = { path = "crates/ar-profiles" }
 ar-pty = { path = "crates/ar-pty" }

@@ -118,6 +118,7 @@ dependencies = [
  "ar-claude",
  "ar-codex",
  "ar-data",
+ "ar-doc",
  "ar-orbs",
  "ar-profiles",
  "ar-pty",
@@ -321,6 +322,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "ar-doc"
+version = "0.1.0"
+dependencies = [
+ "markdown",
+ "unicode-segmentation",
 ]
 
 [[package]]

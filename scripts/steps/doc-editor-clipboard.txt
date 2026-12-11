@@ -1,0 +1,29 @@
+# The document editor: copying a selection across blocks puts its Markdown on the clipboard and
+# pasting brings it back as blocks; Ctrl+K links the selected text.
+# env: AR_TEST_DOC_EDITOR=1
+# env: AR_TEST_DOC_EDITOR_SEED=$PROJECT/seed.md
+# setup: printf '# Title\n\nsome **bold** text\n\n- x\n- y\n' > "$PROJECT/seed.md"
+click Document
+key ctrl+a
+key ctrl+c
+key ctrl+End
+key Return
+key Return
+key ctrl+v
+shot pasted
+# Reading the file back: each line of the document is there twice.
+sh test "$(grep -cx '# Title' "$XDG/state/agent-hub/doc-editor-test.md")" = 2
+sh test "$(grep -cx 'some \*\*bold\*\* text' "$XDG/state/agent-hub/doc-editor-test.md")" = 2
+sh test "$(grep -cx -- '- y' "$XDG/state/agent-hub/doc-editor-test.md")" = 2
+# One undo takes the whole paste back.
+key ctrl+z
+sh test "$(grep -cx '# Title' "$XDG/state/agent-hub/doc-editor-test.md")" = 1
+# Ctrl+K asks for the URL, and Enter links the selected word.
+key ctrl+Home
+key ctrl+shift+Right
+key ctrl+k
+settled
+type example.com
+key Return
+sh grep -qx '# \[Title\](https://example.com)' "$XDG/state/agent-hub/doc-editor-test.md"
+shot linked

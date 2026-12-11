@@ -1,0 +1,45 @@
+# The document editor (a test window with only the editor in it): Markdown typed as shortcuts
+# becomes blocks and marks, and what it writes back is the Markdown of what's shown.
+# env: AR_TEST_DOC_EDITOR=1
+click Document
+type # Plan
+key Return
+type Some **bold** and `code` text
+key Return
+type - first
+key Return
+key Tab
+type nested
+key Return
+key shift+Tab
+type second
+key Return
+key Return
+type [] todo
+key Return
+key Return
+type > quoted
+key Return
+key Return
+type ```rust
+key Return
+type fn x() {}
+key ctrl+Return
+type done and more
+shot typed
+sh grep -qx '# Plan' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx 'Some \*\*bold\*\* and `code` text' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx -- '- first' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx -- '  - nested' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx -- '- second' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx -- '- \[ \] todo' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx -- '> quoted' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx -- '```rust' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx 'fn x() {}' "$XDG/state/agent-hub/doc-editor-test.md"
+sh grep -qx 'done and more' "$XDG/state/agent-hub/doc-editor-test.md"
+# Ctrl+B bolds the word selected with Ctrl+Shift+Left; Ctrl+Z takes it back.
+key ctrl+shift+Left
+key ctrl+b
+file state/agent-hub/doc-editor-test.md done and **more**
+key ctrl+z
+sh grep -qx 'done and more' "$XDG/state/agent-hub/doc-editor-test.md"
