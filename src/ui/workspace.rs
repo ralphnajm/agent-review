@@ -306,7 +306,7 @@ impl WorkspaceView {
     ) -> Self {
         let agents = enabled(&detected, &settings);
         let enabled_agents = agents.clone();
-        let mut workspace = Workspace::new(settings.projects.clone(), settings.start_project());
+        let mut workspace = Workspace::new(settings.repos.clone(), settings.start_project());
         let explicit = project.is_some();
         let to_add = project.filter(|project| {
             if workspace.projects().contains(project) {
@@ -532,7 +532,7 @@ impl WorkspaceView {
             if this.open_bot_id.is_some()
                 && let Some((project, id)) = this.sidebar.bot_worker.clone()
             {
-                this.restore_worker(ar_tasks::ThreadRef { project, id }, window, cx);
+                this.restore_worker(ar_tasks::ThreadRef { repo: project, id }, window, cx);
             }
         }
         #[cfg(debug_assertions)]
@@ -875,7 +875,7 @@ impl WorkspaceView {
             runner.update(cx, ThreadRunner::mark_done);
         } else {
             self.mark_meta_done(project, id);
-            let thread = ar_tasks::ThreadRef { project: project.to_path_buf(), id: id.to_owned() };
+            let thread = ar_tasks::ThreadRef { repo: project.to_path_buf(), id: id.to_owned() };
             self.follow_thread(&thread, &ThreadEvent::MarkedDone, cx);
         }
         self.replace_open_thread(project, id, window, cx);
@@ -883,7 +883,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn can_delete_chat(&self, thread: &ar_tasks::ThreadRef) -> bool {
-        self.workspace.thread(&thread.project, &thread.id).is_some()
+        self.workspace.thread(&thread.repo, &thread.id).is_some()
             && !self.bots.iter().chain(&self.deleted_bots).any(|bot| bot.thread == thread.id)
             && !self.tasks.tasks().links_thread(thread)
     }
@@ -896,7 +896,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let ar_tasks::ThreadRef { project, id } = thread;
+        let ar_tasks::ThreadRef { repo: project, id } = thread;
         if !self.can_delete_chat(thread) {
             return Err("This chat is gone or linked to a bot or ticket.".into());
         }
@@ -1160,7 +1160,7 @@ impl WorkspaceView {
                     .threads(&project)
                     .iter()
                     .filter(|thread| thread.resume_on_start)
-                    .map(|thread| ar_tasks::ThreadRef { project: project.clone(), id: thread.id.clone() }),
+                    .map(|thread| ar_tasks::ThreadRef { repo: project.clone(), id: thread.id.clone() }),
             );
         }
         if pending.is_empty() {
@@ -1181,14 +1181,14 @@ impl WorkspaceView {
         let mut started = 0;
         for _ in 0..pending.len() {
             let Some(thread) = pending.pop_front() else { break };
-            let Some(meta) = self.workspace.thread(&thread.project, &thread.id) else { continue };
+            let Some(meta) = self.workspace.thread(&thread.repo, &thread.id) else { continue };
             if !meta.resume_on_start
                 || !self.agents.iter().any(|agent| agent.kind == meta.agent)
                 || matches!(
                     self.catalog.read(cx).readiness.get(&meta.agent),
                     Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. })
                 )
-                || !thread.project.is_dir()
+                || !thread.repo.is_dir()
             {
                 continue;
             }
@@ -1202,8 +1202,8 @@ impl WorkspaceView {
             let bot = self.bots.iter().find(|bot| bot.thread == thread.id).cloned();
             let runner = if let Some(bot) = bot {
                 Some(self.bot_runner(&bot, cx))
-            } else if self.workspace.has_chats(&thread.project) {
-                self.load_runner(&thread.project, &thread.id, cx)
+            } else if self.workspace.has_chats(&thread.repo) {
+                self.load_runner(&thread.repo, &thread.id, cx)
             } else {
                 None
             };
@@ -1370,10 +1370,10 @@ impl WorkspaceView {
         self.open.remove(project);
         // Filters on its tasks would find nothing.
         let path = project.display().to_string();
-        if self.board.filters.has("project", &path) {
-            self.board.filters.toggle("project", &path);
+        if self.board.filters.has("repo", &path) {
+            self.board.filters.toggle("repo", &path);
         }
-        if self.open_worker.as_ref().is_some_and(|thread| thread.project == project) {
+        if self.open_worker.as_ref().is_some_and(|thread| thread.repo == project) {
             self.open_worker = None;
         }
         self.runners.retain(|_, runner| runner.read(cx).cwd() != project);
@@ -1393,15 +1393,15 @@ impl WorkspaceView {
     /// Remembers the projects and the one open; the UI state is noted as it's drawn.
     pub(super) fn save_settings(&mut self) {
         let (projects, last) = (self.workspace.projects().to_vec(), self.workspace.active().map(Path::to_path_buf));
-        self.settings.projects.clone_from(&projects);
+        self.settings.repos.clone_from(&projects);
         self.settings.last_project.clone_from(&last);
         let unchanged =
-            app_settings::store().read(|settings| settings.projects == projects && settings.last_project == last);
+            app_settings::store().read(|settings| settings.repos == projects && settings.last_project == last);
         if unchanged {
             return;
         }
         let saved = app_settings::store().try_update(|settings| {
-            settings.projects = projects;
+            settings.repos = projects;
             settings.last_project = last;
         });
         if let Err(err) = saved {

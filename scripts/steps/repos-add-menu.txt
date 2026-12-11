@@ -12,7 +12,7 @@ text Initialize Git repo?
 shot offer
 click Initialize
 file $PROJECT/../plain/.git/HEAD ref: refs/heads/main
-sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/plain"%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/plain"%' => 1
 text plain · main · Uncommitted changes
 text Branch: main · 1 uncommitted file
 shot added

@@ -278,7 +278,7 @@ pub(super) fn render_item(
         && let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade)
         && workspace
             .read(cx)
-            .is_user_chat(&ar_tasks::ThreadRef { project: cwd.to_path_buf(), id: view.read(cx).id.clone() }, cx)
+            .is_user_chat(&ar_tasks::ThreadRef { repo: cwd.to_path_buf(), id: view.read(cx).id.clone() }, cx)
     {
         return row.py_3().child(render_old_task_status(label, cx)).into_any_element();
     }

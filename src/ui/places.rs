@@ -50,7 +50,7 @@ impl WorkspaceView {
         });
         let new_task = self.board.new_task.as_ref().and_then(|form| form.draft(cx));
         let mut sidebar = self.sidebar.clone();
-        sidebar.bot_worker = self.open_worker.as_ref().map(|thread| (thread.project.clone(), thread.id.clone()));
+        sidebar.bot_worker = self.open_worker.as_ref().map(|thread| (thread.repo.clone(), thread.id.clone()));
         self.note_repos(&mut sidebar, cx);
         self.documents.read(cx).note(&mut sidebar, cx);
         store().update_debounced(|state| {

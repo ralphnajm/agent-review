@@ -7,7 +7,7 @@ shot saved-offer
 key Escape
 notext Initialize Git repo?
 text Message Claude Code
-sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/demo"%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/demo"%' => 1
 nofile $PROJECT/.git/HEAD
 click 835 444
 type saved before Git

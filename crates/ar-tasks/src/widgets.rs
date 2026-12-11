@@ -577,7 +577,7 @@ mod tests {
     fn ticket(tasks: &mut Tasks, title: &str) -> TaskId {
         let new = NewTask {
             title: title.into(),
-            project: Some(PathBuf::from("/work/app")),
+            repo: Some(PathBuf::from("/work/app")),
             agent: Some(AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None }),
             ready: true,
             ..NewTask::default()
@@ -746,7 +746,7 @@ mod tests {
         let start = ActionKind::Start(id);
         assert_eq!(start.state(&tasks), ActionState::Ready);
         assert!(start.changes() && !start.asks_first());
-        let thread = ThreadRef { project: PathBuf::from("/work/app"), id: "a".into() };
+        let thread = ThreadRef { repo: PathBuf::from("/work/app"), id: "a".into() };
         tasks.apply(&Role::Operator, Op::Start { id, thread }, 2).unwrap();
         // Started since, by anyone: it says so.
         assert_eq!(start.state(&tasks), ActionState::Done("Started"));
@@ -765,11 +765,11 @@ mod tests {
     fn approve_waits_for_the_pin() {
         let mut tasks = Tasks::default();
         let id = ticket(&mut tasks, "Fix login");
-        let thread = ThreadRef { project: PathBuf::from("/work/app"), id: "a".into() };
+        let thread = ThreadRef { repo: PathBuf::from("/work/app"), id: "a".into() };
         tasks.apply(&Role::Operator, Op::Start { id, thread: thread.clone() }, 2).unwrap();
         let ask = |tasks: &mut Tasks| {
             let pin = crate::review_git::PinAsk {
-                folder: thread.project.clone(),
+                folder: thread.repo.clone(),
                 target: Some("main".into()),
                 threads: 0,
                 ask: 0,

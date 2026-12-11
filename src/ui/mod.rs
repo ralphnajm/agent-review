@@ -361,7 +361,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = settings::store().settings();
-        let set_up = settings.setup_done && !settings.agents.is_empty() && !settings.projects.is_empty();
+        let set_up = settings.setup_done && !settings.agents.is_empty() && !settings.repos.is_empty();
         let screen = if let Some(test) = Self::test_screen(window, cx) {
             test
         } else if set_up {
@@ -371,7 +371,7 @@ impl MainView {
                 setup::SetupView::new(
                     installed.clone(),
                     settings.agents.clone(),
-                    settings.projects.clone(),
+                    settings.repos.clone(),
                     project.clone(),
                 )
             });
@@ -452,24 +452,24 @@ impl MainView {
     fn finish_setup(&mut self, done: setup::SetupDone, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.setup_done = true;
         self.settings.agents = done.agents;
-        self.settings.projects.clear();
+        self.settings.repos.clear();
         for project in done.projects {
             self.settings.add_project(project);
         }
-        let (agents, projects) = (self.settings.agents.clone(), self.settings.projects.clone());
+        let (agents, projects) = (self.settings.agents.clone(), self.settings.repos.clone());
         let saved = settings::store().try_update(|settings| {
             settings.setup_done = true;
             settings.agents = agents;
-            settings.projects = projects;
+            settings.repos = projects;
         });
         if let Err(err) = saved {
             tracing::error!("Could not save the settings: {err}");
         }
         // The MCP servers chosen in setup; the others shown aren't offered again.
         if !done.mcp_shown.is_empty() {
-            crate::mcp::import_chosen(&done.mcp, &done.mcp_shown, &self.settings.projects, cx);
+            crate::mcp::import_chosen(&done.mcp, &done.mcp_shown, &self.settings.repos, cx);
         }
-        let project = self.project.clone().filter(|path| self.settings.projects.contains(path));
+        let project = self.project.clone().filter(|path| self.settings.repos.contains(path));
         let workspace = Self::workspace(&self.installed, self.settings.clone(), project, window, cx);
         self.screen = Screen::Workspace(workspace);
         cx.notify();

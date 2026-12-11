@@ -142,7 +142,7 @@ impl McpServersView {
 
     /// The folder sessions are asked about, and signed in from: the first repo's.
     fn asked_folder() -> Option<PathBuf> {
-        data::settings().read(|settings| settings.projects.first().cloned())
+        data::settings().read(|settings| settings.repos.first().cloned())
     }
 
     /// Has the agents say, from a short session, how the servers are doing now.
@@ -293,7 +293,7 @@ impl McpServersView {
 
     /// The projects whose agents' files are read: every repo's.
     fn projects() -> Vec<PathBuf> {
-        data::settings().read(|settings| settings.projects.clone())
+        data::settings().read(|settings| settings.repos.clone())
     }
 
     /// Opens the import: looks in the agents' files for what it could bring in.

@@ -134,7 +134,7 @@ pub fn board(read: &Reader<'_>, now: i64) -> Result<Vec<Task>, Error> {
 }
 
 /// The tasks `role` sees that match `filter`, as [`Tasks::list`] sorts them:
-/// what the indexes answer (project, status, parent, kind of assignee) is
+/// what the indexes answer (repo, status, parent, kind of assignee) is
 /// asked of the database, the rest checked here.
 pub fn select(read: &Reader<'_>, filter: &Filter) -> Result<Vec<Task>, Error> {
     let mut conditions = vec!["json_extract(body, '$.deleted') IS NOT 1".to_owned()];
@@ -144,12 +144,12 @@ pub fn select(read: &Reader<'_>, filter: &Filter) -> Result<Vec<Task>, Error> {
         values.push(value);
         format!("?{}", values.len() + 1)
     };
-    match &filter.project {
+    match &filter.repo {
         Some(Some(project)) => {
             let at = place(project.to_string_lossy().into_owned(), &mut values);
-            conditions.push(format!("json_extract(body, '$.project') = {at}"));
+            conditions.push(format!("json_extract(body, '$.repo') = {at}"));
         }
-        Some(None) => conditions.push("json_extract(body, '$.project') IS NULL".into()),
+        Some(None) => conditions.push("json_extract(body, '$.repo') IS NULL".into()),
         None => {}
     }
     if !filter.statuses.is_empty() {
@@ -339,7 +339,7 @@ fn applied_as(
             .read()
             .get::<StoredThread>(&thread.id)
             .map_err(|err| Refused::Invalid(err.to_string()))?
-            .filter(|stored| stored.project_key == project_key(&thread.project))
+            .filter(|stored| stored.project_key == project_key(&thread.repo))
             .map(|stored| stored.meta))
     });
     // Refused by the rules, it wrote nothing.

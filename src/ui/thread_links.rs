@@ -49,7 +49,7 @@ fn find_thread<'a>(
     reachable
         .into_iter()
         .find(|(_, known)| *known == id)
-        .map(|(project, id)| ThreadRef { project, id: id.to_owned() })
+        .map(|(project, id)| ThreadRef { repo: project, id: id.to_owned() })
         .ok_or_else(|| format!("There's no thread {target} you can reach; thread_list lists them"))
 }
 
@@ -103,7 +103,7 @@ impl WorkspaceView {
     fn reachable(&self, caller: &ThreadRef) -> Vec<(PathBuf, &ThreadMeta)> {
         let mut projects: Vec<PathBuf> = self.workspace.chat_projects().map(Path::to_path_buf).collect();
         projects.extend(self.bots.iter().map(|bot| self.bot_store.home(&bot.id)));
-        projects.push(caller.project.clone());
+        projects.push(caller.repo.clone());
         let mut threads = Vec::new();
         for project in projects {
             for meta in self.workspace.threads(&project) {
@@ -134,7 +134,7 @@ impl WorkspaceView {
         let lines: Vec<String> = threads
             .iter()
             .map(|(project, meta)| {
-                let thread = ThreadRef { project: project.clone(), id: meta.id.clone() };
+                let thread = ThreadRef { repo: project.clone(), id: meta.id.clone() };
                 let mut line = format!(
                     "{} [{}] {} ({})",
                     meta.id,
@@ -201,7 +201,7 @@ impl WorkspaceView {
         own: bool,
         cx: &mut Context<Self>,
     ) -> String {
-        let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) else {
+        let Some(runner) = self.load_runner(&thread.repo, &thread.id, cx) else {
             return format!("Thread {} isn't there", thread.id);
         };
         let runner = runner.read(cx);
@@ -232,7 +232,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let target = self.reachable_thread(caller, id)?;
-        if self.workspace.thread(&target.project, &target.id).is_some_and(|meta| meta.state == ThreadState::Done) {
+        if self.workspace.thread(&target.repo, &target.id).is_some_and(|meta| meta.state == ThreadState::Done) {
             return Err(format!("Thread {id} is done; ask the user to reopen it, or message another"));
         }
         self.link_guard.admit(&caller.id, &target.id, now())?;
@@ -243,7 +243,7 @@ impl WorkspaceView {
             "It doesn't wait for a reply; use thread_send if you need to reach it."
         };
         let text = format!("Message from {from}:\n\n{message}\n\n{after}");
-        let runner = self.load_runner(&target.project, &target.id, cx).ok_or(format!("Thread {id} isn't there"))?;
+        let runner = self.load_runner(&target.repo, &target.id, cx).ok_or(format!("Thread {id} isn't there"))?;
         if reply {
             let watch =
                 Watch { watcher: link(caller), watched: link(&target), events: Vec::new(), reply: true, since: now() };
@@ -299,7 +299,7 @@ impl WorkspaceView {
         if let Some(bot) = self.bot_of_thread(&caller.id) {
             return bot.name.clone();
         }
-        match self.workspace.thread(&caller.project, &caller.id) {
+        match self.workspace.thread(&caller.repo, &caller.id) {
             Some(meta) if !meta.title.trim().is_empty() => meta.title.trim().to_owned(),
             _ => format!("thread {}", caller.id),
         }
@@ -456,8 +456,8 @@ impl WorkspaceView {
                 continue;
             }
             let body = if watch.reply && event == WatchEvent::TurnEnd { said } else { shortened_body.as_deref() };
-            let to = ThreadRef { project: watch.watcher.project.clone(), id: watch.watcher.id.clone() };
-            match self.load_runner(&to.project, &to.id, cx) {
+            let to = ThreadRef { repo: watch.watcher.project.clone(), id: watch.watcher.id.clone() };
+            match self.load_runner(&to.repo, &to.id, cx) {
                 Some(runner) => {
                     if let Some(since) = pause {
                         let card = self.thread_card(thread, String::new());
@@ -505,7 +505,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn thread_card(&self, thread: &ThreadRef, text: String) -> MessageCard {
-        let meta = self.workspace.thread(&thread.project, &thread.id);
+        let meta = self.workspace.thread(&thread.repo, &thread.id);
         let title = if let Some(task) = self.tasks.tasks().executed_by(thread) {
             format!("{} · {}", task.id, task.title)
         } else if let Some(bot) = self.bot_of_thread(&thread.id) {
@@ -523,17 +523,17 @@ impl WorkspaceView {
             .map(Path::to_path_buf)
             .chain(self.bots.iter().chain(&self.deleted_bots).map(|bot| self.bot_store.home(&bot.id)))
             .find(|project| self.workspace.thread(project, id).is_some())
-            .map(|project| ThreadRef { project, id: id.to_owned() })
+            .map(|project| ThreadRef { repo: project, id: id.to_owned() })
     }
 
     pub(super) fn message_source(&self, thread: &ThreadRef) -> Option<MessageSource> {
-        let meta = self.workspace.thread(&thread.project, &thread.id)?;
-        Some(MessageSource { project: thread.project.clone(), thread: thread.id.clone(), agent: meta.agent })
+        let meta = self.workspace.thread(&thread.repo, &thread.id)?;
+        Some(MessageSource { project: thread.repo.clone(), thread: thread.id.clone(), agent: meta.agent })
     }
 
     /// How a thread is named to another: its id and title.
     pub(super) fn thread_name(&self, thread: &ThreadRef) -> String {
-        match self.workspace.thread(&thread.project, &thread.id) {
+        match self.workspace.thread(&thread.repo, &thread.id) {
             Some(meta) if !meta.title.trim().is_empty() => format!("thread {} ({})", thread.id, meta.title.trim()),
             _ => format!("thread {}", thread.id),
         }
@@ -592,7 +592,7 @@ fn notice(name: &str, event: WatchEvent, reply: bool, said: Option<&str>) -> Str
 }
 
 fn link(thread: &ThreadRef) -> Thread {
-    Thread { project: thread.project.clone(), id: thread.id.clone() }
+    Thread { project: thread.repo.clone(), id: thread.id.clone() }
 }
 
 /// `text`, cut to [`MESSAGE_MOST`] characters.
@@ -663,13 +663,13 @@ mod tests {
                 .map(|(project, id)| (PathBuf::from(project), id))
         };
         let find = |caller: &str, target: &str| find_thread(caller, reachable(), &bots, target);
-        let home = ThreadRef { project: "/bots/hubie".into(), id: "home-hubie".into() };
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "home-hubie".into() };
         for target in ["bot:hubie", "Hubie", "hubie", " HUBIE ", "home-hubie"] {
             assert_eq!(find("worker", target), Ok(home.clone()), "{target}");
         }
         assert_eq!(find("worker", "docs keeper").unwrap().id, "home-docs");
         // Another repo's thread, by its id.
-        assert_eq!(find("worker", "other"), Ok(ThreadRef { project: "/work/wg".into(), id: "other".into() }));
+        assert_eq!(find("worker", "other"), Ok(ThreadRef { repo: "/work/wg".into(), id: "other".into() }));
         assert!(find("worker", "bot:nobody").unwrap_err().contains("There's no bot bot:nobody"));
         assert!(find("worker", "Nobody").unwrap_err().contains("There's no thread Nobody"));
         // A bot doesn't message its own thread.

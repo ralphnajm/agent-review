@@ -239,7 +239,7 @@ fn the_task_queries_use_their_indexes() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     migrate::migrate(&mut conn, None).unwrap();
     for n in 0..200 {
-        let body = format!(r#"{{"status":"s{}","task":"t{n}","project_key":"k{}"}}"#, n % 7, n % 3);
+        let body = format!(r#"{{"status":"s{}","task":"t{n}","repo_key":"k{}"}}"#, n % 7, n % 3);
         conn.execute("INSERT INTO entities VALUES ('task', ?1, ?2, 0)", rusqlite::params![n.to_string(), body])
             .unwrap();
     }
@@ -248,10 +248,10 @@ fn the_task_queries_use_their_indexes() {
     for (field, index) in [
         ("$.status", "tasks_by_status"),
         ("$.assignee.type", "tasks_by_assignee"),
-        ("$.project", "tasks_by_project"),
+        ("$.repo", "tasks_by_repo"),
         ("$.parent", "tasks_by_parent"),
         ("$.task", "entries_by_task"),
-        ("$.project_key", "marks_by_project"),
+        ("$.repo_key", "marks_by_repo"),
     ] {
         let sql = format!(
             "EXPLAIN QUERY PLAN SELECT id, body FROM entities WHERE kind = ?1 AND (json_extract(body, '{field}') = ?2)"

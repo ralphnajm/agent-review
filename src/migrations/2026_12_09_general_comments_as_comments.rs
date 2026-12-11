@@ -143,7 +143,7 @@ mod tests {
         CodeReview {
             id: ReviewId(id),
             title: format!("Review {id}"),
-            project: None,
+            repo: None,
             on: ReviewOn::Ticket { ticket: TaskId(1) },
             reviewers: Vec::new(),
             requester: None,
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn comments_on_the_whole_become_comments_once_and_answers_keep_theirs() {
-        let agent = Actor::Agent { thread: ar_tasks::ThreadRef { project: "/p".into(), id: "a".into() } };
+        let agent = Actor::Agent { thread: ar_tasks::ThreadRef { repo: "/p".into(), id: "a".into() } };
         let operator = Actor::Operator;
         let commented = |threads: Vec<u64>| ReviewChange::Submitted {
             verdict: Verdict::Commented,

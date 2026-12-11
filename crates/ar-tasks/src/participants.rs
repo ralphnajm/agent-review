@@ -29,7 +29,7 @@ pub fn task_party(assignee: &Assignee) -> Participant {
 
 pub(crate) fn write_task_party(tx: &mut Tx<'_>, thread: &ThreadRef, assignee: &Assignee) -> Result<(), Refused> {
     if let Some(mut stored) = tx.read().get::<StoredThread>(&thread.id).map_err(crate::data::invalid)?
-        && stored.project_key == thread_data::project_key(&thread.project)
+        && stored.project_key == thread_data::project_key(&thread.repo)
     {
         let party = task_party(assignee);
         if stored.meta.participants.starter() != Some(&party) {
@@ -126,7 +126,7 @@ pub fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Particip
     let mut tickets = BTreeMap::<_, &crate::Task>::new();
     for task in tasks.all() {
         let Some(executing) = &task.threads.executing else { continue };
-        let key = (executing.id.as_str(), thread_data::project_key(&executing.project));
+        let key = (executing.id.as_str(), thread_data::project_key(&executing.repo));
         let rank = |task: &crate::Task| (task.is_open(), task.updated, task.id);
         let owner = tickets.entry(key).or_insert(task);
         if rank(task) > rank(owner) {
@@ -176,7 +176,7 @@ mod tests {
     }
 
     fn thread(id: &str) -> ThreadRef {
-        ThreadRef { project: project(), id: id.into() }
+        ThreadRef { repo: project(), id: id.into() }
     }
 
     fn meta(id: &str) -> ThreadMeta {
@@ -196,7 +196,7 @@ mod tests {
     fn agent_task(title: &str) -> NewTask {
         NewTask {
             title: title.into(),
-            project: Some(project()),
+            repo: Some(project()),
             agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
             ready: true,
             ..NewTask::default()
@@ -211,7 +211,7 @@ mod tests {
         let id = create.take().and_then(|(applied, _)| applied.created).unwrap();
         let develop = Op::SetStatus { id, status: Status::InDevelopment, comment: None };
         hub.apply(&actor, &TaskAction::new(role.clone(), develop)).unwrap();
-        let start = Op::Start { id, thread: ThreadRef { project: project(), id: thread.into() } };
+        let start = Op::Start { id, thread: ThreadRef { repo: project(), id: thread.into() } };
         hub.apply(&DataActor::App, &TaskAction::new(Role::App, start)).unwrap();
         hub.read(|read| crate::data::history(read, id)).unwrap()
     }

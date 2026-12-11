@@ -108,8 +108,8 @@ pub enum Action {
         title: String,
         #[serde(default)]
         purpose: String,
-        #[serde(default)]
-        project: Option<PathBuf>,
+        #[serde(default, alias = "project")]
+        repo: Option<PathBuf>,
     },
 }
 

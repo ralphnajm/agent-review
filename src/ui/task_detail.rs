@@ -454,8 +454,8 @@ impl WorkspaceView {
         if title.is_empty() {
             return;
         }
-        let project = self.tasks.tasks().get(parent).and_then(|task| task.project.clone());
-        let new = NewTask { title, project, parent: Some(parent), ready: true, ..NewTask::default() };
+        let project = self.tasks.tasks().get(parent).and_then(|task| task.repo.clone());
+        let new = NewTask { title, repo: project, parent: Some(parent), ready: true, ..NewTask::default() };
         if self.task_op(Op::Create(new), cx).is_some() {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -464,7 +464,7 @@ impl WorkspaceView {
 
     fn open_task_thread(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
         self.show_rail(Rail::Conversations, cx);
-        self.open_thread(&thread.project, &thread.id, window, cx);
+        self.open_thread(&thread.repo, &thread.id, window, cx);
     }
 
     /// The task page's keys open its pickers or go back to the board.
@@ -1001,7 +1001,7 @@ impl WorkspaceView {
             .into_iter()
             .enumerate()
             .map(|(index, (thread, executing))| {
-                let meta = self.workspace.thread(&thread.project, &thread.id);
+                let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let title = meta.map_or_else(|| "New thread".to_owned(), |meta| meta.title.clone());
                 let mark = meta.map_or_else(
                     || {
@@ -1041,7 +1041,7 @@ impl WorkspaceView {
         let theme = cx.theme();
         match actor {
             Actor::Operator => self.operator_face(IconSize::Md, cx),
-            Actor::Agent { thread } => self.workspace.thread(&thread.project, &thread.id).map_or_else(
+            Actor::Agent { thread } => self.workspace.thread(&thread.repo, &thread.id).map_or_else(
                 || icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
                 |meta| agent_icon(meta.agent).size(IconSize::Md.px()).into_any_element(),
             ),
@@ -1059,7 +1059,7 @@ impl WorkspaceView {
             Actor::Bot { id } => self.bot_name(id),
             Actor::Agent { thread } => self
                 .workspace
-                .thread(&thread.project, &thread.id)
+                .thread(&thread.repo, &thread.id)
                 .map_or_else(|| "The agent".to_owned(), |meta| meta.agent.name().to_owned()),
             Actor::App => "Agent Hub".into(),
         }
@@ -1345,8 +1345,8 @@ impl WorkspaceView {
             self,
             Field::Project,
             muted_icon(IconName::Folder),
-            task.project.as_deref().map_or_else(|| "No repo".to_owned(), path_name),
-            task.project.is_none(),
+            task.repo.as_deref().map_or_else(|| "No repo".to_owned(), path_name),
+            task.repo.is_none(),
             cx,
         );
         let watchers = self.watcher_rows(task, cx);
@@ -1466,7 +1466,7 @@ impl WorkspaceView {
             let new = NewTask {
                 title: title.into(),
                 purpose: purpose.into(),
-                project: project.clone(),
+                repo: project.clone(),
                 assignee,
                 agent: worker,
                 parent,

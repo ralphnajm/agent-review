@@ -22,7 +22,7 @@ fn project() -> PathBuf {
 }
 
 fn thread(id: &str) -> ThreadRef {
-    ThreadRef { project: project(), id: id.into() }
+    ThreadRef { repo: project(), id: id.into() }
 }
 
 fn worker() -> Role {
@@ -39,7 +39,7 @@ fn ticket_for(tasks: &mut Tasks, assignee: Assignee) -> TaskId {
     let agent = Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None });
     let new = NewTask {
         title: "Fix login".into(),
-        project: Some(project()),
+        repo: Some(project()),
         agent,
         assignee,
         ready: true,
@@ -166,7 +166,7 @@ fn a_review_is_its_own_record_on_its_ticket_never_a_task() {
     // It waits on the operator through its ticket.
     assert_eq!(tasks.waiting_on_operator(|_| false).iter().map(|task| task.id).collect::<Vec<_>>(), [work]);
     // The next one is r2, and a new ticket still takes the next task id.
-    let new = NewTask { title: "Other".into(), project: Some(project()), ..NewTask::default() };
+    let new = NewTask { title: "Other".into(), repo: Some(project()), ..NewTask::default() };
     let other = tasks.apply(&Role::Operator, Op::Create(new), 4).unwrap().created.unwrap();
     assert_eq!(other, TaskId(work.0 + 1));
     assert_eq!(tasks.next_review_number(), 2);
@@ -299,7 +299,7 @@ fn a_review_of_work_on_no_ticket_is_on_the_thread_that_asked() {
     let id = ask_as(&mut tasks, &chat, "Tidied the docs", None, &[], 3);
     let review = the(&tasks, id);
     assert_eq!(review.on, ReviewOn::Thread { thread: thread("chat") });
-    assert_eq!((review.ticket(), review.project.clone()), (None, Some(project())));
+    assert_eq!((review.ticket(), review.repo.clone()), (None, Some(project())));
     // No ticket is made for it; it waits on the operator by itself.
     assert_eq!(tasks.all().count(), 0);
     assert_eq!(tasks.waiting_on_operator(|_| false), Vec::<&Task>::new());

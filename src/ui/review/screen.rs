@@ -3263,7 +3263,7 @@ mod tests {
     #[test]
     fn the_timeline_says_who_did_what() {
         let event = |by: Actor, what: ReviewChange| ReviewEvent { at: 0, by, what };
-        let agent = || Actor::Agent { thread: ThreadRef { project: "/p".into(), id: "a".into() } };
+        let agent = || Actor::Agent { thread: ThreadRef { repo: "/p".into(), id: "a".into() } };
         let line = |event: &ReviewEvent, who: &str| {
             let reviewers = [Party::Bot { id: "hubie".into() }, Party::operator()];
             event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}"), &reviewers).1

@@ -49,7 +49,7 @@ impl ReviewRow {
             id: review.id,
             title: review.title.clone(),
             host: None,
-            repo: review.project.as_deref().map(folder_name),
+            repo: review.repo.as_deref().map(folder_name),
             ticket: review.ticket(),
             requester,
             state: review.state(),

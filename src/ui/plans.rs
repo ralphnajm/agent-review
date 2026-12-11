@@ -55,7 +55,7 @@ impl WorkspaceView {
     ) {
         let thread = {
             let runner = runner.read(cx);
-            ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
+            ThreadRef { repo: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
         };
         self.plan_answered(&thread, request, approve, Actor::Operator, None, cx);
     }
@@ -73,7 +73,7 @@ impl WorkspaceView {
         note: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) else { return };
+        let Some(runner) = self.load_runner(&thread.repo, &thread.id, cx) else { return };
         if runner.read(cx).transcript.asking(request).is_none() {
             return;
         }

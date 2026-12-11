@@ -261,7 +261,7 @@ impl WorkspaceView {
     fn thread_needs_user(&self, thread: &ThreadRef, cx: &App) -> bool {
         let state = match self.runners.get(&thread.id) {
             Some(runner) => Some(runner.read(cx).state()),
-            None => self.workspace.thread(&thread.project, &thread.id).map(|meta| self.thread_state(meta, cx)),
+            None => self.workspace.thread(&thread.repo, &thread.id).map(|meta| self.thread_state(meta, cx)),
         };
         matches!(state, Some(ThreadState::Failed | ThreadState::Interrupted))
             || self.runners.get(&thread.id).is_some_and(|runner| runner.read(cx).asks_operator())
@@ -288,7 +288,7 @@ impl WorkspaceView {
                 if threads.contains_key(thread) {
                     continue;
                 }
-                let meta = self.workspace.thread(&thread.project, &thread.id);
+                let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let place =
                     meta.and_then(|meta| meta.branch.clone().or_else(|| meta.workspace.as_deref().map(path_name)));
                 let title = meta.map_or_default(|meta| meta.title.clone());
@@ -339,7 +339,7 @@ impl WorkspaceView {
                 },
                 task.agent.as_ref().map_or("", |spec| spec.kind.name()),
                 task.agent.as_ref().and_then(|spec| spec.model.as_deref()).unwrap_or_default(),
-                &task.project.as_deref().map_or_else(String::new, path_name),
+                &task.repo.as_deref().map_or_else(String::new, path_name),
             ],
         )
     }
@@ -550,7 +550,7 @@ impl WorkspaceView {
         let project = self.workspace.active().map(Path::to_path_buf);
         let new = |title: &str, parent| NewTask {
             title: title.into(),
-            project: project.clone(),
+            repo: project.clone(),
             assignee: Assignee::operator(),
             parent,
             ready: true,
@@ -563,7 +563,7 @@ impl WorkspaceView {
         };
         self.task_op(Op::Create(new("Check the migration notes", Some(id))), cx);
         if let Some(project) = project {
-            let thread = ThreadRef { project, id: "screenshot-task-thread".into() };
+            let thread = ThreadRef { repo: project, id: "screenshot-task-thread".into() };
             self.task_op(Op::Attach { id, thread, executing: false }, cx);
         }
         self.board.scope = Scope::Tasks;
@@ -608,7 +608,7 @@ impl WorkspaceView {
         for (title, assignee, agent, priority, status) in fixtures {
             let new = NewTask {
                 title: title.into(),
-                project: project.clone(),
+                repo: project.clone(),
                 assignee,
                 agent,
                 priority,
@@ -660,8 +660,7 @@ impl WorkspaceView {
     fn test_deleted_tasks(&mut self, cx: &mut Context<Self>) {
         let project = self.workspace.active().map(Path::to_path_buf);
         let mut make = |this: &mut Self, title: &str, parent| {
-            let new =
-                NewTask { title: title.into(), project: project.clone(), parent, ready: true, ..NewTask::default() };
+            let new = NewTask { title: title.into(), repo: project.clone(), parent, ready: true, ..NewTask::default() };
             this.task_op(Op::Create(new), cx).and_then(|applied| applied.created)
         };
         let Some(release) = make(self, "Prepare the 2.0 release", None) else { return };
@@ -957,7 +956,7 @@ impl WorkspaceView {
                     .flex_none()
                     .truncate()
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(task.project.as_deref().map_or_default(path_name))),
+                    .child(SharedString::from(task.repo.as_deref().map_or_default(path_name))),
             )
             .child(
                 div()
@@ -1211,7 +1210,7 @@ impl WorkspaceView {
     /// limit's pause shows the same way.
     pub(super) fn paused_mark(&self, task: &Task, cx: &App) -> Option<AnyElement> {
         let thread = task.threads.executing.as_ref().filter(|_| task.is_open())?;
-        let meta = self.workspace.thread(&thread.project, &thread.id);
+        let meta = self.workspace.thread(&thread.repo, &thread.id);
         let pause = self.thread_pause(meta, &thread.id, cx)?;
         let now = now();
         let until = pause.until.filter(|until| *until > now);
@@ -1301,7 +1300,7 @@ impl WorkspaceView {
                         this.child(agent_icon(spec.kind).size(IconSize::Sm.px()))
                     })
                     .children(
-                        assignee_mark(&task.assignee, task.project.as_deref(), cx)
+                        assignee_mark(&task.assignee, task.repo.as_deref(), cx)
                             .map(|mark| div().flex_none().text_color(theme.muted_foreground).child(mark)),
                     ),
             )
@@ -1333,7 +1332,7 @@ impl WorkspaceView {
                     })
                     .child(div().flex_1())
                     .children(
-                        task.project
+                        task.repo
                             .as_deref()
                             .map(|project| div().truncate().child(SharedString::from(path_name(project)))),
                     ),
@@ -1438,7 +1437,7 @@ impl WorkspaceView {
                     .flex_none()
                     .gap_1p5()
                     .text_color(theme.muted_foreground)
-                    .children(assignee_mark(&task.assignee, task.project.as_deref(), cx))
+                    .children(assignee_mark(&task.assignee, task.repo.as_deref(), cx))
                     .child(div().min_w_0().truncate().child(self.assignment_label(task, cx))),
             )
             .child(
@@ -1447,7 +1446,7 @@ impl WorkspaceView {
                     .flex_none()
                     .truncate()
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(task.project.as_deref().map_or_default(path_name))),
+                    .child(SharedString::from(task.repo.as_deref().map_or_default(path_name))),
             )
             .child(div().w(px(20.)).flex_none().children(
                 priority_icon(task.priority, cx).map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
@@ -1486,7 +1485,7 @@ impl WorkspaceView {
     ) -> Option<AnyElement> {
         let thread = {
             let runner = runner.read(cx);
-            ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
+            ThreadRef { repo: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
         };
         let theme = cx.theme().clone();
         let (task, more) = self.thread_task(&thread)?;

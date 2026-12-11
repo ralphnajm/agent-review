@@ -82,7 +82,7 @@ impl Action for Purge {
             tasks.review_records_mut().remove(&review.id);
             tx.delete::<CodeReview>(&review.id.key());
             tx.delete::<ReviewDraft>(&review.id.key());
-            if let Some(project) = review.project.clone() {
+            if let Some(project) = review.repo.clone() {
                 let refs = std::iter::once(review.id.key());
                 let refs = refs.chain(review.request.aliases.iter().map(|alias| alias.key())).collect();
                 tx.put(&Cleanup { task: review.id.key(), review_project: Some(project), refs });

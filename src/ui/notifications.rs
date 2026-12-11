@@ -184,7 +184,7 @@ impl WorkspaceView {
         }
         requests.insert(index, request.id.clone());
         let request = request.clone();
-        let thread = ThreadRef { project: runner.cwd().into(), id: runner.id().into() };
+        let thread = ThreadRef { repo: runner.cwd().into(), id: runner.id().into() };
         self.tell_request(entity, &thread, &request, cx);
     }
 
@@ -264,25 +264,25 @@ impl WorkspaceView {
     }
 
     fn thread_visible(&self, thread: &ThreadRef, cx: &App) -> bool {
-        self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.project && runner.id() == thread.id)
+        self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.repo && runner.id() == thread.id)
     }
 
     /// Records new activity for participating operators when the thread is out of view.
     fn mark_unread(&self, thread: &ThreadRef, cx: &mut Context<Self>) {
         if self.thread_visible(thread, cx)
-            || !unread_for_user(self.thread_participants(&thread.project, &thread.id, cx), true)
+            || !unread_for_user(self.thread_participants(&thread.repo, &thread.id, cx), true)
         {
             return;
         }
         super::places::store().update(|state| {
-            state.unread_threads.entry(thread.project.clone()).or_default().insert(thread.id.clone());
+            state.unread_threads.entry(thread.repo.clone()).or_default().insert(thread.id.clone());
         });
         cx.notify();
     }
 
     fn thread_title(&self, thread: &ThreadRef) -> String {
         self.workspace
-            .thread(&thread.project, &thread.id)
+            .thread(&thread.repo, &thread.id)
             .map_or_else(|| "Agent Hub".to_owned(), |meta| meta.title.clone())
     }
 
@@ -378,16 +378,16 @@ impl WorkspaceView {
     ) -> bool {
         if self.rail() == Rail::Conversations
             && self.bot_side()
-            && let Some(bot) = self.bot_starting(&thread.project, &thread.id)
+            && let Some(bot) = self.bot_starting(&thread.repo, &thread.id)
         {
             let id = bot.id.clone();
             self.open_bot_worker(&id, thread, window, cx);
         } else if let Some(bot) = self.bot_of_thread(&thread.id) {
             let id = bot.id.clone();
             self.open_bot(&id, window, cx);
-        } else if self.workspace.has_chats(&thread.project) {
-            self.open_thread(&thread.project, &thread.id, window, cx);
-        } else if let Some(bot) = self.bot_starting(&thread.project, &thread.id) {
+        } else if self.workspace.has_chats(&thread.repo) {
+            self.open_thread(&thread.repo, &thread.id, window, cx);
+        } else if let Some(bot) = self.bot_starting(&thread.repo, &thread.id) {
             let id = bot.id.clone();
             self.open_bot_worker(&id, thread, window, cx);
         } else {
@@ -467,17 +467,12 @@ mod tests {
     use super::*;
 
     fn worker() -> ThreadRef {
-        ThreadRef { project: PathBuf::from("/work/app"), id: "worker".into() }
+        ThreadRef { repo: PathBuf::from("/work/app"), id: "worker".into() }
     }
 
     fn create(tasks: &mut Tasks, role: &Role, title: &str, assignee: Assignee) -> TaskId {
-        let new = NewTask {
-            title: title.into(),
-            project: Some(worker().project),
-            assignee,
-            ready: true,
-            ..NewTask::default()
-        };
+        let new =
+            NewTask { title: title.into(), repo: Some(worker().repo), assignee, ready: true, ..NewTask::default() };
         tasks.apply(role, Op::Create(new), 1).unwrap().created.unwrap()
     }
 
@@ -517,7 +512,7 @@ mod tests {
         let bot = Role::Bot { id: "hubie".into() };
         let new = NewTask {
             title: "Work".into(),
-            project: Some(worker().project),
+            repo: Some(worker().repo),
             agent: Some(ar_tasks::AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
             ..NewTask::default()
         };

@@ -136,8 +136,9 @@ pub struct Settings {
     pub setup_done: bool,
     /// The agents the user enabled.
     pub agents: Vec<AgentKind>,
-    /// The folders of the projects the user works on.
-    pub projects: Vec<PathBuf>,
+    /// The folders of the repos the user works on.
+    #[serde(alias = "projects")]
+    pub repos: Vec<PathBuf>,
     /// The name of a theme from the themes folder, used instead of the
     /// built-in theme of its mode.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -168,7 +169,7 @@ impl Default for Settings {
             version: SETTINGS_VERSION,
             setup_done: false,
             agents: Vec::new(),
-            projects: Vec::new(),
+            repos: Vec::new(),
             theme: None,
             recent: Vec::new(),
             last_project: None,
@@ -209,10 +210,10 @@ impl Settings {
 
     /// Adds `path` to the projects unless it is one already; returns whether it was added.
     pub fn add_project(&mut self, path: PathBuf) -> bool {
-        if self.projects.contains(&path) {
+        if self.repos.contains(&path) {
             return false;
         }
-        self.projects.push(path);
+        self.repos.push(path);
         true
     }
 
@@ -230,7 +231,7 @@ impl Settings {
             OnStart::LastProject => self.last_project.as_ref(),
             OnStart::DefaultProject => self.general.default_project.as_ref(),
         };
-        chosen.filter(|path| self.projects.contains(path)).or(self.projects.first()).cloned()
+        chosen.filter(|path| self.repos.contains(path)).or(self.repos.first()).cloned()
     }
 }
 
@@ -357,7 +358,7 @@ mod tests {
         let (_dir, hub) = imported(V0);
         let v0 = settings(&hub);
         assert_eq!(v0.agents, [AgentKind::Codex]);
-        assert_eq!(v0.projects.len(), 2);
+        assert_eq!(v0.repos.len(), 2);
         assert!(v0.window.maximized);
         assert_eq!(v0.appearance, Appearance::default());
     }
@@ -413,7 +414,7 @@ mod tests {
 
     #[test]
     fn the_start_project_follows_the_choice() {
-        let mut settings = Settings { projects: vec!["/a".into(), "/b".into()], ..Settings::default() };
+        let mut settings = Settings { repos: vec!["/a".into(), "/b".into()], ..Settings::default() };
         assert_eq!(settings.start_project(), Some("/a".into()));
         settings.last_project = Some("/b".into());
         assert_eq!(settings.start_project(), Some("/b".into()));

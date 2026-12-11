@@ -54,7 +54,7 @@ fn versions_keep_their_markdown_authors_and_notes_across_reopen() {
     let path = dir.path().join("hub.db");
     let hub = Hub::open(&path).unwrap();
     let key = DocId(1);
-    let agent = Role::Agent { thread: ThreadRef { id: "worker".into(), project: "/repo".into() } };
+    let agent = Role::Agent { thread: ThreadRef { id: "worker".into(), repo: "/repo".into() } };
     assert_eq!(operator(&hub, create(None, None)), Applied::Document { key, version: 1 });
     assert_eq!(
         apply(&hub, &agent, update(key, "  Revised\n", Some("Spelling"))).unwrap(),

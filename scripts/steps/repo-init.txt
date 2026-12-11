@@ -15,7 +15,7 @@ shot offer
 key Escape
 notext Initialize Git repo?
 text Choose workspace: demo · main
-sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/plain"%' => 0
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/plain"%' => 0
 nofile $PROJECT/../plain/.git/HEAD
 shot cancelled
 click 563 484
@@ -28,7 +28,7 @@ key Tab Return
 file $PROJECT/../plain/.git/HEAD ref: refs/heads/main
 file $PROJECT/../plain/notes.txt Keep this file
 text Choose workspace: plain · main
-sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/plain"%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/plain"%' => 1
 shot initialized
 click 835 444
 key Return

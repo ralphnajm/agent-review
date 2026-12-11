@@ -152,7 +152,7 @@ fn board_filters_to_sets(mut value: serde_json::Value) -> serde_json::Value {
     let text = |key: &str| board.get(key).and_then(serde_json::Value::as_str).map(str::to_owned);
     let mut set = FilterSet::default();
     if let Some(project) = board.get("scope").and_then(|scope| scope.get("project")).and_then(|path| path.as_str()) {
-        set.toggle("project", project);
+        set.toggle("repo", project);
     }
     let assignee = match text("who").as_deref() {
         Some("me") => Some("me"),
@@ -1072,7 +1072,7 @@ mod tests {
         assert_eq!(state.version, VERSION);
         assert!(state.board.list);
         let set = &state.filters[TASKS_BOARD];
-        assert!(set.has("project", "/work/demo") && set.has("assignee", "none"));
+        assert!(set.has("repo", "/work/demo") && set.has("assignee", "none"));
         assert!(set.has("creator", "bots") && set.has("priority", "high"));
         assert!(!state.filters.contains_key(LEGACY_TASKS_SIDEBAR));
         assert!(state.quick_filters.is_empty());

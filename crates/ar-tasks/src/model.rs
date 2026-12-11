@@ -84,9 +84,9 @@ pub struct Task {
     /// What to do and why, and when it's done (markdown).
     #[serde(default)]
     pub purpose: String,
-    /// The project it belongs to; none for a bot's task across projects.
+    /// The repo folder it belongs to; none for a bot's task across repos.
     #[serde(default)]
-    pub project: Option<PathBuf>,
+    pub repo: Option<PathBuf>,
     #[serde(default)]
     pub assignee: Assignee,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -495,10 +495,11 @@ pub enum Priority {
     Low,
 }
 
-/// A thread, by its project and id.
+/// A thread, by its repo folder and id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ThreadRef {
-    pub project: PathBuf,
+    #[serde(alias = "project")]
+    pub repo: PathBuf,
     pub id: String,
 }
 

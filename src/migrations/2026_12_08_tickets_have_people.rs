@@ -106,7 +106,7 @@ mod tests {
         let hubie = Party::Bot { id: "hubie".into() };
         assert_eq!(task(1).assignee, Assignee::operator());
         assert_eq!(task(1).watchers, [hubie.clone(), Party::operator()]);
-        assert_eq!(task(1).watching_threads, [ThreadRef { project: "/work/app".into(), id: "lead".into() }]);
+        assert_eq!(task(1).watching_threads, [ThreadRef { repo: "/work/app".into(), id: "lead".into() }]);
         assert_eq!(task(2).watchers, std::slice::from_ref(&hubie));
         assert_eq!(task(3).watchers, [Party::operator()]);
         assert_eq!(task(4).watchers, []);

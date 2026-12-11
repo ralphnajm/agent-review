@@ -30,7 +30,7 @@ pub const FIELDS: [Field; 15] = [
     field("created", "Created", IconName::CalendarPlus, Kind::Dates, 2),
     field("updated", "Updated", IconName::CalendarClock, Kind::Dates, 2),
     field("finished", "Finished", IconName::CalendarCheck, Kind::Dates, 2),
-    field("project", "Repo", IconName::Folder, Kind::Choices, 3),
+    field("repo", "Repo", IconName::Folder, Kind::Choices, 3),
     field("branch", "Branch or workspace", IconName::GitBranch, Kind::Choices, 3),
     field("thread", "Linked thread", IconName::MessageSquare, Kind::Choices, 3),
     field("content", "Content", IconName::TextQuote, Kind::Text, 3),
@@ -108,7 +108,7 @@ fn linked(task: &Task) -> impl Iterator<Item = &ThreadRef> {
 }
 
 fn thread_key(thread: &ThreadRef) -> String {
-    format!("{}#{}", thread.project.display(), thread.id)
+    format!("{}#{}", thread.repo.display(), thread.id)
 }
 
 impl Subject for TaskItem<'_> {
@@ -167,9 +167,7 @@ impl Subject for TaskItem<'_> {
                 }
                 values
             }
-            "project" => {
-                one(&task.project.as_ref().map_or_else(|| "none".to_owned(), |path| path.display().to_string()))
-            }
+            "repo" => one(&task.repo.as_ref().map_or_else(|| "none".to_owned(), |path| path.display().to_string())),
             "branch" => linked(task)
                 .filter_map(|thread| self.facts.threads.get(thread)?.place.clone())
                 .collect::<BTreeSet<_>>()
@@ -290,7 +288,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
     .collect();
 
     let mut projects: BTreeSet<PathBuf> = known.projects.iter().cloned().collect();
-    projects.extend(items.iter().filter_map(|item| item.task.project.clone()));
+    projects.extend(items.iter().filter_map(|item| item.task.repo.clone()));
     let project = projects
         .iter()
         .map(|path| {
@@ -352,7 +350,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
                 Choice::new("subtask", "Subtask", icon(IconName::CornerDownRight, Tone::Muted)),
             ],
         ),
-        ("project", project),
+        ("repo", project),
         ("branch", branch),
         ("thread", thread),
     ]);
@@ -561,7 +559,7 @@ mod tests {
         let project = Some(PathBuf::from("/work/demo"));
         let mine = create(NewTask {
             title: "Write the export".into(),
-            project: project.clone(),
+            repo: project.clone(),
             assignee: Assignee::operator(),
             ready: true,
             ..NewTask::default()
@@ -576,7 +574,7 @@ mod tests {
         });
         create(NewTask {
             title: "Nightly report".into(),
-            project,
+            repo: project,
             assignee: Assignee::Bot { id: "nightly".into() },
             ..NewTask::default()
         });
@@ -610,8 +608,8 @@ mod tests {
         assert_eq!(found(&tasks, &facts, &set(&[("relations", "parent")])), [1]);
         assert_eq!(found(&tasks, &facts, &set(&[("relations", "subtask")])), [2]);
         assert_eq!(found(&tasks, &facts, &set(&[("waiting", ON)])), [1]);
-        assert_eq!(found(&tasks, &facts, &set(&[("project", "none")])), [2]);
-        assert_eq!(found(&tasks, &facts, &set(&[("project", "/work/demo"), ("creator", "me")])), [1, 3]);
+        assert_eq!(found(&tasks, &facts, &set(&[("repo", "none")])), [2]);
+        assert_eq!(found(&tasks, &facts, &set(&[("repo", "/work/demo"), ("creator", "me")])), [1, 3]);
         assert_eq!(found(&tasks, &facts, &set(&[("content", "export")])), [1]);
         assert_eq!(found(&tasks, &facts, &set(&[("thread", "none")])), [1, 2, 3]);
         let mut not_mine = set(&[("assignee", "me")]);
@@ -656,7 +654,7 @@ mod tests {
     #[test]
     fn linked_threads_give_branches() {
         let mut tasks = tasks();
-        let thread = ThreadRef { project: "/work/demo".into(), id: "t-1".into() };
+        let thread = ThreadRef { repo: "/work/demo".into(), id: "t-1".into() };
         tasks
             .apply(&Role::Operator, Op::Attach { id: TaskId(1), thread: thread.clone(), executing: false }, 150)
             .unwrap();

@@ -26,7 +26,7 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
         .iter()
         .filter_map(|review| {
             let stored = review.request.snapshot.as_ref()?.base_branch.clone()?;
-            let repo = Repo::discover(review.project.as_ref()?).ok()?;
+            let repo = Repo::discover(review.repo.as_ref()?).ok()?;
             let local = repo.review_base_branch(Some(&stored)).ok().filter(|local| *local != stored)?;
             Some((review.id, (stored, local)))
         })
@@ -91,7 +91,7 @@ mod tests {
         CodeReview {
             id: ReviewId(id),
             title: format!("Review {id}"),
-            project: Some(project.to_path_buf()),
+            repo: Some(project.to_path_buf()),
             on: ReviewOn::Ticket { ticket: TaskId(id) },
             reviewers: Vec::new(),
             requester: None,

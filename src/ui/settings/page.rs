@@ -439,7 +439,7 @@ impl SettingsPage {
     /// Does what the button of `id` says.
     pub(super) fn act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if id == "profile.refresh" {
-            let projects = store().read(|settings| settings.projects.clone());
+            let projects = store().read(|settings| settings.repos.clone());
             self.look_up_profiles(&projects, true, cx);
             return;
         }
@@ -692,7 +692,7 @@ fn tab_icon(tab: Tab) -> IconName {
         Tab::General => IconName::Settings,
         Tab::Appearance => IconName::Palette,
         Tab::Agents => IconName::Bot,
-        Tab::Projects => IconName::Folder,
+        Tab::Repos => IconName::Folder,
         Tab::Integrations => IconName::Plug,
         Tab::Tasks => IconName::SquareKanban,
         Tab::Keyboard => IconName::Keyboard,

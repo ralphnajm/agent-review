@@ -132,7 +132,7 @@ impl WorkspaceView {
             .into_iter()
             .filter_map(|task| {
                 let thread = task.threads.executing.clone()?;
-                let meta = self.workspace.thread(&thread.project, &thread.id);
+                let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
                 let agent = runner.and_then(crate::runner::ThreadRunner::agent_kind).or(meta.map(|meta| meta.agent))?;
                 let model = runner
@@ -300,7 +300,7 @@ impl WorkspaceView {
             ),
             Doing::Other(state) => {
                 let (glyph, color, word) = state_mark(state, cx);
-                let meta = self.workspace.thread(&row.thread.project, &row.thread.id);
+                let meta = self.workspace.thread(&row.thread.repo, &row.thread.id);
                 let word: SharedString = match self.thread_pause(meta, &row.thread.id, cx) {
                     Some(pause) if state == ThreadState::Paused => pause.label().into(),
                     _ => word.into(),

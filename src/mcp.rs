@@ -249,7 +249,7 @@ fn loaded(mut secrets: Secrets, kept: Kept) {
 
 /// Once the values are read: a look for new servers in the agents' files, to offer.
 fn after_load(cx: &mut App) {
-    scan(data::settings().read(|settings| settings.projects.clone()), cx);
+    scan(data::settings().read(|settings| settings.repos.clone()), cx);
 }
 
 /// The servers in the agents' own files: the user's, and those of `projects`.
@@ -409,7 +409,7 @@ pub fn scan(projects: Vec<PathBuf>, cx: &mut App) {
 /// Brings the found server with `key` into the app's list.
 pub fn import_found(key: &str, cx: &mut App) {
     let own: Vec<Own> = state().found.iter().filter(|found| found.key() == key).cloned().collect();
-    let projects = data::settings().read(|settings| settings.projects.clone());
+    let projects = data::settings().read(|settings| settings.repos.clone());
     import_chosen(&own, &own, &projects, cx);
 }
 

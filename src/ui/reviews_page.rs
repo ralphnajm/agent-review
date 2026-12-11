@@ -70,7 +70,7 @@ impl WorkspaceView {
         review
             .requester
             .as_ref()
-            .and_then(|thread| self.workspace.thread(&thread.project, &thread.id))
+            .and_then(|thread| self.workspace.thread(&thread.repo, &thread.id))
             .map_or_else(|| self.actor_name(&review.created_by), |meta| meta.title.clone())
     }
 
@@ -80,7 +80,7 @@ impl WorkspaceView {
         let repo = self.sidebar.review_repo.as_ref();
         let mut repos: Vec<(PathBuf, String)> = Vec::new();
         for review in inbox.all() {
-            if let Some(project) = &review.project
+            if let Some(project) = &review.repo
                 && !repos.iter().any(|(path, _)| path == project)
             {
                 repos.push((project.clone(), super::sidebar::path_name(project)));
@@ -90,7 +90,7 @@ impl WorkspaceView {
         let rows = |reviews: &[&ar_tasks::CodeReview], section| {
             reviews
                 .iter()
-                .filter(|review| repo.is_none_or(|repo| review.project.as_ref() == Some(repo)))
+                .filter(|review| repo.is_none_or(|repo| review.repo.as_ref() == Some(repo)))
                 .map(|review| ReviewRow::new(review, section, Some(self.review_requester(review))))
                 .filter(|row| query.is_empty() || row.matches(&query))
                 .collect::<Vec<_>>()

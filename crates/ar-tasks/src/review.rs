@@ -141,7 +141,7 @@ pub struct CodeReview {
     /// What it reviews, in a few words.
     pub title: String,
     #[serde(default)]
-    pub project: Option<PathBuf>,
+    pub repo: Option<PathBuf>,
     pub on: ReviewOn,
     /// Whom it waits on: the one its work is for first, then those added.
     #[serde(default)]
@@ -266,7 +266,7 @@ impl Reviewer {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewReview {
     pub title: String,
-    pub project: Option<PathBuf>,
+    pub repo: Option<PathBuf>,
     /// The ticket whose work it reviews; none for the asking thread's own
     /// ticket, or, when it works on none, for the thread itself.
     pub ticket: Option<TaskId>,

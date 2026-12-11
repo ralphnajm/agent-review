@@ -11,7 +11,7 @@ wait 1500
 shot picker
 key Escape
 # The repo list is as it was.
-sql select count(*) from entities where kind='settings' and id='projects' and body like '%/demo"%' => 1
+sql select count(*) from entities where kind='settings' and id='repos' and body like '%/demo"%' => 1
 click 835 444
 type still here
 key Return

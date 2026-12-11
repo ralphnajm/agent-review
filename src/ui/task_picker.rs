@@ -226,7 +226,7 @@ impl WorkspaceView {
                     assignee: task.assignee.clone(),
                     agent: task.agent.clone(),
                     strongest: task.strongest,
-                    project: task.project.clone(),
+                    project: task.repo.clone(),
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
                 })
@@ -619,7 +619,7 @@ impl WorkspaceView {
         let mut candidates: Vec<&Task> = tasks
             .all()
             .filter(|task| Some(task.id) != own && (task.is_open() || chosen(task)))
-            .filter(|task| props.project.is_none() || task.project == props.project || chosen(task))
+            .filter(|task| props.project.is_none() || task.repo == props.project || chosen(task))
             .collect();
         candidates.sort_by_key(|task| (!chosen(task), std::cmp::Reverse(task.id)));
         candidates
@@ -715,7 +715,7 @@ impl WorkspaceView {
                         Some(Op::Edit { id, edit: Edit { priority: Some(priority), ..Edit::default() } })
                     }
                     Pick::Project(project) if project != props.project => {
-                        Some(Op::Edit { id, edit: Edit { project: Some(project), ..Edit::default() } })
+                        Some(Op::Edit { id, edit: Edit { repo: Some(project), ..Edit::default() } })
                     }
                     Pick::BlockedBy(by) if props.blocked_by.contains(&by) => Some(Op::Unblock { id, by }),
                     Pick::BlockedBy(by) => Some(Op::Block { id, by }),

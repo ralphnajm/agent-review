@@ -554,7 +554,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
     if let Some(agent) = &task.agent {
         facts.push(fact("Agent", (names.agent)(agent)));
     }
-    if let Some(project) = &task.project {
+    if let Some(project) = &task.repo {
         facts.push(fact("Repo", super::sidebar::path_name(project)));
     }
     if let Some(parent) = task.parent {
@@ -793,7 +793,7 @@ impl WorkspaceView {
             Target::Review(name) => {
                 let requester = tasks.review_named(*name).and_then(|review| tasks.requester(review.id));
                 let requester = requester
-                    .and_then(|thread| self.workspace.thread(&thread.project, &thread.id))
+                    .and_then(|thread| self.workspace.thread(&thread.repo, &thread.id))
                     .map(|meta| meta.agent.name().to_owned());
                 review_card(*name, tasks, &names, &ReviewFacts { requester }, now)
             }
@@ -814,7 +814,7 @@ impl WorkspaceView {
     }
 
     fn thread_facts(&self, thread: &ThreadRef, cx: &App) -> Option<ThreadFacts> {
-        let meta = self.workspace.thread(&thread.project, &thread.id)?;
+        let meta = self.workspace.thread(&thread.repo, &thread.id)?;
         let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
         let now = crate::clock::now();
         let paused_until =
@@ -964,7 +964,7 @@ mod tests {
     }
 
     fn work(title: &str) -> NewTask {
-        NewTask { title: title.into(), project: Some(PathBuf::from("/work/app")), ready: true, ..NewTask::default() }
+        NewTask { title: title.into(), repo: Some(PathBuf::from("/work/app")), ready: true, ..NewTask::default() }
     }
 
     fn fact_of<'a>(card: &'a Card, label: &str) -> Option<&'a str> {
@@ -1040,7 +1040,7 @@ mod tests {
         let new = NewReview {
             title: "Check the greeting".into(),
             ticket: Some(ticket),
-            thread: Some(ThreadRef { project: PathBuf::from("/work/app"), id: "a".into() }),
+            thread: Some(ThreadRef { repo: PathBuf::from("/work/app"), id: "a".into() }),
             request,
             ..NewReview::default()
         };

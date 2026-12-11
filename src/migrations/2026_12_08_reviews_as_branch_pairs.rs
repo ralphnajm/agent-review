@@ -34,8 +34,8 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
         let folder = if let Some(thread) = tasks.requester(review.id) {
             run.read(|read| read.get::<StoredThread>(&thread.id))?
                 .and_then(|stored| stored.meta.workspace)
-                .unwrap_or(thread.project)
-        } else if let Some(project) = &review.project {
+                .unwrap_or(thread.repo)
+        } else if let Some(project) = &review.repo {
             project.clone()
         } else {
             continue;
@@ -127,8 +127,8 @@ mod tests {
         git(&worktree, &["commit", "-qm", "Work"]);
 
         let hub = Hub::in_memory().unwrap();
-        let worker = ThreadRef { project: worktree.clone(), id: "w".into() };
-        let new = NewTask { title: "Fix it".into(), project: Some(root.clone()), ready: true, ..NewTask::default() };
+        let worker = ThreadRef { repo: worktree.clone(), id: "w".into() };
+        let new = NewTask { title: "Fix it".into(), repo: Some(root.clone()), ready: true, ..NewTask::default() };
         let ticket = apply(&hub, &Role::Operator, Op::Create(new)).created.unwrap();
         apply(&hub, &Role::Operator, Op::Attach { id: ticket, thread: worker.clone(), executing: true });
         // Asked against release, not pinned yet when the app starts again.

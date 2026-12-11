@@ -79,7 +79,7 @@ GITCONFIG
   "version": 4,
   "setup_done": true,
   "agents": ["claude"],
-  "projects": ["$project"],
+  "repos": ["$project"],
   "last_project": "$project",
   "main_window": {"width": ${SIZE%%x*}, "height": ${SIZE##*x}, "maximized": false},
   "agent_defaults": {"claude": {"path": "$root/scripts/fake-claude.py"}}

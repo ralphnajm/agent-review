@@ -293,7 +293,7 @@ mod tests {
         assert!(settings.add_project(PathBuf::from("/b")));
         assert!(settings.add_project(PathBuf::from("/a")));
         assert!(!settings.add_project(PathBuf::from("/b")));
-        assert_eq!(settings.projects, [PathBuf::from("/b"), PathBuf::from("/a")]);
+        assert_eq!(settings.repos, [PathBuf::from("/b"), PathBuf::from("/a")]);
     }
 
     #[test]

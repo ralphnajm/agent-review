@@ -147,7 +147,7 @@ impl ChatView {
                 (crate::usage::UsageBook::global(cx).filter(|_| pause.is_limit())?, thread.agent_kind()?);
             book.read(cx).status(kind)?.limited_until(now)
         });
-        let thread_ref = ar_tasks::ThreadRef { project: self.cwd.clone(), id: self.id.clone() };
+        let thread_ref = ar_tasks::ThreadRef { repo: self.cwd.clone(), id: self.id.clone() };
         let limit = self
             .workspace
             .as_ref()

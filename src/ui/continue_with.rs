@@ -115,7 +115,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<Continued, String> {
         let runner = self
-            .load_runner(&thread.project, &thread.id, cx)
+            .load_runner(&thread.repo, &thread.id, cx)
             .ok_or_else(|| format!("Thread {} isn't there", thread.id))?;
         // The ticket it works on, if any, becomes the new agent's.
         let ticket = self.tasks.tasks().executed_by(thread);
@@ -169,7 +169,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let target = self.reachable_thread(caller, id)?;
-        let runner = self.load_runner(&target.project, &target.id, cx).ok_or(format!("Thread {id} isn't there"))?;
+        let runner = self.load_runner(&target.repo, &target.id, cx).ok_or(format!("Thread {id} isn't there"))?;
         let role = self.caller_role(caller);
         let history = self.tasks.tasks().executed_by(&target).map_or_default(|task| self.tasks.history(task.id));
         if !participants::may_continue(&role, runner.read(cx).participants(), &history) {
@@ -211,7 +211,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) else { return };
+        let Some(runner) = self.load_runner(&thread.repo, &thread.id, cx) else { return };
         let kinds: Vec<AgentKind> =
             self.agents.iter().map(|agent| agent.kind).filter(|kind| agents::adapter(*kind).is_some()).collect();
         let current = runner.read(cx).agent_kind();

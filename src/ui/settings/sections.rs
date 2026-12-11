@@ -37,7 +37,7 @@ impl SettingsPage {
     pub(super) fn render_sections(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.tab {
             Tab::Agents => self.render_servers(cx),
-            Tab::Projects => self.render_projects(window, cx),
+            Tab::Repos => self.render_projects(window, cx),
             Tab::Tasks => Self::render_reviewed(cx),
             Tab::Storage => Self::render_deleted_bots(cx),
             _ => Vec::new(),
@@ -52,13 +52,13 @@ impl SettingsPage {
 
     /// The project chosen in the Projects tab: the one picked, or the first.
     fn chosen_project(&self) -> Option<PathBuf> {
-        let projects = store().read(|settings| settings.projects.clone());
+        let projects = store().read(|settings| settings.repos.clone());
         self.project.clone().filter(|project| projects.contains(project)).or_else(|| projects.first().cloned())
     }
 
     /// Opens the Repos tab on `repo`.
     pub fn open_repo(&mut self, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(Tab::Projects, window, cx);
+        self.open_tab(Tab::Repos, window, cx);
         self.choose_project(repo, cx);
     }
 
@@ -73,7 +73,7 @@ impl SettingsPage {
         let Some(project) = self.chosen_project() else {
             return vec![column(muted("No repos yet. Add one from the chat’s repo menu.", cx)).into_any_element()];
         };
-        let projects = store().read(|settings| settings.projects.clone());
+        let projects = store().read(|settings| settings.repos.clone());
         let entity = cx.entity();
         let picker = menu(
             "project-pick",
@@ -210,7 +210,7 @@ impl SettingsPage {
 
     fn render_reviewed(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let hub = crate::data::hub(cx);
-        let projects = store().read(|settings| settings.projects.clone());
+        let projects = store().read(|settings| settings.repos.clone());
         let mut rows = vec![group("Reviewed files", cx)];
         for project in projects {
             let count = hub.read(|read| ar_tasks::reviews::marks(read, &project)).map_or(0, |marks| marks.files());
@@ -241,7 +241,7 @@ impl SettingsPage {
     }
 
     fn render_profiles(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let projects = store().read(|settings| settings.projects.clone());
+        let projects = store().read(|settings| settings.repos.clone());
         self.look_up_profiles(&projects, false, cx);
         let project = projects.first().map_or_else(|| Path::new("."), PathBuf::as_path);
         let detail = match seen(project, cx).as_ref() {

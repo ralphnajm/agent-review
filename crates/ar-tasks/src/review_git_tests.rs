@@ -55,8 +55,8 @@ impl Fixture {
         git(&main, &["worktree", "add", "-q", worktree.to_str().unwrap(), "-b", "work"]);
         commit(&worktree, "a.txt", "l1\nl2\nlet total = items.iter().sum::<u32>();\nl4\nl5\n", "Change line 3");
         let hub = Hub::in_memory().unwrap();
-        let worker = ThreadRef { project: main.clone(), id: "w".into() };
-        let new = NewTask { title: "Fix it".into(), project: Some(main.clone()), ready: true, ..NewTask::default() };
+        let worker = ThreadRef { repo: main.clone(), id: "w".into() };
+        let new = NewTask { title: "Fix it".into(), repo: Some(main.clone()), ready: true, ..NewTask::default() };
         let ticket = apply(&hub, &Role::Operator, Op::Create(new)).created.unwrap();
         apply(&hub, &Role::Operator, Op::Attach { id: ticket, thread: worker.clone(), executing: true });
         let claude = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };

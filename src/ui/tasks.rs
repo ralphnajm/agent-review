@@ -88,7 +88,7 @@ impl WorkspaceView {
     pub(crate) fn thread_event(&mut self, runner: &Entity<ThreadRunner>, event: &ThreadEvent, cx: &mut Context<Self>) {
         let thread = {
             let runner = runner.read(cx);
-            ThreadRef { project: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
+            ThreadRef { repo: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
         };
         self.thread_event_unread(&thread, event, cx);
         self.follow_thread(&thread, event, cx);
@@ -149,7 +149,7 @@ impl WorkspaceView {
     pub(super) fn follow_task_party(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
         let thread = {
             let runner = runner.read(cx);
-            ThreadRef { project: runner.cwd().into(), id: runner.id().into() }
+            ThreadRef { repo: runner.cwd().into(), id: runner.id().into() }
         };
         let party = self.tasks.tasks().executed_by(&thread).map(|task| task_party(&task.assignee));
         for request in runner.update(cx, |runner, cx| runner.set_task_party(party, cx)) {
@@ -163,20 +163,20 @@ impl WorkspaceView {
                 Effect::StopTurn(thread) => {
                     if let Some(runner) = self.runners.get(&thread.id).cloned() {
                         runner.update(cx, ThreadRunner::stop);
-                    } else if let Some(mut meta) = self.workspace.thread(&thread.project, &thread.id).cloned()
+                    } else if let Some(mut meta) = self.workspace.thread(&thread.repo, &thread.id).cloned()
                         && meta.resume_on_start
                     {
                         meta.resume_on_start = false;
                         self.apply_thread(&ar_store::thread_data::ThreadAction::Save {
-                            project: thread.project.clone(),
+                            project: thread.repo.clone(),
                             meta: meta.clone(),
                         });
-                        self.workspace.save_thread(&thread.project, meta);
+                        self.workspace.save_thread(&thread.repo, meta);
                     }
                 }
                 Effect::MarkThreadDone(thread) => match self.runners.get(&thread.id).cloned() {
                     Some(runner) => runner.update(cx, ThreadRunner::mark_done),
-                    None => self.mark_meta_done(&thread.project, &thread.id),
+                    None => self.mark_meta_done(&thread.repo, &thread.id),
                 },
                 // Agents open the task's files by their paths.
                 Effect::Deliver { task, thread, text } => {
@@ -280,7 +280,7 @@ impl WorkspaceView {
                             self.bots.iter().find(|bot| bot.id == id).cloned().map(|bot| self.bot_runner(&bot, cx))
                         }
                         Actor::Agent { thread } if !self.is_user_chat(&thread, cx) => {
-                            self.load_runner(&thread.project, &thread.id, cx)
+                            self.load_runner(&thread.repo, &thread.id, cx)
                         }
                         _ => None,
                     };
@@ -340,7 +340,7 @@ impl WorkspaceView {
             .runners
             .get(&thread.id)
             .map(|runner| runner.read(cx).participants())
-            .or_else(|| self.workspace.thread(&thread.project, &thread.id).map(|meta| &meta.participants));
+            .or_else(|| self.workspace.thread(&thread.repo, &thread.id).map(|meta| &meta.participants));
         participants.is_some_and(|participants| self.user_chats().contains(&thread.id, participants))
     }
 
@@ -353,7 +353,7 @@ impl WorkspaceView {
 
     /// Sends `text` to the agent of `thread`, as soon as it can take it.
     pub(super) fn deliver(&mut self, thread: &ThreadRef, task: TaskId, text: String, cx: &mut Context<Self>) {
-        if let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) {
+        if let Some(runner) = self.load_runner(&thread.repo, &thread.id, cx) {
             let card = self.task_card(task, text.clone());
             runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Task, vec![card], cx));
         } else {
@@ -369,7 +369,7 @@ impl WorkspaceView {
         for delivery in incoming {
             let feedback = &delivery.feedback;
             let thread = &feedback.thread;
-            let runner = self.load_runner(&thread.project, &thread.id, cx).or_else(|| {
+            let runner = self.load_runner(&thread.repo, &thread.id, cx).or_else(|| {
                 if feedback.kind != ar_tasks::review_delivery::Kind::Round {
                     return None;
                 }
@@ -377,7 +377,7 @@ impl WorkspaceView {
                 // A previous attempt may already have created its replacement.
                 let requester = review.requester.clone();
                 requester
-                    .and_then(|to| self.load_runner(&to.project, &to.id, cx))
+                    .and_then(|to| self.load_runner(&to.repo, &to.id, cx))
                     .or_else(|| self.merging_thread(feedback.review, cx))
             });
             let result = if let Some(runner) = runner {
@@ -406,7 +406,7 @@ impl WorkspaceView {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let runner = self.load_runner(&thread.project, &thread.id, cx).or_else(|| self.merging_thread(review, cx));
+        let runner = self.load_runner(&thread.repo, &thread.id, cx).or_else(|| self.merging_thread(review, cx));
         if let Some(runner) = runner {
             let card = self.review_card(review, text.clone());
             runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Task, vec![card], cx));
@@ -425,7 +425,7 @@ impl WorkspaceView {
         if !review.request.awaits_merge() {
             return None;
         }
-        let project = review.project.clone().filter(|project| self.workspace.projects().contains(project))?;
+        let project = review.repo.clone().filter(|project| self.workspace.projects().contains(project))?;
         let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
         let spec = ticket
             .and_then(|ticket| ticket.agent.clone())
@@ -434,7 +434,7 @@ impl WorkspaceView {
             Some(spec) => spec,
             None => ar_tasks::AgentSpec { kind: self.agents.first()?.kind, model: None, effort: None },
         };
-        let thread = ThreadRef { project: project.clone(), id: new_thread_id(now_millis()) };
+        let thread = ThreadRef { repo: project.clone(), id: new_thread_id(now_millis()) };
         let runner = self.add_runner(&project, ThreadInit::new(thread.id.clone()), cx);
         // In the project's folder, where the base branch is checked out.
         runner.update(cx, |runner, _| {
@@ -474,7 +474,7 @@ impl WorkspaceView {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
         let executing = task.threads.executing.is_some();
-        match &task.project {
+        match &task.repo {
             Some(project) if !executing && !self.workspace.projects().contains(project) => {
                 return Err(format!("Add {} as a repo first", project.display()));
             }
@@ -498,7 +498,7 @@ impl WorkspaceView {
             let runner = runner.read(cx);
             (runner.pause().cloned()?, runner.agent_kind()?, runner.limit_usage().cloned())
         } else {
-            let meta = self.workspace.thread(&thread.project, &thread.id)?;
+            let meta = self.workspace.thread(&thread.repo, &thread.id)?;
             (meta.paused.clone()?, meta.agent, None)
         };
         if !pause.is_limit() {
@@ -552,7 +552,7 @@ impl WorkspaceView {
         let executing = task.threads.executing.clone().filter(|thread| {
             let agent = match self.runners.get(&thread.id) {
                 Some(runner) => runner.read(cx).agent_kind(),
-                None => self.workspace.thread(&thread.project, &thread.id).map(|meta| meta.agent),
+                None => self.workspace.thread(&thread.repo, &thread.id).map(|meta| meta.agent),
             };
             agent.is_none_or(|agent| agent == kind)
         });
@@ -561,19 +561,19 @@ impl WorkspaceView {
         let thread = if let Some(thread) = executing {
             thread
         } else {
-            let project = task.project.clone().ok_or_else(|| format!("{id} has no repo to work in"))?;
+            let project = task.repo.clone().ok_or_else(|| format!("{id} has no repo to work in"))?;
             if !self.workspace.projects().contains(&project) {
                 return Err(format!("Add {} as a repo first", project.display()));
             }
-            ThreadRef { project, id: new_thread_id(now_millis()) }
+            ThreadRef { repo: project, id: new_thread_id(now_millis()) }
         };
         let is_new =
-            !self.runners.contains_key(&thread.id) && self.workspace.thread(&thread.project, &thread.id).is_none();
+            !self.runners.contains_key(&thread.id) && self.workspace.thread(&thread.repo, &thread.id).is_none();
         let existing = if is_new {
             None
         } else {
             Some(
-                self.load_runner(&thread.project, &thread.id, cx)
+                self.load_runner(&thread.repo, &thread.id, cx)
                     .ok_or_else(|| format!("Thread {} isn't there", thread.id))?,
             )
         };
@@ -585,7 +585,7 @@ impl WorkspaceView {
             .map_err(|err| err.to_string())?;
         self.applied_task(&applied, cx);
         if let Some(left) = left
-            && let Some(runner) = self.load_runner(&left.project, &left.id, cx)
+            && let Some(runner) = self.load_runner(&left.repo, &left.id, cx)
         {
             // The thread it leaves stops waiting for its agent's limit; what it held stays for the user.
             runner.update(cx, ThreadRunner::cancel_pause);
@@ -593,7 +593,7 @@ impl WorkspaceView {
         let runner = if let Some(runner) = existing {
             runner
         } else {
-            let runner = self.add_runner(&thread.project, ThreadInit::new(thread.id.clone()), cx);
+            let runner = self.add_runner(&thread.repo, ThreadInit::new(thread.id.clone()), cx);
             let worktree = worktree.unwrap_or_else(|| supports_worktrees(kind));
             runner.update(cx, |runner, _| {
                 runner.choose(kind, model, effort);
@@ -619,7 +619,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let runner = self.runners.get(thread).ok_or("This conversation isn't running in Agent Hub")?;
-        let caller = ThreadRef { project: runner.read(cx).cwd().to_path_buf(), id: thread.to_owned() };
+        let caller = ThreadRef { repo: runner.read(cx).cwd().to_path_buf(), id: thread.to_owned() };
         // A bot's thread acts as the bot, and any other acts as its agent.
         let role = self.caller_role(&caller);
         // Other threads, reached directly.
@@ -681,7 +681,7 @@ impl WorkspaceView {
              in todo or backlog."
         ))?;
         let runner = self
-            .load_runner(&thread.project, &thread.id, cx)
+            .load_runner(&thread.repo, &thread.id, cx)
             .ok_or(format!("Task {id}'s thread {} isn't there", thread.id))?;
         Ok((id, thread, runner))
     }
@@ -744,7 +744,7 @@ impl WorkspaceView {
         else {
             return answer;
         };
-        let Some(runner) = self.load_runner(&thread.project, &thread.id, cx) else { return answer };
+        let Some(runner) = self.load_runner(&thread.repo, &thread.id, cx) else { return answer };
         match runner.update(cx, ThreadRunner::go_on_if_free).answer(now()) {
             Some(pause) => format!("{answer}\n\nIts thread {}: {pause}", thread.id),
             None => answer,
@@ -779,7 +779,7 @@ impl WorkspaceView {
         let new = ar_tasks::NewTask {
             title: title.to_owned(),
             purpose: purpose.to_owned(),
-            project: Some(project.clone()),
+            repo: Some(project.clone()),
             agent: Some(ar_tasks::AgentSpec { kind: agent.kind, model: None, effort: None }),
             ready: true,
             ..ar_tasks::NewTask::default()

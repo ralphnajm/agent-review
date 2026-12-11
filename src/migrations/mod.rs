@@ -26,6 +26,8 @@ mod interrupted_usage_pauses;
 mod mcp_servers_everywhere;
 #[path = "2026_12_11_plans_as_documents.rs"]
 mod plans_as_documents;
+#[path = "2026_12_11_project_as_repo.rs"]
+mod project_as_repo;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_10_review_pins_and_claims_numbered.rs"]
@@ -66,6 +68,10 @@ mod blocked_tasks_to_do;
 
 /// Every script, in dependency order.
 pub const SCRIPTS: &[Script] = &[
+    // First: it reads and writes raw rows only, and every script after it, typed or raw, finds a
+    // repo folder as `repo`. None of them writes a `project` back: the legacy review rows they
+    // read (`legacy_reviews`) read either name.
+    project_as_repo::SCRIPT,
     // Normalize old states before scripts that read typed threads, tasks and
     // history: those fail on a state the app no longer knows. Both scripts
     // read raw rows only, so they need nothing before them.

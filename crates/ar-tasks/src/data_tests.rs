@@ -32,7 +32,7 @@ fn project() -> PathBuf {
 }
 
 fn thread(id: &str) -> ThreadRef {
-    ThreadRef { project: project(), id: id.into() }
+    ThreadRef { repo: project(), id: id.into() }
 }
 
 /// Applies `op` for `role` as its own actor.
@@ -61,7 +61,7 @@ fn create(hub: &Hub, role: &Role, new: NewTask) -> TaskId {
 }
 
 fn work(title: &str) -> NewTask {
-    NewTask { title: title.into(), project: Some(project()), ready: true, ..NewTask::default() }
+    NewTask { title: title.into(), repo: Some(project()), ready: true, ..NewTask::default() }
 }
 
 fn load(hub: &Hub) -> Tasks {
@@ -80,7 +80,7 @@ fn pickup_checks_the_caller_and_running_worker_before_changing_the_ticket() {
             "title": thread.id, "state": state, "created": 1, "updated": 1
         }))
         .unwrap();
-        hub.apply(&DataActor::App, &ThreadAction::Create { project: thread.project.clone(), meta }).unwrap();
+        hub.apply(&DataActor::App, &ThreadAction::Create { project: thread.repo.clone(), meta }).unwrap();
     }
     let party = Assignee::Bot { id: "planner".into() };
     let old_agent = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
@@ -257,7 +257,7 @@ fn delete_forever_removes_reviews_and_preserves_conversations_and_other_tasks() 
         "id": worker.id, "agent": "codex", "title": "Conversation", "state": "idle", "created": 1, "updated": 1
     }))
     .unwrap();
-    hub.apply(&DataActor::App, &ThreadAction::Create { project: worker.project.clone(), meta }).unwrap();
+    hub.apply(&DataActor::App, &ThreadAction::Create { project: worker.repo.clone(), meta }).unwrap();
     apply(&hub, &Role::Operator, Op::Attach { id, thread: worker.clone(), executing: false }).unwrap();
     let new = NewReview {
         title: "Review".into(),
@@ -399,12 +399,12 @@ fn the_boards_queries_answer_from_the_data() {
     let agent = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
     let one = create(&hub, &Role::Operator, NewTask { agent: Some(agent), ..work("One") });
     let two = create(&hub, &Role::Operator, NewTask { parent: Some(one), ..work("Two") });
-    let other = create(&hub, &Role::Operator, NewTask { project: None, ..work("No project") });
+    let other = create(&hub, &Role::Operator, NewTask { repo: None, ..work("No project") });
     apply(&hub, &Role::Operator, Op::SetStatus { id: two, status: Status::Done, comment: None }).unwrap();
     let ids = |tasks: Vec<Task>| tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
     let select = |filter: Filter| ids(hub.read(|read| data::select(read, &filter)).unwrap());
-    assert_eq!(select(Filter { project: Some(Some(project())), ..Filter::default() }).len(), 2);
-    assert_eq!(select(Filter { project: Some(None), ..Filter::default() }), [other]);
+    assert_eq!(select(Filter { repo: Some(Some(project())), ..Filter::default() }).len(), 2);
+    assert_eq!(select(Filter { repo: Some(None), ..Filter::default() }), [other]);
     assert_eq!(select(Filter { statuses: vec![Status::Done], ..Filter::default() }), [two]);
     assert_eq!(select(Filter { parent: Some(one), ..Filter::default() }), [two]);
     let claude = AssigneeFilter::Agent(ar_agents::AgentKind::Claude);

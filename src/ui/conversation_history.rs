@@ -221,10 +221,9 @@ impl WorkspaceView {
     }
 
     fn render_history_row(&self, thread: &ThreadRef, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
-        let Some(meta) = self.workspace.thread(&thread.project, &thread.id) else { return div().into_any_element() };
+        let Some(meta) = self.workspace.thread(&thread.repo, &thread.id) else { return div().into_any_element() };
         let theme = cx.theme().clone();
-        let repo =
-            if thread.project == self.workspace.no_repo() { "No repo".into() } else { path_name(&thread.project) };
+        let repo = if thread.repo == self.workspace.no_repo() { "No repo".into() } else { path_name(&thread.repo) };
         let date = Timestamp::from_second(meta.finished_at())
             .ok()
             .map_or_else(String::new, |at| at.to_zoned_datetime(TimeZone::system()).strftime("%b %-d, %Y").to_string());
@@ -243,7 +242,7 @@ impl WorkspaceView {
             .cursor_pointer()
             .hover(|row| row.bg(theme.sidebar_accent))
             .focus_visible(|row| row.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open.project, &open.id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open.repo, &open.id, window, cx)))
             .child(super::assets::agent_icon(meta.agent).size(IconSize::Lg.px()).flex_none())
             .child(
                 v_flex()
@@ -297,9 +296,9 @@ impl WorkspaceView {
             .child(Button::new("history-reopen").ghost().small().label("Reopen").on_click(cx.listener(
                 move |this, _, window, cx| {
                     cx.stop_propagation();
-                    if let Some(runner) = this.load_runner(&reopen.project, &reopen.id, cx) {
+                    if let Some(runner) = this.load_runner(&reopen.repo, &reopen.id, cx) {
                         runner.update(cx, crate::runner::ThreadRunner::reopen);
-                        this.open_thread(&reopen.project, &reopen.id, window, cx);
+                        this.open_thread(&reopen.repo, &reopen.id, window, cx);
                         if let Some(chat) = this.active_chat().cloned() {
                             chat.update(cx, |chat, cx| chat.focus_input(window, cx));
                         }

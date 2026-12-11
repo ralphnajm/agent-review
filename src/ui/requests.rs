@@ -35,7 +35,7 @@ impl WorkspaceView {
             return None;
         };
         let bot = self.bots.iter().find(|bot| bot.id == id)?.clone();
-        let title = self.workspace.thread(&thread.project, &thread.id).map_or_default(|meta| meta.title.clone());
+        let title = self.workspace.thread(&thread.repo, &thread.id).map_or_default(|meta| meta.title.clone());
         let task = self.tasks.tasks().executed_by(thread).map(|task| format!("{} ({})", task.id, task.title));
         let text = thread_tools::forwarded(&thread.id, &title, task.as_deref(), request);
         let body = format!("{}\n\n{}", request.summary, ar_agents::decision::describe(request));
@@ -92,7 +92,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let target = self.reachable_thread(caller, id)?;
-        let runner = self.load_runner(&target.project, &target.id, cx).ok_or(format!("Thread {id} isn't there"))?;
+        let runner = self.load_runner(&target.repo, &target.id, cx).ok_or(format!("Thread {id} isn't there"))?;
         let role = self.caller_role(caller);
         let history = self.tasks.tasks().executed_by(&target).map_or_default(|task| self.tasks.history(task.id));
         if !participants::may_decide(&role, runner.read(cx).participants(), &history) {

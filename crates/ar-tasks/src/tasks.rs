@@ -47,7 +47,7 @@ use crate::review_threads::{self, Texts};
 pub struct NewTask {
     pub title: String,
     pub purpose: String,
-    pub project: Option<PathBuf>,
+    pub repo: Option<PathBuf>,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
     /// Runs its agent's strongest model, unless it names a model.
@@ -74,7 +74,7 @@ pub struct NewTask {
 pub struct Edit {
     pub title: Option<String>,
     pub purpose: Option<String>,
-    pub project: Option<Option<PathBuf>>,
+    pub repo: Option<Option<PathBuf>>,
     pub priority: Option<Priority>,
     pub outcome: Option<Option<String>>,
     /// Whether it runs its agent's strongest model.
@@ -1136,7 +1136,7 @@ impl Run<'_> {
             id,
             title,
             purpose: new.purpose,
-            project: new.project,
+            repo: new.repo,
             assignee: new.assignee,
             agent: new.agent,
             strongest: new.strongest,
@@ -1241,11 +1241,11 @@ impl Run<'_> {
         };
         let id = ReviewId(self.tasks.next_review);
         self.tasks.next_review += 1;
-        let project = new.project.or_else(|| ticket.and_then(|ticket| self.tasks.get(ticket)?.project.clone()));
+        let project = new.repo.or_else(|| ticket.and_then(|ticket| self.tasks.get(ticket)?.repo.clone()));
         let review = CodeReview {
             id,
             title,
-            project,
+            repo: project,
             on,
             reviewers: vec![Reviewer::first(reviewer)],
             requester: thread,
@@ -1654,8 +1654,8 @@ impl Run<'_> {
             let from = std::mem::replace(&mut self.task_mut(id).purpose, purpose.clone());
             self.set_if_changed(id, Field::Purpose, &from, &purpose);
         }
-        if let Some(project) = edit.project {
-            let from = std::mem::replace(&mut self.task_mut(id).project, project.clone());
+        if let Some(project) = edit.repo {
+            let from = std::mem::replace(&mut self.task_mut(id).repo, project.clone());
             self.set_if_changed(id, Field::Project, &from, &project);
         }
         if let Some(priority) = edit.priority {

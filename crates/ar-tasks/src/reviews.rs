@@ -28,8 +28,8 @@ pub const DOMAIN: &str = "reviews";
 /// One mark on a version of a project's file, numbered in the project's order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewedMark {
-    /// The project, as [`project_key`] keys it.
-    pub project_key: String,
+    /// The repo folder, as [`project_key`] keys it.
+    pub repo_key: String,
     pub n: u64,
     #[serde(flatten)]
     pub mark: Mark,
@@ -38,7 +38,7 @@ pub struct ReviewedMark {
 impl Entity for ReviewedMark {
     const KIND: &'static str = "reviewed_mark";
     fn id(&self) -> String {
-        format!("{}.{:08}", self.project_key, self.n)
+        format!("{}.{:08}", self.repo_key, self.n)
     }
 }
 
@@ -77,7 +77,7 @@ pub const KINDS: &[&str] = &[ReviewedMark::KIND, ReviewDraft::KIND];
 /// `project`'s marks, oldest first.
 pub fn marks(read: &Reader<'_>, project: &Path) -> Result<Marks, Error> {
     let key = project_key(project);
-    let marks = read.filter::<ReviewedMark>("json_extract(body, '$.project_key') = ?2", &[&key])?;
+    let marks = read.filter::<ReviewedMark>("json_extract(body, '$.repo_key') = ?2", &[&key])?;
     Ok(marks.into_iter().map(|mark| mark.mark).collect())
 }
 
@@ -133,15 +133,15 @@ impl Action for ReviewAction {
                 let key = project_key(project);
                 let n = tx
                     .read()
-                    .count_where::<ReviewedMark>("json_extract(body, '$.project_key') = ?2", &[&key])
+                    .count_where::<ReviewedMark>("json_extract(body, '$.repo_key') = ?2", &[&key])
                     .map_err(invalid)? as u64;
-                tx.put(&ReviewedMark { project_key: key, n: n + 1, mark: mark.clone() });
+                tx.put(&ReviewedMark { repo_key: key, n: n + 1, mark: mark.clone() });
             }
             Self::ClearMarks { project } => {
                 let key = project_key(project);
                 let marks = tx
                     .read()
-                    .filter::<ReviewedMark>("json_extract(body, '$.project_key') = ?2", &[&key])
+                    .filter::<ReviewedMark>("json_extract(body, '$.repo_key') = ?2", &[&key])
                     .map_err(invalid)?;
                 for mark in marks {
                     tx.delete::<ReviewedMark>(&mark.id());
@@ -184,7 +184,7 @@ impl Action for Import {
         tx.delete::<ImportProblem>(DOMAIN);
         for (key, marks) in &self.marks {
             for (n, mark) in (1..).zip(marks) {
-                tx.put(&ReviewedMark { project_key: key.clone(), n, mark: mark.clone() });
+                tx.put(&ReviewedMark { repo_key: key.clone(), n, mark: mark.clone() });
             }
         }
         for (review, draft) in &self.drafts {

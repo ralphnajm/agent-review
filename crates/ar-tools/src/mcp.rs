@@ -680,12 +680,12 @@ mod tests {
         let project = dir.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         let hub = Arc::new(Hub::open(&dir.path().join("hub.db")).unwrap());
-        let session = ThreadRef { project: project.clone(), id: "session-1".into() };
+        let session = ThreadRef { repo: project.clone(), id: "session-1".into() };
         // The operator's task, which the session works on.
         let agent = AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
         let new = NewTask {
             title: "Fix the parser".into(),
-            project: Some(project.clone()),
+            repo: Some(project.clone()),
             agent: Some(agent),
             ready: true,
             ..NewTask::default()
@@ -705,7 +705,7 @@ mod tests {
                 let response = match request {
                     Request::Workspace { .. } => Response::Workspace { folder: app_project.clone() },
                     Request::Task { thread, tool, arguments } => {
-                        let caller = ThreadRef { project: app_project.clone(), id: thread };
+                        let caller = ThreadRef { repo: app_project.clone(), id: thread };
                         let role = Role::Agent { thread: caller.clone() };
                         let mut base = HubTasks::new(app_hub.clone()).unwrap();
                         let answered =

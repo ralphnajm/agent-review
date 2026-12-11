@@ -347,7 +347,7 @@ pub fn follows(review: &CodeReview) -> bool {
     let request = &review.request;
     request.merged.is_none()
         && request.branches().is_some()
-        && review.project.is_some()
+        && review.repo.is_some()
         && (review.is_open() || request.awaits_merge())
 }
 
@@ -628,7 +628,7 @@ fn retire_pin(tx: &mut Tx<'_>, id: ReviewId, ask: u64) -> Result<(), Refused> {
 /// read. Cheap: two lookups.
 pub fn tips(review: &CodeReview) -> Option<(String, String)> {
     let (branch, target) = review.request.branches()?;
-    let repo = Repo::discover(review.project.as_deref()?).ok()?;
+    let repo = Repo::discover(review.repo.as_deref()?).ok()?;
     let base = repo.review_base_branch(Some(target)).ok()?;
     Some((repo.resolve(&format!("refs/heads/{branch}")).ok()?, repo.resolve(&format!("refs/heads/{base}")).ok()?))
 }
@@ -645,7 +645,7 @@ pub fn current(kept: &ReviewGit, tips: Option<&(String, String)>) -> bool {
 pub fn read(review: &CodeReview, kept: Option<&ReviewGit>, cache: &Path, now: i64) -> ReviewGit {
     let mut git = ReviewGit::new(review.id, now);
     let Some(snapshot) = review.request.snapshot.as_ref() else { return git };
-    let Some(project) = review.project.as_deref() else { return git };
+    let Some(project) = review.repo.as_deref() else { return git };
     let read = Repo::discover(project).and_then(|repo| {
         git.root = Some(repo.root.clone());
         read_into(&repo, review, snapshot, cache, &mut git)

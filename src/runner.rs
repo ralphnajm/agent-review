@@ -1119,7 +1119,7 @@ impl ThreadRunner {
             && self.transcript.busy
             && let Some(agent) = self.routing_agent(cx)
         {
-            let thread = ar_tasks::ThreadRef { project: self.cwd.clone(), id: self.id.clone() };
+            let thread = ar_tasks::ThreadRef { repo: self.cwd.clone(), id: self.id.clone() };
             let hub = crate::data::hub(cx);
             let reported = self.transcript.model.as_deref();
             match ar_tasks::routing_history::Turn::begin(&hub, &thread, &agent, reported, moves_from_review) {

@@ -330,10 +330,10 @@ impl WorkspaceView {
             return runner.read(cx).folder().read(cx).path().to_path_buf();
         }
         self.workspace
-            .thread(&thread.project, &thread.id)
+            .thread(&thread.repo, &thread.id)
             .and_then(|meta| meta.workspace.clone())
             .filter(|folder| folder.is_dir())
-            .unwrap_or_else(|| thread.project.clone())
+            .unwrap_or_else(|| thread.repo.clone())
     }
 
     /// The operator answered a review, or said something in one of its threads.
@@ -414,10 +414,10 @@ impl WorkspaceView {
         let review = tasks.review_named(name.into())?;
         let (id, ticket) = (review.id, review.ticket());
         let thread = tasks.requester(id);
-        let project = review.project.clone();
+        let project = review.repo.clone();
         let title = thread
             .as_ref()
-            .and_then(|thread| self.workspace.thread(&thread.project, &thread.id))
+            .and_then(|thread| self.workspace.thread(&thread.repo, &thread.id))
             .map(|meta| meta.title.clone());
         let folder = match (&thread, project) {
             (Some(thread), _) => self.thread_folder(thread, cx),
@@ -440,7 +440,7 @@ impl WorkspaceView {
         match event {
             ScreenEvent::OpenThread(thread) => {
                 self.show_rail(super::board::Rail::Conversations, cx);
-                self.open_thread(&thread.project, &thread.id, window, cx);
+                self.open_thread(&thread.repo, &thread.id, window, cx);
             }
             ScreenEvent::OpenTask(task) => self.select_task(*task, window, cx),
             ScreenEvent::Close | ScreenEvent::OpenFull => {}
@@ -494,7 +494,7 @@ impl WorkspaceView {
         let Some(project) = self.workspace.active().map(Path::to_path_buf) else { return };
         let Some(id) = self.open.get(&project).cloned() else { return };
         let Some(runner) = self.runners.get(&id).cloned() else { return };
-        let caller = ThreadRef { project: project.clone(), id: id.clone() };
+        let caller = ThreadRef { repo: project.clone(), id: id.clone() };
         let mut parts = spec.splitn(3, '|');
         let (title, summary) = (parts.next().unwrap_or("Review"), parts.next().unwrap_or_default());
         let items: Vec<ReviewItem> = parts
@@ -725,7 +725,7 @@ mod tests {
         CodeReview {
             id: ReviewId(4),
             title: "Check the greeting".to_owned(),
-            project: None,
+            repo: None,
             on: ReviewOn::Ticket { ticket: TaskId(1) },
             reviewers: vec![ar_tasks::Reviewer::first(reviewer)],
             requester: None,

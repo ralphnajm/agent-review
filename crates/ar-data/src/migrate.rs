@@ -139,6 +139,11 @@ pub const STEPS: &[&str] = &[
     WHEN old.kind = 'transcript_item' BEGIN
         DELETE FROM history_messages WHERE owner = old.owner AND idx = old.idx;
     END;",
+    // 9: a repo's folder is `repo` where it was `project`, so the name is free for projects.
+    "DROP INDEX tasks_by_project;
+    DROP INDEX marks_by_project;
+    CREATE INDEX tasks_by_repo ON entities (kind, json_extract(body, '$.repo'));
+    CREATE INDEX marks_by_repo ON entities (kind, json_extract(body, '$.repo_key'));",
 ];
 
 /// Marks a step that can't run in a transaction, such as one that vacuums.

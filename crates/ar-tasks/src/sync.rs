@@ -918,12 +918,12 @@ mod tests {
     use crate::tasks::{AgentChange, NewTask};
 
     fn thread(id: &str) -> ThreadRef {
-        ThreadRef { project: PathBuf::from("/p"), id: id.into() }
+        ThreadRef { repo: PathBuf::from("/p"), id: id.into() }
     }
 
     fn new(title: &str) -> NewTask {
         let agent = Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None });
-        NewTask { title: title.into(), project: Some("/p".into()), agent, ready: true, ..NewTask::default() }
+        NewTask { title: title.into(), repo: Some("/p".into()), agent, ready: true, ..NewTask::default() }
     }
 
     /// Applies what `event` in `thread` leads to, as the app does.

@@ -238,7 +238,7 @@ fn add_worktree_action(
         if let Some(Removal::Safe(landed)) = removal {
             let _ = menu.update_in(cx, |menu, window, cx| {
                 menu.rebuild(window, cx, |menu, _, _| {
-                    let (project, id) = (thread.project.clone(), thread.id.clone());
+                    let (project, id) = (thread.repo.clone(), thread.id.clone());
                     let view = workspace.clone();
                     let menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone())).item(
                         PopupMenuItem::new("Remove worktree").on_click(move |_, _, cx| {
@@ -303,11 +303,11 @@ impl WorkspaceView {
 
     fn chat_delete_folder(&self, thread: &ThreadRef, cx: &App) -> Option<PathBuf> {
         // A chat with no repo has its own folder, not a worktree.
-        if thread.project == self.workspace.no_repo() {
+        if thread.repo == self.workspace.no_repo() {
             return None;
         }
-        let meta = self.workspace.thread(&thread.project, &thread.id)?;
-        self.thread_checkout(&thread.project, meta, cx).folder.filter(|folder| *folder != thread.project)
+        let meta = self.workspace.thread(&thread.repo, &thread.id)?;
+        self.thread_checkout(&thread.repo, meta, cx).folder.filter(|folder| *folder != thread.repo)
     }
 
     pub(super) fn user_chats(&self) -> UserChats<'_> {
@@ -364,7 +364,7 @@ impl WorkspaceView {
         done.into_iter()
             .filter_map(|chat| {
                 let title = self.workspace.threads(&chat.at.project).get(chat.at.index)?.title.clone();
-                Some((ThreadRef { project: chat.at.project, id: chat.id }, title))
+                Some((ThreadRef { repo: chat.at.project, id: chat.id }, title))
             })
             .collect()
     }
@@ -407,7 +407,7 @@ impl WorkspaceView {
     fn bot_activity(&self, bot: &Bot, workers: &[(ThreadRef, TaskId, String)], cx: &App) -> BotActivity {
         let home = self.bot_store.home(&bot.id);
         let threads = std::iter::once((home.as_path(), bot.thread.as_str()))
-            .chain(workers.iter().map(|(thread, _, _)| (thread.project.as_path(), thread.id.as_str())));
+            .chain(workers.iter().map(|(thread, _, _)| (thread.repo.as_path(), thread.id.as_str())));
         let mut activity = BotActivity { asks: self.bot_asks(bot, cx), ..BotActivity::default() };
         let mut resumes = None::<i64>;
         for (index, (project, id)) in threads.enumerate() {
@@ -442,12 +442,12 @@ impl WorkspaceView {
             .filter(Task::is_open)
             .filter_map(|task| {
                 let thread = task.threads.executing.clone()?;
-                if !seen.insert((thread.project.clone(), thread.id.clone())) {
+                if !seen.insert((thread.repo.clone(), thread.id.clone())) {
                     return None;
                 }
                 let title = self
                     .workspace
-                    .thread(&thread.project, &thread.id)
+                    .thread(&thread.repo, &thread.id)
                     .map_or(task.title.clone(), |meta| meta.title.clone());
                 Some((thread, task.id, title))
             })
@@ -684,12 +684,12 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let Some(task) = self.tasks.tasks().get(task) else { return div().into_any_element() };
         let name =
-            self.workspace.thread(&thread.project, &thread.id).map_or(task.title.clone(), |meta| meta.title.clone());
+            self.workspace.thread(&thread.repo, &thread.id).map_or(task.title.clone(), |meta| meta.title.clone());
         let selected = !self.sidebar.history_open
             && self.bot_side()
             && self.bot_settings.is_none()
             && self.open_worker.as_ref() == Some(thread);
-        let unread = self.thread_unread_for_user(&thread.project, &thread.id, cx);
+        let unread = self.thread_unread_for_user(&thread.repo, &thread.id, cx);
         let asks = self.worker_asks(thread, &name, cx);
         let (glyph, color) = status_icon(task.status, cx);
         let (id, open) = (bot.to_owned(), thread.clone());
@@ -788,7 +788,7 @@ impl WorkspaceView {
         let workspace = cx.entity();
         let (open_project, open_id) = (project.clone(), id.clone());
         let is_bot_home = self.bot_of_thread(&id).is_some();
-        let thread_ref = ThreadRef { project: project.clone(), id: id.clone() };
+        let thread_ref = ThreadRef { repo: project.clone(), id: id.clone() };
         let can_delete = self.can_delete_chat(&thread_ref);
         h_flex()
             .id(SharedString::from(format!("thread-{id}")))
@@ -835,7 +835,7 @@ impl WorkspaceView {
                     }
                 } else if state != ThreadState::Running {
                     let (project, id, workspace) = (project.clone(), id.clone(), workspace.clone());
-                    let thread = ThreadRef { project: project.clone(), id: id.clone() };
+                    let thread = ThreadRef { repo: project.clone(), id: id.clone() };
                     let picker = workspace.clone();
                     menu = menu
                         .when(!is_bot_home, |menu| {
@@ -1059,7 +1059,7 @@ mod tests {
             .created
             .unwrap();
         for (id, executing) in [("context", false), ("worker", true)] {
-            let thread = ThreadRef { project: project.clone(), id: id.into() };
+            let thread = ThreadRef { repo: project.clone(), id: id.into() };
             tasks.apply(&Role::App, Op::Attach { id: task, thread, executing }, 2).unwrap();
         }
 
@@ -1093,7 +1093,7 @@ mod tests {
         let workers = workers
             .iter()
             .enumerate()
-            .map(|(n, id)| (ThreadRef { project: PathBuf::from("/work/app"), id: (*id).into() }, TaskId(n as u64 + 1)))
+            .map(|(n, id)| (ThreadRef { repo: PathBuf::from("/work/app"), id: (*id).into() }, TaskId(n as u64 + 1)))
             .collect();
         BotKey { id: id.into(), workers }
     }

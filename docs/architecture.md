@@ -756,7 +756,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
 | `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
 | `task_get`, `task_list` | Read tasks, of every repo, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
-| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
+| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. They name a repo by its folder in `repo`. Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
 | `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise), or approves or sends back the proposed version (`decision`, with a `note`), which only its assignee or the operator may. `task_create` takes `plan` too. |
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
@@ -1234,6 +1234,16 @@ The tasks live in the data layer ([`ar_tasks::data`](../crates/ar-tasks/src/data
 entity per task (deleted ones too, with what restoring needs), a `task_entry` per history entry,
 the `task_counter`, and a `review` entity per code review with its `review_counter`, with expression indexes for the board's queries (status, kind of
 assignee, repo, parent, last change) and for a task's history.
+
+A repo's folder is `repo` wherever it's stored or named in a tool: a task's and a review's `repo`, the
+`repo` in a thread reference (`ThreadRef`, `{repo, id}`), a reviewed mark's `repo_key`, the settings'
+`repos`, the `repo` filter field, `Tab::Repos` and the `repo` parameter of `task_list`, `task_create`,
+`task_update`, `review_list` and an automation's task, with the indexes `tasks_by_repo` and
+`marks_by_repo`. The name `project` is kept for projects, as in Linear. The data migration
+`2026_12_11_project_as_repo` converts rows from before (it runs first, on raw rows, and only moves a
+`project` that is an absolute path, so a project's id never matches). For one release, the tools read
+a `project` argument whose value is an absolute path as `repo`, so running sessions and bots' memories
+that still say `project` keep working (AH-239 marks the code to remove).
 
 #### Ticket and review keys
 

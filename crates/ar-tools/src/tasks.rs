@@ -281,7 +281,7 @@ pub enum PlanCall {
 pub struct ReviewFilter {
     status: Option<ReviewStatus>,
     ticket: Option<TaskId>,
-    project: Option<PathBuf>,
+    repo: Option<PathBuf>,
     pending_for_operator: bool,
 }
 
@@ -345,7 +345,7 @@ impl Change {
     pub fn op(self, id: TaskId, project: &Path, caller: Option<&ThreadRef>) -> Result<Op> {
         let thread = |thread: Option<String>| -> Result<ThreadRef> {
             match thread {
-                Some(id) => Ok(ThreadRef { project: project.to_path_buf(), id }),
+                Some(id) => Ok(ThreadRef { repo: project.to_path_buf(), id }),
                 None => caller.cloned().context("Say which thread"),
             }
         };
@@ -535,8 +535,8 @@ fn answer(
         }
         Call::Change { id, changes } => {
             let id = resolve(id)?;
-            let project = base.tasks().get(id).and_then(|task| task.project.clone());
-            let project = project.unwrap_or_else(|| caller.project.clone());
+            let project = base.tasks().get(id).and_then(|task| task.repo.clone());
+            let project = project.unwrap_or_else(|| caller.repo.clone());
             // The files its texts link are copied first, so a missing one changes nothing.
             let store = base.files();
             let mut uploads = Vec::new();
@@ -843,7 +843,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 _ => Vec::new(),
             };
             let filter = Filter {
-                project: args.text("project").map(|project| Some(PathBuf::from(project))),
+                repo: args.repo().map(|repo| Some(PathBuf::from(repo))),
                 assignee: args.text("assignee").map(assignee_filter).transpose()?,
                 agent: args.text("agent").map(agent_kind).transpose()?,
                 statuses,
@@ -858,7 +858,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             Call::Create(NewTask {
                 title: args.text("title").context("title is missing")?.to_owned(),
                 purpose: args.text("purpose").unwrap_or_default().to_owned(),
-                project: args.text("project").map(PathBuf::from),
+                repo: args.repo().map(PathBuf::from),
                 assignee: assignee.unwrap_or_default(),
                 agent: match agent {
                     AgentChange::Set(agent) => agent,
@@ -883,10 +883,16 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 purpose: arguments.get("purpose").and_then(Value::as_str).map(str::to_owned),
                 priority: args.text("priority").map(priority).transpose()?,
                 outcome: arguments.get("outcome").and_then(Value::as_str).map(|o| Some(o.to_owned())),
-                project: match arguments.get("project") {
+                repo: match args.repo_value() {
                     None => None,
                     Some(Value::Null) => Some(None),
-                    Some(_) => Some(Some(PathBuf::from(args.text("project").context("project must name a folder")?))),
+                    Some(value) => Some(Some(PathBuf::from(
+                        value
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                            .context("repo must name a folder")?,
+                    ))),
                 },
                 strongest: args.flag("strongest"),
             };
@@ -1007,7 +1013,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             status: serde_json::from_value(arguments["status"].clone())
                 .context("status is open, changes_requested, approved, merged or closed")?,
             ticket: args.task("ticket")?,
-            project: args.text("project").map(PathBuf::from),
+            repo: args.repo().map(PathBuf::from),
             pending_for_operator: args.flag("pending_for_operator").unwrap_or(false),
         }),
         "review_get" => Call::ReviewGet(args.review("id")?),
@@ -1170,6 +1176,23 @@ struct Args<'a>(&'a Value);
 impl Args<'_> {
     fn text(&self, key: &str) -> Option<&str> {
         self.0.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+    }
+
+    /// The `repo` argument. For one release, a `project` whose value is an absolute path is read
+    /// as `repo`, so sessions and bot memories that still say `project` keep working.
+    /// TODO(AH-239): remove the `project` fallback one release after the rename; `project` will
+    /// then only mean a project.
+    fn repo(&self) -> Option<&str> {
+        self.text("repo").or_else(|| self.text("project").filter(|path| Path::new(path).is_absolute()))
+    }
+
+    /// The `repo` argument as it was given, `null` included, with the same `project` fallback
+    /// (TODO(AH-239): remove with `repo`'s).
+    fn repo_value(&self) -> Option<&Value> {
+        self.0.get("repo").or_else(|| {
+            let old = self.0.get("project")?;
+            old.as_str().is_some_and(|path| Path::new(path.trim()).is_absolute()).then_some(old)
+        })
     }
 
     fn flag(&self, key: &str) -> Option<bool> {
@@ -1362,7 +1385,7 @@ fn review_lines(tasks: &Tasks, filter: &ReviewFilter) -> String {
         .reviews()
         .filter(|review| {
             filter.ticket.is_none_or(|ticket| review.ticket() == Some(ticket))
-                && filter.project.as_ref().is_none_or(|project| review.project.as_ref() == Some(project))
+                && filter.repo.as_ref().is_none_or(|project| review.repo.as_ref() == Some(project))
                 && filter.status.is_none_or(|wanted| ReviewStatus::of(review) == Some(wanted))
                 && (!filter.pending_for_operator || review.awaits_operator())
         })
@@ -1515,7 +1538,7 @@ fn full_review(review: &CodeReview) -> String {
 pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) -> String {
     let dir = files.task_dir(task.id);
     let mut text = line(task);
-    let project = task.project.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
+    let project = task.repo.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
     let _ = write!(text, "\nRepo: {project}\nCreated by: {}", actor_name(&task.created_by));
     if !task.watchers.is_empty() {
         let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(party_name).collect::<Vec<_>>().join(", "));
@@ -1714,7 +1737,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "agent": id("Only tasks using this agent: claude or codex."),
                     "parent": id("Only the subtasks of this task."),
                     "text": id("Words that must all appear in the title or purpose."),
-                    "project": id("Only this repo's tasks, by its folder."),
+                    "repo": id("Only this repo's tasks, by its folder."),
                     "mine": { "type": "boolean", "description": "Only the tasks you created." },
                 },
             },
@@ -1741,7 +1764,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks this task waits for, such as [\"AH-3\"]." },
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and comments (a task thread hears the operator's)." },
-                    "project": id(match role {
+                    "repo": id(match role {
                         ToolRole::Agent | ToolRole::Worker => "The folder of the repo to file this in. Defaults to your own repo.",
                         ToolRole::Bot => "The repo's folder; none by default.",
                     }),
@@ -1776,7 +1799,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "comment": id("Why it changed, or a note on it. Moving it to blocked needs one that mentions whom it waits on (@you, @hubie) and asks them."),
                     "title": id("A new title."),
                     "purpose": id("A new purpose."),
-                    "project": { "type": ["string", "null"], "description": "Move the task to this repo folder, or clear its repo with null." },
+                    "repo": { "type": ["string", "null"], "description": "Move the task to this repo folder, or clear its repo with null." },
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "strongest": strongest("Whether it runs its agent's strongest model, from its next start"),
                     "outcome": id("What the work ended with so far."),
@@ -1929,7 +1952,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "properties": {
                 "status": { "type": "string", "enum": ["open", "changes_requested", "approved", "merged", "closed"] },
                 "ticket": id("Only reviews on this ticket, such as AH-42."),
-                "project": id("Only this repo's reviews, by its folder."),
+                "repo": id("Only this repo's reviews, by its folder."),
                 "pending_for_operator": { "type": "boolean", "description": "Only open reviews waiting for the operator: the operator is one of their reviewers." },
             },
         },
@@ -2036,7 +2059,7 @@ fn automation_definitions() -> Vec<Value> {
         "task": {
             "type": "object",
             "description": "A task to make when it runs, instead of or besides the message: title, purpose and repo.",
-            "properties": { "title": text("What to do, in a few words."), "purpose": text("What to do and why."), "project": text("The repo's folder.") },
+            "properties": { "title": text("What to do, in a few words."), "purpose": text("What to do and why."), "repo": text("The repo's folder.") },
             "required": ["title"],
         },
     });
@@ -2095,18 +2118,18 @@ mod tests {
     fn base_with_review() -> (tempfile::TempDir, HubTasks, ThreadRef, ReviewId) {
         let dir = tempfile::tempdir().unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
-        let caller = ThreadRef { project: dir.path().join("project"), id: "session".into() };
+        let caller = ThreadRef { repo: dir.path().join("project"), id: "session".into() };
         let mut base = HubTasks::new(hub).unwrap();
         let work = NewTask {
             title: "Login".into(),
-            project: Some(caller.project.clone()),
+            repo: Some(caller.repo.clone()),
             agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
             ready: true,
             ..NewTask::default()
         };
         let work = base.apply(&Role::Operator, Op::Create(work)).unwrap().created.unwrap();
         base.apply(&Role::Operator, Op::Start { id: work, thread: caller.clone() }).unwrap();
-        let review = ask_for_review(&mut base, &Role::Agent { thread: caller.clone() }, "First pass", &caller.project);
+        let review = ask_for_review(&mut base, &Role::Agent { thread: caller.clone() }, "First pass", &caller.repo);
         (dir, base, caller, review)
     }
 
@@ -2127,8 +2150,8 @@ mod tests {
         .unwrap() else {
             panic!("a review request")
         };
-        new.project = Some(project.to_owned());
-        new.thread = Some(ThreadRef { project: project.to_owned(), id: format!("chat {title}") });
+        new.repo = Some(project.to_owned());
+        new.thread = Some(ThreadRef { repo: project.to_owned(), id: format!("chat {title}") });
         base.apply(role, Op::RequestReview { review: *new, texts: std::collections::BTreeMap::default() })
             .unwrap()
             .review
@@ -2158,7 +2181,7 @@ mod tests {
     // By value, to take a `json!` as it is written.
     #[allow(clippy::needless_pass_by_value)]
     fn call(base: &mut HubTasks, role: &Role, caller: &ThreadRef, tool: &str, args: Value) -> Result<String, String> {
-        carry_out(base, role, caller, &caller.project, parse(tool, &args).unwrap()).unwrap()
+        carry_out(base, role, caller, &caller.repo, parse(tool, &args).unwrap()).unwrap()
     }
 
     #[test]
@@ -2220,13 +2243,13 @@ mod tests {
         assert!(!detail.to_lowercase().contains("round"), "{detail}");
 
         // Asking again is the same review, pending again.
-        assert_eq!(ask_for_review(&mut base, &agent, "Follow-up", &caller.project), review);
+        assert_eq!(ask_for_review(&mut base, &agent, "Follow-up", &caller.repo), review);
         let list = call(&mut base, &agent, &caller, "review_list", pending).unwrap();
         assert!(list.starts_with(&format!("Review {review} · Ticket {ticket} · First pass [open]")), "{list}");
 
         // Every repo's reviews are listed and read, by bots and agents alike.
         let elsewhere = ask_for_review(&mut base, &Role::Operator, "Other project", &other_project);
-        let on_project = json!({"project": other_project, "status": "open"});
+        let on_project = json!({"repo": other_project, "status": "open"});
         for role in [&agent, &bot] {
             let seen = call(&mut base, role, &caller, "review_list", on_project.clone()).unwrap();
             assert!(seen.starts_with(&format!("Review {elsewhere}")) && seen.lines().count() == 1, "{seen}");
@@ -2377,9 +2400,9 @@ mod tests {
     fn a_bot_can_answer_any_review() {
         let (_dir, mut base, caller, _) = base_with_review();
         let bot = Role::Bot { id: "reviewer".into() };
-        let worker = ThreadRef { project: caller.project.clone(), id: "worker".into() };
+        let worker = ThreadRef { repo: caller.repo.clone(), id: "worker".into() };
         let agent = Role::Agent { thread: worker.clone() };
-        let review = ask_for_review(&mut base, &agent, "Search", &caller.project);
+        let review = ask_for_review(&mut base, &agent, "Search", &caller.repo);
         assert!(base.tasks().review(review).unwrap().awaits_operator());
 
         let comment = json!({"review": review, "verdict": "comment", "note": "Checking the search"});
@@ -2422,14 +2445,14 @@ mod tests {
         let (_dir, mut base, caller, _) = base_with_review();
         let work = NewTask {
             title: "Search".into(),
-            project: Some(caller.project.clone()),
+            repo: Some(caller.repo.clone()),
             assignee: Assignee::Bot { id: "hubie".into() },
             agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
             ready: true,
             ..NewTask::default()
         };
         let work = base.apply(&Role::Bot { id: "hubie".into() }, Op::Create(work)).unwrap().created.unwrap();
-        let worker = ThreadRef { project: caller.project.clone(), id: "worker".into() };
+        let worker = ThreadRef { repo: caller.repo.clone(), id: "worker".into() };
         base.apply(&Role::Bot { id: "hubie".into() }, Op::Start { id: work, thread: worker.clone() }).unwrap();
         let agent = Role::Agent { thread: worker.clone() };
 
@@ -2455,7 +2478,7 @@ mod tests {
             panic!("a review request")
         };
         assert_eq!(new.ticket, Some(work));
-        new.project = Some(caller.project.clone());
+        new.repo = Some(caller.repo.clone());
         new.thread = Some(caller.clone());
         let opened = Op::RequestReview { review: *new, texts: std::collections::BTreeMap::default() };
         let review = base.apply(&bot, opened).unwrap().review.unwrap();
@@ -2467,8 +2490,7 @@ mod tests {
         // The worker can't add reviewers to it either.
         let add = json!({"review": review, "reviewer": "bot:other"});
         let refused =
-            carry_out(&mut base, &agent, &worker, &worker.project, parse("review_add_reviewer", &add).unwrap())
-                .unwrap();
+            carry_out(&mut base, &agent, &worker, &worker.repo, parse("review_add_reviewer", &add).unwrap()).unwrap();
         assert!(refused.unwrap_err().contains("is yours"));
         assert!(parse("review_add_reviewer", &json!({"review": review, "reviewer": "unassigned"})).is_err());
     }
@@ -2492,7 +2514,7 @@ mod tests {
         assert!(detail.contains(line), "{detail}");
 
         // Closing says why.
-        let second = ask_for_review(&mut base, &Role::Operator, "Another", &caller.project);
+        let second = ask_for_review(&mut base, &Role::Operator, "Another", &caller.repo);
         let close = json!({"review": second, "verdict": "close", "note": "\"Drop it\": replaced by t9"});
         let told = call(&mut base, &agent, &caller, "review_answer", close).unwrap();
         assert_eq!(told, format!("Review {second}: closed\n\n\"Drop it\": replaced by t9"));
@@ -2588,7 +2610,7 @@ mod tests {
 
     #[test]
     fn changes_become_ops_in_the_callers_project() {
-        let caller = ThreadRef { project: "/p".into(), id: "a".into() };
+        let caller = ThreadRef { repo: "/p".into(), id: "a".into() };
         let op =
             Change::Attach { thread: None, executing: false }.op(TaskId(3), Path::new("/p"), Some(&caller)).unwrap();
         assert_eq!(op, Op::Attach { id: TaskId(3), thread: caller.clone(), executing: false });
@@ -2596,7 +2618,7 @@ mod tests {
             Change::Attach { thread: None, executing: true }.op(TaskId(3), Path::new("/p"), Some(&caller)).unwrap();
         assert_eq!(op, Op::PickUp { id: TaskId(3), thread: caller, reported_model: None });
         let op = Change::Detach { thread: Some("b".into()) }.op(TaskId(3), Path::new("/p"), None).unwrap();
-        assert_eq!(op, Op::Detach { id: TaskId(3), thread: ThreadRef { project: "/p".into(), id: "b".into() } });
+        assert_eq!(op, Op::Detach { id: TaskId(3), thread: ThreadRef { repo: "/p".into(), id: "b".into() } });
     }
 
     #[test]
@@ -2605,28 +2627,24 @@ mod tests {
         use ar_store::threads::{ThreadMeta, ThreadState};
 
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
-        let caller = ThreadRef { project: "/p".into(), id: "caller".into() };
-        let worker = ThreadRef { project: caller.project.clone(), id: "worker".into() };
+        let caller = ThreadRef { repo: "/p".into(), id: "caller".into() };
+        let worker = ThreadRef { repo: caller.repo.clone(), id: "worker".into() };
         for thread in [&caller, &worker] {
             let meta: ThreadMeta = serde_json::from_value(json!({
                 "id": thread.id, "agent": "claude", "title": thread.id,
                 "state": "running", "model": "opus", "created": 1, "updated": 1
             }))
             .unwrap();
-            let action = ThreadAction::Create { project: thread.project.clone(), meta };
+            let action = ThreadAction::Create { project: thread.repo.clone(), meta };
             hub.apply(&ar_data::Actor::App, &action).unwrap();
         }
         let mut base = HubTasks::new(hub.clone()).unwrap();
         let role = Role::Agent { thread: caller.clone() };
         let call = |base: &mut HubTasks, tool, args| {
-            carry_out(base, &role, &caller, &caller.project, parse(tool, &args).unwrap()).unwrap()
+            carry_out(base, &role, &caller, &caller.repo, parse(tool, &args).unwrap()).unwrap()
         };
-        let new = NewTask {
-            title: "Work here".into(),
-            project: Some(caller.project.clone()),
-            ready: true,
-            ..NewTask::default()
-        };
+        let new =
+            NewTask { title: "Work here".into(), repo: Some(caller.repo.clone()), ready: true, ..NewTask::default() };
         let id = base.apply(&Role::Operator, Op::Create(new)).unwrap().created.unwrap();
 
         let denied =
@@ -2660,9 +2678,9 @@ mod tests {
 
         // Anyone may finish it, as in Linear: a bot moves the operator's ticket to done.
         let (bot, home) =
-            (Role::Bot { id: "hubie".into() }, ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() });
+            (Role::Bot { id: "hubie".into() }, ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() });
         let done = parse("task_update", &json!({"id": id, "status": "done"})).unwrap();
-        carry_out(&mut base, &bot, &home, &home.project, done).unwrap().unwrap();
+        carry_out(&mut base, &bot, &home, &home.repo, done).unwrap().unwrap();
         assert_eq!(base.tasks().get(id).unwrap().status, Status::Done);
     }
 
@@ -2671,12 +2689,12 @@ mod tests {
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
         let mut base = HubTasks::new(hub).unwrap();
         let ticket = |base: &mut HubTasks, project: &str| {
-            let new = NewTask { title: "Fix the login".into(), project: Some(project.into()), ..NewTask::default() };
+            let new = NewTask { title: "Fix the login".into(), repo: Some(project.into()), ..NewTask::default() };
             base.apply(&Role::Operator, Op::Create(new)).unwrap().created.unwrap()
         };
         let (wg, other) = (ticket(&mut base, "/work/wg"), ticket(&mut base, "/work/other"));
-        let home = ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() };
-        let worker = ThreadRef { project: "/work/app".into(), id: "worker".into() };
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
+        let worker = ThreadRef { repo: "/work/app".into(), id: "worker".into() };
         let bot = Role::Bot { id: "hubie".into() };
         let agent = Role::Agent { thread: worker.clone() };
         for (role, caller, id) in [(&bot, &home, wg), (&agent, &worker, other)] {
@@ -2693,22 +2711,43 @@ mod tests {
         // A bot's new task is in no repo unless it names one.
         let made = call(&mut base, &bot, &home, "task_create", json!({"title": "Plan"})).unwrap();
         let id = base.tasks().all().max_by_key(|task| task.id).unwrap().id;
-        assert!(made.contains(&id.to_string()) && base.tasks().get(id).unwrap().project.is_none(), "{made}");
-        call(&mut base, &bot, &home, "task_create", json!({"title": "Fix there", "project": "/work/wg"})).unwrap();
+        assert!(made.contains(&id.to_string()) && base.tasks().get(id).unwrap().repo.is_none(), "{made}");
+        call(&mut base, &bot, &home, "task_create", json!({"title": "Fix there", "repo": "/work/wg"})).unwrap();
         let id = base.tasks().all().max_by_key(|task| task.id).unwrap().id;
-        assert_eq!(base.tasks().get(id).unwrap().project, Some(PathBuf::from("/work/wg")));
+        assert_eq!(base.tasks().get(id).unwrap().repo, Some(PathBuf::from("/work/wg")));
+    }
+
+    /// TODO(AH-239): goes with the `project` fallback, one release after the rename.
+    #[test]
+    fn a_project_argument_that_is_a_folder_is_read_as_repo_for_one_release() {
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let mut base = HubTasks::new(hub).unwrap();
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
+        let bot = Role::Bot { id: "hubie".into() };
+        let mut call =
+            |tool, args| carry_out(&mut base, &bot, &home, &home.repo, parse(tool, &args).unwrap()).unwrap().unwrap();
+        let made = call("task_create", json!({"title": "Old name", "project": "/work/wg"}));
+        let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
+        // A project's id isn't a folder: `repo` wins.
+        let other = call("task_create", json!({"title": "Id", "project": "p3", "repo": "/work/app"}));
+        let other_id: TaskId = other.split_whitespace().nth(1).unwrap().parse().unwrap();
+        call("task_update", json!({"id": other_id, "project": "/work/old"}));
+        assert!(parse("task_update", &json!({"id": id, "project": null})).is_err(), "null is not a folder");
+        let listed = call("task_list", json!({"project": "/work/wg"}));
+        assert!(listed.contains(&id.to_string()) && !listed.contains(&other_id.to_string()), "{listed}");
+        assert_eq!(base.tasks().get(id).unwrap().repo, Some(PathBuf::from("/work/wg")), "null isn't a folder");
+        assert_eq!(base.tasks().get(other_id).unwrap().repo, Some(PathBuf::from("/work/old")));
     }
 
     #[test]
     fn the_task_tools_use_the_default_agent_when_the_assignment_is_omitted_or_cleared() {
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
         let mut base = HubTasks::new(hub).unwrap();
-        let home = ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() };
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
         let bot = Role::Bot { id: "hubie".into() };
-        let mut call = |tool, args| {
-            carry_out(&mut base, &bot, &home, &home.project, parse(tool, &args).unwrap()).unwrap().unwrap()
-        };
-        let made = call("task_create", json!({"title": "Fix the login", "project": "/p", "strongest": true}));
+        let mut call =
+            |tool, args| carry_out(&mut base, &bot, &home, &home.repo, parse(tool, &args).unwrap()).unwrap().unwrap();
+        let made = call("task_create", json!({"title": "Fix the login", "repo": "/p", "strongest": true}));
         let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
         let read = call("task_get", json!({"id": id}));
         assert!(read.contains("Agent: default agent at start"), "{read}");
@@ -2717,7 +2756,7 @@ mod tests {
         assert!(read.contains("Codex, gpt, high, strongest model"), "{read}");
         call("task_assign", json!({"id": id, "agent": null}));
         call("task_update", json!({"id": id, "status": "in_development"}));
-        let thread = ThreadRef { project: "/p".into(), id: "worker".into() };
+        let thread = ThreadRef { repo: "/p".into(), id: "worker".into() };
         base.apply(&Role::App, Op::Start { id, thread }).unwrap();
         let task = base.tasks().get(id).unwrap();
         assert_eq!(task.agent.as_ref().unwrap().kind, AgentKind::Claude);
@@ -2730,22 +2769,21 @@ mod tests {
     fn the_old_review_param_adds_a_watcher() {
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
         let mut base = HubTasks::new(hub).unwrap();
-        let home = ThreadRef { project: "/bots/hubie".into(), id: "hubie".into() };
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
         let bot = Role::Bot { id: "hubie".into() };
         let mut create = |args: Value| {
-            let made = carry_out(&mut base, &bot, &home, &home.project, parse("task_create", &args).unwrap())
-                .unwrap()
-                .unwrap();
+            let made =
+                carry_out(&mut base, &bot, &home, &home.repo, parse("task_create", &args).unwrap()).unwrap().unwrap();
             let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
             (base.tasks().get(id).unwrap().watchers.clone(), id)
         };
-        let (watchers, id) = create(json!({"title": "Fix", "project": "/p", "review": "bot:planner"}));
+        let (watchers, id) = create(json!({"title": "Fix", "repo": "/p", "review": "bot:planner"}));
         assert_eq!(watchers, [Party::Bot { id: "planner".into() }]);
-        let (watchers, _) = create(json!({"title": "Plain", "project": "/p", "review": "none"}));
+        let (watchers, _) = create(json!({"title": "Plain", "repo": "/p", "review": "none"}));
         assert_eq!(watchers, []);
-        let (watchers, _) = create(json!({"title": "Mine", "project": "/p", "review": "operator", "watch": true}));
+        let (watchers, _) = create(json!({"title": "Mine", "repo": "/p", "review": "operator", "watch": true}));
         assert_eq!(watchers, [Party::Bot { id: "hubie".into() }, Party::operator()]);
-        let text = carry_out(&mut base, &bot, &home, &home.project, parse("task_get", &json!({"id": id})).unwrap())
+        let text = carry_out(&mut base, &bot, &home, &home.repo, parse("task_get", &json!({"id": id})).unwrap())
             .unwrap()
             .unwrap();
         assert!(text.contains("Watched by: bot:planner"), "{text}");
@@ -2865,10 +2903,10 @@ mod tests {
         std::fs::write(worktree.join("shots/after.png"), b"png").unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
         let mut base = HubTasks::new(hub.clone()).unwrap();
-        let caller = ThreadRef { project: project.clone(), id: "worker".into() };
+        let caller = ThreadRef { repo: project.clone(), id: "worker".into() };
         let new = NewTask {
             title: "Fix the layout".into(),
-            project: Some(project.clone()),
+            repo: Some(project.clone()),
             agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
             ready: true,
             ..NewTask::default()
@@ -2931,7 +2969,7 @@ mod tests {
         std::fs::write(project.join("shots/after.png"), b"after").unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
         let mut base = HubTasks::new(hub).unwrap();
-        let caller = ThreadRef { project: project.clone(), id: "worker".into() };
+        let caller = ThreadRef { repo: project.clone(), id: "worker".into() };
         let agent = Role::Agent { thread: caller.clone() };
         let comments = |base: &HubTasks, id| -> Vec<String> {
             base.history(id)

@@ -181,7 +181,7 @@ impl Reviews {
     /// stands for that version through the review's updates.
     pub fn viewed_status(&self, id: ReviewId, path: &str, blob: Option<&str>) -> ViewStatus {
         let Some((review, blob)) = self.get(id).zip(blob) else { return ViewStatus::Unviewed };
-        let Some(marks) = review.project.as_ref().and_then(|project| self.marks.get(&project_key(project))) else {
+        let Some(marks) = review.repo.as_ref().and_then(|project| self.marks.get(&project_key(project))) else {
             return ViewStatus::Unviewed;
         };
         viewed_status(marks.history(path), blob, &review.on, |marked| {
@@ -206,7 +206,7 @@ impl Reviews {
 
     /// Marks the given version of `path` viewed in review `id`, or takes the mark back.
     pub fn set_reviewed(&mut self, id: ReviewId, path: &str, blob: String, reviewed: bool, cx: &mut Context<Self>) {
-        let Some(project) = self.get(id).and_then(|review| review.project.clone()) else { return };
+        let Some(project) = self.get(id).and_then(|review| review.repo.clone()) else { return };
         // Who: the operator as their project's git config names them (the profile connector read it).
         let by =
             crate::ui::avatar::operator(Some(&project), cx).map(|profile| profile.name).filter(|name| !name.is_empty());
@@ -357,7 +357,7 @@ impl Reviews {
 fn by_project(marks: &[ReviewedMark]) -> HashMap<String, Marks> {
     let mut projects: HashMap<String, Vec<&ReviewedMark>> = HashMap::new();
     for mark in marks {
-        projects.entry(mark.project_key.clone()).or_default().push(mark);
+        projects.entry(mark.repo_key.clone()).or_default().push(mark);
     }
     projects
         .into_iter()

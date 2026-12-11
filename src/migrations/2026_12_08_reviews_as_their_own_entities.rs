@@ -161,14 +161,14 @@ mod tests {
         assert_eq!(chain.status, ReviewStatus::Open);
         assert_eq!(chain.request.aliases, [TaskId(5), TaskId(2), TaskId(3), TaskId(4)]);
         assert_ne!(chain.request.timeline, Vec::new());
-        assert_eq!(chain.requester, Some(ThreadRef { project: PROJECT.into(), id: "a".into() }));
+        assert_eq!(chain.requester, Some(ThreadRef { repo: PROJECT.into(), id: "a".into() }));
         for old in 2..=5 {
             assert_eq!(tasks.review_named(ReviewRef::Task(TaskId(old))).map(|review| review.id), Some(chain.id));
         }
 
         // Asked for in a thread on no ticket, it's on the thread.
         let on_thread = tasks.review_named("t6".parse().unwrap()).unwrap();
-        assert_eq!(on_thread.on, ReviewOn::Thread { thread: ThreadRef { project: PROJECT.into(), id: "b".into() } });
+        assert_eq!(on_thread.on, ReviewOn::Thread { thread: ThreadRef { repo: PROJECT.into(), id: "b".into() } });
         assert_eq!(on_thread.ticket(), None);
 
         // Asked for outside any thread, it's on a ticket of its own, in review.

@@ -18,7 +18,7 @@ fn project() -> PathBuf {
 }
 
 fn thread(id: &str) -> ThreadRef {
-    ThreadRef { project: project(), id: id.into() }
+    ThreadRef { repo: project(), id: id.into() }
 }
 
 fn agent() -> AgentSpec {
@@ -30,7 +30,7 @@ fn bot() -> Role {
 }
 
 fn new(title: &str) -> NewTask {
-    NewTask { title: title.into(), project: Some(project()), ready: true, ..NewTask::default() }
+    NewTask { title: title.into(), repo: Some(project()), ready: true, ..NewTask::default() }
 }
 
 fn create(tasks: &mut Tasks, role: &Role, task: NewTask) -> TaskId {

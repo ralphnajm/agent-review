@@ -152,7 +152,7 @@ mod tests {
                 (9, updated(&[])),
             ]
         );
-        let agent = Actor::Agent { thread: ThreadRef { project: "/p".into(), id: "a".into() } };
+        let agent = Actor::Agent { thread: ThreadRef { repo: "/p".into(), id: "a".into() } };
         let review = tasks.review_records().find(|review| review.id == ReviewId(1)).unwrap();
         assert_eq!(
             review.request.timeline[3],

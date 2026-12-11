@@ -45,7 +45,7 @@ text Add repo…
 type add repo
 key Down Return
 text Choose workspace: added · added-main
-sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/added"%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/added"%' => 1
 shot added
 click 835 444
 type added chat

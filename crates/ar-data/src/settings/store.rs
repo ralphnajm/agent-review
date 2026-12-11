@@ -396,7 +396,7 @@ mod tests {
         });
         store.set("appearance.animations", false.into()).unwrap();
         store.set("appearance.animations", false.into()).unwrap();
-        store.update(|settings| settings.projects.push("/p".into()));
+        store.update(|settings| settings.repos.push("/p".into()));
         store.update(|_| {});
         store.unsubscribe(id);
         store.reset("appearance.animations").unwrap();
@@ -417,9 +417,9 @@ mod tests {
         let path = dir.path().join("hub.db");
         let one = Store::new(Arc::new(Hub::open(&path).unwrap()));
         let two = Store::new(Arc::new(Hub::open(&path).unwrap()));
-        one.try_update(|settings| settings.projects.push("/one".into())).unwrap();
-        two.try_update(|settings| settings.projects.push("/two".into())).unwrap();
-        assert_eq!(one.settings().projects, [PathBuf::from("/one"), PathBuf::from("/two")]);
+        one.try_update(|settings| settings.repos.push("/one".into())).unwrap();
+        two.try_update(|settings| settings.repos.push("/two".into())).unwrap();
+        assert_eq!(one.settings().repos, [PathBuf::from("/one"), PathBuf::from("/two")]);
 
         let commits = one.hub.subscribe();
         one.set("appearance.theme", "light".into()).unwrap();

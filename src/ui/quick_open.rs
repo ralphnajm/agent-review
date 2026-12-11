@@ -582,12 +582,12 @@ impl WorkspaceView {
             Rail::Tasks => self
                 .task_page_open()
                 .and_then(|id| self.tasks.tasks().get_including_deleted(id))
-                .and_then(|task| task.project.clone()),
+                .and_then(|task| task.repo.clone()),
             Rail::Reviews => self
                 .sidebar
                 .review
                 .and_then(|id| self.tasks.tasks().review_named(ar_tasks::ReviewRef::Id(ar_tasks::ReviewId(id))))
-                .and_then(|review| review.project.clone()),
+                .and_then(|review| review.repo.clone()),
             _ => None,
         };
         let known = |path: &PathBuf| self.workspace.projects().contains(path);
@@ -614,7 +614,7 @@ impl WorkspaceView {
                 if let Some(party) = task.assignee.party() {
                     row = row.badge(self.party_name(&party));
                 }
-                if let Some(project) = &task.project {
+                if let Some(project) = &task.repo {
                     row = row.detail(path_name(project));
                 }
                 row
@@ -649,14 +649,13 @@ impl WorkspaceView {
         })
         .collect();
         let active = self.chat_order(cx).into_iter().map(|(project, id)| (project, id, false));
-        let finished = self.done_conversations(cx).into_iter().map(|(thread, _)| (thread.project, thread.id, true));
+        let finished = self.done_conversations(cx).into_iter().map(|(thread, _)| (thread.repo, thread.id, true));
         let conversations = active
             .chain(finished)
             .filter_map(|(project, id, done)| {
                 let title = self.workspace.thread(&project, &id)?.title.clone();
-                let mut row =
-                    Row::new(Target::Conversation(ar_tasks::ThreadRef { project: project.clone(), id }), title)
-                        .detail(path_name(&project));
+                let mut row = Row::new(Target::Conversation(ar_tasks::ThreadRef { repo: project.clone(), id }), title)
+                    .detail(path_name(&project));
                 if done {
                     row = row.badge("Done");
                 }
@@ -687,7 +686,7 @@ impl WorkspaceView {
                 self.show_rail(Rail::Reviews, cx);
                 self.select_review(id, true, window, cx);
             }
-            Target::Conversation(thread) => self.open_thread(&thread.project, &thread.id, window, cx),
+            Target::Conversation(thread) => self.open_thread(&thread.repo, &thread.id, window, cx),
             Target::File { folder, path } => self.open_found_file(&folder, path, window, cx),
             Target::Repo(_) => {}
         }

@@ -59,7 +59,7 @@ impl WorkspaceView {
 
     /// The bot that owns the thread’s task, or its participant for other threads.
     pub(super) fn thread_bot_id(&self, project: &std::path::Path, thread: &str) -> Option<&str> {
-        let thread_ref = ThreadRef { project: project.into(), id: thread.into() };
+        let thread_ref = ThreadRef { repo: project.into(), id: thread.into() };
         if let Some(task) = self.tasks.tasks().executed_by(&thread_ref) {
             return match &task.assignee {
                 Assignee::Bot { id } => Some(id),
@@ -198,7 +198,7 @@ impl WorkspaceView {
     pub(super) fn worker_asks(&self, thread: &ThreadRef, name: &str, cx: &App) -> Option<String> {
         let runner = self.runners.get(&thread.id)?.read(cx);
         let request = runner.operator_request().map(|(_, request)| request);
-        let participants = self.thread_participants(&thread.project, &thread.id, cx);
+        let participants = self.thread_participants(&thread.repo, &thread.id, cx);
         super::requests::worker_asks(request, participants).map(|request| super::requests::asks_line(name, request))
     }
 
@@ -215,7 +215,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn restore_worker(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        if self.load_runner(&thread.project, &thread.id, cx).is_none() {
+        if self.load_runner(&thread.repo, &thread.id, cx).is_none() {
             return;
         }
         if !self.chats.contains_key(&thread.id) {

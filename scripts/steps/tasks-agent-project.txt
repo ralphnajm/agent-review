@@ -1,13 +1,14 @@
-# A conversation agent files work in another project, moves it and reopens it.
+# A conversation agent files work in another repo, moves it and reopens it.
 # setup: mkdir -p "$PROJECT/../other"
 click 835 444
 type hello from the demo
 key Return
 item OK: hello from the demo
-sh python3 scripts/mcp-call.py "hello from the demo" task_create "{\"title\": \"Follow up elsewhere\", \"project\": \"$(dirname "$PROJECT")/other\"}" "Made AH-1"
-sql SELECT json_extract(body, '$.project') LIKE '%/other' FROM entities WHERE kind = 'task' AND id = 't1' => 1
+sh python3 scripts/mcp-call.py "hello from the demo" task_create "{\"title\": \"Follow up elsewhere\", \"repo\": \"$(dirname "$PROJECT")/other\"}" "Made AH-1"
+sql SELECT json_extract(body, '$.repo') LIKE '%/other' FROM entities WHERE kind = 'task' AND id = 't1' => 1
+# (The old name, `project`, still reads as `repo` for one release: AH-239.)
 sh python3 scripts/mcp-call.py "hello from the demo" task_update "{\"id\": \"AH-1\", \"project\": \"$PROJECT\", \"status\": \"done\"}"
 entity task id=t1 status=done
-sql SELECT json_extract(body, '$.project') LIKE '%/demo' FROM entities WHERE kind = 'task' AND id = 't1' => 1
+sql SELECT json_extract(body, '$.repo') LIKE '%/demo' FROM entities WHERE kind = 'task' AND id = 't1' => 1
 sh python3 scripts/mcp-call.py "hello from the demo" task_update '{"id": "t1", "status": "to_do"}'
 entity task id=t1 status=to_do

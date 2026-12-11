@@ -1,6 +1,6 @@
 # On the first run, a plain folder passed on the command line is offered Git
 # initialization before it joins the repo list.
-# setup: mv "$PROJECT/.git" "$PROJECT/../original.git" && sed -i -e 's/"setup_done": true/"setup_done": false/' -e 's/"projects": \[.*\]/"projects": []/' "$XDG/config/agent-hub/settings.json"
+# setup: mv "$PROJECT/.git" "$PROJECT/../original.git" && sed -i -e 's/"setup_done": true/"setup_done": false/' -e 's/"repos": \[.*\]/"repos": []/' "$XDG/config/agent-hub/settings.json"
 # env: GIT_CEILING_DIRECTORIES=$PROJECT/..
 text Next
 click 888 608
@@ -12,5 +12,5 @@ notext Initialize Git repo?
 shot setup-repo-list
 click 888 576
 text Choose workspace: demo · main
-sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'projects' AND body LIKE '%/demo"%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/demo"%' => 1
 shot setup-initialized

@@ -29,8 +29,9 @@ pub enum Tab {
     General,
     Appearance,
     Agents,
-    /// Settings a project changes for itself.
-    Projects,
+    /// Settings a repo changes for itself.
+    #[serde(alias = "projects")]
+    Repos,
     Integrations,
     Tasks,
     Keyboard,
@@ -43,7 +44,7 @@ impl Tab {
         Self::General,
         Self::Appearance,
         Self::Agents,
-        Self::Projects,
+        Self::Repos,
         Self::Integrations,
         Self::Tasks,
         Self::Keyboard,
@@ -56,7 +57,7 @@ impl Tab {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Agents => "Agents",
-            Self::Projects => "Repos",
+            Self::Repos => "Repos",
             Self::Integrations => "Integrations",
             Self::Tasks => "Tasks and reviews",
             Self::Keyboard => "Keyboard",
@@ -66,9 +67,9 @@ impl Tab {
     }
 
     /// The tabs with settings in them, and those the app draws itself
-    /// (Projects); the others aren't built yet.
+    /// (Repos); the others aren't built yet.
     pub fn shown() -> Vec<Self> {
-        Self::ALL.into_iter().filter(|tab| *tab == Self::Projects || defs().iter().any(|def| def.tab == *tab)).collect()
+        Self::ALL.into_iter().filter(|tab| *tab == Self::Repos || defs().iter().any(|def| def.tab == *tab)).collect()
     }
 }
 
@@ -82,8 +83,8 @@ pub struct Choice {
 /// Where a choice's options come from, when the app knows them only as it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// The user's projects.
-    Projects,
+    /// The user's repos.
+    Repos,
     /// The themes from the themes folder.
     Themes,
 }
@@ -341,7 +342,7 @@ fn build() -> Vec<Def> {
         )
         .describe("Which repo opens when the app starts")
         .group("Startup and notifications"),
-        Def::new("general.default_project", General, "Default repo", Kind::Pick(Source::Projects))
+        Def::new("general.default_project", General, "Default repo", Kind::Pick(Source::Repos))
             .describe("The repo opened on start; the first one when unset")
             .group("Startup and notifications"),
         Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)
@@ -530,7 +531,7 @@ mod tests {
         // Integrations waits for integrations.
         assert_eq!(
             shown,
-            [Tab::General, Tab::Appearance, Tab::Agents, Tab::Projects, Tab::Keyboard, Tab::Storage, Tab::About]
+            [Tab::General, Tab::Appearance, Tab::Agents, Tab::Repos, Tab::Keyboard, Tab::Storage, Tab::About]
         );
     }
 

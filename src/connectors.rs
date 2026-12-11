@@ -499,7 +499,7 @@ impl GitConnector {
         }
         let all = self.reviews_read.get().is_none_or(|at| at.elapsed() + Duration::from_secs(1) >= REVIEWS_EVERY);
         let moved = |review: &CodeReview| {
-            review.project.as_deref().is_some_and(|project| {
+            review.repo.as_deref().is_some_and(|project| {
                 read.iter().any(|state| {
                     [&state.info.root, &state.info.worktree_of]
                         .into_iter()
@@ -664,7 +664,7 @@ impl Connector for WorktreeConnector {
         let every = SWEEP_EVERY.as_secs().cast_signed();
         let all = self.swept_all.get().is_none_or(|at| started - at >= every - 60);
         if all {
-            for project in ctx.read(ar_data::settings::read)?.projects {
+            for project in ctx.read(ar_data::settings::read)?.repos {
                 if !repos.contains(&project) {
                     repos.push(project);
                 }

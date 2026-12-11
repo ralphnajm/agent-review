@@ -105,7 +105,7 @@ impl WorkspaceView {
 
     /// The project new tasks go to: the one the board is filtered on, else the open one.
     fn default_project(&self) -> Option<std::path::PathBuf> {
-        self.board_only("project")
+        self.board_only("repo")
             .filter(|project| project != "none")
             .map(std::path::PathBuf::from)
             .or_else(|| self.workspace.active().map(Path::to_path_buf))
@@ -203,7 +203,7 @@ impl WorkspaceView {
             files: files.clone(),
             title,
             purpose,
-            project: props.project.clone(),
+            repo: props.project.clone(),
             assignee: props.assignee,
             agent: props.agent,
             strongest: props.strongest,

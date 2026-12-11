@@ -142,7 +142,7 @@ fn only_the_app() -> Refused {
 
 /// Fill in the project and parent an agent left out.
 fn agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> NewTask {
-    new.project.get_or_insert_with(|| thread.project.clone());
+    new.repo.get_or_insert_with(|| thread.repo.clone());
     if new.parent.is_none() {
         match tasks.executed_by(thread) {
             Some(own) => new.parent = Some(own.id),
@@ -155,7 +155,7 @@ fn agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> NewTask {
 
 /// An agent's review: asked by its own thread, in its project unless it names another.
 fn agents_review(thread: &ThreadRef, mut new: NewReview) -> NewReview {
-    new.project.get_or_insert_with(|| thread.project.clone());
+    new.repo.get_or_insert_with(|| thread.repo.clone());
     new.thread = Some(thread.clone());
     new
 }
