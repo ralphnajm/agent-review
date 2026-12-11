@@ -262,11 +262,14 @@ mod tests {
     fn runs_what_is_typed_and_ends_with_exit() {
         let mut shell = Started::new("/bin/sh");
         assert_eq!(shell.session.program(), "sh");
-        shell.session.write(b"echo \"[$GREETING]\" $TERM\r".to_vec());
+        // Bash's Readline can write back a stale size while preparing a prompt.
+        // Resize between the echo and the probe in one command, using a plain
+        // read to hold the probe until resize returns.
+        shell.session.write(b"echo \"[$GREETING]\" $TERM; read -r resized && stty size\r".to_vec());
         assert_eq!(shell.until("[hi there] xterm-256color"), Seen::Shown);
         shell.session.resize(100, 30);
-        shell.session.write(b"stty size\r".to_vec());
-        assert_eq!(shell.until("30 100"), Seen::Shown);
+        shell.session.write(b"resized\r".to_vec());
+        assert_eq!(shell.until("\r\n30 100\r\n"), Seen::Shown);
         shell.session.write(b"exit 4\r".to_vec());
         assert_eq!(shell.until("never shown"), Seen::Ended(Some(4)));
     }
