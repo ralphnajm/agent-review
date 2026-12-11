@@ -1620,6 +1620,14 @@ impl ReviewScreen {
         for thread in threads {
             let current = self.live_thread(thread);
             let Some(target) = Target::of_thread(&current) else { continue };
+            // A resolved one whose lines the diff doesn't show anymore is done with here:
+            // it stays in the Overview, not on its file.
+            if thread.resolved
+                && thread.lines().is_some()
+                && !target.position().is_some_and(|position| diff.has_line(&position))
+            {
+                continue;
+            }
             // An outdated one says the lines it was on.
             let said = if current.outdated { thread.place() } else { target.place() };
             place(format!("thread-{}", thread.id), &target, Note::Thread(self.thread_card(thread, said, cx)));

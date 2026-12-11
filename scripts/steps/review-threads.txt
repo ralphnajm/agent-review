@@ -91,6 +91,8 @@ shot outdated
 # The agent made the requested change. Resolve with no text and keep only the original comment.
 sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":2,"resolve":true}' "Thread 2 of review CR-1 is resolved"
 sql SELECT json_extract(body, '$.request.threads[1].resolved') || ':' || json_array_length(body, '$.request.threads[1].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 1:1
+# Resolved, with its lines gone from the diff, it leaves Files; the Overview keeps it.
+notext Thread on src/main.rs:3
 # The Overview is the review's conversation, in order.
 click 102 61
 textmatch Claude Code asked you to review · [0-9a-f]{7}

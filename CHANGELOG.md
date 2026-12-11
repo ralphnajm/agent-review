@@ -108,6 +108,7 @@ same on Linux, macOS and Windows.
 - Ticket and review links in a conversation, such as AH-12 or Review CR-3, are links a screen reader can find and follow by their name.
 
 ### Fixed
+- A resolved review thread whose lines aren't in the diff anymore no longer shows under its file; it stays in the Overview.
 - In a bot's chat, your message shows just what you typed; the updates sent along with it show apart, after it.
 
 ### Removed
