@@ -903,7 +903,7 @@ impl WorkspaceView {
                     .pl(indent)
                     .child(icon(glyph, IconSize::Sm).text_color(color).flex_none())
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
-                    .when(task.idle, |this| this.child(idle_mark(cx))),
+                    .when(task.idle_for_operator(), |this| this.child(idle_mark(cx))),
             )
             .child(
                 div()
@@ -1266,7 +1266,7 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(id.to_string()))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
-                    .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(task, cx))
                     .children(
                         priority_icon(task.priority, cx)
@@ -1381,7 +1381,7 @@ impl WorkspaceView {
                     .gap_2()
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
-                    .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(task, cx))
                     .children(self.blockers_mark(id, cx))
                     .children(self.waiting_mark(task, cx)),

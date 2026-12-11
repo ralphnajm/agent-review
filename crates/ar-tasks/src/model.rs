@@ -164,6 +164,12 @@ impl Task {
         !self.deleted && self.status.is_open()
     }
 
+    /// Whether its stalled agent is the operator's to look at: a bot's task is
+    /// the bot's to follow, so it isn't marked for the operator.
+    pub fn idle_for_operator(&self) -> bool {
+        self.idle && !matches!(self.assignee, Assignee::Bot { .. })
+    }
+
     /// Whether `thread` works on it, executing it or attached.
     pub fn has_thread(&self, thread: &ThreadRef) -> bool {
         self.threads.executing.as_ref() == Some(thread) || self.threads.attached.contains(thread)

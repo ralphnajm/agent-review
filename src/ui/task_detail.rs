@@ -618,7 +618,7 @@ impl WorkspaceView {
                 v_flex()
                     .gap_3()
                     .child(title)
-                    .when(task.idle, |this| this.child(idle_mark(cx)))
+                    .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(&task, cx))
                     .children(self.limit_offer(&task, cx))
                     .children(self.waiting_mark(&task, cx))

@@ -1045,3 +1045,17 @@ fn to_review_is_what_waits_for_the_operators_review_and_no_more() {
     assert_eq!(to_review(&tasks), []);
     assert!(tasks.waiting_on_operator(|_| false).iter().any(|task| task.id == asked));
 }
+
+#[test]
+fn a_stalled_agent_is_marked_for_the_operator_only_off_a_bots_tasks() {
+    let mut tasks = Tasks::default();
+    let role = Role::Operator;
+    let mine = create(&mut tasks, &role, new("Mine"));
+    let bots = create(&mut tasks, &role, NewTask { assignee: Assignee::Bot { id: "planner".into() }, ..new("Bot's") });
+    let mut task = tasks.get(mine).unwrap().clone();
+    task.idle = true;
+    assert!(task.idle_for_operator());
+    let mut task = tasks.get(bots).unwrap().clone();
+    task.idle = true;
+    assert!(!task.idle_for_operator());
+}
