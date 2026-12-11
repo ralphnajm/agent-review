@@ -815,7 +815,8 @@ impl Render for ChatView {
                         None if view.read(cx).runner.read(cx).is_interrupted() => render_carry_on(&view, cx),
                         None => {
                             let runner = view.read(cx).runner.read(cx);
-                            render_activity(runner.activity(), runner.waiting_on_bot(), cx)
+                            let shown = items::running_row_shown(&runner.transcript.items);
+                            render_activity(runner.activity(), runner.waiting_on_bot(), shown, cx)
                         }
                     }
                 })

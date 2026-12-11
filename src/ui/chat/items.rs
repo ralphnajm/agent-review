@@ -6,7 +6,7 @@ use super::links::{self, chat_links, link_markdown};
 use super::marks::{
     old_task_status, render_app_prompt, render_compacted, render_continued, render_old_task_status, render_thinking,
 };
-use super::tool::render_tool;
+use super::tool::{Place, place, render_tool};
 use super::worked;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
@@ -29,7 +29,7 @@ use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
 use ar_agents::ToolKind;
-use ar_agents::transcript::{Activity, Item};
+use ar_agents::transcript::{Activity, Item, ToolStatus};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::hash;
 
@@ -485,26 +485,43 @@ pub(super) fn render_carry_on(view: &Entity<ChatView>, cx: &App) -> gpui::AnyEle
         .into_any_element()
 }
 
+/// Whether the last of `items` is a call's row that already shows it running,
+/// on its own or as the latest step of its run of work.
+pub(super) fn running_row_shown(items: &[Item]) -> bool {
+    matches!(items.last(), Some(Item::Tool(tool)) if tool.status == ToolStatus::Running && place(tool) == Place::Work)
+}
+
 /// What the agent is doing, where its reply's text will appear.
 /// `bot`: the bot it waits on, by name, when what it asks went to its bot.
-pub(super) fn render_activity(activity: Option<Activity>, bot: Option<&str>, cx: &App) -> gpui::AnyElement {
+/// `shown`: a call's row above already says it; the row stays, blank, so
+/// nothing moves as calls come and go.
+pub(super) fn render_activity(
+    activity: Option<Activity>,
+    bot: Option<&str>,
+    shown: bool,
+    cx: &App,
+) -> gpui::AnyElement {
     let Some(activity) = activity else { return div().into_any_element() };
-    let (state, label) = activity_orb(activity);
-    let label: SharedString = match bot {
-        Some(bot) if activity == Activity::Waiting => format!("Waiting on {bot}").into(),
-        _ => label.into(),
-    };
-    h_flex()
+    let row = h_flex()
         .w_full()
         .max_w(px(COLUMN))
         .mx_auto()
         .px_4()
         .py_1p5()
         .gap_2()
-        .text_color(cx.theme().muted_foreground)
-        .child(orb("activity-orb", state, OrbSize::Small).tint(cx.theme().primary))
-        .child(label)
-        .into_any_element()
+        // As tall blank as with its orb.
+        .min_h(px(OrbSize::Small.px() + 12.))
+        .text(Text::Sm, cx)
+        .text_color(cx.theme().muted_foreground);
+    if shown && matches!(activity, Activity::Tool(_)) {
+        return row.into_any_element();
+    }
+    let (state, label) = activity_orb(activity);
+    let label: SharedString = match bot {
+        Some(bot) if activity == Activity::Waiting => format!("Waiting on {bot}").into(),
+        _ => label.into(),
+    };
+    row.child(orb("activity-orb", state, OrbSize::Small).tint(cx.theme().primary)).child(label).into_any_element()
 }
 
 /// The orb and the word for what the agent is doing.
@@ -522,5 +539,39 @@ pub fn activity_orb(activity: Activity) -> (OrbState, &'static str) {
         Activity::Tool(ToolKind::Delegate) => (OrbState::Weaving, "Delegating"),
         Activity::Tool(ToolKind::Skill) => (OrbState::Solving, "Using a skill"),
         Activity::Tool(ToolKind::Other) => (OrbState::Working, "Working"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ar_agents::transcript::Tool;
+
+    fn call(status: ToolStatus, server: Option<&str>, name: &str) -> Item {
+        Item::Tool(Box::new(Tool {
+            id: String::new(),
+            name: name.into(),
+            kind: ToolKind::Run,
+            summary: String::new(),
+            status,
+            output: None,
+            label: name.into(),
+            server: server.map(Into::into),
+            input: "{}".into(),
+            subagent: None,
+            asked: None,
+        }))
+    }
+
+    #[test]
+    fn a_running_call_last_says_it_already() {
+        assert!(running_row_shown(&[call(ToolStatus::Running, None, "Bash")]));
+        assert!(!running_row_shown(&[call(ToolStatus::Done, None, "Bash")]));
+        assert!(!running_row_shown(&[]));
+        // The agent's words after it say something else.
+        let words = Item::Agent { text: "Hm".into(), at: None };
+        assert!(!running_row_shown(&[call(ToolStatus::Running, None, "Bash"), words]));
+        // A call that shows nowhere says nothing.
+        assert!(!running_row_shown(&[call(ToolStatus::Running, Some(ar_tools::mcp::SERVER_NAME), "set_plan")]));
     }
 }

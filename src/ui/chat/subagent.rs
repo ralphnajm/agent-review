@@ -8,14 +8,16 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::transcript::{SubagentRun, Tool, ToolStatus};
 
-/// "3 tools", beside the card's row.
-pub(super) fn render_count(run: &SubagentRun, cx: &App) -> impl IntoElement {
+/// "3 tools", beside the card's row; nothing before the first call.
+pub(super) fn render_count(run: &SubagentRun, cx: &App) -> Option<impl IntoElement + use<>> {
     let count = run.calls.len();
-    div()
-        .flex_none()
-        .text(Text::Xs, cx)
-        .text_color(cx.theme().muted_foreground)
-        .child(SharedString::from(if count == 1 { "1 tool".to_owned() } else { format!("{count} tools") }))
+    (count > 0).then(|| {
+        div()
+            .flex_none()
+            .text(Text::Sm, cx)
+            .text_color(cx.theme().muted_foreground)
+            .child(SharedString::from(if count == 1 { "1 tool".to_owned() } else { format!("{count} tools") }))
+    })
 }
 
 /// What the subagent is doing, under the row of a closed card while it works.

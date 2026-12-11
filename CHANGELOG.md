@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- While a tool call runs, its row alone says "Running": the line under the conversation no longer repeats it (its space stays, so nothing moves between calls). The work's heading, its calls and a subagent's tool count share one text size, and a subagent with no calls yet no longer shows "0 tools".
 - A review opened from a chat (a link, a card or a hover card) opens beside the chat, in a side view you can resize, so you can keep talking to your agent while you read it; **Open full** shows it on its own page, and Close or Escape gives the chat its width back. Reviews opened from the board, a ticket or Waiting on me still open on their own page.
 - A code review opens on its Overview (the "Open reviews on their files" setting is gone), with `main ← branch` beside the Overview and Files tabs, where the head branch shortens with an ellipsis on a narrow screen, instead of on a row of its own. In the Overview, a thread on a line opens in place from its compact card, with its code, every comment, Reply and Resolve, and a **Show in Files** button that takes you to its lines; click its head to fold it again.
 - An agent working for a bot finishes with task_complete instead of asking for a review: the bot opens the review of its work, so your answers and comments reach the bot, which notes how you want work done and passes on what needs doing. Agents you work with directly still ask for review themselves.

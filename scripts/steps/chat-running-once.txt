@@ -1,0 +1,17 @@
+# While a tool call runs, its row says "Running" and nothing under it says so
+# again: the activity row below stays, blank, so nothing moves between calls.
+# The fake Claude's busy turn runs a 20 s tool call, then a 4 s one, then says "Done.".
+click 835 444
+type keep busy please
+mark
+key Return
+item sleep 20
+move 835 700
+# Wait for the running step to paint after it reaches the transcript.
+changed 535 212 120 18
+mark
+wait 1000
+# Nothing under the group: an activity row's orb would have moved (transcript text isn't in the accessibility tree).
+unchanged 472 270 300 50
+shot running
+within 40 item Done.

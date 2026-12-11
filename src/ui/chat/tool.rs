@@ -194,7 +194,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
                 .child(mark)
                 .child(div().flex_1().min_w_0().child(what))
                 .when(!edits.is_empty(), |this| this.child(tool_diff::render_counts(&edits, cx)))
-                .when_some(run, |this, run| this.child(subagent::render_count(run, cx)))
+                .children(run.and_then(|run| subagent::render_count(run, cx)))
                 .when(has_body, |this| {
                     this.child(
                         icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm)
