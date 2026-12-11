@@ -257,7 +257,7 @@ impl Cards<'_> {
                                 .flex_none()
                                 .text(Text::Xs, cx)
                                 .text_color(theme.muted_foreground)
-                                .child(SharedString::from(id.to_string()))
+                                .child(SharedString::from(tasks.key_of(id)))
                                 .hover_card(Target::Ticket(id)),
                         )
                     })
@@ -326,7 +326,7 @@ impl Cards<'_> {
         h_flex()
             .id(self.element_id("review", number))
             .role(gpui::Role::Link)
-            .aria_label(SharedString::from(format!("Review {id} {words}")))
+            .aria_label(SharedString::from(format!("Review {} {words}", review.key())))
             .flex_none()
             .gap_1()
             .px_1p5()
@@ -343,7 +343,7 @@ impl Cards<'_> {
                 ChatView::open_review(&view, id, window, cx);
             })
             .child(icon(glyph, IconSize::Sm).text_color(color))
-            .child(SharedString::from(id.to_string()))
+            .child(SharedString::from(review.key()))
             .child(SharedString::from(words))
             .hover_card(Target::Review(id.into()))
             .into_any_element()

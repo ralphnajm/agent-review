@@ -19,6 +19,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_f
 
 use super::board::{Rail, status_icon};
 use super::files::Folder;
+use super::host_mark::host_mark;
 use super::icons::{IconName, icon};
 use super::marks::marked;
 use super::sidebar::path_name;
@@ -351,6 +352,7 @@ impl QuickOpen {
             }))
             .on_click(cx.listener(move |this, _, window, cx| this.open_at(at, window, cx)))
             .children(status.map(|(glyph, color)| div().flex_none().child(icon(glyph, IconSize::Sm).text_color(color))))
+            .children(row.host.map(|host| div().flex_none().child(host_mark(host, cx))))
             .children(row.key.as_ref().map(|key| {
                 div()
                     .flex_none()
@@ -378,17 +380,6 @@ impl QuickOpen {
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(badge.clone()))
-            }))
-            .children(row.host.as_ref().map(|host| {
-                div()
-                    .flex_none()
-                    .px_1p5()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(theme.border)
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(host.clone()))
             }))
             .into_any_element()
     }
@@ -608,9 +599,16 @@ impl WorkspaceView {
             .chain(closed)
             .map(|task| {
                 let mut row = Row::new(Target::Ticket(task.id), task.title.clone())
-                    .key(task.id.to_string())
+                    .key(task.key())
                     .status(task.status)
-                    .purpose(task.purpose.clone());
+                    .purpose(if task.aliases.is_empty() {
+                        task.purpose.clone()
+                    } else {
+                        format!("{} {}", task.aliases.join(" "), task.purpose)
+                    });
+                if let Some(remote) = &task.remote {
+                    row = row.host(remote.host);
+                }
                 if let Some(party) = task.assignee.party() {
                     row = row.badge(self.party_name(&party));
                 }
@@ -635,12 +633,12 @@ impl WorkspaceView {
         ]
         .into_iter()
         .flat_map(|(section, reviews)| {
-            reviews.iter().map(move |review| super::review_row::ReviewRow::new(review, section, None))
+            reviews.iter().map(move |review| super::review_row::ReviewRow::new(review, tasks, section, None))
         })
         .map(|review| {
             let detail = [review.repo.clone(), Some(review.state.label())].into_iter().flatten().collect::<Vec<_>>();
             let mut row = Row::new(Target::Review(review.id), review.title.clone())
-                .key(review.id.to_string())
+                .key(review.key.clone())
                 .detail(detail.join(" · "));
             if let Some(host) = review.host {
                 row = row.host(host);

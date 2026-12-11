@@ -22,7 +22,12 @@ impl Documents {
     /// The title bar's header: where the document is.
     pub fn render_header(&self, cx: &gpui::App) -> AnyElement {
         let theme = cx.theme();
-        let open = self.pane.read(cx).detail.as_ref().map(|detail| (detail.doc.id.key(), detail.doc.title.clone()));
+        let open = self
+            .pane
+            .read(cx)
+            .detail
+            .as_ref()
+            .map(|detail| (detail.doc.id.key(), detail.doc.title.clone(), detail.doc.remote.clone()));
         h_flex()
             .flex_1()
             .min_w_0()
@@ -32,9 +37,18 @@ impl Documents {
             .text(Text::Sm, cx)
             .child(icon(IconName::FileText, IconSize::Sm).text_color(theme.muted_foreground))
             .child(div().flex_none().text_color(theme.muted_foreground).child("Documents"))
-            .when_some(open, |bar, (key, title)| {
+            .when_some(open, |bar, (key, title, remote)| {
                 bar.child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
-                    .child(div().flex_none().text_color(theme.muted_foreground).child(SharedString::from(key)))
+                    .child(match remote {
+                        Some(remote) => {
+                            crate::ui::host_mark::host_chip("document-host".into(), &remote, &key).into_any_element()
+                        }
+                        None => div()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(key))
+                            .into_any_element(),
+                    })
                     .child(
                         div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)),
                     )

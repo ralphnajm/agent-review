@@ -24,8 +24,9 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::model::{
-    Actor, Party, ReviewRequest, ReviewState, TaskId, ThreadRef, Verdict, WaitingOn, number, strip_key,
+    Actor, HOSTED, Party, ReviewRequest, ReviewState, TaskId, ThreadRef, Verdict, WaitingOn, number, strip_key,
 };
+use crate::remote::Remote;
 
 /// A review's id: `CR-3` (code review) as people and agents see and write
 /// it. The store keys it as [`Self::key`], `r3`.
@@ -36,16 +37,33 @@ impl ReviewId {
     /// What comes before the number where it's shown: `CR-3`.
     pub const PREFIX: &str = "CR-";
 
+    /// The id of the `n`th hosted review (a pull request), stored `q3`.
+    pub fn hosted(n: u64) -> Self {
+        Self(HOSTED | n)
+    }
+
+    /// Whether it's in the hosted namespace.
+    pub fn is_hosted(self) -> bool {
+        self.0 & HOSTED != 0
+    }
+
+    /// Its number within its namespace.
+    pub fn number(self) -> u64 {
+        self.0 & !HOSTED
+    }
+
     /// How the store keys it, in rows, what other rows say of it and the
-    /// ref that keeps what it shows: `r3`.
+    /// ref that keeps what it shows: `r3`, or `q3` when hosted.
     pub fn key(self) -> String {
-        format!("r{}", self.0)
+        format!("{}{}", if self.is_hosted() { 'q' } else { 'r' }, self.number())
     }
 }
 
+/// `CR-3`; a hosted id shows as its stored key. Callers holding the review
+/// show [`CodeReview::key`] instead.
 impl fmt::Display for ReviewId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", Self::PREFIX, self.0)
+        if self.is_hosted() { f.write_str(&self.key()) } else { write!(f, "{}{}", Self::PREFIX, self.0) }
     }
 }
 
@@ -55,6 +73,9 @@ impl FromStr for ReviewId {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let text = text.trim();
+        if let Some(n) = text.strip_prefix(['q', 'Q']).and_then(number) {
+            return Ok(Self::hosted(n));
+        }
         strip_key(text, Self::PREFIX)
             .or_else(|| text.strip_prefix(['r', 'R']))
             .and_then(number)
@@ -159,9 +180,21 @@ pub struct CodeReview {
     /// When it was asked for and last changed, in Unix seconds.
     pub created: i64,
     pub updated: i64,
+    /// Where it lives when it's a pull request on a host; none for a local review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<Remote>,
 }
 
 impl CodeReview {
+    /// What shows as its key: its key on its host (`agent-review#123`), else `CR-9`.
+    pub fn key(&self) -> String {
+        match &self.remote {
+            // Created here and not yet on its host: no key to show until the host answers.
+            Some(remote) => remote.key.clone().unwrap_or_else(|| remote.host.label().to_owned()),
+            None => self.id.to_string(),
+        }
+    }
+
     /// The ticket it reviews the work of, if it's on one.
     pub fn ticket(&self) -> Option<TaskId> {
         match &self.on {

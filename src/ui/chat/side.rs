@@ -221,7 +221,13 @@ impl ChatView {
             Side::Review { screen, .. } => return screen.clone().into_any_element(),
             Side::Ticket(ticket) => (
                 IconName::SquareKanban,
-                ticket.read(cx).id.to_string(),
+                {
+                    let id = ticket.read(cx).id;
+                    self.workspace
+                        .as_ref()
+                        .and_then(WeakEntity::upgrade)
+                        .map_or_else(|| id.to_string(), |workspace| workspace.read(cx).tasks.tasks().key_of(id))
+                },
                 "ticket",
                 div().flex_1().min_h_0().child(ticket.clone()).into_any_element(),
             ),

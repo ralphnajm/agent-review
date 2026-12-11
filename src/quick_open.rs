@@ -13,7 +13,7 @@ use std::sync::Arc;
 use ar_repo::files::Entry;
 use ar_repo::fuzzy;
 use ar_tasks::documents::DocId;
-use ar_tasks::{ReviewId, Status, TaskId, ThreadRef};
+use ar_tasks::{Host, ReviewId, Status, TaskId, ThreadRef};
 
 /// The most results shown.
 pub const LIMIT: usize = 100;
@@ -85,8 +85,8 @@ pub struct Row {
     pub badge: Option<String>,
     /// A ticket's status, drawn as its icon.
     pub status: Option<Status>,
-    /// Where it lives when not here (`github.com`, `linear.app`).
-    pub host: Option<String>,
+    /// Where it lives when not here; none for a local item.
+    pub host: Option<Host>,
     /// More words a ticket is found by, after the title and key.
     pub purpose: String,
 }
@@ -130,8 +130,8 @@ impl Row {
     }
 
     #[must_use]
-    pub fn host(mut self, host: impl Into<String>) -> Self {
-        self.host = Some(host.into());
+    pub fn host(mut self, host: Host) -> Self {
+        self.host = Some(host);
         self
     }
 
@@ -375,10 +375,10 @@ mod tests {
 
     #[test]
     fn a_host_stays_with_its_row() {
-        let rows = vec![Row::new(Target::Review(ReviewId(3)), "Fix it").key("CR-3").host("github.com")];
+        let rows = vec![Row::new(Target::Review(ReviewId(3)), "Fix it").key("CR-3").host(Host::Github)];
         let index = Index::new(Tab::Reviews, rows);
         let hit = &index.search("fix", 10)[0];
-        assert_eq!(index.rows()[hit.index].host.as_deref(), Some("github.com"));
+        assert_eq!(index.rows()[hit.index].host, Some(Host::Github));
     }
 
     #[test]

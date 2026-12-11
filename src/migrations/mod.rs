@@ -24,6 +24,8 @@ mod general_comments_as_comments;
 mod interrupted_usage_pauses;
 #[path = "2026_12_10_mcp_servers_everywhere.rs"]
 mod mcp_servers_everywhere;
+#[path = "2026_12_11_person_external_as_accounts.rs"]
+mod person_external_as_accounts;
 #[path = "2026_12_11_plans_as_documents.rs"]
 mod plans_as_documents;
 #[path = "2026_12_11_project_as_repo.rs"]
@@ -46,6 +48,8 @@ mod reviews_merge_into_local_branches;
 mod routing_without_kinds;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
+#[path = "2026_12_11_task_external_as_remote.rs"]
+mod task_external_as_remote;
 #[path = "2026_12_10_tasks_use_default_agent.rs"]
 mod tasks_use_default_agent;
 #[path = "2026_12_10_tasks_without_handover.rs"]
@@ -107,6 +111,9 @@ pub const SCRIPTS: &[Script] = &[
     // After every script that changes reviews' shape or text.
     ticket_and_review_keys::SCRIPT,
     ticket_document_links::SCRIPT,
+    // Raw rows: a ticket's and a person's link to a tracker, in the shape the domain code reads.
+    task_external_as_remote::SCRIPT,
+    person_external_as_accounts::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

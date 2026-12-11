@@ -44,6 +44,9 @@ pub enum Change {
     },
     Comment {
         text: String,
+        /// Its identity on the ticket's host, once it's there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<crate::remote::RemoteId>,
     },
     /// Someone started or stopped watching it: `party`, or (when none) whoever did it.
     Watching {

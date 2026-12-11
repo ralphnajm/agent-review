@@ -654,6 +654,12 @@ pub fn mark(mark: Mark, cx: &App) -> Option<AnyElement> {
     match mark {
         Mark::None => None,
         Mark::Agent(kind) => Some(agent_icon(kind).size(IconSize::Md.px()).into_any_element()),
+        Mark::Host(host) => Some(
+            crate::ui::assets::host_icon(host)
+                .size(IconSize::Md.px())
+                .text_color(theme.muted_foreground)
+                .into_any_element(),
+        ),
         Mark::Icon(glyph, tone) => {
             let color = match tone {
                 Tone::Muted => theme.muted_foreground,

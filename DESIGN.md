@@ -126,6 +126,9 @@ lines show plain.
   color, the text color in the app. It sits at 16px beside the app's name in the title bar and is the app icon.
 - Agents show their own logo (`assets/icons/agents/`) in their brand's color (`ui::assets::agent_icon`), or the
   text color when the brand is monochrome. The only colors outside the theme.
+- A hosted item shows its host's logo (`assets/icons/hosts/`, `ui::assets::host_icon`), monochrome in the muted
+  text color at 14px (`ui::host_mark::host_mark`), before its key on rows. On the item's page the header carries a
+  chip with the logo and the key (`host_chip`) that opens it on the host. A local item has neither.
 - Every icon-only button has a tooltip naming its action.
 
 ## Motion

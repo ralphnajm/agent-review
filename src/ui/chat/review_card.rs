@@ -80,7 +80,7 @@ pub(super) fn render(name: ReviewRef, index: usize, cx: &App, view: &Entity<Chat
                         .flex_none()
                         .text(Text::Xs, cx)
                         .text_color(theme.muted_foreground)
-                        .child(SharedString::from(id.to_string())),
+                        .child(SharedString::from(task.key())),
                 )
                 .child(status_chip(task, cx)),
         )

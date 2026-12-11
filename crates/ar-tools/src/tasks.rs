@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use ar_agents::AgentKind;
 use ar_tasks::history::{Cause, Change as Changed, Entry, PlanEvent};
+use ar_tasks::keys;
 use ar_tasks::mentions::{self, Mentionable};
 use ar_tasks::model::{
     LineComment, LineRange, ReviewAnswer, ReviewChange, ReviewItem, ReviewReply, ReviewRequest, ReviewState, Verdict,
@@ -450,7 +451,39 @@ pub fn carry_out(
     ) {
         return Err(Box::new(call));
     }
-    Ok(answer(base, role, caller, folder, call))
+    let answered = answer(base, role, caller, folder, call);
+    let tasks = base.tasks();
+    Ok(answered.map(|text| show_keys(tasks, &text)).map_err(|text| show_keys(tasks, &text)))
+}
+
+/// `text` with each hosted id in it (`h42`, `q3`), which an answer prints where it holds only an id,
+/// shown as the key people know it by (`WW-9514`, `agent-review#123`). Words that merely look
+/// like one are left alone: only an id the tasks keep is changed.
+pub fn show_keys(tasks: &Tasks, text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, shown: &mut String| {
+        let key = word
+            .strip_prefix('h')
+            .and_then(|digits| digits.parse::<u64>().ok().map(TaskId::hosted))
+            .and_then(|id| tasks.get_including_deleted(id).map(Task::key));
+        let key = key.or_else(|| {
+            let id = word.strip_prefix('q')?.parse::<u64>().ok().map(ar_tasks::ReviewId::hosted)?;
+            tasks.review(id).map(CodeReview::key)
+        });
+        shown.push_str(key.as_deref().unwrap_or(word));
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut shown);
+            shown.push(c);
+        }
+    }
+    flush(&mut word, &mut shown);
+    shown
 }
 
 fn answer(
@@ -816,6 +849,45 @@ fn thread_state(thread: &ar_tasks::model::CommentThread) -> &'static str {
         (false, true) => "outdated",
         (false, false) => "open",
     }
+}
+
+/// `arguments` with each key of an item on a host (`WW-9514`, `agent-review#123`), or one a
+/// ticket had, named by its stored id, which [`parse`] reads. Keys it doesn't find stay as they
+/// are, for `parse` to refuse. Looked up through the store's remote key index.
+pub fn resolve_keys(read: &ar_data::Reader<'_>, tool: &str, arguments: &Value) -> Value {
+    let mut resolved = arguments.clone();
+    let Some(object) = resolved.as_object_mut() else { return resolved };
+    let review_tool = tool.starts_with("review_");
+    for (name, value) in object.iter_mut() {
+        let is_review = name == "review" || (name == "id" && review_tool);
+        let is_task = !is_review && matches!(name.as_str(), "id" | "parent" | "ticket" | "blocked_by");
+        if !is_review && !is_task {
+            continue;
+        }
+        let name_of = |text: &str| -> Option<Value> {
+            let key = if is_review {
+                keys::resolve_review(read, text).ok().flatten()?.key()
+            } else {
+                keys::resolve_task(read, text).ok().flatten()?.key()
+            };
+            Some(Value::String(key))
+        };
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    if let Some(found) = item.as_str().and_then(name_of) {
+                        *item = found;
+                    }
+                }
+            }
+            value => {
+                if let Some(found) = value.as_str().and_then(name_of) {
+                    *value = found;
+                }
+            }
+        }
+    }
+    resolved
 }
 
 /// Reads the call of task tool `tool` with `arguments`.
@@ -1366,7 +1438,7 @@ pub fn line(task: &Task) -> String {
     } else {
         format!(", waiting on {}", mentions::plain_list(task.waiting_on()))
     };
-    format!("{} [{}{waiting}{priority}{idle}] {} ({assignment})", task.id, status_name(task.status), task.title)
+    format!("{} [{}{waiting}{priority}{idle}] {} ({assignment})", task.key(), status_name(task.status), task.title)
 }
 
 /// Tasks, a line each.
@@ -1420,7 +1492,7 @@ fn review_heading(review: &CodeReview) -> String {
         ReviewState::Chose(choice) => format!("chose {choice}"),
         other => other.label().to_lowercase(),
     };
-    format!("Review {} · {on} · {} [{state}]", review.id, review.title)
+    format!("Review {} · {on} · {} [{state}]", review.key(), review.title)
 }
 
 /// A review in full: what it asks, the work it shows, its threads with
@@ -1509,7 +1581,7 @@ fn full_review(review: &CodeReview) -> String {
                 format!("answered{recorded}, {}{said}", verdict.label())
             }
             ReviewChange::Commented { thread } => format!("started thread {thread}"),
-            ReviewChange::Comment { text } => format!("commented: {}", text.trim().replace('\n', "\n    ")),
+            ReviewChange::Comment { text, .. } => format!("commented: {}", text.trim().replace('\n', "\n    ")),
             ReviewChange::Resolved { thread } => format!("resolved thread {thread}"),
             ReviewChange::Reopened { thread } => format!("reopened thread {thread}"),
             ReviewChange::Merged { commit, subject } => {
@@ -1635,7 +1707,9 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         }
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
         Changed::LegacyBlocked { from, .. } => format!("marked it blocked from {}", status_name(*from)),
-        Changed::Comment { text } => format!("commented: {}", ar_tasks::files::absolute(&mentions::plain(text), dir)),
+        Changed::Comment { text, .. } => {
+            format!("commented: {}", ar_tasks::files::absolute(&mentions::plain(text), dir))
+        }
         Changed::Watching { watch: true, party: None } => "started watching it".to_owned(),
         Changed::Watching { watch: false, party: None } => "stopped watching it".to_owned(),
         Changed::Watching { watch: true, party: Some(party) } => format!("added {} as a watcher", party_name(party)),
@@ -2931,7 +3005,7 @@ mod tests {
         assert_eq!(std::fs::read(&kept).unwrap(), b"png");
         assert_eq!(task.files[0].added_by, agent.actor());
         let comment = base.history(id).into_iter().find_map(|entry| match entry.change {
-            Changed::Comment { text } => Some(text),
+            Changed::Comment { text, .. } => Some(text),
             _ => None,
         });
         assert_eq!(comment.unwrap(), format!("Fixed:\n\n![after.png](<{}>)", task.files[0].link()));
@@ -2975,7 +3049,7 @@ mod tests {
             base.history(id)
                 .into_iter()
                 .filter_map(|entry| match entry.change {
-                    Changed::Comment { text } => Some(text),
+                    Changed::Comment { text, .. } => Some(text),
                     _ => None,
                 })
                 .collect()
@@ -3057,5 +3131,19 @@ mod tests {
         assert_eq!(task.blocked_by, [blocker]);
         assert_eq!(comments(&base, id).pop(), Some(format!("Needs [the log](<{}>)", task.files[5].link())));
         assert!(!drafts.exists() || std::fs::read_dir(&drafts).unwrap().count() == 0);
+    }
+    #[test]
+    fn hosted_ids_in_an_answer_show_as_their_keys_and_other_words_stay() {
+        let mut hosted: Task = serde_json::from_value(json!({
+            "id": "h1", "title": "Hosted", "created_by": {"type": "operator"}, "created": 1, "updated": 1,
+            "remote": {"host": "linear", "connection": "work", "key": "WW-9514"},
+        }))
+        .unwrap();
+        hosted.aliases.push("AH-155".into());
+        let tasks = Tasks::new([hosted], 1);
+        assert_eq!(
+            show_keys(&tasks, "Deleted h1; h2 and ah1, h1x and q1."),
+            "Deleted WW-9514; h2 and ah1, h1x and q1."
+        );
     }
 }

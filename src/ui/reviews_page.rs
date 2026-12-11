@@ -78,6 +78,7 @@ impl WorkspaceView {
         let inbox = self.tasks.tasks().review_inbox();
         let query = self.section_query(Rail::Reviews);
         let repo = self.sidebar.review_repo.as_ref();
+        let host = self.sidebar.review_host.as_deref();
         let mut repos: Vec<(PathBuf, String)> = Vec::new();
         for review in inbox.all() {
             if let Some(project) = &review.repo
@@ -91,7 +92,12 @@ impl WorkspaceView {
             reviews
                 .iter()
                 .filter(|review| repo.is_none_or(|repo| review.repo.as_ref() == Some(repo)))
-                .map(|review| ReviewRow::new(review, section, Some(self.review_requester(review))))
+                .filter(|review| {
+                    host.is_none_or(|host| {
+                        host == crate::ui::task_filters::host_key(review.remote.as_ref().map(|r| r.host))
+                    })
+                })
+                .map(|review| ReviewRow::new(review, self.tasks.tasks(), section, Some(self.review_requester(review))))
                 .filter(|row| query.is_empty() || row.matches(&query))
                 .collect::<Vec<_>>()
         };
@@ -347,6 +353,31 @@ impl WorkspaceView {
                 menu
             });
 
+        let host_label = match self.sidebar.review_host.as_deref() {
+            None => "All hosts".to_owned(),
+            Some("local") => "Local".to_owned(),
+            Some(key) => ar_tasks::Host::ALL
+                .into_iter()
+                .find(|host| host.key() == key)
+                .map_or_else(|| key.to_owned(), |host| host.label().to_owned()),
+        };
+        let host_view = cx.weak_entity();
+        let host_picker = Button::new("reviews-host")
+            .icon(icon(IconName::CloudCheck, IconSize::Sm))
+            .label(host_label)
+            .ghost()
+            .small()
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
+                let choices = [("All hosts", None), ("Local", Some("local")), ("GitHub", Some("github"))];
+                for (label, key) in choices {
+                    let view = host_view.clone();
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.set_review_host(key, cx));
+                    }));
+                }
+                menu
+            });
+
         v_flex()
             .size_full()
             .gap_2()
@@ -360,7 +391,7 @@ impl WorkspaceView {
                             .cleanable(true)
                             .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
                     )
-                    .child(h_flex().child(picker)),
+                    .child(h_flex().gap_1().child(picker).child(host_picker)),
             )
             .child(
                 v_flex()
@@ -379,6 +410,11 @@ impl WorkspaceView {
                     }),
             )
             .into_any_element()
+    }
+
+    fn set_review_host(&mut self, host: Option<&str>, cx: &mut Context<Self>) {
+        self.sidebar.review_host = host.map(str::to_owned);
+        cx.notify();
     }
 
     fn set_review_repo(&mut self, repo: Option<PathBuf>, cx: &mut Context<Self>) {

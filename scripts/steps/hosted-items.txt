@@ -1,0 +1,47 @@
+# Items on a host: a Linear ticket and a GitHub pull request, written straight into the
+# fixture's store as a sync would have left them (scripts/seed-hosted.py; nothing here
+# talks to Linear or GitHub). They show their host's key, never their stored id: on the
+# board, in Ctrl+P (found by the key and by a key the ticket had), on the ticket's page
+# with a header chip, and on the Reviews screen, which narrows by host.
+sh python3 scripts/seed-hosted.py "$HUB" "$PROJECT"
+restart
+click Tasks
+click All tasks, 2
+text WW-9514 Hosted on Linear
+notext h1 Hosted on Linear
+shot board
+# The ticket's page: its header chip is the key, which opens it on Linear.
+click WW-9514 Hosted on Linear
+enabled WW-9514
+shot ticket
+click Back to tasks
+# A ticket whose creation hasn't reached Linear has no key yet and no page.
+text Linear Waiting to reach Linear
+# Ctrl+P finds it by its key, and by the number it had here.
+key ctrl+p
+key Tab
+type WW-9514
+text WW-9514 Hosted on Linear
+key Escape
+key ctrl+p
+key Tab
+type AH-155
+text WW-9514 Hosted on Linear
+key Escape
+# The store keeps them by hosted ids and finds them through their remote keys.
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-9514' => 1
+sql SELECT id FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.host') = 'github' => q1
+# Reviews: the pull request is a review with its key, and the Host field narrows to it.
+click Reviews
+textmatch agent-review.123 Pull request on GitHub
+notext q1 Pull request on GitHub
+shot reviews
+click All hosts
+click Local
+notext Pull request on GitHub
+click Local
+click GitHub
+textmatch agent-review.123 Pull request on GitHub
+click 200 157                 # the pull request's row
+textmatch agent-review.123
+shot review

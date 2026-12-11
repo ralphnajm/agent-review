@@ -107,6 +107,9 @@ pub struct Document {
     pub created: i64,
     pub updated: i64,
     pub latest: u32,
+    /// Where it lives when it's on a host; none for a local document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<crate::remote::Remote>,
 }
 
 impl Entity for Document {

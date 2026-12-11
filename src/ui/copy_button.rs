@@ -36,14 +36,20 @@ impl CopyFeedback {
         Self::render(feedback, button, id, text, cx)
     }
 
-    pub fn ticket_button(feedback: &Entity<Self>, location: &'static str, ticket: TaskId, cx: &App) -> Div {
+    pub fn ticket_button(
+        feedback: &Entity<Self>,
+        location: &'static str,
+        ticket: TaskId,
+        key: String,
+        cx: &App,
+    ) -> Div {
         let id = ElementId::from((location, ticket.0));
         let button = Button::new(id.clone())
             .accessibility_label("Copy ticket ID")
             .size_7()
             .rounded_full()
             .text_color(cx.theme().muted_foreground);
-        Self::render(feedback, button, id, ticket.to_string(), cx)
+        Self::render(feedback, button, id, key, cx)
     }
 
     /// `text` in a chip that copies it when clicked, as a pull request's branch names do.

@@ -214,7 +214,7 @@ pub fn upgrade_blocked(task: &mut Value, history: &[Entry]) -> Option<Entry> {
     Some(Entry {
         at: author.map_or_else(|| task.get("updated").and_then(Value::as_i64).unwrap_or_default(), |entry| entry.at),
         actor: author.map_or(TaskActor::App, |entry| entry.actor.clone()),
-        change: Change::Comment { text: format!("Blocked: {reason}") },
+        change: Change::Comment { remote: None, text: format!("Blocked: {reason}") },
     })
 }
 

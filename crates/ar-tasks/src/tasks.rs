@@ -458,7 +458,7 @@ impl Tasks {
     /// `tasks`, with new ones numbered from `next` (or past the highest there).
     pub fn new(tasks: impl IntoIterator<Item = Task>, next: u64) -> Self {
         let tasks: BTreeMap<TaskId, Task> = tasks.into_iter().map(|task| (task.id, task)).collect();
-        let past_highest = tasks.keys().next_back().map_or(1, |id| id.0 + 1);
+        let past_highest = tasks.keys().rfind(|id| !id.is_hosted()).map_or(1, |id| id.0 + 1);
         Self { tasks, next: next.max(past_highest), reviews: BTreeMap::new(), next_review: 1, plans: BTreeMap::new() }
     }
 
@@ -496,9 +496,20 @@ impl Tasks {
     #[must_use]
     pub fn with_reviews(mut self, reviews: impl IntoIterator<Item = CodeReview>, next: u64) -> Self {
         self.reviews = reviews.into_iter().map(|review| (review.id, review)).collect();
-        let past_highest = self.reviews.keys().next_back().map_or(1, |id| id.0 + 1);
+        let past_highest = self.reviews.keys().rfind(|id| !id.is_hosted()).map_or(1, |id| id.0 + 1);
         self.next_review = next.max(past_highest);
         self
+    }
+
+    /// What shows of ticket `id`: its key on its host if it's hosted, else `AH-N`. A ticket not kept
+    /// shows as its id.
+    pub fn key_of(&self, id: TaskId) -> String {
+        self.get_including_deleted(id).map_or_else(|| id.to_string(), Task::key)
+    }
+
+    /// What shows of review `id`: its key on its host if it's a pull request, else `CR-N`.
+    pub fn review_key_of(&self, id: ReviewId) -> String {
+        self.review(id).map_or_else(|| id.to_string(), CodeReview::key)
     }
 
     pub fn get(&self, id: TaskId) -> Option<&Task> {
@@ -1155,7 +1166,8 @@ impl Run<'_> {
             unblocks_to: None,
             answered: Vec::new(),
             threads: TaskThreads::default(),
-            external: None,
+            remote: None,
+            aliases: Vec::new(),
             files: self.files_added(Vec::new(), new.files),
             outcome: None,
             idle: false,
@@ -1243,6 +1255,7 @@ impl Run<'_> {
         self.tasks.next_review += 1;
         let project = new.repo.or_else(|| ticket.and_then(|ticket| self.tasks.get(ticket)?.repo.clone()));
         let review = CodeReview {
+            remote: None,
             id,
             title,
             repo: project,
@@ -1357,7 +1370,11 @@ impl Run<'_> {
         // What the author says of the update is a comment of its own, when they say something.
         let summary = update.summary.trim();
         if !summary.is_empty() {
-            request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Comment { text: summary.to_owned() } });
+            request.timeline.push(ReviewEvent {
+                at,
+                by,
+                what: ReviewChange::Comment { remote: None, text: summary.to_owned() },
+            });
         }
         self.tell(id, ReviewNews::Updated);
         self.applied.review = Some(id);
@@ -1445,7 +1462,8 @@ impl Run<'_> {
             });
             // Found on the base branch by the app, nobody asked for it here.
             if by != Actor::App {
-                let what = ReviewChange::Submitted { verdict, comment: None, threads: Vec::new(), round: None };
+                let what =
+                    ReviewChange::Submitted { remote: None, verdict, comment: None, threads: Vec::new(), round: None };
                 request.timeline.push(ReviewEvent { at, by: by.clone(), what });
             }
         }
@@ -1474,7 +1492,7 @@ impl Run<'_> {
             let outcome = Some(text.clone());
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
             self.set(id, Field::Outcome, &from, &outcome);
-            self.record(id, Change::Comment { text });
+            self.record(id, Change::Comment { remote: None, text });
         }
         self.move_to(id, Status::Done, Some(cause));
     }
@@ -1519,7 +1537,7 @@ impl Run<'_> {
             let number = request.next_thread();
             // Naming no thread, it names a file: on neither, it went on the conversation.
             let path = path.unwrap_or_default();
-            let said = ThreadComment { by: by.clone(), at, text };
+            let said = ThreadComment { remote: None, by: by.clone(), at, text };
             request.threads.push(CommentThread::start(number, path, lines, code, said));
             request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Commented { thread: number } });
             self.tell(id, ReviewNews::Said { thread: number, new: true });
@@ -1534,7 +1552,7 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("Review {id} has no thread {number}: review_get lists its threads")));
         };
         let replied = text.is_some();
-        let resolved = thread.reply(text.map(|text| ThreadComment { by: by.clone(), at, text }), resolve);
+        let resolved = thread.reply(text.map(|text| ThreadComment { remote: None, by: by.clone(), at, text }), resolve);
         if let Some(resolved) = resolved {
             request.timeline.push(reply_state(number, resolved, at, by));
         }
@@ -1556,7 +1574,7 @@ impl Run<'_> {
         if review.status == ReviewStatus::Cancelled {
             return Err(Refused::Invalid(format!("Review {id} is cancelled")));
         }
-        review.request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Comment { text } });
+        review.request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Comment { remote: None, text } });
         self.tell(id, ReviewNews::Commented);
         Ok(())
     }
@@ -1752,7 +1770,7 @@ impl Run<'_> {
         let own = self.actor.party();
         let mentioned = crate::mentions::parties(&text);
         let asks: Vec<Party> = mentioned.iter().filter(|party| Some(*party) != own.as_ref()).cloned().collect();
-        self.record(id, Change::Comment { text });
+        self.record(id, Change::Comment { remote: None, text });
         let task = self.task_mut(id);
         let responded = own.filter(|party| task.asked.contains(party));
         task.asked.retain(|party| Some(party) != responded.as_ref());
@@ -1942,7 +1960,7 @@ impl Run<'_> {
         for comment in line_comments {
             let number = request.next_thread();
             let lines = comment.lines();
-            let said = ThreadComment { by: by.clone(), at, text: comment.text };
+            let said = ThreadComment { remote: None, by: by.clone(), at, text: comment.text };
             request.threads.push(CommentThread::start(number, comment.path, lines, comment.code, said));
             started.push(number);
             round.push(SubmittedComment { thread: number, index: 0 });
@@ -1951,7 +1969,7 @@ impl Run<'_> {
         for reply in replies {
             let thread = request.threads.iter_mut().find(|thread| thread.id == reply.thread).expect("checked above");
             round.push(SubmittedComment { thread: reply.thread, index: thread.comments.len() });
-            let said = ThreadComment { by: by.clone(), at, text: reply.text };
+            let said = ThreadComment { remote: None, by: by.clone(), at, text: reply.text };
             if let Some(resolved) = thread.reply(Some(said), reply.resolve.then_some(true)) {
                 thread_events.push(reply_state(reply.thread, resolved, at, by.clone()));
             }
@@ -1959,6 +1977,7 @@ impl Run<'_> {
         // Work on a branch of its own is done once it's merged, not when it's approved.
         let awaits_merge = verdict.merges() && request.merges().is_some();
         let what = ReviewChange::Submitted {
+            remote: None,
             verdict: verdict.clone(),
             comment: comment.clone(),
             threads: started,

@@ -45,6 +45,8 @@ impl RunningPanel {
 /// One running task as its row shows it.
 struct Row {
     id: TaskId,
+    /// What shows of it: its key on its host if it's hosted, else `AH-N`.
+    key: String,
     title: String,
     thread: ThreadRef,
     agent: AgentKind,
@@ -164,7 +166,16 @@ impl WorkspaceView {
                     None => Doing::Other(state),
                 };
                 let since = meta.map_or(task.updated, |meta| meta.created);
-                Some(Row { id: task.id, title: task.title.clone(), thread, agent, model, doing, since })
+                Some(Row {
+                    id: task.id,
+                    key: task.key(),
+                    title: task.title.clone(),
+                    thread,
+                    agent,
+                    model,
+                    doing,
+                    since,
+                })
             })
             .collect();
         rows.sort_by_key(|row| row.doing.standing());
@@ -313,7 +324,7 @@ impl WorkspaceView {
         h_flex()
             .id(("running-task", index))
             .role(gpui::Role::Button)
-            .aria_label(format!("Open task thread {} · {}", row.id, row.title))
+            .aria_label(format!("Open task thread {} · {}", row.key, row.title))
             .hover_card(Link::Thread(thread.clone()))
             .px_2()
             .py_1p5()
@@ -344,7 +355,7 @@ impl WorkspaceView {
                                     .flex_none()
                                     .text(Text::Xs, cx)
                                     .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(row.id.to_string())),
+                                    .child(SharedString::from(row.key.clone())),
                             )
                             .child(
                                 div()

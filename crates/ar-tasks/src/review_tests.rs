@@ -200,13 +200,14 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
         [
             &ReviewChange::Requested { version: None },
             &ReviewChange::Submitted {
+                remote: None,
                 verdict: Verdict::ChangesRequested,
                 comment: Some("Nearly".into()),
                 threads: vec![1],
                 round: Some(vec![crate::model::SubmittedComment { thread: 1, index: 0 }])
             },
             &ReviewChange::Updated { version: None, changed: vec![] },
-            &ReviewChange::Comment { text: "Explained it".into() },
+            &ReviewChange::Comment { remote: None, text: "Explained it".into() },
         ]
     );
     // What it first said stays its summary.
@@ -379,7 +380,7 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
         [
             &ReviewChange::Resolved { thread: 1 },
             &ReviewChange::Reopened { thread: 1 },
-            &ReviewChange::Comment { text: "Should I split this?".into() },
+            &ReviewChange::Comment { remote: None, text: "Should I split this?".into() },
             &ReviewChange::Commented { thread: 2 },
         ]
     );
@@ -543,6 +544,7 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
     assert_eq!(
         last.what,
         ReviewChange::Submitted {
+            remote: None,
             verdict: Verdict::Approved,
             comment: Some("\"Ok you can commit to main\"".into()),
             threads: vec![],
@@ -754,7 +756,7 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     assert_eq!(request.threads, Vec::new(), "not a thread");
     let posted = request.timeline.last().unwrap();
     assert_eq!((posted.at, &posted.by), (4, &Actor::Operator));
-    assert_eq!(posted.what, ReviewChange::Comment { text: "Looks close, one question".into() });
+    assert_eq!(posted.what, ReviewChange::Comment { remote: None, text: "Looks close, one question".into() });
     assert_eq!(request.last_activity(), Some(4));
     // It changes nothing about where the review stands.
     assert_eq!(state(&tasks, id), ReviewState::WaitingOnReviewer);
@@ -763,14 +765,14 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     assert!(tasks.apply(&Role::Operator, say(id, Some(1), None, Some(true)), 5).is_err());
     // An answer is said with another comment, from either side.
     tasks.apply(&worker(), say(id, None, Some("Ask away"), None), 5).unwrap();
-    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { text: "Ask away".into() }));
+    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { remote: None, text: "Ask away".into() }));
     assert_eq!(review(&tasks, id).threads, Vec::new());
     // Nothing to say is refused.
     assert!(tasks.apply(&worker(), say(id, None, Some("  "), None), 6).is_err());
     // It's still said once the review is over, as on a merged pull request.
     tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, Vec::new()) }, 6).unwrap();
     tasks.apply(&worker(), say(id, None, Some("Thanks"), None), 7).unwrap();
-    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { text: "Thanks".into() }));
+    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { remote: None, text: "Thanks".into() }));
 }
 
 #[test]

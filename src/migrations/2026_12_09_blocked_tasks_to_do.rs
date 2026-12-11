@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(entries[0].change, Change::Status { from: Status::Backlog, to: Status::Blocked, cause: None });
         assert_eq!(entries[1].actor, Actor::Bot { id: "planner".into() });
         assert_eq!(entries[1].at, 2);
-        assert_eq!(entries[1].change, Change::Comment { text: "Blocked: Needs a key".into() });
+        assert_eq!(entries[1].change, Change::Comment { remote: None, text: "Blocked: Needs a key".into() });
         assert_eq!(hub.read(|read| history(read, TaskId(3))).unwrap(), Vec::new());
         assert_eq!(
             hub.read(|read| history(read, TaskId(4))).unwrap()[0].change,

@@ -29,6 +29,7 @@ pub mod data;
 pub mod documents;
 pub mod files;
 pub mod history;
+pub mod keys;
 pub mod legacy;
 pub mod legacy_reviews;
 pub mod mentions;
@@ -38,6 +39,7 @@ pub mod people;
 pub mod permissions;
 pub mod plan;
 pub mod query;
+pub mod remote;
 pub mod review;
 pub mod review_delivery;
 pub mod review_git;
@@ -64,9 +66,10 @@ mod tests;
 pub use data::TaskAction;
 pub use files::FileStore;
 pub use model::{
-    Actor, AgentSpec, Assignee, ExternalRef, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,
+    Actor, AgentSpec, Assignee, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,
 };
 pub use permissions::Role;
 pub use query::{ReviewInbox, review_activity};
+pub use remote::{Account, Host, Remote, RemoteId};
 pub use review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
 pub use tasks::{AgentChange, Applied, Edit, NewTask, Op, Refused, Tasks};

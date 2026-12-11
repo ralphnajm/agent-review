@@ -60,7 +60,7 @@ enum Row {
         depth: usize,
     },
     Document {
-        doc: Document,
+        doc: Box<Document>,
         depth: usize,
         place: Option<String>,
     },
@@ -145,7 +145,7 @@ impl Documents {
             for doc in self.library.docs.iter().filter(|doc| doc.state == DocState::Active) {
                 if matches_query(&query, &[&doc.title, &doc.id.key()]) {
                     let place = doc.folder.map(|folder| self.folder_path(folder));
-                    rows.push(Row::Document { doc: doc.clone(), depth: 0, place });
+                    rows.push(Row::Document { doc: Box::new(doc.clone()), depth: 0, place });
                 }
             }
             rows.sort_by_key(|row| match row {
@@ -157,7 +157,7 @@ impl Documents {
             rows.push(Row::Archived { count: archived.len() });
             if !query.is_empty() || self.is_open(&SidebarGroup::DocsArchived) {
                 rows.extend(archived.into_iter().map(|doc| Row::Document {
-                    doc: doc.clone(),
+                    doc: Box::new(doc.clone()),
                     depth: 1,
                     place: doc.folder.map(|folder| self.folder_path(folder)),
                 }));
@@ -177,7 +177,7 @@ impl Documents {
         let mut docs: Vec<&Document> =
             self.library.docs.iter().filter(|doc| doc.folder == parent && doc.state == DocState::Active).collect();
         docs.sort_by_key(|doc| (doc.title.to_lowercase(), doc.id));
-        rows.extend(docs.into_iter().map(|doc| Row::Document { doc: doc.clone(), depth, place: None }));
+        rows.extend(docs.into_iter().map(|doc| Row::Document { doc: Box::new(doc.clone()), depth, place: None }));
     }
 
     /// The folder tree.

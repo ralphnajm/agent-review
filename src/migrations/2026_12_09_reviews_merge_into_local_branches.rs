@@ -89,6 +89,7 @@ mod tests {
         let snapshot =
             ReviewSnapshot { branch: Some("work".into()), base_branch: Some(base.into()), ..ReviewSnapshot::default() };
         CodeReview {
+            remote: None,
             id: ReviewId(id),
             title: format!("Review {id}"),
             repo: Some(project.to_path_buf()),

@@ -517,6 +517,8 @@ pub struct SidebarState {
     pub review: Option<u64>,
     /// The repo Reviews is narrowed to.
     pub review_repo: Option<PathBuf>,
+    /// The host Reviews is narrowed to: `local`, or a host's key (`github`).
+    pub review_host: Option<String>,
 }
 
 impl Default for SidebarState {
@@ -533,6 +535,7 @@ impl Default for SidebarState {
             document: None,
             review: None,
             review_repo: None,
+            review_host: None,
         }
     }
 }
@@ -933,6 +936,7 @@ mod tests {
             document: Some("DOC-3".into()),
             review: Some(3),
             review_repo: Some(PathBuf::from("/work/demo")),
+            review_host: Some("github".into()),
         };
         let store = open(&path);
         store.update(|state| state.sidebar = sidebar.clone());

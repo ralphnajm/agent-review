@@ -501,7 +501,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter_map(|entry| match entry.change {
-                ar_tasks::history::Change::Comment { text } => Some(text),
+                ar_tasks::history::Change::Comment { text, .. } => Some(text),
                 _ => None,
             })
             .collect();

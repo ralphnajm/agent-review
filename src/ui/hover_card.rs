@@ -547,7 +547,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
         return deleted(Kind::Ticket, Some(id.to_string()), None);
     };
     if task.deleted {
-        return deleted(Kind::Ticket, Some(id.to_string()), Some(&task.title));
+        return deleted(Kind::Ticket, Some(task.key()), Some(&task.title));
     }
     let mut facts =
         vec![fact("Priority", priority_name(task.priority)), fact("Assignee", (names.assignee)(&task.assignee))];
@@ -559,7 +559,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
     }
     if let Some(parent) = task.parent {
         let title = tasks.get(parent).map_or("Deleted", |parent| parent.title.as_str());
-        facts.push(fact("Parent", format!("{parent} {title}")));
+        facts.push(fact("Parent", format!("{} {title}", tasks.key_of(parent))));
     }
     if let Some(review) = tasks.review_of(id) {
         let (state, request) = (review.state(), &review.request);
@@ -568,7 +568,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
             1 => " · 1 open thread".to_owned(),
             open => format!(" · {open} open threads"),
         };
-        facts.push(fact("Review", format!("{} · {}{threads}", review.id, state.label())));
+        facts.push(fact("Review", format!("{} · {}{threads}", review.key(), state.label())));
     }
     // Whether its plan waits on approval, or is approved.
     if let Some(plan) = tasks.plan(id)
@@ -578,7 +578,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
     }
     Card {
         kind: Kind::Ticket,
-        id: Some(id.to_string()),
+        id: Some(task.key()),
         title: task.title.clone(),
         state: Some(status_state(task.status)),
         facts,
@@ -602,7 +602,7 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
         let gone = tasks.review_records().find(|review| review.is_named(name));
         return deleted(Kind::Review, Some(name.to_string()), gone.map(|review| review.title.as_str()));
     };
-    let (id, request) = (review.id, &review.request);
+    let request = &review.request;
     let review_state = review.state();
     // Only a review that waits on the operator stands out.
     let (label, tone) = (review_state.label(), if review.awaits_operator() { Tone::Accent } else { Tone::Muted });
@@ -610,7 +610,7 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
     match &review.on {
         ReviewOn::Ticket { ticket } => {
             let title = tasks.get(*ticket).map_or("Deleted", |ticket| ticket.title.as_str());
-            lines.push(fact("Ticket", format!("{ticket} {title}")));
+            lines.push(fact("Ticket", format!("{} {title}", tasks.key_of(*ticket))));
         }
         ReviewOn::Thread { .. } => {}
     }
@@ -644,7 +644,7 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
     let updated = request.last_activity().unwrap_or(review.created);
     Card {
         kind: Kind::Review,
-        id: Some(id.to_string()),
+        id: Some(review.key()),
         title: review.title.clone(),
         state: Some(state(label, tone)),
         facts: lines,
@@ -668,7 +668,7 @@ pub struct ThreadFacts {
     /// When a paused thread goes on, as a time of day.
     pub paused_until: Option<String>,
     /// The task it works on.
-    pub task: Option<(TaskId, String)>,
+    pub task: Option<(String, String)>,
     /// The review its agent asked for, and where that stands.
     pub review: Option<(String, String)>,
     pub updated: i64,
@@ -826,12 +826,8 @@ impl WorkspaceView {
             state: self.thread_state(meta, cx),
             asking: runner.is_some_and(crate::runner::ThreadRunner::asks_operator),
             paused_until,
-            task: self.tasks.tasks().executed_by(thread).map(|task: &ar_tasks::Task| (task.id, task.title.clone())),
-            review: self
-                .tasks
-                .tasks()
-                .review_asked_by(thread)
-                .map(|review| (review.id.to_string(), review.state().label())),
+            task: self.tasks.tasks().executed_by(thread).map(|task: &ar_tasks::Task| (task.key(), task.title.clone())),
+            review: self.tasks.tasks().review_asked_by(thread).map(|review| (review.key(), review.state().label())),
             updated: meta.updated,
         })
     }
@@ -1111,7 +1107,7 @@ mod tests {
             state: ThreadState::Paused,
             asking: false,
             paused_until: Some("14:05".into()),
-            task: Some((TaskId(91), "Hover cards".into())),
+            task: Some((TaskId(91).to_string(), "Hover cards".into())),
             review: None,
             updated: 1_000,
         };

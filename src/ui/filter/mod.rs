@@ -70,6 +70,8 @@ pub enum Mark {
     None,
     Icon(IconName, Tone),
     Agent(AgentKind),
+    /// A host's logo.
+    Host(ar_tasks::Host),
 }
 
 /// A theme color, by its meaning.

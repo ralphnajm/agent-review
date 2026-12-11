@@ -1,6 +1,6 @@
 //! The people tasks are for and watched by ([`Party::Person`]): each an
-//! entity with an id, a name, an avatar and an optional email, and its ids in
-//! other trackers, so that people brought in from one (such as Linear) can be
+//! entity with an id, a name, an avatar and an optional email, and its accounts on
+//! hosts, so that people brought in from one (such as Linear) can be
 //! assigned and watch. The operator is the first, built in: the app shows
 //! them as their profile in the open project has them.
 
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use ar_data::{Entity, Error, Reader};
 
 use crate::model::{OPERATOR, Party};
+use crate::remote::{Account, Host};
 
 /// A person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,9 +23,9 @@ pub struct Person {
     /// Where their picture is: a URL, or a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
-    /// Their id in each other tracker, by its source (such as `linear`).
+    /// Their account on each host they're on.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub external: BTreeMap<String, String>,
+    pub accounts: BTreeMap<Host, Account>,
 }
 
 impl Entity for Person {
@@ -37,7 +38,7 @@ impl Entity for Person {
 impl Person {
     /// The person using the app, until their profile fills them in.
     pub fn operator() -> Self {
-        Self { id: OPERATOR.to_owned(), name: "You".into(), email: None, avatar: None, external: BTreeMap::new() }
+        Self { id: OPERATOR.to_owned(), name: "You".into(), email: None, avatar: None, accounts: BTreeMap::new() }
     }
 
     pub fn party(&self) -> Party {
@@ -88,7 +89,7 @@ mod tests {
             name: name.into(),
             email: Some(format!("{id}@example.com")),
             avatar: None,
-            external: BTreeMap::from([("linear".to_owned(), format!("lin-{id}"))]),
+            accounts: BTreeMap::from([(Host::Linear, Account { id: format!("lin-{id}"), login: None, url: None })]),
         };
         hub.apply(&ar_data::Actor::App, &Put(vec![person("zed", "Zed"), person("ada", "ada")])).unwrap();
         let ids: Vec<String> = hub.read(all).unwrap().into_iter().map(|person| person.id).collect();

@@ -1295,6 +1295,9 @@ impl ReviewScreen {
     pub fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let title = self.reviews.read(cx).get(self.id).map_or_default(|task| task.title.clone());
+        let hosted =
+            self.reviews.read(cx).get(self.id).and_then(|review| review.remote.clone().map(|r| (r, review.key())));
+        let ticket_key = self.ticket.map(|ticket| self.reviews.read(cx).ticket_key(ticket));
         h_flex()
             .flex_1()
             .min_w_0()
@@ -1329,7 +1332,7 @@ impl ReviewScreen {
                                     .hover(|style| style.text_color(theme.foreground))
                                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenTask(ticket))))
                                     .child(icon(IconName::SquareKanban, IconSize::Sm))
-                                    .child(SharedString::from(ticket.to_string())),
+                                    .child(SharedString::from(ticket_key.clone().unwrap_or_default())),
                             )
                             .child(icon(IconName::ChevronRight, IconSize::Sm))
                     }))
@@ -1342,6 +1345,7 @@ impl ReviewScreen {
                             .child(SharedString::from(title)),
                     ),
             )
+            .children(hosted.map(|(remote, key)| crate::ui::host_mark::host_chip("review-host".into(), &remote, &key)))
             .into_any_element()
     }
 
@@ -2264,7 +2268,7 @@ impl ReviewScreen {
                 .filter_map(|thread| request.thread(thread))
                 .collect();
             let (said, card) = match &event.what {
-                ReviewChange::Comment { text } => (Some(text), true),
+                ReviewChange::Comment { text, .. } => (Some(text), true),
                 ReviewChange::Submitted { comment, .. } => (comment.as_ref(), true),
                 ReviewChange::ReviewerAdded { note, .. } => (note.as_ref(), false),
                 _ => (None, false),
@@ -3236,6 +3240,7 @@ mod tests {
 
     fn thread(line: Option<u32>, outdated: bool) -> CommentThread {
         CommentThread {
+            remote: None,
             id: 1,
             path: Some("src/a.rs".into()),
             line,
@@ -3268,7 +3273,13 @@ mod tests {
             let reviewers = [Party::Bot { id: "hubie".into() }, Party::operator()];
             event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}"), &reviewers).1
         };
-        let submitted = |verdict| ReviewChange::Submitted { verdict, comment: None, threads: Vec::new(), round: None };
+        let submitted = |verdict| ReviewChange::Submitted {
+            remote: None,
+            verdict,
+            comment: None,
+            threads: Vec::new(),
+            round: None,
+        };
         assert_eq!(
             line(&event(agent(), ReviewChange::Requested { version: None }), "Claude Code"),
             "Claude Code asked for a review"
@@ -3302,7 +3313,7 @@ mod tests {
         assert_eq!(line(&event(hubie.clone(), added(Party::operator())), "Hubie"), "Hubie asked you to review");
         let other = Party::Bot { id: "other".into() };
         assert_eq!(line(&event(hubie, added(other)), "Hubie"), "Hubie asked Bot { id: \"other\" } to review");
-        let comment = ReviewChange::Comment { text: "Why a table?".into() };
+        let comment = ReviewChange::Comment { remote: None, text: "Why a table?".into() };
         assert_eq!(line(&event(Actor::Operator, comment), "You"), "You commented");
     }
 
@@ -3324,10 +3335,11 @@ mod tests {
             }),
             timeline: vec![
                 event(10, ReviewChange::Requested { version: None }),
-                event(20, ReviewChange::Comment { text: "Why?".into() }),
+                event(20, ReviewChange::Comment { remote: None, text: "Why?".into() }),
                 event(
                     30,
                     ReviewChange::Submitted {
+                        remote: None,
                         verdict: Verdict::Approved,
                         comment: None,
                         threads: Vec::new(),
@@ -3351,7 +3363,7 @@ mod tests {
 
     #[test]
     fn a_thread_card_says_its_replies_or_that_it_is_settled() {
-        let reply = ar_tasks::model::ThreadComment { by: Actor::Operator, at: 2, text: "Done".into() };
+        let reply = ar_tasks::model::ThreadComment { remote: None, by: Actor::Operator, at: 2, text: "Done".into() };
         let mut thread = thread(Some(3), false);
         thread.comments.push(reply.clone());
         assert_eq!(thread_status(&thread), "");

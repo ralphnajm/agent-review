@@ -49,7 +49,7 @@ fn general_comments(request: &ReviewRequest) -> BTreeSet<u64> {
             ReviewChange::Commented { thread } if general(thread) => {
                 found.insert(*thread);
             }
-            ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads, round: None }
+            ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads, round: None, .. }
                 if !threads.is_empty() && threads.iter().all(general) =>
             {
                 found.extend(threads.iter().copied());
@@ -66,9 +66,9 @@ fn make_comments(request: &mut ReviewRequest, threads: &BTreeSet<u64>) {
         ReviewChange::Commented { thread } | ReviewChange::Resolved { thread } | ReviewChange::Reopened { thread } => {
             threads.contains(thread)
         }
-        ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads: started, round: None } => {
-            !started.is_empty() && started.iter().all(|thread| threads.contains(thread))
-        }
+        ReviewChange::Submitted {
+            verdict: Verdict::Commented, comment: None, threads: started, round: None, ..
+        } => !started.is_empty() && started.iter().all(|thread| threads.contains(thread)),
         _ => false,
     };
     request.timeline.retain(|event| !names_them(&event.what));
@@ -77,7 +77,11 @@ fn make_comments(request: &mut ReviewRequest, threads: &BTreeSet<u64>) {
     let mut comments: Vec<ReviewEvent> = converted
         .into_iter()
         .flat_map(|thread| thread.comments)
-        .map(|said| ReviewEvent { at: said.at, by: said.by, what: ReviewChange::Comment { text: said.text } })
+        .map(|said| ReviewEvent {
+            at: said.at,
+            by: said.by,
+            what: ReviewChange::Comment { remote: None, text: said.text },
+        })
         .collect();
     comments.sort_by_key(|comment| comment.at);
     // Each in its place in time, after what happened at the same moment.
@@ -119,6 +123,7 @@ mod tests {
 
     fn thread(id: u64, path: Option<&str>, said: &[(i64, Actor, &str)], resolved: bool) -> CommentThread {
         CommentThread {
+            remote: None,
             id,
             path: path.map(str::to_owned),
             line: path.map(|_| 3),
@@ -128,7 +133,7 @@ mod tests {
             code: None,
             comments: said
                 .iter()
-                .map(|(at, by, text)| ThreadComment { by: by.clone(), at: *at, text: (*text).to_owned() })
+                .map(|(at, by, text)| ThreadComment { remote: None, by: by.clone(), at: *at, text: (*text).to_owned() })
                 .collect(),
             resolved,
             outdated: false,
@@ -141,6 +146,7 @@ mod tests {
 
     fn review(id: u64, request: ReviewRequest) -> CodeReview {
         CodeReview {
+            remote: None,
             id: ReviewId(id),
             title: format!("Review {id}"),
             repo: None,
@@ -176,6 +182,7 @@ mod tests {
         let agent = Actor::Agent { thread: ar_tasks::ThreadRef { repo: "/p".into(), id: "a".into() } };
         let operator = Actor::Operator;
         let commented = |threads: Vec<u64>| ReviewChange::Submitted {
+            remote: None,
             verdict: Verdict::Commented,
             comment: None,
             threads,
@@ -200,6 +207,7 @@ mod tests {
                     20,
                     operator.clone(),
                     ReviewChange::Submitted {
+                        remote: None,
                         verdict: Verdict::ChangesRequested,
                         comment: None,
                         threads: vec![4, 3],
@@ -225,7 +233,7 @@ mod tests {
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
         let tasks = hub.read(load).unwrap();
         let request = |id| &tasks.review_records().find(|review| review.id == ReviewId(id)).unwrap().request;
-        let comment = |text: &str| ReviewChange::Comment { text: text.to_owned() };
+        let comment = |text: &str| ReviewChange::Comment { remote: None, text: text.to_owned() };
         let r1 = request(1);
         assert_eq!(r1.threads.iter().map(|thread| thread.id).collect::<Vec<_>>(), [3, 4]);
         assert_eq!(
@@ -239,6 +247,7 @@ mod tests {
                     20,
                     operator,
                     ReviewChange::Submitted {
+                        remote: None,
                         verdict: Verdict::ChangesRequested,
                         comment: None,
                         threads: vec![4, 3],

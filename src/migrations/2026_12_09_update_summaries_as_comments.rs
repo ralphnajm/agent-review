@@ -147,7 +147,7 @@ mod tests {
             r1[2..],
             [
                 (7, updated(&["a.rs"])),
-                (7, ReviewChange::Comment { text: "Renamed it".into() }),
+                (7, ReviewChange::Comment { remote: None, text: "Renamed it".into() }),
                 (8, updated(&[])),
                 (9, updated(&[])),
             ]
@@ -156,7 +156,7 @@ mod tests {
         let review = tasks.review_records().find(|review| review.id == ReviewId(1)).unwrap();
         assert_eq!(
             review.request.timeline[3],
-            ReviewEvent { at: 7, by: agent, what: ReviewChange::Comment { text: "Renamed it".into() } }
+            ReviewEvent { at: 7, by: agent, what: ReviewChange::Comment { remote: None, text: "Renamed it".into() } }
         );
         assert_eq!(timeline(2).len(), 2);
     }

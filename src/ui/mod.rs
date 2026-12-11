@@ -20,6 +20,7 @@ mod documents;
 mod empty;
 pub(crate) mod files;
 mod filter;
+mod host_mark;
 mod hover_card;
 mod icons;
 mod keep_place;

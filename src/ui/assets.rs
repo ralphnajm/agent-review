@@ -17,6 +17,12 @@ const AGENT_LOGOS: [(&str, &[u8]); 2] = [
     ("icons/agents/codex.svg", include_bytes!("../../assets/icons/agents/codex.svg")),
 ];
 
+/// The hosts' logos (Simple Icons, CC0), one color, drawn in the theme's colors.
+const HOST_LOGOS: [(&str, &[u8]); 2] = [
+    ("icons/hosts/linear.svg", include_bytes!("../../assets/icons/hosts/linear.svg")),
+    ("icons/hosts/github.svg", include_bytes!("../../assets/icons/hosts/github.svg")),
+];
+
 // Lucide icons beyond the ones gpui-component bundles, for `gpui_kit_assets::IconName`.
 gpui_kit_assets::icon_assets!(
     ExtraIcons,
@@ -124,6 +130,9 @@ impl AssetSource for Assets {
         if let Some((_, bytes)) = AGENT_LOGOS.iter().find(|(logo, _)| *logo == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some((_, bytes)) = HOST_LOGOS.iter().find(|(logo, _)| *logo == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         if let Some(icon) = ExtraIcons.load(path)? {
             return Ok(Some(icon));
         }
@@ -135,6 +144,7 @@ impl AssetSource for Assets {
         paths.extend(ExtraIcons.list(path)?);
         paths.extend(APP_MARK.0.starts_with(path).then(|| APP_MARK.0.into()));
         paths.extend(AGENT_LOGOS.iter().filter(|(logo, _)| logo.starts_with(path)).map(|(logo, _)| (*logo).into()));
+        paths.extend(HOST_LOGOS.iter().filter(|(logo, _)| logo.starts_with(path)).map(|(logo, _)| (*logo).into()));
         Ok(paths)
     }
 }
@@ -161,6 +171,14 @@ pub fn agent_icon(kind: AgentKind) -> gpui_component::Icon {
         Some(color) => gpui::Styled::text_color(icon, color),
         None => icon,
     }
+}
+
+/// The host's logo, in the text color (the caller mutes or tints it).
+pub fn host_icon(host: ar_tasks::Host) -> gpui_component::Icon {
+    gpui_component::Icon::empty().path(match host {
+        ar_tasks::Host::Linear => HOST_LOGOS[0].0,
+        ar_tasks::Host::Github => HOST_LOGOS[1].0,
+    })
 }
 
 /// The path of the agent's logo, for `Icon::path`.

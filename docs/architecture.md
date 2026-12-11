@@ -65,6 +65,27 @@ the last commit the subscribers were told of, which the cross-process catch-up r
 The entities themselves stay; only the record of how they changed goes. Freed pages go back
 with `PRAGMA incremental_vacuum` (the file is in incremental auto-vacuum since schema 5).
 
+### Hosted items
+
+A ticket, document or review that lives on a host (Linear, GitHub) carries one
+[`Remote`](../crates/ar-tasks/src/remote.rs) (`host`, `connection`, `id`, `key`, `url`, `scope`, the provider's
+updated time and when a pull last stored it); a local one carries none, so "local" is the absence of
+`remote`. Comments, threads and submitted rounds carry a [`RemoteId`](../crates/ar-tasks/src/remote.rs) (`id`,
+`url`) and a person's `accounts` map a host to their account. Two expression indexes
+(`entities_by_remote` on host and id, `entities_by_remote_key` on the key) are the lookups; nothing else keeps
+a link table.
+
+A hosted row doesn't take a local number: its id is in a namespace of its own, the same `u64` with bit 40 set
+(`TaskId::hosted`, `ReviewId::hosted`), stored `h42` and `q42` beside `t42` and `r42` and numbered from
+`hosted_task_counter` and `hosted_review_counter` ([`keys`](../crates/ar-tasks/src/keys.rs)). The bit is below
+2^53 so the number is exact in any JSON reader, and ids are stored as their strings anyway. A hosted id never
+shows: what shows is `Task::key()` / `CodeReview::key()` (`AH-155` or the key on the host; a hosted item whose
+host hasn't answered yet shows the host's name), and `Tasks::key_of` / `review_key_of` where only an id is at
+hand. Keys typed at the edge go through `keys::resolve_task` / `resolve_review`: the local forms, then the
+remote key, then a ticket's `aliases` (keys it had on its host, and its `AH-N` if it was moved there). The
+tools resolve their arguments that way before parsing them (`ar_tools::tasks::resolve_keys`) and show
+answers with each hosted id as its key (`show_keys`).
+
 ### Sync engine
 
 [`ar_data::sync`](../crates/ar-data/src/sync) runs one worker per connector against the shared

@@ -268,6 +268,7 @@ fn create(
     }
     let now = tx.now();
     let doc = Document {
+        remote: None,
         id: key,
         title,
         folder,
@@ -304,6 +305,7 @@ pub(crate) fn new_plan_document(tx: &mut Tx<'_>, title: &str, author: Actor, now
     counter.next_doc = next_number(counter.next_doc)?;
     let title = named(title, "A document needs a title")?;
     tx.put(&Document {
+        remote: None,
         id: key,
         title,
         folder: Some(folder),

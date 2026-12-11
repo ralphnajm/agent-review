@@ -9,8 +9,17 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use ar_agents::AgentKind;
 
+use crate::remote::{Remote, RemoteId};
+
+/// The bit that marks an id as a hosted item's (`h42`, `q42`): numbered from
+/// its own counter so a hosted item never takes a local number. Kept well
+/// under 2^53, so the number survives a reader that uses floats.
+pub(crate) const HOSTED: u64 = 1 << 40;
+
 /// A ticket's id: `AH-42` (Agent Hub) as people and agents see and write it,
-/// a key like a tracker's. The store keys it as [`Self::key`], `t42`.
+/// a key like a tracker's. The store keys it as [`Self::key`], `t42`. A
+/// hosted ticket (Linear's) has an id of its own namespace, `h42`; what shows
+/// of it is [`Task::key`], its key there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaskId(pub u64);
 
@@ -18,23 +27,43 @@ impl TaskId {
     /// What comes before the number where it's shown: `AH-42`.
     pub const PREFIX: &str = "AH-";
 
+    /// The id of the `n`th hosted ticket.
+    pub fn hosted(n: u64) -> Self {
+        Self(HOSTED | n)
+    }
+
+    /// Whether it's in the hosted namespace.
+    pub fn is_hosted(self) -> bool {
+        self.0 & HOSTED != 0
+    }
+
+    /// Its number within its namespace.
+    pub fn number(self) -> u64 {
+        self.0 & !HOSTED
+    }
+
     /// How the store keys it, in rows, history entries, its files' folder
-    /// and what other rows say of it: `t42`.
+    /// and what other rows say of it: `t42`, or `h42` when hosted.
     pub fn key(self) -> String {
-        format!("t{}", self.0)
+        format!("{}{}", if self.is_hosted() { 'h' } else { 't' }, self.number())
     }
 
     /// The ticket a word of text names: `AH-42` in any case or, as before
-    /// keys, `t42`; not a bare number.
+    /// keys, `t42` (and `h42`, a hosted one's stored key); not a bare number.
     pub fn named(word: &str) -> Option<Self> {
+        if let Some(digits) = word.strip_prefix(['h', 'H']) {
+            return number(digits).map(Self::hosted);
+        }
         let digits = strip_key(word, Self::PREFIX).or_else(|| word.strip_prefix(['t', 'T']))?;
         number(digits).map(Self)
     }
 }
 
+/// `AH-42`; a hosted id has no number people know, so it shows as its stored
+/// key. Callers holding the ticket show [`Task::key`] instead.
 impl fmt::Display for TaskId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", Self::PREFIX, self.0)
+        if self.is_hosted() { f.write_str(&self.key()) } else { write!(f, "{}{}", Self::PREFIX, self.0) }
     }
 }
 
@@ -45,6 +74,9 @@ impl FromStr for TaskId {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let text = text.trim();
+        if let Some(n) = text.strip_prefix(['h', 'H']).and_then(number) {
+            return Ok(Self::hosted(n));
+        }
         let digits = strip_key(text, Self::PREFIX).or_else(|| text.strip_prefix(['t', 'T'])).unwrap_or(text);
         number(digits).map(Self).ok_or_else(|| format!("{text} isn't a ticket id, such as AH-42"))
     }
@@ -133,9 +165,13 @@ pub struct Task {
     pub answered: Vec<Party>,
     #[serde(default)]
     pub threads: TaskThreads,
-    /// The ticket it mirrors in another tracker, such as Linear.
+    /// Where it lives when it's on a host, such as Linear; none for a local one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external: Option<ExternalRef>,
+    pub remote: Option<Remote>,
+    /// Other keys that name it: those its host called it before, and its
+    /// `AH-N` if it was moved there. A hosted ticket is found by them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// The files kept with it, in the order they were added: those its
     /// description and comments embed, and others (see [`crate::files`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -162,6 +198,15 @@ pub struct Task {
 }
 
 impl Task {
+    /// What shows as its key: its key on its host (`WW-9514`), else `AH-155`.
+    pub fn key(&self) -> String {
+        match &self.remote {
+            // Created here and not yet on its host: no key to show until the host answers.
+            Some(remote) => remote.key.clone().unwrap_or_else(|| remote.host.label().to_owned()),
+            None => self.id.to_string(),
+        }
+    }
+
     /// Whether it's still to be done: neither done nor cancelled.
     pub fn is_open(&self) -> bool {
         !self.deleted && self.status.is_open()
@@ -205,16 +250,6 @@ impl Task {
     pub fn goes_to_assignee(&self) -> bool {
         self.has_agent() && self.assignee != Assignee::Unassigned
     }
-}
-
-/// Where a task comes from in another tracker: its source (such as
-/// `linear`), its id there and its page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalRef {
-    pub source: String,
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
 }
 
 /// A file kept with a task: a copy in the app's data, in the task's own
@@ -826,6 +861,9 @@ pub struct CommentThread {
     pub code: Option<String>,
     /// What was said, oldest first; never empty.
     pub comments: Vec<ThreadComment>,
+    /// Its identity on the review's host, once it's there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resolved: bool,
     /// Its lines changed in an update since it was written.
@@ -845,6 +883,7 @@ impl CommentThread {
     ) -> Self {
         let (line, end_line, old_side, start_old_side) = LineRange::fields(lines);
         Self {
+            remote: None,
             id,
             path: Some(path).filter(|path| !path.is_empty()),
             line,
@@ -924,6 +963,9 @@ pub struct ThreadComment {
     /// Unix seconds.
     pub at: i64,
     pub text: String,
+    /// Its identity on its item's host, once it's there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteId>,
 }
 
 /// Something that happened to a review.
@@ -987,6 +1029,9 @@ pub enum ReviewChange {
         /// The comments in this round, in order, including replies in existing threads.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         round: Option<Vec<SubmittedComment>>,
+        /// The round's identity on the review's host (a pull request review), once it's there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<RemoteId>,
     },
     /// A thread on a file was started outside a reviewer's answer.
     Commented {
@@ -996,6 +1041,9 @@ pub enum ReviewChange {
     /// another conversation comment and never resolved.
     Comment {
         text: String,
+        /// Its identity on the review's host, once it's there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<RemoteId>,
     },
     Resolved {
         thread: u64,
@@ -1262,6 +1310,45 @@ mod tests {
         }
         assert_eq!(serde_json::to_string(&TaskId(3)).unwrap(), "\"t3\"");
         assert_eq!(serde_json::from_str::<TaskId>("\"t3\"").unwrap(), TaskId(3));
+    }
+
+    #[test]
+    fn hosted_ids_have_their_own_namespace_and_stay_small() {
+        let hosted = TaskId::hosted(42);
+        assert!(hosted.is_hosted() && !TaskId(42).is_hosted());
+        assert_eq!(hosted.number(), 42);
+        assert_eq!(hosted.key(), "h42");
+        assert_eq!(hosted.to_string(), "h42", "what shows of a bare id; a ticket shows its key");
+        assert_eq!("h42".parse::<TaskId>(), Ok(hosted));
+        assert_eq!(TaskId::named("H42"), Some(hosted));
+        assert_ne!(hosted, TaskId(42));
+        assert_eq!(serde_json::to_string(&hosted).unwrap(), "\"h42\"");
+        assert_eq!(serde_json::from_str::<TaskId>("\"h42\"").unwrap(), hosted);
+        // A number that a float reader keeps exactly.
+        assert!(hosted.0 < (1 << 53));
+        let review = crate::ReviewId::hosted(3);
+        assert_eq!((review.key(), review.is_hosted()), ("q3".to_owned(), true));
+        assert_eq!("q3".parse::<crate::ReviewId>(), Ok(review));
+        assert_eq!("CR-3".parse::<crate::ReviewId>(), Ok(crate::ReviewId(3)));
+    }
+
+    #[test]
+    fn a_task_shows_its_key_on_its_host_else_its_number() {
+        let mut task: Task = serde_json::from_str(
+            r#"{"id":"h1","title":"Fix it","created_by":{"type":"operator"},"created":1,"updated":2}"#,
+        )
+        .unwrap();
+        task.id = TaskId(155);
+        assert_eq!(task.key(), "AH-155");
+        task.id = TaskId::hosted(1);
+        let mut remote = Remote::new(crate::Host::Linear, "work");
+        task.remote = Some(remote.clone());
+        assert_eq!(task.key(), "Linear", "on its host but not keyed yet: never its stored id");
+        remote.key = Some("WW-9514".into());
+        task.remote = Some(remote);
+        assert_eq!(task.key(), "WW-9514");
+        let round: Task = serde_json::from_str(&serde_json::to_string(&task).unwrap()).unwrap();
+        assert_eq!(round, task);
     }
 
     #[test]

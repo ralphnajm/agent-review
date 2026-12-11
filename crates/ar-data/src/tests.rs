@@ -252,6 +252,7 @@ fn the_task_queries_use_their_indexes() {
         ("$.parent", "tasks_by_parent"),
         ("$.task", "entries_by_task"),
         ("$.repo_key", "marks_by_repo"),
+        ("$.remote.key", "entities_by_remote_key"),
     ] {
         let sql = format!(
             "EXPLAIN QUERY PLAN SELECT id, body FROM entities WHERE kind = ?1 AND (json_extract(body, '{field}') = ?2)"
@@ -265,6 +266,16 @@ fn the_task_queries_use_their_indexes() {
             .collect();
         assert!(plan.iter().any(|step| step.contains(index)), "{field}: {plan:?}");
     }
+    let sql = "EXPLAIN QUERY PLAN SELECT id, body FROM entities WHERE kind = ?1 AND \
+        json_extract(body, '$.remote.host') = ?2 AND json_extract(body, '$.remote.id') = ?3";
+    let plan: Vec<String> = conn
+        .prepare(sql)
+        .unwrap()
+        .query_map(rusqlite::params!["task", "linear", "x"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(plan.iter().any(|step| step.contains("entities_by_remote ")), "{plan:?}");
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

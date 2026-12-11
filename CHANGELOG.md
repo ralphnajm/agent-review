@@ -13,6 +13,7 @@ same on Linux, macOS and Windows.
 
 ### Added
 
+- Tickets, documents and reviews can live on a host such as Linear or GitHub. A hosted item shows its host's logo before its key (the key it has there, such as WW-9514 or agent-review#123) on the board, in lists, in Ctrl+P and on the Reviews screen, and a chip with the logo and key in the header of its page opens it on the host. Typing a hosted ticket's key, or a key it had, finds it in Ctrl+P and names it for agents. The ticket filters get a Host field (Local, Linear) and the Reviews screen a Host menu (All hosts, Local, GitHub). Nothing syncs yet.
 - Search from any screen with Ctrl+P (⌘P on macOS, changeable in Settings): type to find a file of the repo, a ticket, a document, a review or a conversation, switch between them with Tab, and press Enter to open it.
 - A Reviews screen in the rail lists every review, those waiting on you on top, then those waiting on others, then the ones done, with a repo filter and a search; the review opens beside the list, J/K and Enter move through it, and Ctrl+Shift+R jumps to the next one waiting on you.
 

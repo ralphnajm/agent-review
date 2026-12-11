@@ -144,6 +144,10 @@ pub const STEPS: &[&str] = &[
     DROP INDEX marks_by_project;
     CREATE INDEX tasks_by_repo ON entities (kind, json_extract(body, '$.repo'));
     CREATE INDEX marks_by_repo ON entities (kind, json_extract(body, '$.repo_key'));",
+    // 10: items on a host are found by the host and its id for them, and by the key people call them.
+    "CREATE INDEX entities_by_remote ON entities
+      (kind, json_extract(body, '$.remote.host'), json_extract(body, '$.remote.id'));
+    CREATE INDEX entities_by_remote_key ON entities (kind, json_extract(body, '$.remote.key'));",
 ];
 
 /// Marks a step that can't run in a transaction, such as one that vacuums.

@@ -90,6 +90,8 @@ pub struct Reviews {
     reviews: BTreeMap<ReviewId, CodeReview>,
     /// The reviews by the task ids they had when reviews were tasks.
     aliases: HashMap<TaskId, ReviewId>,
+    /// What shows of each review's ticket: its key on its host if it's hosted, else `AH-N`.
+    ticket_keys: HashMap<TaskId, String>,
     /// Each project's marks, by its key ([`project_key`]), as the data layer has them.
     marks: HashMap<String, Marks>,
     /// Operator drafts, loaded from the data layer and saved by review actions.
@@ -121,6 +123,7 @@ impl Reviews {
         Self {
             reviews: BTreeMap::new(),
             aliases: HashMap::new(),
+            ticket_keys: HashMap::new(),
             marks: by_project(marks.read(cx).get()),
             drafts: by_review(&drafts),
             _marks: marks,
@@ -147,6 +150,8 @@ impl Reviews {
             .values()
             .flat_map(|review| review.request.aliases.iter().map(move |alias| (*alias, review.id)))
             .collect();
+        self.ticket_keys =
+            self.reviews.values().filter_map(CodeReview::ticket).map(|ticket| (ticket, tasks.key_of(ticket))).collect();
         let closed: Vec<_> =
             self.drafts.keys().filter(|id| !self.reviews.get(id).is_some_and(CodeReview::is_open)).copied().collect();
         for id in closed {
@@ -154,6 +159,11 @@ impl Reviews {
             self.keep_draft(id, cx);
         }
         cx.notify();
+    }
+
+    /// What shows of ticket `id`, a review's: its key on its host if it's hosted, else `AH-N`.
+    pub fn ticket_key(&self, id: TaskId) -> String {
+        self.ticket_keys.get(&id).cloned().unwrap_or_else(|| id.to_string())
     }
 
     pub fn get(&self, id: ReviewId) -> Option<&CodeReview> {

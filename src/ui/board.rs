@@ -27,6 +27,7 @@ use super::task_filters::{
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::agent_icon;
+use crate::ui::host_mark::ticket_key;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::places;
@@ -328,7 +329,8 @@ impl WorkspaceView {
             &[
                 &task.title,
                 &task.purpose,
-                &task.id.to_string(),
+                &task.key(),
+                &task.aliases.join(" "),
                 // As it was written before keys.
                 &task.id.key(),
                 task.status.label(),
@@ -934,11 +936,11 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, window, cx| this.open_task_detail(id, window, cx)))
             .child(
                 div()
-                    .w(px(44.))
+                    .w(px(KEY_WIDTH))
                     .flex_none()
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(id.to_string())),
+                    .child(ticket_key(task, cx)),
             )
             .child(
                 h_flex()
@@ -1271,7 +1273,7 @@ impl WorkspaceView {
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
             .role(gpui::Role::Button)
-            .aria_label(SharedString::from(format!("{id} {}", task.title)))
+            .aria_label(SharedString::from(format!("{} {}", task.key(), task.title)))
             .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .gap_1p5()
             .px_3()
@@ -1309,7 +1311,7 @@ impl WorkspaceView {
                     .gap_2()
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(id.to_string()))
+                    .child(ticket_key(task, cx))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(task, cx))
@@ -1401,7 +1403,7 @@ impl WorkspaceView {
         h_flex()
             .id(SharedString::from(format!("row-{id}")))
             .role(gpui::Role::Button)
-            .aria_label(SharedString::from(format!("{id} {}", task.title)))
+            .aria_label(SharedString::from(format!("{} {}", task.key(), task.title)))
             .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .px_3()
             .h_9()
@@ -1413,11 +1415,11 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
             .child(
                 div()
-                    .w(px(44.))
+                    .w(px(KEY_WIDTH))
                     .flex_none()
                     .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(id.to_string())),
+                    .child(ticket_key(task, cx)),
             )
             .child(
                 h_flex()
@@ -1506,7 +1508,7 @@ impl WorkspaceView {
                 .hover(|style| style.bg(theme.secondary))
                 .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
                 .child(icon(glyph, IconSize::Sm).text_color(color))
-                .child(div().text(Text::Xs, cx).child(SharedString::from(id.to_string())))
+                .child(div().text(Text::Xs, cx).child(ticket_key(&task, cx)))
                 .child(
                     div()
                         .min_w_0()
@@ -1522,6 +1524,9 @@ impl WorkspaceView {
     }
 }
 
+/// The width of the key column of a list row: a hosted ticket's mark and key (`WW-9514`) fit.
+const KEY_WIDTH: f32 = 76.;
+
 /// Marks a ticket with its open review `review`: the review's state as its
 /// icon and its id, which open the review. Only one that waits on the
 /// operator stands out; one whose author is at work on requested changes is
@@ -1531,8 +1536,9 @@ fn review_mark(review: &CodeReview, cx: &mut Context<WorkspaceView>) -> impl Int
     let color = if review.awaits_operator() { theme.primary } else { theme.muted_foreground };
     let (glyph, glyph_color) = crate::ui::review::state_icon(review, cx);
     let words = crate::ui::review::state_words(review);
+    let key = review.key();
     let review = review.id;
-    let label = SharedString::from(format!("Review {review} · {words} · Open the review"));
+    let label = SharedString::from(format!("Review {key} · {words} · Open the review"));
     h_flex()
         .id(SharedString::from(format!("review-mark-{review}")))
         .role(gpui::Role::Link)
@@ -1550,7 +1556,7 @@ fn review_mark(review: &CodeReview, cx: &mut Context<WorkspaceView>) -> impl Int
             this.open_review(review, window, cx);
         }))
         .child(icon(glyph, IconSize::Sm).text_color(glyph_color))
-        .child(SharedString::from(review.to_string()))
+        .child(SharedString::from(key))
 }
 
 /// Marks a task whose agent stopped without completing it.

@@ -251,7 +251,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             // the task and waiting on it, the bot's a ticket is for reach its worker, and
             // anyone's its watchers; agents talk to each other through their threads. A
             // ticket in review is answered in its comments: its agent hears how to go on.
-            Change::Comment { text } => {
+            Change::Comment { text, .. } => {
                 // Those it mentions hear it as asking them, and the operator as waiting on them.
                 let mentioned: Vec<Actor> = crate::mentions::parties(text)
                     .iter()
@@ -449,7 +449,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 }
             }
             ReviewNews::Commented => {
-                let Some(ReviewChange::Comment { text }) = request.timeline.last().map(|event| &event.what) else {
+                let Some(ReviewChange::Comment { text, .. }) = request.timeline.last().map(|event| &event.what) else {
                     continue;
                 };
                 effects.extend(commented(tasks, review, actor, to_requester, text));
@@ -477,7 +477,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             ReviewNews::Updated => {
                 // What its author said of it is the comment right after it.
                 let summary = match &request.timeline.last().map(|event| &event.what) {
-                    Some(ReviewChange::Comment { text }) => Some(text.clone()),
+                    Some(ReviewChange::Comment { text, .. }) => Some(text.clone()),
                     _ => None,
                 };
                 let said = summary.map_or_default(|summary| format!(": {summary}"));
@@ -758,7 +758,7 @@ fn comments_brief(id: TaskId, history: &[Entry], dir: &std::path::Path) -> Optio
     let comments: Vec<String> = history
         .iter()
         .filter_map(|entry| match &entry.change {
-            Change::Comment { text } if !text.trim().is_empty() => {
+            Change::Comment { text, .. } if !text.trim().is_empty() => {
                 let said = crate::files::absolute(crate::mentions::plain(text).trim(), dir);
                 Some(format!("{}, {}:\n{said}", capitalised(&actor_name(&entry.actor)), comment_date(entry.at)))
             }
@@ -815,7 +815,7 @@ fn comment_date(at: i64) -> String {
 /// its number, file and line, and what to do next.
 pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
     let answer = request.timeline.iter().rev().find_map(|event| match &event.what {
-        ReviewChange::Submitted { verdict, comment, threads, round } => Some((verdict, comment, threads, round)),
+        ReviewChange::Submitted { verdict, comment, threads, round, .. } => Some((verdict, comment, threads, round)),
         _ => None,
     });
     let Some((verdict, comment, threads, round)) = answer else { return format!("Review {id} has no answer yet") };
@@ -1502,7 +1502,11 @@ mod tests {
     fn the_task_message_gives_the_newest_comments_that_fit_and_counts_the_rest() {
         let mut tasks = Tasks::default();
         let id = tasks.apply(&Role::Operator, Op::Create(new("Long")), 1).unwrap().created.unwrap();
-        let comment = |at: i64, text: String| Entry { at, actor: Actor::Operator, change: Change::Comment { text } };
+        let comment = |at: i64, text: String| Entry {
+            at,
+            actor: Actor::Operator,
+            change: Change::Comment { remote: None, text },
+        };
         let history: Vec<Entry> = (0..10).map(|n| comment(n, format!("Note {n}: {}", "x".repeat(900)))).collect();
         let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();
         assert!(text.contains("(6 older comments left out: read them with task_get AH-1.)"), "{text}");

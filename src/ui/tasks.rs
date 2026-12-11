@@ -636,7 +636,13 @@ impl WorkspaceView {
             let bot = self.bot_of_thread(thread).cloned().ok_or("Only bots have automations")?;
             return self.automation_tool(&bot, tool, arguments, cx);
         }
-        let call = task_tools::parse(tool, arguments).map_err(|err| format!("{err:#}"))?;
+        // A key on a host, or one a ticket had, names the item by its stored id.
+        let arguments = self
+            .tasks
+            .hub()
+            .read(|read| Ok(task_tools::resolve_keys(read, tool, arguments)))
+            .unwrap_or_else(|_| arguments.clone());
+        let call = task_tools::parse(tool, &arguments).map_err(|err| format!("{err:#}"))?;
         // Moved into development: the thread working on it goes on, if a usage limit paused it and is gone.
         let develop = match &call {
             Call::Change { id, changes }

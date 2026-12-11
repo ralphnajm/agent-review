@@ -723,6 +723,7 @@ mod tests {
 
     fn review(reviewer: Party) -> CodeReview {
         CodeReview {
+            remote: None,
             id: ReviewId(4),
             title: "Check the greeting".to_owned(),
             repo: None,

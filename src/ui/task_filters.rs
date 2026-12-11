@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use ar_agents::AgentKind;
-use ar_tasks::{Actor, Assignee, Priority, Status, Task, TaskId, Tasks, ThreadRef};
+use ar_tasks::{Actor, Assignee, Host, Priority, Status, Task, TaskId, Tasks, ThreadRef};
 
 use crate::ui::filter::{Choice, Field, FilterSet, Kind, Mark, ON, QuickFilter, Subject, Tone, count_choices};
 use crate::ui::icons::IconName;
@@ -18,7 +18,7 @@ const fn field(key: &'static str, label: &'static str, icon: IconName, kind: Kin
 }
 
 /// The fields, in the menu's order and groups.
-pub const FIELDS: [Field; 15] = [
+pub const FIELDS: [Field; 16] = [
     field("review", "To review", IconName::Eye, Kind::Toggle, 0),
     field("waiting", "Waiting on me", IconName::Inbox, Kind::Toggle, 0),
     field("status", "Status", IconName::CircleDashed, Kind::Choices, 1),
@@ -30,6 +30,7 @@ pub const FIELDS: [Field; 15] = [
     field("created", "Created", IconName::CalendarPlus, Kind::Dates, 2),
     field("updated", "Updated", IconName::CalendarClock, Kind::Dates, 2),
     field("finished", "Finished", IconName::CalendarCheck, Kind::Dates, 2),
+    field("host", "Host", IconName::CloudCheck, Kind::Choices, 3),
     field("repo", "Repo", IconName::Folder, Kind::Choices, 3),
     field("branch", "Branch or workspace", IconName::GitBranch, Kind::Choices, 3),
     field("thread", "Linked thread", IconName::MessageSquare, Kind::Choices, 3),
@@ -46,6 +47,11 @@ pub fn status_key(status: Status) -> &'static str {
         Status::Done => "done",
         Status::Cancelled => "cancelled",
     }
+}
+
+/// The value of the Host field: `local` for a ticket that isn't on one.
+pub fn host_key(host: Option<Host>) -> &'static str {
+    host.map_or("local", Host::key)
 }
 
 fn priority_key(priority: Priority) -> &'static str {
@@ -149,6 +155,7 @@ impl Subject for TaskItem<'_> {
                 Actor::App => one("app"),
             },
             "priority" => one(priority_key(task.priority)),
+            "host" => one(host_key(task.remote.as_ref().map(|remote| remote.host))),
             "relations" => {
                 let tasks = self.facts.tasks;
                 let mut values = Vec::new();
@@ -348,6 +355,13 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
                 Choice::new("blocking", "Blocking", icon(IconName::TriangleAlert, Tone::Warning)),
                 Choice::new("parent", "Has subtasks", icon(IconName::ListTree, Tone::Muted)),
                 Choice::new("subtask", "Subtask", icon(IconName::CornerDownRight, Tone::Muted)),
+            ],
+        ),
+        (
+            "host",
+            vec![
+                Choice::new(host_key(None), "Local", icon(IconName::HardDrive, Tone::Muted)),
+                Choice::new(host_key(Some(Host::Linear)), Host::Linear.label(), Mark::Host(Host::Linear)),
             ],
         ),
         ("repo", project),
@@ -592,6 +606,30 @@ mod tests {
             set.toggle(field, value);
         }
         set
+    }
+
+    #[test]
+    fn tasks_filter_by_host() {
+        let mut tasks = tasks();
+        let hosted: Vec<TaskId> = tasks.all().map(|task| task.id).take(1).collect();
+        assert_eq!(hosted.len(), 1);
+        let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
+        assert_eq!(found(&tasks, &facts, &set(&[("host", "local")])), [1, 2, 3]);
+        assert_eq!(found(&tasks, &facts, &set(&[("host", "linear")])), Vec::<u64>::new());
+        let mut remote = ar_tasks::Remote::new(Host::Linear, "work");
+        remote.key = Some("WW-1".into());
+        tasks = Tasks::new(
+            tasks.all().cloned().map(|mut task| {
+                if task.id == hosted[0] {
+                    task.remote = Some(remote.clone());
+                }
+                task
+            }),
+            4,
+        );
+        let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
+        assert_eq!(found(&tasks, &facts, &set(&[("host", "linear")])), [1]);
+        assert_eq!(found(&tasks, &facts, &set(&[("host", "local")])), [2, 3]);
     }
 
     #[test]

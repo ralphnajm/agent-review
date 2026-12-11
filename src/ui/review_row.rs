@@ -11,10 +11,11 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use crate::ui::host_mark::host_mark;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_tasks::model::ReviewState;
-use ar_tasks::{CodeReview, ReviewId, TaskId, review_activity};
+use ar_tasks::{CodeReview, Host, ReviewId, Tasks, review_activity};
 
 /// Which section of the Reviews screen a review belongs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,12 +29,15 @@ pub enum Section {
 #[derive(Debug, Clone)]
 pub struct ReviewRow {
     pub id: ReviewId,
+    /// What shows as its key: `CR-9`, or its key on its host (`agent-review#123`).
+    pub key: String,
     pub title: String,
-    /// Where the pull request lives, for one that isn't local (`github.com`); none for a local review.
-    pub host: Option<String>,
+    /// Where the pull request lives, for one that isn't local; none for a local review.
+    pub host: Option<Host>,
     /// The repo's folder name.
     pub repo: Option<String>,
-    pub ticket: Option<TaskId>,
+    /// What shows of its ticket: its key on its host if it's hosted, else `AH-N`.
+    pub ticket_key: Option<String>,
     /// Who asked for it: the thread's title, or the actor.
     pub requester: Option<String>,
     pub state: ReviewState,
@@ -44,13 +48,14 @@ pub struct ReviewRow {
 }
 
 impl ReviewRow {
-    pub fn new(review: &CodeReview, section: Section, requester: Option<String>) -> Self {
+    pub fn new(review: &CodeReview, tasks: &Tasks, section: Section, requester: Option<String>) -> Self {
         Self {
             id: review.id,
+            key: review.key(),
             title: review.title.clone(),
-            host: None,
+            host: review.remote.as_ref().map(|remote| remote.host),
             repo: review.repo.as_deref().map(folder_name),
-            ticket: review.ticket(),
+            ticket_key: review.ticket().map(|ticket| tasks.key_of(ticket)),
             requester,
             state: review.state(),
             open_threads: review.request.open_threads().count(),
@@ -61,13 +66,12 @@ impl ReviewRow {
 
     /// Whether every word of `query` (lowercase) is in what the row shows.
     pub fn matches(&self, query: &str) -> bool {
-        let ticket = self.ticket.map_or_default(|ticket| ticket.to_string());
-        let key = self.id.to_string();
+        let ticket = self.ticket_key.clone().unwrap_or_default();
         let fields = [
-            key.as_str(),
+            self.key.as_str(),
             self.title.as_str(),
             self.repo.as_deref().unwrap_or_default(),
-            self.host.as_deref().unwrap_or_default(),
+            self.host.map_or("", Host::label),
             ticket.as_str(),
             self.requester.as_deref().unwrap_or_default(),
         ];
@@ -76,8 +80,8 @@ impl ReviewRow {
 
     /// What the second line says: where, whose and how it stands.
     fn details(&self) -> String {
-        let ticket = self.ticket.map(|ticket| ticket.to_string());
-        [self.host.clone(), self.repo.clone(), ticket, self.requester.clone(), Some(self.state.label())]
+        let ticket = self.ticket_key.clone();
+        [self.repo.clone(), ticket, self.requester.clone(), Some(self.state.label())]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -107,7 +111,7 @@ impl ReviewRow {
         h_flex()
             .id(SharedString::from(format!("review-row-{}", self.id.0)))
             .role(gpui::Role::ListItem)
-            .aria_label(SharedString::from(format!("{} {}", self.id, self.title)))
+            .aria_label(SharedString::from(format!("{} {}", self.key, self.title)))
             .mx_1()
             .px_2()
             .py_1p5()
@@ -130,11 +134,13 @@ impl ReviewRow {
                         h_flex()
                             .gap_2()
                             .child(
-                                div()
+                                h_flex()
                                     .flex_none()
+                                    .gap_1()
                                     .text(Text::Xs, cx)
                                     .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(self.id.to_string())),
+                                    .children(self.host.map(|host| host_mark(host, cx)))
+                                    .child(SharedString::from(self.key.clone())),
                             )
                             .child(
                                 div()

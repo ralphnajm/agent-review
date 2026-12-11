@@ -520,7 +520,14 @@ impl WorkspaceView {
                                 .on_click(cx.listener(move |this, _, window, cx| this.close_task_page(window, cx))),
                         )
                         .child(icon(IconName::ChevronRight, IconSize::Sm))
-                        .child(div().text_color(theme.foreground).child(SharedString::from(id.to_string())))
+                        .child(match &task.remote {
+                            Some(remote) => crate::ui::host_mark::host_chip("task-host".into(), remote, &task.key())
+                                .into_any_element(),
+                            None => div()
+                                .text_color(theme.foreground)
+                                .child(SharedString::from(task.key()))
+                                .into_any_element(),
+                        })
                         .child(
                             div()
                                 .min_w_0()
@@ -924,7 +931,7 @@ impl WorkspaceView {
             .id(SharedString::from(format!("review-{id}")))
             .role(gpui::accesskit::Role::Link)
             .aria_label("Open review")
-            .aria_description(SharedString::from(format!("{id} {} · {state} · {facts}", review.title)))
+            .aria_description(SharedString::from(format!("{} {} · {state} · {facts}", review.key(), review.title)))
             .hover_card(Link::Review(id.into()))
             .gap_2()
             .px_2()
@@ -934,9 +941,7 @@ impl WorkspaceView {
             .hover(|style| style.bg(theme.secondary))
             .on_click(cx.listener(move |this, _, window, cx| this.open_review_at(host, id, window, cx)))
             .child(icon(glyph, IconSize::Sm).text_color(color))
-            .child(
-                div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(id.to_string())),
-            )
+            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(review.key())))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(review.title.clone())))
             .child(
                 h_flex()
@@ -1145,7 +1150,7 @@ impl WorkspaceView {
         let time = relative_time(now(), entry.at);
         let avatar = self.actor_avatar(&entry.actor, cx);
         match &entry.change {
-            Change::Comment { text } => v_flex()
+            Change::Comment { text, .. } => v_flex()
                 .gap_2()
                 .p_3()
                 .rounded(theme.radius_lg)
@@ -1199,6 +1204,11 @@ impl WorkspaceView {
         hover_card::linked_text(("task-history", index), text, links, cx)
     }
 
+    /// A ticket as history keeps it (`t42`, `h42`), as it shows: its key on its host if it's hosted.
+    fn shown_key(&self, kept: &str) -> String {
+        kept.parse::<TaskId>().map_or_else(|_| kept.to_owned(), |id| self.tasks.tasks().key_of(id))
+    }
+
     /// What a history entry did, in words, naming who it was assigned to.
     fn describe_change(&self, change: &Change, cx: &App) -> String {
         use ar_tasks::history::Cause;
@@ -1232,7 +1242,7 @@ impl WorkspaceView {
             let name = if party.is_operator() { "you".to_owned() } else { self.party_name(party) };
             return if *watch { format!("added {name} as a watcher") } else { format!("removed {name} as a watcher") };
         }
-        describe(change)
+        describe_with(change, &|kept| self.shown_key(kept))
     }
 
     /// The models and effort the agent reported, and the strongest model setting.
@@ -1416,10 +1426,11 @@ impl WorkspaceView {
                     ))
                     .child(detail(muted_icon(IconName::CalendarPlus), created))
                     .child(detail(muted_icon(IconName::Clock), format!("Updated {}", ago(task.updated))))
-                    .child(detail(muted_icon(IconName::Hash), id.to_string()).child(CopyFeedback::ticket_button(
+                    .child(detail(muted_icon(IconName::Hash), task.key()).child(CopyFeedback::ticket_button(
                         &self.ticket_copy,
                         "task-details-copy",
                         id,
+                        task.key(),
                         cx,
                     ))),
             )
@@ -1554,7 +1565,13 @@ fn property_row(mark: impl IntoElement, cx: &App) -> gpui::Div {
 }
 
 /// What a history entry did, in words.
+#[cfg(test)]
 pub fn describe(change: &Change) -> String {
+    describe_with(change, &shown_id)
+}
+
+/// What a history entry did, in words, with each ticket it names (as history keeps it) shown by `shown`.
+fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
     use ar_tasks::history::Field;
     use serde_json::Value;
     match change {
@@ -1571,11 +1588,11 @@ pub fn describe(change: &Change) -> String {
             (Field::Project, _) => "removed the repo".into(),
             (Field::Priority, Value::String(priority)) => format!("set the priority to {priority}"),
             (Field::Priority, _) => "changed the priority".into(),
-            (Field::Parent, Value::String(parent)) => format!("made it a subtask of {}", shown_id(parent)),
+            (Field::Parent, Value::String(parent)) => format!("made it a subtask of {}", shown(parent)),
             (Field::Parent, _) => "made it a task of its own".into(),
             (Field::BlockedBy, _) => {
                 let ids = |value: &Value| -> Vec<String> {
-                    value.as_array().map_or_default(|ids| ids.iter().filter_map(Value::as_str).map(shown_id).collect())
+                    value.as_array().map_or_default(|ids| ids.iter().filter_map(Value::as_str).map(shown).collect())
                 };
                 let (before, after) = (ids(from), ids(to));
                 let added: Vec<_> = after.iter().filter(|id| !before.contains(id)).cloned().collect();
@@ -1642,6 +1659,7 @@ pub fn describe(change: &Change) -> String {
 }
 
 /// A ticket's id as history keeps it (`t42`), as it's shown: `AH-42`.
+#[cfg(test)]
 fn shown_id(kept: &str) -> String {
     kept.parse::<TaskId>().map_or_else(|_| kept.to_owned(), |id| id.to_string())
 }
