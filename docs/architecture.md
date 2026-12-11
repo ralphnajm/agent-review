@@ -14,7 +14,9 @@ The app is stateful and local first (the owner's standing principle, 2026-12-01)
   window. Quitting and reopening comes back to the same place.
 - **Integrations sync in the background** (GitHub, Linear, Sentry and later others): one sync
   engine with a connector per service, pulling incrementally (cursors, ETags, updated-since),
-  aware of rate limits and backing off on errors; webhooks or events later.
+  aware of rate limits and backing off on errors; webhooks or events later. The design for Linear
+  and GitHub (an item's host, providers as connectors, the mapping, and the tickets to build it)
+  is in [Integrations: hosts and providers](integrations.md); none of it is built yet.
 - **Writes go local first**, then out through an outbox: queued, retried and idempotent. Remote
   wins for remote-owned fields, and the user is shown when that overrides a local change.
 - **It works fully offline.** Each integration shows a small sync status: synced, syncing,
@@ -83,7 +85,9 @@ for the database, and shutdown joins its workers.
 Domain actions use `Tx::sync_field_effect` to queue a local edit to a remote-owned field.
 A pull uses `Tx::reconcile_remote_field` in the action that stores the remote value.
 This retires the queued edit and records an `OverrideNote` if its value differs. Readers can
-query local connector status through `Reader::connector_states`.
+query local connector status through `Reader::connector_states`. Nothing queues a field edit
+yet: the Linear and GitHub connectors will be the first to
+([Integrations](integrations.md#2-providers-and-connections)).
 
 A request for the connector to read something is an entity the view writes as the app
 (`git_request`, `review_git_request`, `git_content_request`, `merge_claim`), which triggers
@@ -698,7 +702,9 @@ own still works: the operator's old type reads as the operator person.
 #### Mapping Linear
 
 A later Linear integration syncs issues into tickets in the background (see [Local
-first](#local-first)); nothing syncs yet. Linear's fields map onto ours one to one:
+first](#local-first)); nothing syncs yet. The design, with the full mapping, is in
+[Integrations](integrations.md#3-mapping), which replaces `external` with a `remote`. Linear's
+fields map onto ours one to one:
 
 | Linear issue | Ticket |
 | --- | --- |
