@@ -424,18 +424,19 @@ impl ChatView {
                     .children(self.render_context(cx))
                     .child(self.render_mic(cx))
                     .child(
-                        // While the agent works, the send button stops it; with a message
-                        // written, Stop steps aside and Send queues the message.
+                        // One button in one place: while the agent works and the box is empty
+                        // it stops the agent; with a message written it sends (or queues) it.
+                        // To stop instead, clear the box.
                         {
                             let busy = self.transcript(cx).busy && self.thread(cx).has_session();
                             let can_send = self.can_send(cx);
-                            let stop = busy.then(|| {
-                                let stop = Button::new("stop")
+                            let stop = (busy && !can_send).then(|| {
+                                Button::new("stop")
                                     .icon(icon(IconName::Square, IconSize::Md))
+                                    .primary()
                                     .rounded_full()
                                     .tooltip("Stop")
-                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx)));
-                                if can_send { stop.ghost() } else { stop.primary() }
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                             });
                             let send = (!busy || can_send).then(|| {
                                 Button::new("send")
