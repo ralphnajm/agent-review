@@ -60,6 +60,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "doc_archive" => shown("Archived a document", None),
         "doc_restore" => shown("Restored a document", None),
         "doc_move" => shown("Moved a document", None),
+        "doc_rename" => shown("Renamed a document", None),
         "folder_create" => shown("Created a folder", None),
         "folder_list" => shown("Listed document folders", None),
         "folder_rename" => shown("Renamed a folder", None),

@@ -201,6 +201,8 @@ pub struct WorkspaceView {
     pub(super) repo_files: HashMap<PathBuf, Entity<FilesPanel>>,
     /// Each repo's remote and worktrees, as last read for its overview.
     pub(super) repo_facts: HashMap<PathBuf, super::repos::RepoFacts>,
+    /// The document library: its tree in the sidebar and the document open.
+    pub(super) documents: Entity<super::documents::Documents>,
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
     /// What each thread and chat is listened to with, by thread id.
@@ -376,6 +378,22 @@ impl WorkspaceView {
         })
         .detach();
         let hover_cards = HoverCards::install(cx.entity().downgrade(), cx);
+        let documents = cx.new(|cx| super::documents::Documents::new(&sidebar, window, cx));
+        cx.observe(&documents, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &documents,
+            window,
+            |this, _, event: &super::documents::DocumentsEvent, window, cx| match event {
+                super::documents::DocumentsEvent::OpenTicket(id) => this.select_task(*id, window, cx),
+                super::documents::DocumentsEvent::WritePlan { task, text } => {
+                    let op = ar_tasks::Op::WritePlan { id: *task, text: text.clone(), request: None, note: None };
+                    if this.task_op(op, cx).is_none() {
+                        this.documents.update(cx, super::documents::Documents::plan_refused);
+                    }
+                }
+            },
+        )
+        .detach();
         let mut this = Self {
             status_bar,
             terminals,
@@ -418,6 +436,7 @@ impl WorkspaceView {
             folders: Folders::default(),
             repo_files: HashMap::new(),
             repo_facts: HashMap::new(),
+            documents,
             app_socket: None,
             subscriptions: HashMap::new(),
             project_settings: None,
@@ -1590,6 +1609,7 @@ impl Render for WorkspaceView {
         let section = self.rail();
         let tasks = section == Rail::Tasks;
         let repos = section == Rail::Repos;
+        let documents = section == Rail::Documents;
         let history = section == Rail::Conversations && self.sidebar.history_open;
         let bots = section == Rail::Conversations && !history && self.bot_side();
         let threads = section == Rail::Conversations && !history && !bots;
@@ -1608,6 +1628,7 @@ impl Render for WorkspaceView {
                     .unwrap_or_else(|| self.render_tasks_header(cx)),
             ),
             _ if repos => Some(self.render_repos_header(cx)),
+            _ if documents => Some(self.documents.read(cx).render_header(cx)),
             _ if history => Some(Self::render_history_header(cx)),
             _ if bots => Some(self.render_bots_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),
@@ -1627,6 +1648,7 @@ impl Render for WorkspaceView {
             }
             _ if tasks => self.render_tasks_main(window, cx),
             _ if repos => self.render_repos_main(window, cx),
+            _ if documents => self.documents.update(cx, super::documents::Documents::render_main),
             _ if history => self.render_history(cx),
             _ if bots => h_flex()
                 .flex_1()

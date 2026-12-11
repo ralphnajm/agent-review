@@ -43,7 +43,7 @@ key ctrl+Return
 entity task_plan task=t1 versions.0.state=superseded versions.1.state=approved
 sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => operator
 text Plan v2 Approved
-text Copy DOC-1
+text Open DOC-1
 text wrote version 2 of the plan
 text Plan version 1
 settled
@@ -58,3 +58,10 @@ sh python3 scripts/mcp-call.py "hello hubie" doc_update '{"key": "DOC-1", "text"
 entity task_plan task=t1 versions.1.state=approved versions.2.state=proposed
 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 3
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1"}' "version 3: proposed (written by bot:hubie)"
+# The plan's document opens from its key on the page; what's typed there is saved as one more
+# plan version, by the ticket's rules: the operator's, so approved as written.
+click Open DOC-1
+click Document
+type  Edited in Documents
+within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 4
+entity task_plan task=t1 versions.2.state=superseded versions.3.state=approved

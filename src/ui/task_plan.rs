@@ -13,9 +13,9 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_component::text::TextView;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
-use super::copy_button::CopyFeedback;
 use super::task_detail::section_heading;
 use super::task_files;
 use super::workspace::WorkspaceView;
@@ -144,8 +144,25 @@ impl WorkspaceView {
             )
             .children(versions)
             .children(plan.document.map(|key| {
-                // The plan is this document: its key, to copy.
-                CopyFeedback::chip(&self.ticket_copy, ("plan-document", id.0).into(), key.to_string(), cx)
+                // The plan is this document: its key, which opens it in Documents.
+                let theme = cx.theme();
+                div()
+                    .id(("plan-document", usize::try_from(id.0).unwrap_or_default()))
+                    .role(gpui::Role::Button)
+                    .aria_label(SharedString::from(format!("Open {key}")))
+                    .flex_none()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(theme.radius)
+                    .bg(theme.secondary)
+                    .text_color(theme.secondary_foreground)
+                    .font_family(theme.mono_font_family.clone())
+                    .text(Text::Xs, cx)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.secondary_hover))
+                    .tooltip(move |window, cx| Tooltip::new(format!("Open {key} in Documents")).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_document(key, cx)))
+                    .child(SharedString::from(key.to_string()))
             }))
             .child(
                 Button::new("edit-plan")

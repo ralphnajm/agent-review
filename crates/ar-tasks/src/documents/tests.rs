@@ -107,6 +107,20 @@ fn archived_documents_resolve_and_keep_their_versions() {
 }
 
 #[test]
+fn renaming_changes_the_title_but_not_the_versions() {
+    let hub = Hub::in_memory().unwrap();
+    let key = DocId(1);
+    operator(&hub, create(None, None));
+    operator(&hub, Op::Rename { key, title: "  Renamed  ".into() });
+    let doc = hub.read(|read| document(read, key)).unwrap().unwrap();
+    assert_eq!((doc.title.as_str(), doc.latest), ("Renamed", 1));
+    assert!(matches!(
+        apply(&hub, &Role::Operator, Op::Rename { key, title: " ".into() }),
+        Err(Error::Refused(Refused::Invalid(_)))
+    ));
+}
+
+#[test]
 fn folders_move_in_sibling_order_and_only_empty_folders_can_go() {
     let hub = Hub::in_memory().unwrap();
     let one = folder(&hub, "One", None);

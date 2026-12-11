@@ -16,6 +16,7 @@ mod copy_button;
 mod data_error;
 mod diff_view;
 pub mod doc_editor;
+mod documents;
 mod empty;
 pub(crate) mod files;
 mod filter;

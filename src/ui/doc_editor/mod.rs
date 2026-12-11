@@ -21,8 +21,8 @@ use std::ops::Range;
 use ar_doc::{Editor, Kind, Mark, Pos, Selection, Unit};
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, SharedString,
-    Styled as _, Window, actions, div, prelude::*,
+    KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle,
+    SharedString, Styled as _, Window, actions, div, prelude::*,
 };
 use gpui_base::text::editor_host::{FlowPosition, LeafGeometry, RenderContext};
 use gpui_component::ActiveTheme as _;
@@ -160,6 +160,10 @@ pub struct DocEditor {
     revision: u64,
     /// The box Ctrl+K opens, while it's open.
     link: Option<link::LinkPrompt>,
+    /// The container that scrolls the editor, which is kept scrolled to the caret.
+    scroll: Option<ScrollHandle>,
+    /// Whether the next frame scrolls to the caret: set by typing and moving it by key.
+    reveal_caret: bool,
 }
 
 impl EventEmitter<DocEditorEvent> for DocEditor {}
@@ -187,7 +191,16 @@ impl DocEditor {
             marked: None,
             selecting: false,
             link: None,
+            scroll: None,
+            reveal_caret: false,
         }
+    }
+
+    /// Keeps the caret in view in `scroll`, the container the editor sits in, as it's typed or moved.
+    #[must_use]
+    pub fn scroll_with(mut self, scroll: ScrollHandle) -> Self {
+        self.scroll = Some(scroll);
+        self
     }
 
     /// Shows the document without letting it be edited. It stays selectable and copyable.
@@ -262,6 +275,7 @@ impl DocEditor {
         }
         f(&mut self.editor);
         self.marked = None;
+        self.reveal_caret = true;
         self.after(window, cx);
     }
 
@@ -269,6 +283,7 @@ impl DocEditor {
     fn select(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
         f(&mut self.editor);
         self.marked = None;
+        self.reveal_caret = true;
         self.after(window, cx);
     }
 

@@ -4,7 +4,8 @@
 //! a file of Markdown to start from, and `AR_TEST_DOC_EDITOR=readonly` opens it read-only.
 
 use gpui::{
-    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, prelude::*,
+    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::*,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -12,6 +13,7 @@ use super::{DocEditor, DocEditorEvent};
 
 pub(in crate::ui) struct TestScreen {
     editor: Entity<DocEditor>,
+    scroll: ScrollHandle,
     _changes: Subscription,
 }
 
@@ -25,7 +27,8 @@ impl TestScreen {
             .unwrap_or_default();
         let read_only = mode == "readonly";
         Some(cx.new(|cx| {
-            let editor = cx.new(|cx| DocEditor::new(&seed, cx).read_only(read_only));
+            let scroll = ScrollHandle::new();
+            let editor = cx.new(|cx| DocEditor::new(&seed, cx).read_only(read_only).scroll_with(scroll.clone()));
             let path = ar_store::settings::state_dir().join("doc-editor-test.md");
             let changes = cx.subscribe(&editor, move |_, editor, _: &DocEditorEvent, cx| {
                 if let Some(parent) = path.parent() {
@@ -35,7 +38,7 @@ impl TestScreen {
             });
             let focus = editor.read(cx).focus.clone();
             window.focus(&focus, cx);
-            Self { editor, _changes: changes }
+            Self { editor, scroll, _changes: changes }
         }))
     }
 }
@@ -49,6 +52,7 @@ impl Render for TestScreen {
             .flex()
             .justify_center()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(div().w_full().max_w(gpui::px(720.)).p_8().child(self.editor.clone()))
     }
 }

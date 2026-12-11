@@ -1,0 +1,36 @@
+# Documents: a folder and a document made from the sidebar, typed into and saved as one more
+# version, its history, restoring an old version, and archiving and restoring it.
+click Documents
+click New
+click New folder
+key ctrl+a
+type Guides
+key Return
+entity doc_folder id=1 name=Guides parent=null
+click New
+click New document
+key ctrl+a
+type Release guide
+key Return
+entity document id=DOC-1 "title=Release guide" folder=1 latest=1
+shot created
+# What's typed is saved once the typing pauses: one version for the whole burst.
+click Document
+type First draft line
+within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 2
+sql SELECT json_extract(body, '$.text') LIKE 'First draft line%' FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => 1
+# The history lists both; the old one opens read-only and restores as a new version.
+text Version 2
+click Version 1
+text Restore this version
+click Restore this version
+within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 3
+sql SELECT json_extract(body, '$.note') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000003' => Restored version 1
+text Version 3
+shot history
+# Archived documents can't be edited; restoring brings it back.
+click Archive
+entity document id=DOC-1 state=archived
+click Restore
+entity document id=DOC-1 state=active
+sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 3

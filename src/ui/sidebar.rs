@@ -45,7 +45,7 @@ pub(super) fn search_inputs(
 }
 
 pub(super) fn scroll_handles() -> BTreeMap<Rail, ScrollHandle> {
-    [Rail::Conversations, Rail::Tasks, Rail::Repos, Rail::Settings]
+    [Rail::Conversations, Rail::Tasks, Rail::Repos, Rail::Documents, Rail::Settings]
         .into_iter()
         .map(|section| {
             let handle = ScrollHandle::new();
@@ -94,6 +94,10 @@ impl WorkspaceView {
     }
 
     pub(super) fn show_rail(&mut self, rail: Rail, cx: &mut Context<Self>) {
+        if self.sidebar.section == Rail::Documents && rail != Rail::Documents {
+            // What was typed in a document is saved on leaving it.
+            self.documents.update(cx, super::documents::Documents::flush);
+        }
         self.sidebar.section = rail;
         self.sidebar.history_open = false;
         if rail != Rail::Settings {
@@ -101,6 +105,12 @@ impl WorkspaceView {
             self.app_settings_events = None;
         }
         cx.notify();
+    }
+
+    /// Shows document `key` in Documents.
+    pub(super) fn show_document(&mut self, key: ar_tasks::documents::DocId, cx: &mut Context<Self>) {
+        self.show_rail(Rail::Documents, cx);
+        self.documents.update(cx, |documents, cx| documents.open_document(key, cx));
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -211,6 +221,7 @@ impl WorkspaceView {
             ))
             .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
             .child(entry("rail-repos", IconName::FolderGit2, "Repos", Rail::Repos, 0, cx))
+            .child(entry("rail-documents", IconName::FileText, "Documents", Rail::Documents, 0, cx))
             .child(div().flex_1())
             .child(
                 Button::new("rail-profile")
@@ -241,12 +252,13 @@ impl WorkspaceView {
         let width = Split::section(window, cx).width;
         let input = match section {
             Rail::Settings => self.app_settings.as_ref().map(|page| page.read(cx).search_input().clone()),
-            Rail::Conversations | Rail::Tasks | Rail::Repos => None,
+            Rail::Conversations | Rail::Tasks | Rail::Repos | Rail::Documents => None,
         };
         let body = match section {
             Rail::Conversations => self.render_conversations(cx),
             Rail::Tasks => self.render_task_sidebar(cx),
             Rail::Repos => self.render_repos_sidebar(cx),
+            Rail::Documents => self.documents.update(cx, |documents, cx| documents.render_tree(cx)),
             Rail::Settings => self.app_settings.as_ref().map_or_else(
                 || div().into_any_element(),
                 |page| page.update(cx, |page, cx| page.render_categories(cx)),
@@ -276,6 +288,9 @@ impl WorkspaceView {
                 )
             })
             .when(section == Rail::Repos, |sidebar| sidebar.child(Self::render_repos_bar(cx)))
+            .when(section == Rail::Documents, |sidebar| {
+                sidebar.child(self.documents.update(cx, |documents, cx| documents.render_bar(cx)))
+            })
             .child(
                 v_flex()
                     .id("section-scroll")

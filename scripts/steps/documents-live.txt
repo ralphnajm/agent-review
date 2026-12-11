@@ -1,0 +1,13 @@
+# A document an agent makes through MCP shows in Documents without a restart, with the ticket that
+# links it under Referenced by, which opens the ticket.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000027-1-0 "Document library" "" idle "Keep the implementation plan"
+# env: AR_TEST_THREAD=19e00000027-1-0
+item Keep the implementation plan
+click Documents
+sh python3 scripts/mcp-call.py "Document library" task_create '{"title":"Write the guide"}' AH-1
+sh python3 scripts/mcp-call.py "Document library" doc_create '{"title":"Agent notes","text":"Hello from the agent","ticket":"AH-1"}' DOC-1
+within 9000 click DOC-1 Agent notes
+within 9000 text AH-1 Write the guide
+shot linked
+click AH-1 Write the guide
+text Leave a comment…

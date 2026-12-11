@@ -7,7 +7,7 @@ use std::ops::Range;
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Window, fill, point, size,
+    MouseUpEvent, Pixels, ScrollHandle, Window, fill, point, size,
 };
 use gpui_base::text::editor_host::collect_leaf_geometry;
 use gpui_component::ActiveTheme as _;
@@ -33,6 +33,62 @@ impl DocElement {
 /// How thick the caret is for a line this tall.
 pub(super) fn caret_width(line_height: Pixels) -> Pixels {
     line_height * 0.08
+}
+
+/// Scrolls `scroll` just far enough to bring `caret` into view, with a line to spare.
+fn reveal(scroll: &ScrollHandle, caret: Bounds<Pixels>, window: &mut Window) {
+    let view = scroll.bounds();
+    if view.size.height <= Pixels::ZERO {
+        return;
+    }
+    let margin = caret.size.height;
+    let below = caret.bottom() - (view.bottom() - margin);
+    let above = (view.top() + margin) - caret.top();
+    let mut offset = scroll.offset();
+    if below > Pixels::ZERO {
+        offset.y -= below;
+    } else if above > Pixels::ZERO {
+        offset.y = (offset.y + above).min(Pixels::ZERO);
+    } else {
+        return;
+    }
+    scroll.set_offset(offset);
+    window.refresh();
+}
+
+/// Underlines what an input method is composing, line by line.
+fn underline_composition(editor: &DocEditor, window: &mut Window, color: Hsla) {
+    let Some(marked) = editor.marked.clone() else { return };
+    let (from, to) = (editor.editor.pos_from_flat(marked.start), editor.editor.pos_from_flat(marked.end));
+    let blocks = &editor.editor.doc().blocks;
+    for block in from.block..=to.block {
+        let Some(leaf) = blocks.get(block).and_then(|block| editor.geometry.get(&block.id)) else { continue };
+        let start = if block == from.block { from.offset } else { 0 };
+        let end = if block == to.block { to.offset } else { leaf.len() };
+        let (start, end) = (start.min(leaf.len()), end.min(leaf.len()));
+        if start >= end {
+            continue;
+        }
+        let (a, b) = (leaf.position_for_index(start), leaf.position_for_index(end));
+        let line = leaf.line_height();
+        let thickness = line * 0.06;
+        let mut paint = |left: Pixels, right: Pixels, top: Pixels| {
+            if right > left {
+                window.paint_quad(fill(
+                    Bounds::new(point(left, top + line - thickness), size(right - left, thickness)),
+                    color,
+                ));
+            }
+        };
+        if a.y == b.y {
+            paint(a.x, b.x, a.y);
+        } else {
+            // Wrapped: the first line from where it starts, the last up to where it ends.
+            let edges = leaf.bounds();
+            paint(a.x, edges.right(), a.y);
+            paint(edges.left(), b.x, b.y);
+        }
+    }
 }
 
 impl Element for DocElement {
@@ -72,6 +128,12 @@ impl Element for DocElement {
         self.editor.update(cx, |editor, _| {
             editor.geometry = geometry;
             editor.bounds = bounds;
+            if std::mem::take(&mut editor.reveal_caret)
+                && let Some(scroll) = &editor.scroll
+                && let Some(caret) = editor.caret()
+            {
+                reveal(scroll, caret, window);
+            }
         });
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
@@ -95,6 +157,10 @@ impl Element for DocElement {
         if editable {
             window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        }
+        if editable {
+            let color = cx.theme().foreground;
+            underline_composition(self.editor.read(cx), window, color);
         }
         if editable
             && focus.is_focused(window)

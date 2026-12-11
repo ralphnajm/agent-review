@@ -424,6 +424,8 @@ pub enum SidebarSection {
     Tasks,
     /// The repos added, each opening onto its files.
     Repos,
+    /// The app-wide library of documents, in folders.
+    Documents,
     Settings,
 }
 
@@ -433,6 +435,7 @@ impl SidebarSection {
             Self::Conversations => "sidebar:conversations",
             Self::Tasks => "sidebar:tasks",
             Self::Repos => "sidebar:repos",
+            Self::Documents => "sidebar:documents",
             Self::Settings => "sidebar:settings",
         }
     }
@@ -448,6 +451,10 @@ pub enum SidebarGroup {
     Repo(PathBuf),
     /// A folder of a repo's files in Repos: the repo, and the folder's path in it.
     RepoFolder(PathBuf, String),
+    /// A folder of the document library: its id.
+    DocFolder(u64),
+    /// The archived documents, at the foot of Documents.
+    DocsArchived,
 }
 
 /// What Repos shows in the main area: a repo's overview, or one of its files.
@@ -498,6 +505,8 @@ pub struct SidebarState {
     pub bot_worker: Option<(PathBuf, String)>,
     /// What Repos shows in the main area, once a repo or file was opened.
     pub repo_page: Option<RepoPage>,
+    /// The document open in Documents, by its key (such as `DOC-3`).
+    pub document: Option<String>,
 }
 
 impl Default for SidebarState {
@@ -511,6 +520,7 @@ impl Default for SidebarState {
             history_query: String::new(),
             bot_worker: None,
             repo_page: None,
+            document: None,
         }
     }
 }
@@ -900,12 +910,15 @@ mod tests {
                 SidebarGroup::Bot("scout".into()),
                 SidebarGroup::Repo(project.clone()),
                 SidebarGroup::RepoFolder(project.clone(), "src".into()),
+                SidebarGroup::DocFolder(2),
+                SidebarGroup::DocsArchived,
             ]
             .into(),
             history_open: true,
             history_query: "export".into(),
             bot_worker: Some((project.clone(), "t1".into())),
             repo_page: Some(RepoPage { repo: project, file: Some("src/main.rs".into()) }),
+            document: Some("DOC-3".into()),
         };
         let store = open(&path);
         store.update(|state| state.sidebar = sidebar.clone());

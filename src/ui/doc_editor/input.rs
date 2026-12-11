@@ -89,6 +89,7 @@ impl EntityInputHandler for DocEditor {
             None => self.editor.insert_text(text),
         }
         self.marked = None;
+        self.reveal_caret = true;
         self.after(window, cx);
     }
 
@@ -116,6 +117,7 @@ impl EntityInputHandler for DocEditor {
             let (anchor, head) = (self.editor.pos_from_flat(from), self.editor.pos_from_flat(to));
             self.editor.set_selection(Selection { anchor, head });
         }
+        self.reveal_caret = true;
         self.after(window, cx);
     }
 

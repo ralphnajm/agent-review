@@ -97,6 +97,7 @@ pub enum Op {
     Archive { key: DocId },
     Restore { key: DocId },
     Move { key: DocId, folder: Option<FolderId> },
+    Rename { key: DocId, title: String },
     CreateFolder { name: String, parent: Option<FolderId> },
     RenameFolder { id: FolderId, name: String },
     MoveFolder { id: FolderId, parent: Option<FolderId> },
@@ -138,6 +139,7 @@ impl Action for DocAction {
             Op::Archive { .. } => "doc.archive",
             Op::Restore { .. } => "doc.restore",
             Op::Move { .. } => "doc.move",
+            Op::Rename { .. } => "doc.rename",
             Op::CreateFolder { .. } => "folder.create",
             Op::RenameFolder { .. } => "folder.rename",
             Op::MoveFolder { .. } => "folder.move",
@@ -190,6 +192,16 @@ fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
             check_folder(&tx.read(), *folder)?;
             if doc.folder != *folder {
                 doc.folder = *folder;
+                doc.updated = tx.now();
+                tx.put(&doc);
+            }
+            Ok(doc_result(&doc))
+        }
+        Op::Rename { key, title } => {
+            let mut doc = require_document(&tx.read(), *key)?;
+            let title = named(title, "A document needs a title")?;
+            if doc.title != title {
+                doc.title = title;
                 doc.updated = tx.now();
                 tx.put(&doc);
             }
