@@ -23,7 +23,7 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
@@ -49,6 +49,7 @@ use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::keep_place::KeepPlace;
 use crate::ui::lightbox::{self, Picture};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
@@ -240,6 +241,10 @@ struct Loaded {
     places: HashMap<u64, ThreadPlace>,
     /// Each file's diff, by path: the lines a range across both sides is on.
     diffs: HashMap<String, FileDiff>,
+    /// The patch the diff view shows, to tell an update that changes nothing in it.
+    patch: String,
+    /// The one commit it shows, none for all the work.
+    commit: Option<String>,
 }
 
 /// Where the review's work lands, as its header shows it: `base ← head`.
@@ -525,6 +530,9 @@ pub struct ReviewScreen {
     /// The comment on the whole, at the end of the Overview.
     overall: Entity<TextareaState>,
     scroll_selection: Rc<ScrollSelection>,
+    /// The Overview's scroll, and what holds the reader's place in it as it changes.
+    overview_scroll: ScrollHandle,
+    keep_place: KeepPlace,
     add_drag: Rc<AddDrag>,
     focus: FocusHandle,
     loading: Task<()>,
@@ -638,6 +646,8 @@ impl ReviewScreen {
             parties: Vec::new(),
             overall,
             scroll_selection: Rc::default(),
+            overview_scroll: ScrollHandle::new(),
+            keep_place: KeepPlace::default(),
             add_drag: Rc::default(),
             focus: cx.focus_handle(),
             loading: Task::ready(()),
@@ -790,10 +800,22 @@ impl ReviewScreen {
                     .map(|file| (file.path().to_string(), file))
                     .collect();
                 let shown = files.iter().filter_map(|file| parsed.remove(&file.path)).collect();
+                // The same patch of the same thing stays as it is, scroll included; a new one
+                // is shown from the file the reader was at.
+                let before = this.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok());
+                let unchanged = before.is_some_and(|loaded| loaded.patch == diff.patch && loaded.commit == one_commit);
+                let place = before
+                    .filter(|loaded| loaded.commit == one_commit)
+                    .and_then(|loaded| reader_place(&loaded.files, this.selected.as_deref(), &files));
                 if this.selected.as_ref().is_none_or(|path| !files.iter().any(|file| file.path == *path)) {
                     this.selected = files.first().map(|file| file.path.clone());
                 }
-                set_files(&this.diff, shown, cx);
+                if !unchanged {
+                    set_files(&this.diff, shown, cx);
+                    if let Some(path) = place {
+                        this.keep_place(&path, cx);
+                    }
+                }
                 // A commit's lines aren't the work's: its threads stay where the work has them.
                 let (places, commits) = if one_commit.is_some() {
                     let loaded = this.loaded.take().and_then(Result::ok);
@@ -803,7 +825,9 @@ impl ReviewScreen {
                 };
                 let versions = diff.blobs.into_iter().collect();
                 let old_versions = diff.old_blobs.into_iter().collect();
-                this.loaded = Some(Ok(Loaded { key, files, versions, old_versions, commits, places, diffs }));
+                let (patch, commit) = (diff.patch, one_commit);
+                this.loaded =
+                    Some(Ok(Loaded { key, files, versions, old_versions, commits, places, diffs, patch, commit }));
                 this.sync_viewed(cx);
                 cx.notify();
             });
@@ -894,6 +918,17 @@ impl ReviewScreen {
         self.scroll_selection.input.set(false);
         self.diff.update(cx, |diff, cx| diff.scroll_to_file(path, cx));
         cx.notify();
+    }
+
+    /// Puts the diff, just replaced by an update, back at the file the reader was at: the one
+    /// place that keeps Files' scroll, to be swapped for the diff view's own scroll anchor
+    /// (a line and its offset) where gpui-component offers one.
+    fn keep_place(&mut self, path: &str, cx: &mut Context<Self>) {
+        tracing::info!("Kept the review's place at {path}");
+        self.selected = Some(path.to_owned());
+        self.scroll_selection.held.replace(Some(Vec::new()));
+        self.scroll_selection.input.set(false);
+        self.diff.update(cx, |diff, cx| diff.scroll_to_file(path, cx));
     }
 
     /// Selects the file `delta` places from the selected one, among those the filter shows.
@@ -2046,33 +2081,40 @@ impl ReviewScreen {
             facts.push(format!("by {title}"));
         }
         let mut body = v_flex().gap_6().w_full().max_w(px(820.)).mx_auto().px_6().py_6();
+        let keep = &self.keep_place;
         body = body.child(
-            v_flex()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_start()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text(Text::Xl, cx)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(SharedString::from(task.title.clone())),
-                        )
-                        .child(h_flex().flex_none().gap_3().child(status_chip(task, cx))),
-                )
-                .child(div().text_color(theme.muted_foreground).child(SharedString::from(facts.join(" · "))))
-                .children(self.render_behind(cx))
-                .children(self.render_conflicts(cx)),
+            keep.anchor(
+                "head",
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text(Text::Xl, cx)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(SharedString::from(task.title.clone())),
+                            )
+                            .child(h_flex().flex_none().gap_3().child(status_chip(task, cx))),
+                    )
+                    .child(div().text_color(theme.muted_foreground).child(SharedString::from(facts.join(" · "))))
+                    .children(self.render_behind(cx))
+                    .children(self.render_conflicts(cx)),
+            ),
         );
         if !request.summary.trim().is_empty() {
-            body = body.child(section("Summary", cx).child(markdown(
-                "review-summary",
-                request.summary.clone(),
-                &cx.entity().downgrade(),
-            )));
+            body = body.child(keep.anchor(
+                "summary",
+                section("Summary", cx).child(markdown(
+                    "review-summary",
+                    request.summary.clone(),
+                    &cx.entity().downgrade(),
+                )),
+            ));
         }
         let items: Vec<AnyElement> = request
             .items
@@ -2081,11 +2123,11 @@ impl ReviewScreen {
             .filter_map(|(index, item)| render_item(index, item, &cx.entity(), cx))
             .collect();
         if !items.is_empty() {
-            body = body.child(section("Notes", cx).child(v_flex().gap_2().children(items)));
+            body = body.child(keep.anchor("notes", section("Notes", cx).child(v_flex().gap_2().children(items))));
         }
-        body = body.child(self.render_reviewers(task, cx));
+        body = body.child(keep.anchor("reviewers", self.render_reviewers(task, cx)));
         let moments = self.render_stream(task, now, cx);
-        let comment_box = self.takes_comments(cx).then(|| self.render_comment_box(cx));
+        let comment_box = self.takes_comments(cx).then(|| keep.anchor("comment-box", self.render_comment_box(cx)));
         if !moments.is_empty() || comment_box.is_some() {
             // The line the stream's rows hang on, behind their icons and faces.
             let line = div().absolute().top_0().bottom_0().left(px(GUTTER / 2. - 1.)).w(px(2.)).bg(theme.border);
@@ -2101,7 +2143,8 @@ impl ReviewScreen {
                     .children(comment_box),
             );
         }
-        div().id("review-overview").size_full().overflow_y_scroll().child(body).into_any_element()
+        let scroll = div().id("review-overview").size_full().overflow_y_scroll().track_scroll(&self.overview_scroll);
+        keep.column(&self.overview_scroll, scroll.child(body)).into_any_element()
     }
 
     /// Whom the review waits on: the one its work is for, then those added,
@@ -2173,7 +2216,12 @@ impl ReviewScreen {
         let mut pushed: Vec<&ReviewCommit> = Vec::new();
         let flush = |pushed: &mut Vec<&ReviewCommit>, rows: &mut Vec<AnyElement>| {
             if !pushed.is_empty() {
-                rows.push(Self::render_pushed(pushed, now, cx));
+                let first = pushed.first().map_or_default(|commit| commit.id.clone());
+                rows.push(
+                    self.keep_place
+                        .anchor(format!("pushed:{first}"), Self::render_pushed(pushed, now, cx))
+                        .into_any_element(),
+                );
                 pushed.clear();
             }
         };
@@ -2223,13 +2271,13 @@ impl ReviewScreen {
             for thread in started {
                 moment = moment.child(indented(self.render_started(thread, cx)));
             }
-            rows.push(moment.into_any_element());
+            rows.push(self.keep_place.anchor(format!("event:{index}"), moment).into_any_element());
         }
         flush(&mut pushed, &mut rows);
         let rest: Vec<&CommentThread> = request.threads.iter().filter(|thread| !shown.contains(&thread.id)).collect();
         if !rest.is_empty() {
             let rest = rest.into_iter().map(|thread| self.render_started(thread, cx));
-            rows.push(indented(v_flex().gap_2().children(rest)).into_any_element());
+            rows.push(self.keep_place.anchor("unplaced", indented(v_flex().gap_2().children(rest))).into_any_element());
         }
         rows
     }
@@ -2548,6 +2596,17 @@ impl Render for ReviewScreen {
             .child(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().child(content))
     }
+}
+
+/// The file of `new` a reader of `selected` in `old` stays at when the diff is replaced:
+/// the same one if it's still there, else the one at its place in the list, or the last.
+fn reader_place(old: &[FileChange], selected: Option<&str>, new: &[FileChange]) -> Option<String> {
+    let selected = selected?;
+    if new.iter().any(|file| file.path == selected) {
+        return Some(selected.to_owned());
+    }
+    let index = old.iter().position(|file| file.path == selected)?;
+    new.get(index.min(new.len().checked_sub(1)?)).map(|file| file.path.clone())
 }
 
 fn set_files(diff: &Entity<DiffState>, files: Vec<DiffFile>, cx: &mut App) {
@@ -3045,6 +3104,17 @@ mod tests {
 
     fn change(path: &str, kind: ChangeKind) -> FileChange {
         FileChange { path: path.to_owned(), kind, additions: 2, deletions: 1 }
+    }
+
+    #[test]
+    fn the_reader_stays_at_their_file_or_its_place_in_the_list() {
+        let list = |paths: &[&str]| paths.iter().map(|path| change(path, ChangeKind::Modified)).collect::<Vec<_>>();
+        let old = list(&["a", "b", "c"]);
+        assert_eq!(reader_place(&old, Some("b"), &list(&["x", "a", "b"])).as_deref(), Some("b"));
+        assert_eq!(reader_place(&old, Some("b"), &list(&["a", "c", "d"])).as_deref(), Some("c"));
+        assert_eq!(reader_place(&old, Some("c"), &list(&["a"])).as_deref(), Some("a"));
+        assert_eq!(reader_place(&old, Some("c"), &[]), None);
+        assert_eq!(reader_place(&old, None, &old), None);
     }
 
     #[test]

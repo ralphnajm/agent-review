@@ -1,0 +1,72 @@
+# A review that updates while it's read moves nothing: the Overview holds its
+# place when what's above it grows, and Files stays at the file being read
+# through comments and through a new commit that changes another file.
+# setup: seq 70 | sed 's/^/Demo line /' > "$PROJECT/README.md" && seq 70 | sed 's/^/Code line /' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Lengthen the demo"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the lines"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the lines","summary":"Longer files."}' "Review CR-1 is open for the operator on AH-1"
+entity task id=t1 status=in_review
+click 26 105
+text Search tasks
+click 1166 19
+textmatch Review CR-1 · .*
+click 520 105
+text Waiting on you
+click 700 131
+# The Overview: a thread on a line, opened in place, then comments after it to
+# make the page long, and scrolled until the thread is above what's shown.
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Is this line needed?","path":"README.md","line":3}' "Said in thread 1 of review CR-1"
+text Claude Code commented on README.md:3
+click 700 497
+text Resolve
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"First thought."}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Second thought."}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Third thought."}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Fourth thought."}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Fifth thought."}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Sixth thought."}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Seventh thought."}' "Commented on review CR-1"
+sql SELECT json_array_length(json_extract(body, '$.request.timeline')) FROM entities WHERE kind = 'review' AND id = 'r1' => 9
+scroll 700 500 15
+settled
+mark
+shot scrolled
+# The agent replies in the open thread, above what's read: its card grows,
+# and a comment after it lands at the end. What's shown stays where it was.
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept it: it matches the README."}' "Said in thread 1 of review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Eighth thought."}' "Commented on review CR-1"
+changed 290 700 780 170
+unchanged 290 100 780 600
+shot replied
+# Files: the reader is at src/main.rs, picked from the list.
+click Files
+text Filter files
+# The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.
+wait 1000
+click 120 170
+text Collapse src/main.rs
+settled
+mark
+shot files
+# A comment on the file above, and one lower in this file, move nothing: the
+# list's count on README.md says the update is in.
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Nine thought.","path":"README.md","line":5}' "Said in thread 2 of review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Ten thought.","path":"src/main.rs","line":60}' "Said in thread 3 of review CR-1"
+changed 255 128 90 22
+unchanged 360 100 900 760
+shot commented
+# The agent changes the file above and asks again: a new diff, shown from the file being read.
+changed 255 160 90 22
+settled
+mark
+sh printf 'A line above.\n' >> "$PROJECT/README.md"
+sh scripts/commit-work.sh "$PROJECT" "Add a line above"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the lines","summary":"A line more."}' "Review CR-1 on AH-1 is updated"
+log Kept the review's place at src/main.rs
+text Collapse src/main.rs
+unchanged 360 100 900 760
+shot recommitted
