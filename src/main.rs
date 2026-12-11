@@ -12,6 +12,7 @@ mod mcp;
 mod migrations;
 mod processes;
 mod projects;
+mod quick_open;
 mod reviews;
 mod runner;
 mod signals;

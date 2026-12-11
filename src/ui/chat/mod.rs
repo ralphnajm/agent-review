@@ -609,6 +609,11 @@ impl ChatView {
         }
     }
 
+    /// The workspace folder the thread works in.
+    pub fn folder(&self) -> &Entity<Folder> {
+        &self.folder
+    }
+
     /// Follows the thread to the workspace `folder`.
     pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.set_folder(folder.clone(), cx));

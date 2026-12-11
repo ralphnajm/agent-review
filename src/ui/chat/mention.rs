@@ -11,9 +11,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    StyledText, Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{
     Enter, Escape, IndentInline, InlineToken, InlineTokenContext, InlineTokenSpan, MoveDown, MoveUp,
@@ -24,6 +23,7 @@ use super::export::export_thread;
 use super::{COMPOSER_RADIUS, ChatView};
 use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::marks::marked;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{Capabilities, SlashCommand, Source, Subagent};
 use ar_repo::files::Entry;
@@ -620,20 +620,6 @@ impl ChatView {
                 .child(list),
         )
     }
-}
-
-/// `text` with the characters at `positions` (char indices) marked.
-fn marked(text: &str, positions: &[usize], cx: &App) -> StyledText {
-    let theme = cx.theme();
-    let mark =
-        HighlightStyle { color: Some(theme.primary), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-    let ranges: Vec<_> = text
-        .char_indices()
-        .enumerate()
-        .filter(|(index, _)| positions.contains(index))
-        .map(|(_, (at, c))| (at..at + c.len_utf8(), mark))
-        .collect();
-    StyledText::new(text.to_owned()).with_highlights(ranges)
 }
 
 /// A file or folder: its name, then its folder in muted text, the matched letters marked.

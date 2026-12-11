@@ -264,6 +264,27 @@ impl Documents {
         }
     }
 
+    /// The documents not archived, newest first, with the folders holding each
+    /// (`Guides/Releases`), for finding them from anywhere.
+    pub fn for_search(&self) -> Vec<(DocId, String, String)> {
+        let folder_path = |mut at: Option<FolderId>| {
+            let mut names = Vec::new();
+            // Folders are never deep, and a loop in the data mustn't hang the app.
+            while let Some(folder) = at.and_then(|id| self.library.folders.iter().find(|folder| folder.id == id)) {
+                names.push(folder.name.as_str());
+                at = folder.parent;
+                if names.len() > 32 {
+                    break;
+                }
+            }
+            names.reverse();
+            names.join("/")
+        };
+        let mut docs: Vec<&Document> = self.library.docs.iter().filter(|doc| doc.state == DocState::Active).collect();
+        docs.sort_by_key(|doc| std::cmp::Reverse(doc.updated));
+        docs.into_iter().map(|doc| (doc.id, doc.title.clone(), folder_path(doc.folder))).collect()
+    }
+
     // ---- opening ----
 
     pub fn open_document(&mut self, key: DocId, cx: &mut Context<Self>) {

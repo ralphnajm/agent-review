@@ -24,6 +24,7 @@ mod hover_card;
 mod icons;
 mod keep_place;
 mod lightbox;
+mod marks;
 mod new_task;
 // Keeps the port's options (speed, pause) that nothing sets yet.
 mod mcp_import;
@@ -37,6 +38,7 @@ mod plans;
 mod process_tools;
 pub(crate) mod processes;
 mod project_settings;
+mod quick_open;
 mod repo_init;
 mod repos;
 mod requests;
@@ -95,6 +97,12 @@ actions!(
         PreviousThread,
         /// Opens the next review waiting on the user.
         NextReview,
+        /// Opens the search for files, tickets, documents, reviews and conversations.
+        QuickOpen,
+        /// Selects the next result of the search.
+        QuickOpenNext,
+        /// Selects the result before.
+        QuickOpenPrevious,
         /// Opens the project's first to ninth thread.
         OpenThread1,
         OpenThread2,
@@ -131,6 +139,7 @@ fn shortcut_action(id: &str) -> Option<Box<dyn Action>> {
         "next_thread" => Box::new(NextThread),
         "previous_thread" => Box::new(PreviousThread),
         "next_review" => Box::new(NextReview),
+        "quick_open" => Box::new(QuickOpen),
         "stop_turn" => Box::new(StopTurn),
         "voice_input" => Box::new(VoiceInput),
         "show_shortcuts" => Box::new(ShowShortcuts),
@@ -189,6 +198,9 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         bindings.extend(KeyBinding::load(&schema::secondary(&number.to_string()), action, None, false, None, cx).ok());
     }
     bindings.push(KeyBinding::new("escape", DismissFind, Some("ChatFind")));
+    // In the search, Ctrl+N and Ctrl+P move through the results (before the app's own Ctrl+N and Ctrl+P).
+    bindings.push(KeyBinding::new("ctrl-n", QuickOpenNext, Some("QuickOpen")));
+    bindings.push(KeyBinding::new("ctrl-p", QuickOpenPrevious, Some("QuickOpen")));
     // Escape skips the questions while their questionnaire has the keys, rather than stopping the turn.
     bindings.push(KeyBinding::new("escape", SkipQuestions, Some("Questionnaire")));
     // On the review screen, but for its text boxes, which take Ctrl+Enter themselves.

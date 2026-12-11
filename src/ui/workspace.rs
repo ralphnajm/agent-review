@@ -42,8 +42,8 @@ use crate::ui::status_bar::StatusBar;
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
     FocusComposer, NewThread, NextReview, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
-    OpenThread5, OpenThread6, OpenThread7, OpenThread8, OpenThread9, PreviousThread, ShowShortcuts, StopTurn,
-    ToggleSidebar, ToggleTerminal, VoiceInput,
+    OpenThread5, OpenThread6, OpenThread7, OpenThread8, OpenThread9, PreviousThread, QuickOpen, ShowShortcuts,
+    StopTurn, ToggleSidebar, ToggleTerminal, VoiceInput,
 };
 use crate::ui::{places, sidebar};
 use crate::usage::UsageBook;
@@ -254,6 +254,8 @@ pub struct WorkspaceView {
     /// The card a link shows while the pointer rests on it.
     hover_cards: Entity<HoverCards>,
     pub(super) lightbox: Entity<super::lightbox::Lightbox>,
+    /// The global search, over every screen while open.
+    pub(super) quick_open: Entity<super::quick_open::QuickOpen>,
     /// The review open on its own screen, over the rest of the main area.
     pub(super) review_screen: Option<Entity<crate::ui::review::ReviewScreen>>,
     pub(super) review_events: Option<Subscription>,
@@ -396,11 +398,17 @@ impl WorkspaceView {
             },
         )
         .detach();
+        let quick_open = cx.new(|cx| super::quick_open::QuickOpen::new(window, cx));
+        cx.subscribe_in(&quick_open, window, |this, _, event: &super::quick_open::QuickOpenEvent, window, cx| {
+            this.open_found(event, window, cx);
+        })
+        .detach();
         let mut this = Self {
             status_bar,
             terminals,
             hover_cards,
             lightbox: cx.new(super::lightbox::Lightbox::new),
+            quick_open,
             agents,
             detected,
             detecting: 0,
@@ -1740,6 +1748,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &NextThread, window, cx| this.step_thread(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousThread, window, cx| this.step_thread(-1, window, cx)))
             .on_action(cx.listener(|this, _: &NextReview, window, cx| this.next_review(window, cx)))
+            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.toggle_quick_open(window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread1, window, cx| this.open_nth_thread(0, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread2, window, cx| this.open_nth_thread(1, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread3, window, cx| this.open_nth_thread(2, window, cx)))
@@ -1826,7 +1835,7 @@ impl Render for WorkspaceView {
             .child(self.status_bar.clone())
             .children(new_task)
             .child(self.hover_cards.clone());
-        div().relative().size_full().child(content).child(self.lightbox.clone())
+        div().relative().size_full().child(content).child(self.lightbox.clone()).child(self.quick_open.clone())
     }
 }
 

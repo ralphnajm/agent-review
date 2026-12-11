@@ -1,0 +1,44 @@
+# The global search, Ctrl+P from any screen: a file found by a few letters opens
+# in the open chat's file viewer, the tabs switch with Tab and a click, a ticket
+# found by its title opens its page, and Escape closes it.
+# setup: mkdir -p "$XDG/data/agent-hub/tasks" && printf '%s\n' '{"version":2,"next":2,"tasks":[{"id":"t1","title":"Tune the palette ranking","purpose":"Rank what is typed the way an editor does.","status":"to_do","created_by":{"type":"operator"},"created":1,"updated":2}]}' > "$XDG/data/agent-hub/tasks/index.json"
+# From Conversations: files first, the first match chosen.
+key ctrl+p
+text Search Files
+shot open
+type READ
+text README.md
+shot files
+key Return
+notext Search Files
+shot file-open
+# From Tasks: Tab goes to Tickets, and the ticket is found by words of its title.
+click Tasks
+text Search tasks
+key ctrl+p
+text Search Tickets
+key Tab
+text AH-1 Tune the palette ranking
+type palette
+key Return
+notext Search Tickets
+text Leave a comment…
+shot ticket
+# From a screen with no chat, a file opens in Repos, in its repo.
+key ctrl+p
+type main
+text main.rs
+key Return
+notext Search Files
+text src/main.rs
+shot repo-file
+# Tabs wrap, clicking one switches, and Escape closes.
+key ctrl+p
+key shift+Tab
+text No conversations
+click Search Reviews
+text No reviews
+shot reviews
+key Escape
+notext Search Files
+notext No reviews

@@ -13,6 +13,7 @@ same on Linux, macOS and Windows.
 
 ### Added
 
+- Search from any screen with Ctrl+P (⌘P on macOS, changeable in Settings): type to find a file of the repo, a ticket, a document, a review or a conversation, switch between them with Tab, and press Enter to open it.
 - A Reviews screen in the rail lists every review, those waiting on you on top, then those waiting on others, then the ones done, with a repo filter and a search; the review opens beside the list, J/K and Enter move through it, and Ctrl+Shift+R jumps to the next one waiting on you.
 
 ### Changed

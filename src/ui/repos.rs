@@ -134,6 +134,14 @@ impl WorkspaceView {
         panel
     }
 
+    /// Opens `path` of `repo` in Repos, as a file picked from its tree.
+    pub(super) fn open_repo_file(&mut self, repo: &Path, path: String, cx: &mut Context<Self>) {
+        let panel = self.repo_panel(repo, cx);
+        panel.update(cx, |panel, cx| panel.reveal(path.clone(), None, cx));
+        self.sidebar.repo_page = Some(RepoPage { repo: repo.to_path_buf(), file: Some(path) });
+        self.show_rail(Rail::Repos, cx);
+    }
+
     /// Shows `repo`'s files under its row, or hides them.
     fn toggle_repo(&mut self, repo: &Path, cx: &mut Context<Self>) {
         let group = SidebarGroup::Repo(repo.to_path_buf());
